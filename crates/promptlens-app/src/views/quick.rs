@@ -1,0 +1,767 @@
+//! Aba **Quick Prompts** (P5.3) e a barra de **Slots Fixos 1–8** do Modo Flutuante.
+//!
+//! Disparar um snippet é local e instantâneo: expande `{{branch}}`/`{{workspace}}`/`{{clipboard}}`
+//! (sem rede, sem LLM) e entrega no composer (`Insert`) ou direto no paste-back (`Send`).
+//! `Shift+Clique` (ou o toggle Append) anexa ao rascunho em vez de substituí-lo; snippets de alto
+//! impacto (`confirm_2_clicks`) pedem dois cliques, reutilizando a trava de D13.
+
+use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input};
+use crate::state::{AppState, Mode, Phase, Tab};
+use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::widgets::Ui;
+use gpui::{AnyElement, ClickEvent, Context, IntoElement, ParentElement, Rgba, Styled, Window, div, prelude::*, px};
+use gpui_component::input::Textarea;
+use promptlens_core::quick::{
+    DeliveryMode, QuickFolder, QuickPrompt, QuickRun, SLOT_COUNT, append_to_draft, run_quick, visible_folders,
+    visible_prompts,
+};
+
+const ICONS: [&str; 6] = ["✦", "★", "✎", "☰", "⚙", "❯"];
+/// `""` = acento do tema.
+const COLORS: [(&str, &str); 4] =
+    [("", "ui.quick_color_accent"), ("success", "ui.quick_color_ok"), ("warning", "ui.quick_color_warn"), ("muted", "ui.quick_color_muted")];
+
+fn tone(p: &Palette, name: &str) -> Rgba {
+    match name {
+        "success" => p.success(),
+        "warning" => p.warning(),
+        "muted" => p.text2(),
+        _ => p.primary(),
+    }
+}
+
+/// Para onde vai o texto de um Quick Prompt expandido.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// Paste-back direto (modo `Send` sem Append).
+    Paste(String),
+    /// Novo conteúdo do composer.
+    Composer(String),
+}
+
+/// Decide a entrega. Append **nunca** apaga o rascunho: anexa o snippet ao fim dele (e vale
+/// também para snippets `Send`, que então são só anexados em vez de enviados).
+pub fn plan_delivery(draft: &str, run: QuickRun, append: bool) -> Delivery {
+    match (run.mode, append) {
+        (DeliveryMode::Send, false) => Delivery::Paste(run.text),
+        (_, true) => Delivery::Composer(append_to_draft(draft, &run.text)),
+        (_, false) => Delivery::Composer(run.text),
+    }
+}
+
+fn first_line(text: &str, max: usize) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    let mut out: String = line.chars().take(max).collect();
+    if line.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+// ------------------------------------------------------------------------------------------
+// Ações (disparo, Append, trava de 2 cliques) e editores
+// ------------------------------------------------------------------------------------------
+
+impl PromptLens {
+    /// Dispara um Quick Prompt. `append` (Shift+Clique) ou o toggle Append anexam ao rascunho.
+    pub fn run_quick(&mut self, id: &str, append: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.st.read(cx).find_quick(id) else { return };
+        // Trava de 2 cliques (D13): o 1º arma em vermelho, o 2º dispara.
+        if prompt.confirm_2_clicks && !self.confirm_click(&format!("quick:{id}"), cx) {
+            let msg = self.st.read(cx).l().t("ui.quick_confirm_hint").to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        let (vars, append_mode) = {
+            let s = self.st.read(cx);
+            (s.quick_vars(&prompt.text, cx), s.append_mode)
+        };
+        let append = append || append_mode;
+        let run = run_quick(&prompt, &vars);
+        let text = match plan_delivery(&self.composer_text(cx), run, append) {
+            Delivery::Paste(text) => {
+                self.paste_text(text, window, cx);
+                return;
+            }
+            Delivery::Composer(text) => text,
+        };
+        self.st.update(cx, |s, cx| {
+            // O composer só aparece fora da tela de resultado.
+            if s.phase == Phase::Done {
+                s.result = None;
+                s.phase = Phase::Idle;
+            }
+            cx.notify();
+        });
+        self.set_composer(&text, window, cx);
+        if append {
+            let msg = self.st.read(cx).l().t("ui.quick_appended").to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        }
+        let (mode, tab) = {
+            let s = self.st.read(cx);
+            (s.mode, s.tab)
+        };
+        if mode == Mode::Workbench && tab != Tab::Improve {
+            self.set_tab(Tab::Improve, window, cx);
+        } else {
+            self.focus_composer(window, cx);
+        }
+    }
+
+    /// `Ctrl+1..8`: dispara o snippet do slot `n` (1–8). Slot vazio não faz nada.
+    pub fn run_slot(&mut self, n: usize, append: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.st.read(cx).quick_slots().get(n.wrapping_sub(1)).and_then(|p| p.as_ref().map(|p| p.id.clone()));
+        if let Some(id) = id {
+            self.run_quick(&id, append, window, cx);
+        }
+    }
+
+    pub fn edit_quick(&mut self, prompt: Option<&QuickPrompt>, folder_id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, text, edit) = match prompt {
+            Some(p) => (
+                p.title.clone(),
+                p.text.clone(),
+                QuickEdit {
+                    id: Some(p.id.clone()),
+                    folder_id: p.folder_id.clone(),
+                    slot: p.pin_slot,
+                    icon: p.icon.clone(),
+                    color: p.color.clone(),
+                    project_only: !p.scope.is_global(),
+                    confirm_2_clicks: p.confirm_2_clicks,
+                    send: p.delivery_mode == DeliveryMode::Send,
+                },
+            ),
+            None => (
+                String::new(),
+                String::new(),
+                QuickEdit {
+                    id: None,
+                    folder_id,
+                    slot: None,
+                    icon: String::new(),
+                    color: String::new(),
+                    project_only: false,
+                    confirm_2_clicks: false,
+                    send: false,
+                },
+            ),
+        };
+        self.folder_edit = None;
+        self.quick_edit = Some(edit);
+        self.inp.quick_title.update(cx, |i, cx| i.set_value(title, window, cx));
+        self.inp.quick_text.update(cx, |i, cx| i.set_value(text, window, cx));
+        self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn save_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.quick_edit.take() else { return };
+        let title = self.inp.quick_title.read(cx).value().trim().to_string();
+        let text = self.inp.quick_text.read(cx).value().to_string();
+        if !text.trim().is_empty() {
+            let scope = self.st.read(cx).quick_scope(edit.project_only);
+            let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
+            prompt.folder_id = edit.folder_id;
+            prompt.pin_slot = edit.slot;
+            prompt.icon = edit.icon;
+            prompt.color = edit.color;
+            prompt.scope = scope;
+            prompt.confirm_2_clicks = edit.confirm_2_clicks;
+            prompt.delivery_mode = if edit.send { DeliveryMode::Send } else { DeliveryMode::Insert };
+            self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
+        }
+        self.refocus(window, cx);
+        cx.notify();
+    }
+
+    pub fn edit_folder(&mut self, folder: Option<&QuickFolder>, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, edit) = match folder {
+            Some(f) => (
+                f.name.clone(),
+                FolderEdit { id: Some(f.id.clone()), icon: f.icon.clone(), color: f.color.clone(), project_only: !f.scope.is_global() },
+            ),
+            None => (String::new(), FolderEdit { id: None, icon: String::new(), color: String::new(), project_only: false }),
+        };
+        self.quick_edit = None;
+        self.folder_edit = Some(edit);
+        self.inp.quick_folder.update(cx, |i, cx| i.set_value(name, window, cx));
+        self.inp.quick_folder.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn save_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.folder_edit.take() else { return };
+        let name = self.inp.quick_folder.read(cx).value().trim().to_string();
+        if !name.is_empty() {
+            let scope = self.st.read(cx).quick_scope(edit.project_only);
+            let existing = edit.id.as_ref().and_then(|id| self.st.read(cx).quick_lib.folders.iter().find(|f| &f.id == id).cloned());
+            let mut folder = existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
+            folder.name = name;
+            folder.icon = edit.icon;
+            folder.color = edit.color;
+            folder.scope = scope;
+            self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        }
+        self.refocus(window, cx);
+        cx.notify();
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Barra de slots 1–8 (Modo Flutuante e topo da aba)
+// ------------------------------------------------------------------------------------------
+
+/// Barra compacta dos slots fixos `1–8` (`Ctrl+1..8`) + toggle Append.
+pub fn slots_bar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    let slots = s.quick_slots();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .child(ui.micro(ui.l.t("ui.quick_slots_bar")).text_color(p.muted()))
+        .children(slots.into_iter().enumerate().map(|(i, slot)| {
+            let n = i + 1;
+            let armed = slot.as_ref().is_some_and(|q| this.is_armed(&format!("quick:{}", q.id)));
+            let filled = slot.is_some();
+            let id = slot.as_ref().map(|q| q.id.clone());
+            let label = slot.as_ref().map_or_else(|| ui.l.t("ui.quick_slot_empty").to_string(), |q| first_line(&q.title, 14));
+            let accent = slot.as_ref().map_or(p.primary(), |q| tone(p, &q.color));
+            div()
+                .id(("slot", i))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .max_w(px(112.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .when(filled && !armed, |d| d.border_color(p.border()).bg(p.card()).hover(|d| d.bg(p.primary_tint()).border_color(p.primary())))
+                .when(!filled, |d| d.border_color(p.border()).hover(|d| d.bg(p.hover())))
+                .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
+                .child(ui.kbd(n.to_string()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(TEXT_MICRO))
+                        .text_color(if armed { p.danger() } else if filled { accent } else { p.muted() })
+                        .truncate()
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| match &id {
+                    Some(id) => this.run_quick(id, ev.modifiers().shift, window, cx),
+                    None => {
+                        // Slot vazio: leva para a aba Quick Prompts, onde se atribui o slot.
+                        if this.st.read(cx).mode == Mode::Floating {
+                            this.toggle_mode(window, cx);
+                        }
+                        this.set_tab(Tab::Quick, window, cx);
+                    }
+                }))
+        }))
+        .child(
+            ui.check_chip("append-toggle", ui.l.t("ui.quick_append"), s.append_mode).on_click(cx.listener(|this, _, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.append_mode = !s.append_mode;
+                    cx.notify();
+                });
+            })),
+        )
+}
+
+// ------------------------------------------------------------------------------------------
+// Aba
+// ------------------------------------------------------------------------------------------
+
+fn badge(ui: &Ui, text: impl Into<gpui::SharedString>, color: Rgba, tint: Rgba) -> AnyElement {
+    ui.status_badge(color, tint, text).into_any_element()
+}
+
+fn item_card(this: &PromptLens, ui: &Ui, q: &QuickPrompt, n: usize, grid: bool, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let armed = this.is_armed(&format!("quick:{}", q.id));
+    let accent = tone(p, &q.color);
+    let icon = if q.icon.is_empty() { "✦" } else { q.icon.as_str() };
+    let run_id = q.id.clone();
+    let del_id = q.id.clone();
+    let edit_q = q.clone();
+    let run_label = ui.l.t("ui.quick_run");
+    let run_btn = (if q.confirm_2_clicks {
+        ui.btn_confirm(("q-run", n), run_label, armed)
+    } else {
+        ui.btn_secondary(("q-run", n), run_label)
+    })
+    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| this.run_quick(&run_id, ev.modifiers().shift, window, cx)));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(12.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(if armed { p.danger() } else { p.border() })
+        .bg(if armed { p.danger_tint() } else { p.card() })
+        .when(grid, |d| d.w(px(260.)).flex_none())
+        .when(!grid, |d| d.w_full())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .child(div().text_size(px(TEXT_SMALL)).text_color(accent).child(icon.to_string()))
+                        .child(ui.label(q.title.clone()).truncate()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .when_some(q.pin_slot, |d, slot| d.child(badge(ui, format!("{} {slot}", ui.l.t("ui.quick_slots_bar")), p.primary(), p.primary_tint())))
+                        .when(q.confirm_2_clicks, |d| d.child(badge(ui, ui.l.t("ui.quick_confirm_2_badge"), p.danger(), p.danger_tint())))
+                        .when(q.delivery_mode == DeliveryMode::Send, |d| d.child(badge(ui, ui.l.t("ui.quick_badge_send"), p.warning(), p.warning_tint())))
+                        .when(!q.scope.is_global(), |d| d.child(badge(ui, ui.l.t("ui.quick_scope_badge_project"), p.text2(), p.hover()))),
+                ),
+        )
+        .child(ui.mono(first_line(&q.text, 90), TEXT_MICRO).text_color(p.muted()).truncate())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(run_btn)
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(ui.btn_ghost(("q-edit", n), ui.l.t("ui.edit")).on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit_quick(Some(&edit_q), None, window, cx)
+                        })))
+                        .child(
+                            ui.btn_confirm(("q-del", n), ui.l.t("ui.remove"), this.is_armed(&format!("quick-del:{del_id}"))).on_click(
+                                cx.listener(move |this, _, _w, cx| {
+                                    if this.confirm_click(&format!("quick-del:{del_id}"), cx) {
+                                        let id = del_id.clone();
+                                        this.st.update(cx, |s, cx| s.delete_quick_prompt(&id, cx));
+                                    }
+                                }),
+                            ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn group(ui: &Ui, cards: Vec<AnyElement>, grid: bool) -> AnyElement {
+    if grid {
+        div().flex().flex_wrap().gap(px(10.)).children(cards).into_any_element()
+    } else {
+        let _ = ui;
+        div().flex().flex_col().gap(px(8.)).children(cards).into_any_element()
+    }
+}
+
+fn pick_row<T: IntoElement>(ui: &Ui, label: &'static str, chips: Vec<T>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(ui.field_label(ui.l.t(label)))
+        .child(div().flex().flex_wrap().items_center().gap(px(6.)).children(chips))
+        .into_any_element()
+}
+
+fn quick_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &QuickEdit, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let key = s.project_key();
+    let folders: Vec<QuickFolder> = visible_folders(&s.quick_lib.folders, key.as_deref()).into_iter().cloned().collect();
+
+    let folder_chips: Vec<_> = std::iter::once((None::<String>, ui.l.t("ui.quick_folder_none").to_string()))
+        .chain(folders.iter().map(|f| (Some(f.id.clone()), f.name.clone())))
+        .enumerate()
+        .map(|(i, (fid, name))| {
+            let active = edit.folder_id == fid;
+            ui.pill(("qe-folder", i), name, active).on_click(cx.listener(move |this, _, _w, cx| {
+                if let Some(e) = &mut this.quick_edit {
+                    e.folder_id = fid.clone();
+                }
+                cx.notify();
+            }))
+        })
+        .collect();
+
+    let slots = s.quick_slots();
+    let slot_chips: Vec<_> = std::iter::once(None::<u8>)
+        .chain((1..=SLOT_COUNT as u8).map(Some))
+        .enumerate()
+        .map(|(i, slot)| {
+            let label = slot.map_or_else(|| ui.l.t("ui.quick_slot_none").to_string(), |n| n.to_string());
+            // Um slot ocupado por outro snippet é trocado (o ocupante só é desafixado).
+            let taken = slot.is_some_and(|n| slots[usize::from(n) - 1].as_ref().is_some_and(|q| Some(&q.id) != edit.id.as_ref()));
+            ui.pill(("qe-slot", i), label, edit.slot == slot).when(taken, |d| d.opacity(0.7)).on_click(cx.listener(
+                move |this, _, _w, cx| {
+                    if let Some(e) = &mut this.quick_edit {
+                        e.slot = slot;
+                    }
+                    cx.notify();
+                },
+            ))
+        })
+        .collect();
+
+    let icon_chips: Vec<_> = std::iter::once("").chain(ICONS).enumerate().map(|(i, icon)| {
+        let label = if icon.is_empty() { "—" } else { icon };
+        ui.pill(("qe-icon", i), label, edit.icon == icon).on_click(cx.listener(move |this, _, _w, cx| {
+            if let Some(e) = &mut this.quick_edit {
+                e.icon = icon.to_string();
+            }
+            cx.notify();
+        }))
+    }).collect();
+
+    let color_chips: Vec<_> = COLORS.iter().enumerate().map(|(i, (name, key))| {
+        ui.pill(("qe-color", i), ui.l.t(key), edit.color == *name).on_click(cx.listener(move |this, _, _w, cx| {
+            if let Some(e) = &mut this.quick_edit {
+                e.color = (*name).to_string();
+            }
+            cx.notify();
+        }))
+    }).collect();
+
+    let has_project = s.project.is_some();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(14.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.card())
+        .child(ui.field_label(ui.l.t("ui.quick_title_label")))
+        .child(framed_input(ui, &this.inp.quick_title))
+        .child(ui.field_label(ui.l.t("ui.quick_text_label")))
+        .child(ui.field_frame().child(Textarea::new(&this.inp.quick_text).appearance(false).bordered(false)))
+        .child(pick_row(ui, "ui.quick_folder_label", folder_chips))
+        .child(pick_row(ui, "ui.quick_slot_label", slot_chips))
+        .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
+        .child(pick_row(ui, "ui.quick_color_label", color_chips))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(ui.check_chip("qe-confirm", ui.l.t("ui.quick_confirm_2"), edit.confirm_2_clicks).on_click(cx.listener(
+                    |this, _, _w, cx| {
+                        if let Some(e) = &mut this.quick_edit {
+                            e.confirm_2_clicks = !e.confirm_2_clicks;
+                        }
+                        cx.notify();
+                    },
+                )))
+                .child(ui.check_chip("qe-send", ui.l.t("ui.quick_mode_send"), edit.send).on_click(cx.listener(|this, _, _w, cx| {
+                    if let Some(e) = &mut this.quick_edit {
+                        e.send = !e.send;
+                    }
+                    cx.notify();
+                })))
+                .child(
+                    ui.check_chip("qe-scope", ui.l.t("ui.quick_scope_project"), edit.project_only && has_project).on_click(
+                        cx.listener(|this, _, _w, cx| {
+                            let has_project = this.st.read(cx).project.is_some();
+                            if let Some(e) = &mut this.quick_edit {
+                                e.project_only = has_project && !e.project_only;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .when(!has_project, |d| d.child(ui.micro(ui.l.t("ui.quick_no_project")).text_color(p.muted()))),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(ui.btn_secondary("qe-cancel", ui.l.t("ui.cancel")).on_click(cx.listener(|this, _, window, cx| {
+                    this.quick_edit = None;
+                    this.refocus(window, cx);
+                    cx.notify();
+                })))
+                .child(ui.btn_primary("qe-save", ui.l.t("ui.save"), None).on_click(cx.listener(|this, _, window, cx| {
+                    this.save_quick_edit(window, cx)
+                }))),
+        )
+        .into_any_element()
+}
+
+fn folder_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &FolderEdit, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let icon_chips: Vec<_> = std::iter::once("").chain(ICONS).enumerate().map(|(i, icon)| {
+        let label = if icon.is_empty() { "—" } else { icon };
+        ui.pill(("fe-icon", i), label, edit.icon == icon).on_click(cx.listener(move |this, _, _w, cx| {
+            if let Some(e) = &mut this.folder_edit {
+                e.icon = icon.to_string();
+            }
+            cx.notify();
+        }))
+    }).collect();
+    let has_project = s.project.is_some();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(14.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.card())
+        .child(ui.field_label(ui.l.t("ui.quick_folder_name")))
+        .child(framed_input(ui, &this.inp.quick_folder))
+        .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
+        .child(
+            div().flex().items_center().gap(px(8.)).child(
+                ui.check_chip("fe-scope", ui.l.t("ui.quick_scope_project"), edit.project_only && has_project).on_click(cx.listener(
+                    |this, _, _w, cx| {
+                        let has_project = this.st.read(cx).project.is_some();
+                        if let Some(e) = &mut this.folder_edit {
+                            e.project_only = has_project && !e.project_only;
+                        }
+                        cx.notify();
+                    },
+                )),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(ui.btn_secondary("fe-cancel", ui.l.t("ui.cancel")).on_click(cx.listener(|this, _, window, cx| {
+                    this.folder_edit = None;
+                    this.refocus(window, cx);
+                    cx.notify();
+                })))
+                .child(ui.btn_primary("fe-save", ui.l.t("ui.save"), None).on_click(cx.listener(|this, _, window, cx| {
+                    this.save_folder_edit(window, cx)
+                }))),
+        )
+        .into_any_element()
+}
+
+pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let key = s.project_key();
+    let folders: Vec<&QuickFolder> = visible_folders(&s.quick_lib.folders, key.as_deref());
+    let prompts: Vec<&QuickPrompt> = visible_prompts(&s.quick_lib.prompts, key.as_deref());
+    let grid = s.quick_grid;
+
+    let toolbar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(ui.pill("qv-grid", ui.l.t("ui.quick_grid"), grid).on_click(cx.listener(|this, _, _w, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.quick_grid = true;
+                        cx.notify();
+                    })
+                })))
+                .child(ui.pill("qv-list", ui.l.t("ui.quick_list"), !grid).on_click(cx.listener(|this, _, _w, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.quick_grid = false;
+                        cx.notify();
+                    })
+                })))
+                .child(ui.micro(ui.l.t("ui.quick_append_hint")).text_color(p.muted())),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(ui.btn_secondary("q-new-folder", ui.l.t("ui.quick_new_folder")).on_click(cx.listener(|this, _, window, cx| {
+                    this.edit_folder(None, window, cx)
+                })))
+                .child(ui.btn_primary("q-new", ui.l.t("ui.quick_new"), None).on_click(cx.listener(|this, _, window, cx| {
+                    this.edit_quick(None, None, window, cx)
+                }))),
+        );
+
+    let mut sections: Vec<AnyElement> = Vec::new();
+    let mut n = 0usize;
+    let last_folder = folders.len().saturating_sub(1);
+    for (fi, folder) in folders.iter().enumerate() {
+        let items: Vec<&&QuickPrompt> = prompts.iter().filter(|q| q.folder_id.as_deref() == Some(folder.id.as_str())).collect();
+        let cards: Vec<AnyElement> = if folder.collapsed {
+            Vec::new()
+        } else {
+            items
+                .iter()
+                .map(|q| {
+                    n += 1;
+                    item_card(this, ui, q, n, grid, cx)
+                })
+                .collect()
+        };
+        let (id_toggle, id_up, id_down, id_new, id_del) =
+            (folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.id.clone());
+        let edit_folder = (*folder).clone();
+        let icon = if folder.icon.is_empty() { "▣" } else { folder.icon.as_str() };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id(("qf-toggle", fi))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .cursor_pointer()
+                    .child(div().w(px(12.)).text_size(px(TEXT_SMALL)).text_color(p.text2()).child(if folder.collapsed { "▸" } else { "▾" }))
+                    .child(div().text_size(px(TEXT_SMALL)).text_color(p.primary()).child(icon.to_string()))
+                    .child(ui.title_md(folder.name.clone()).truncate())
+                    .child(ui.micro(items.len().to_string()).text_color(p.muted()))
+                    .when(!folder.scope.is_global(), |d| {
+                        d.child(badge(ui, ui.l.t("ui.quick_scope_badge_project"), p.text2(), p.hover()))
+                    })
+                    .on_click(cx.listener(move |this, _, _w, cx| {
+                        let id = id_toggle.clone();
+                        this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .child(ui.btn_ghost(("qf-up", fi), "▲").when(fi == 0, |d| d.opacity(0.4)).on_click(cx.listener(move |this, _, _w, cx| {
+                        let id = id_up.clone();
+                        this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
+                    })))
+                    .child(ui.btn_ghost(("qf-down", fi), "▼").when(fi == last_folder, |d| d.opacity(0.4)).on_click(cx.listener(
+                        move |this, _, _w, cx| {
+                            let id = id_down.clone();
+                            this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
+                        },
+                    )))
+                    .child(ui.btn_ghost(("qf-add", fi), format!("+ {}", ui.l.t("ui.quick_new"))).on_click(cx.listener(
+                        move |this, _, window, cx| this.edit_quick(None, Some(id_new.clone()), window, cx),
+                    )))
+                    .child(ui.btn_ghost(("qf-edit", fi), ui.l.t("ui.edit")).on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_folder(Some(&edit_folder), window, cx)
+                    })))
+                    .child(
+                        ui.btn_confirm(("qf-del", fi), ui.l.t("ui.remove"), this.is_armed(&format!("qf-del:{id_del}"))).on_click(
+                            cx.listener(move |this, _, _w, cx| {
+                                if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
+                                    let id = id_del.clone();
+                                    this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        sections.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(header)
+                .when(!cards.is_empty(), |d| d.child(group(ui, cards, grid)))
+                .into_any_element(),
+        );
+    }
+
+    // Snippets sem pasta (ou cuja pasta não vale neste projeto).
+    let known: Vec<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+    let root: Vec<&&QuickPrompt> =
+        prompts.iter().filter(|q| q.folder_id.as_deref().is_none_or(|id| !known.contains(&id))).collect();
+    if !root.is_empty() {
+        let cards: Vec<AnyElement> = root
+            .iter()
+            .map(|q| {
+                n += 1;
+                item_card(this, ui, q, n, grid, cx)
+            })
+            .collect();
+        sections.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .when(!folders.is_empty(), |d| d.child(ui.title_md(ui.l.t("ui.quick_root"))))
+                .child(group(ui, cards, grid))
+                .into_any_element(),
+        );
+    }
+
+    let empty = prompts.is_empty() && folders.is_empty();
+    div()
+        .id("quick-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(24.))
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(ui.headline_lg(ui.l.t("ui.quick_title")))
+        .child(ui.body_sm(ui.l.t("ui.quick_sub")))
+        .child(slots_bar(this, ui, s, cx))
+        .child(toolbar)
+        .children(this.quick_edit.as_ref().map(|e| quick_editor(this, ui, s, e, cx)))
+        .children(this.folder_edit.as_ref().map(|e| folder_editor(this, ui, s, e, cx)))
+        .when(empty, |d| d.child(ui.card().p(px(16.)).child(ui.body_sm(ui.l.t("ui.quick_empty")))))
+        .children(sections)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: &str, mode: DeliveryMode) -> QuickRun {
+        QuickRun { text: text.into(), mode, needs_confirmation: false }
+    }
+
+    #[test]
+    fn append_keeps_the_existing_draft_and_plain_insert_replaces_it() {
+        assert_eq!(
+            plan_delivery("meu rascunho", run("snippet", DeliveryMode::Insert), true),
+            Delivery::Composer("meu rascunho\n\nsnippet".into())
+        );
+        assert_eq!(plan_delivery("meu rascunho", run("snippet", DeliveryMode::Insert), false), Delivery::Composer("snippet".into()));
+        assert_eq!(plan_delivery("", run("snippet", DeliveryMode::Insert), true), Delivery::Composer("snippet".into()));
+    }
+
+    #[test]
+    fn send_pastes_directly_unless_append_is_on() {
+        assert_eq!(plan_delivery("x", run("s", DeliveryMode::Send), false), Delivery::Paste("s".into()));
+        assert_eq!(plan_delivery("x", run("s", DeliveryMode::Send), true), Delivery::Composer("x\n\ns".into()));
+    }
+
+    #[test]
+    fn slot_label_uses_the_first_non_empty_line() {
+        assert_eq!(first_line("\n  Revisar PR  \nresto", 40), "Revisar PR");
+        assert_eq!(first_line("abcdefghij", 4), "abcd…");
+    }
+}

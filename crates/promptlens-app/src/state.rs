@@ -1,0 +1,1817 @@
+//! Estado reativo compartilhado entre o Modo Flutuante e a Janela Completa.
+//!
+//! Há **um** `AppState` por janela: alternar de modo só muda a forma de desenhá-lo, então texto,
+//! anexos, contexto marcado, histórico de desfazer e resultado sobrevivem à troca. Disco, git,
+//! Credential Manager e HTTP rodam em segundo plano (`background_executor` / runtime do núcleo),
+//! sempre com `CancellationToken`, e a UI nunca espera por eles.
+
+use crate::backend::{Backend, Snapshot, level_from_str};
+use crate::engine::{RunJob, RunOutcome, run_job, test_connection};
+use crate::i18n::{L, Lang, trx, tx};
+use crate::prefs::Prefs;
+use crate::theme::ThemePref;
+use gpui::{Context, EventEmitter};
+use promptlens_core::attachments::{AttachmentStore, SavedAttachment};
+use promptlens_core::cli_runner::{CliKind, DetectedCli};
+use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
+use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
+use promptlens_core::pipeline::EnhanceOutput;
+use promptlens_core::presets::{KeySource, Profile, secret_key_name};
+use promptlens_core::prompts::Style;
+use promptlens_core::quick::{QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, resolve_slots, sanitize_library};
+use promptlens_core::providers::ModelInfo;
+use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
+use promptlens_core::storage::history::{Entry, NewEntry, Query};
+use promptlens_core::storage::{Project, Settings, canonical_project_key, new_id, now_ms};
+use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
+use promptlens_platform::autostart::set_autostart;
+use promptlens_platform::opener::OpenRequest;
+use promptlens_platform::traits::{FileOpener as _, SecretStore};
+use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Floating,
+    Workbench,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Improve,
+    Quick,
+    Models,
+    Rules,
+    History,
+    Settings,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 6] = [Tab::Improve, Tab::Quick, Tab::Models, Tab::Rules, Tab::History, Tab::Settings];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Tab::Improve => "ui.nav_improve",
+            Tab::Quick => "ui.nav_quick",
+            Tab::Models => "ui.nav_models",
+            Tab::Rules => "ui.nav_rules",
+            Tab::History => "ui.nav_history",
+            Tab::Settings => "ui.nav_settings",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulesTab {
+    Rules,
+    Structures,
+}
+
+/// Modo rápido escolhido nas pills (`Auto`, `Bug Fix`...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickSel {
+    Auto,
+    Style(Style),
+    Structure(String),
+}
+
+impl QuickSel {
+    pub fn label_key(&self) -> &'static str {
+        match self {
+            QuickSel::Auto => "ui.mode_auto",
+            QuickSel::Style(Style::Bugfix) => "ui.mode_bugfix",
+            QuickSel::Style(Style::Refactor) => "ui.mode_refactor",
+            QuickSel::Style(Style::Review) => "ui.mode_review",
+            QuickSel::Structure(id) if id == "spec" => "ui.mode_sdd",
+            _ => "ui.mode_auto",
+        }
+    }
+}
+
+/// As pills da barra flutuante, na ordem do Stitch.
+pub fn quick_choices() -> Vec<QuickSel> {
+    vec![
+        QuickSel::Auto,
+        QuickSel::Style(Style::Bugfix),
+        QuickSel::Structure("spec".into()),
+        QuickSel::Style(Style::Refactor),
+        QuickSel::Style(Style::Review),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Phase {
+    Idle,
+    Gathering,
+    Calling,
+    Done,
+    Failed(String),
+    Cancelled,
+}
+
+impl Phase {
+    pub fn busy(&self) -> bool {
+        matches!(self, Phase::Gathering | Phase::Calling)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Conn {
+    Testing,
+    Ok(u64),
+    Failed(String),
+}
+
+/// Um item do preview de contexto (com caixa de seleção).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CtxEntry {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub note: Option<String>,
+    pub chars: usize,
+    pub masked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FallbackLine {
+    pub from: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Enhanced {
+    pub text: String,
+    pub original: String,
+    pub model: String,
+    pub profile_id: Option<String>,
+    pub ms: u64,
+    pub bypassed: bool,
+    pub quick: QuickSel,
+    /// `Some` quando outro modelo da cadeia respondeu depois de falhas.
+    pub fell_back: Option<(Vec<FallbackLine>, String)>,
+    pub secrets: usize,
+    pub masked_labels: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndoEntry {
+    pub text: String,
+    pub result: Option<Enhanced>,
+}
+
+/// Rascunho do modal "Adicionar Provedor de IA" (os campos de texto vivem nas views).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderDraft {
+    pub editing: Option<String>,
+    pub preset: String,
+    pub conn: Option<Conn>,
+    pub models: Vec<ModelInfo>,
+}
+
+pub struct AppState {
+    pub lang: Lang,
+    pub theme: ThemePref,
+    pub mode: Mode,
+    pub tab: Tab,
+    pub rules_tab: RulesTab,
+
+    pub backend: Option<Arc<Backend>>,
+    pub loaded: bool,
+    pub notice: Option<String>,
+    notice_gen: u64,
+
+    pub settings: Settings,
+    pub prefs: Prefs,
+    pub projects: Vec<Project>,
+    pub project: Option<Project>,
+    pub profiles: Vec<Profile>,
+    pub key_sources: HashMap<String, KeySource>,
+    pub clis: Vec<DetectedCli>,
+    pub telemetry: Telemetry,
+    pub rules: Vec<Rule>,
+    pub structures: Vec<Structure>,
+    /// Quick Prompts e pastas (P5).
+    pub quick_lib: QuickLibrary,
+    /// Aba Quick Prompts: `true` = grade, `false` = lista.
+    pub quick_grid: bool,
+    /// Modo Append: disparar um Quick Prompt anexa ao rascunho em vez de substituí-lo.
+    pub append_mode: bool,
+    pub history_count: i64,
+
+    pub level: Level,
+    pub quick: QuickSel,
+    pub attachments: Vec<SavedAttachment>,
+    pub context: Vec<CtxEntry>,
+    pub excluded: HashSet<String>,
+    pub capabilities: Vec<Capability>,
+    pub context_busy: bool,
+    pub context_secrets: usize,
+    ctx_gen: u64,
+    ctx_cancel: Option<CancellationToken>,
+
+    pub phase: Phase,
+    pub result: Option<Enhanced>,
+    pub undo: Vec<UndoEntry>,
+    cancel: Option<CancellationToken>,
+
+    pub history: Vec<Entry>,
+    pub history_query: String,
+    pub history_project: Option<String>,
+    pub history_model: Option<String>,
+    pub history_projects: Vec<String>,
+    pub history_models: Vec<String>,
+    pub history_selected: Option<i64>,
+    history_gen: u64,
+
+    pub conn: HashMap<String, Conn>,
+    pub draft: Option<ProviderDraft>,
+    /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
+    pub live_vars: Variables,
+}
+
+/// O que o botão de sync faz.
+#[derive(Debug, Clone)]
+pub enum SyncAction {
+    /// Puxa e empurra o arquivo configurado.
+    Now,
+    /// Grava o estado local num arquivo escolhido.
+    Export(PathBuf),
+    /// Traz os itens mais novos de um arquivo escolhido.
+    Import(PathBuf),
+}
+
+/// `{{clipboard}}` aparece no texto? (só então o clipboard é lido)
+/// O que fazer com a semeadura automática da cadeia ao carregar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedPlan {
+    /// Nada a fazer.
+    Skip,
+    /// Já há perfis: só registra que a cadeia existe.
+    MarkSeeded,
+    /// Cadeia vazia e CLIs detectadas: adiciona-as.
+    Seed,
+}
+
+pub fn seed_plan(has_profiles: bool, has_clis: bool, already_seeded: bool, user_emptied: bool) -> SeedPlan {
+    if has_profiles {
+        return if already_seeded { SeedPlan::Skip } else { SeedPlan::MarkSeeded };
+    }
+    // `already_seeded` sozinho não basta para pular: pode ter sido gravado por uma execução que
+    // não achou nenhuma CLI.
+    if has_clis && !user_emptied { SeedPlan::Seed } else { SeedPlan::Skip }
+}
+
+pub fn mentions_clipboard(text: &str) -> bool {
+    text.contains("{{") && text.to_ascii_lowercase().replace(' ', "").contains("{{clipboard}}")
+}
+
+/// Eventos para a view raiz (efeitos que precisam de `Window`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateEvent {
+    /// Texto novo para o composer (reutilizar do histórico, desfazer...).
+    SetComposer(String),
+    /// O tema ou o idioma mudaram (reaplicar tema do gpui-component).
+    Appearance,
+    /// Configurações lidas do disco (preencher os campos de texto da aba Configurações).
+    Loaded,
+}
+
+impl EventEmitter<StateEvent> for AppState {}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            lang: Lang::PtBr,
+            theme: ThemePref::Dark,
+            mode: Mode::Floating,
+            tab: Tab::Improve,
+            rules_tab: RulesTab::Rules,
+            backend: None,
+            loaded: false,
+            notice: None,
+            notice_gen: 0,
+            settings: Settings::default(),
+            prefs: Prefs::default(),
+            projects: Vec::new(),
+            project: None,
+            profiles: Vec::new(),
+            key_sources: HashMap::new(),
+            clis: Vec::new(),
+            telemetry: Telemetry::default(),
+            rules: Vec::new(),
+            structures: Vec::new(),
+            quick_lib: QuickLibrary::default(),
+            quick_grid: true,
+            append_mode: false,
+            history_count: 0,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            attachments: Vec::new(),
+            context: Vec::new(),
+            excluded: HashSet::new(),
+            capabilities: Vec::new(),
+            context_busy: false,
+            context_secrets: 0,
+            ctx_gen: 0,
+            ctx_cancel: None,
+            phase: Phase::Idle,
+            result: None,
+            undo: Vec::new(),
+            cancel: None,
+            history: Vec::new(),
+            history_query: String::new(),
+            history_project: None,
+            history_model: None,
+            history_projects: Vec::new(),
+            history_models: Vec::new(),
+            history_selected: None,
+            history_gen: 0,
+            conn: HashMap::new(),
+            draft: None,
+            live_vars: Variables::default(),
+        }
+    }
+
+    pub fn l(&self) -> L {
+        L(self.lang)
+    }
+
+    pub fn project_name(&self) -> String {
+        self.project
+            .as_ref()
+            .map_or_else(|| tx(self.lang, "context.no_project").to_string(), |p| p.name.clone())
+    }
+
+    pub fn project_path(&self) -> Option<PathBuf> {
+        self.project.as_ref().map(|p| PathBuf::from(&p.path))
+    }
+
+    pub fn project_key(&self) -> Option<String> {
+        self.project_path().map(|p| canonical_project_key(&p))
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Segundo plano
+    // ------------------------------------------------------------------------------------
+
+    /// Roda `work` fora da thread de UI e entrega o resultado a `done` já na thread de UI.
+    pub fn run_bg<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<Backend>) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let Some(backend) = self.backend.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let out = cx.background_executor().spawn(async move { work(backend) }).await;
+            let _ = this.update(cx, |state, cx| done(state, out, cx));
+        })
+        .detach();
+    }
+
+    /// Avisa o usuário por alguns segundos (toast simples).
+    pub fn notify_user(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice = Some(text);
+        self.notice_gen += 1;
+        let generation = self.notice_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |state, cx| {
+                if state.notice_gen == generation {
+                    state.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn report_save(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        if let Err(error) = result {
+            let text = trx(self.lang, "ui.save_error", &[("error", &error)]);
+            self.notify_user(text, cx);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Carga inicial
+    // ------------------------------------------------------------------------------------
+
+    pub fn load(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let opened = cx.background_executor().spawn(async move { Backend::open() }).await;
+            let _ = this.update(cx, |state, cx| match opened {
+                Ok((backend, snapshot)) => {
+                    state.backend = Some(backend);
+                    state.apply_snapshot(snapshot, cx);
+                    state.loaded = true;
+                    state.seed_chain_from_clis(cx);
+                    state.refresh_context(String::new(), cx);
+                    state.refresh_live_vars(cx);
+                    state.startup_sync(cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    state.loaded = true;
+                    let text = trx(state.lang, "ui.storage_error", &[("error", &error)]);
+                    state.notify_user(text, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        self.lang = Lang::from_tag(&snap.settings.ui_language);
+        self.theme = ThemePref::parse(&snap.prefs.theme);
+        self.level = level_from_str(&snap.settings.context_level);
+        self.quick = match (&snap.settings.structure_id, Style::parse(&snap.settings.style)) {
+            (Some(id), _) if find_structure(id, &snap.structures).is_some() => QuickSel::Structure(id.clone()),
+            (_, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => QuickSel::Style(s),
+            _ => QuickSel::Auto,
+        };
+        self.project = snap
+            .prefs
+            .last_project
+            .as_ref()
+            .and_then(|path| snap.projects.iter().find(|p| &p.path == path).cloned());
+        self.settings = snap.settings;
+        self.prefs = snap.prefs;
+        self.projects = snap.projects;
+        self.profiles = snap.profiles;
+        self.key_sources = snap.key_sources;
+        self.clis = snap.clis;
+        self.telemetry = snap.telemetry;
+        self.rules = snap.rules;
+        self.structures = snap.structures;
+        self.quick_lib = snap.quick;
+        self.history_count = snap.history_count;
+        if let Some(w) = snap.warnings.first() {
+            let text = w.clone();
+            self.notify_user(text, cx);
+        }
+        cx.emit(StateEvent::Appearance);
+        cx.emit(StateEvent::Loaded);
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.run_bg(
+            cx,
+            |b| b.snapshot(),
+            |state, snap, cx| {
+                state.profiles = snap.profiles;
+                state.key_sources = snap.key_sources;
+                state.clis = snap.clis;
+                state.telemetry = snap.telemetry;
+                state.rules = snap.rules;
+                state.structures = snap.structures;
+                state.quick_lib = snap.quick;
+                state.projects = snap.projects;
+                state.history_count = snap.history_count;
+                cx.notify();
+            },
+        );
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Tema, idioma e preferências
+    // ------------------------------------------------------------------------------------
+
+    pub fn set_lang(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        self.lang = lang;
+        self.settings.ui_language = lang.tag().to_string();
+        self.save_settings(cx);
+        cx.emit(StateEvent::Appearance);
+        cx.notify();
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePref, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.prefs.theme = theme.tag().to_string();
+        self.save_prefs(cx);
+        cx.emit(StateEvent::Appearance);
+        cx.notify();
+    }
+
+    pub fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        self.run_bg(
+            cx,
+            move |b| b.storage.save_settings(&settings).map_err(|e| e.to_string()),
+            |state, result, cx| state.report_save(result, cx),
+        );
+    }
+
+    pub fn save_prefs(&mut self, cx: &mut Context<Self>) {
+        let prefs = self.prefs.clone();
+        self.run_bg(
+            cx,
+            move |b| prefs.save(b.storage.dir()),
+            |state, result, cx| state.report_save(result, cx),
+        );
+    }
+
+    /// "Iniciar com o Windows": valor em `HKCU\...\Run` (ver `promptlens_platform::autostart`).
+    pub fn set_start_with_windows(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.start_with_windows = on;
+        self.save_prefs(cx);
+        let lang = self.lang;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    set_autostart(&RegistryRunKey::default(), on, &exe)
+                })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |state, cx| {
+                    // O registro recusou: o toggle volta ao estado real.
+                    state.prefs.start_with_windows = !on;
+                    state.save_prefs(cx);
+                    let text = trx(lang, "ui.autostart_error", &[("error", &error)]);
+                    state.notify_user(text, cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Variáveis vivas, sync JSON e arquivos de contexto (P4.3 / P4.4)
+    // ------------------------------------------------------------------------------------
+
+    /// Relê branch e workspace do projeto atual em segundo plano.
+    pub fn refresh_live_vars(&mut self, cx: &mut Context<Self>) {
+        let root = self.project_path();
+        let name = self.project_name_raw();
+        cx.spawn(async move |this, cx| {
+            let vars = cx
+                .background_executor()
+                .spawn(async move { Variables::from_project(root.as_deref(), &name, None) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                state.live_vars = vars;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn project_name_raw(&self) -> String {
+        self.project.as_ref().map(|p| p.name.clone()).unwrap_or_default()
+    }
+
+    /// Expande `{{branch}}`, `{{workspace}}` e `{{clipboard}}` no texto que vai ser entregue.
+    pub fn expand_for_delivery(&self, text: &str, cx: &gpui::App) -> String {
+        if !text.contains("{{") {
+            return text.to_string();
+        }
+        let mut vars = self.live_vars.clone();
+        if vars.workspace.is_none() {
+            vars.workspace = self.project.as_ref().map(|p| p.name.clone());
+        }
+        if mentions_clipboard(text) {
+            vars.clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        }
+        expand(text, &vars)
+    }
+
+    pub fn set_sync_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.settings.sync_file_path = path.filter(|p| !p.trim().is_empty());
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// Sync ao abrir: puxa o que as outras máquinas mudaram (silencioso se nada mudou).
+    fn startup_sync(&mut self, cx: &mut Context<Self>) {
+        if self.settings.sync_file_path.as_deref().is_none_or(|p| p.trim().is_empty()) {
+            return;
+        }
+        self.run_sync(SyncAction::Now, false, cx);
+    }
+
+    pub fn run_sync(&mut self, action: SyncAction, announce: bool, cx: &mut Context<Self>) {
+        let configured = self.settings.sync_file_path.clone().filter(|p| !p.trim().is_empty());
+        if matches!(action, SyncAction::Now) && configured.is_none() {
+            let text = tx(self.lang, "ui.sync_no_path").to_string();
+            self.notify_user(text, cx);
+            return;
+        }
+        let lang = self.lang;
+        self.run_bg(
+            cx,
+            move |b| {
+                let result = match (&action, &configured) {
+                    (SyncAction::Now, Some(path)) => b.storage.sync_with_file(Path::new(path)),
+                    (SyncAction::Export(path), _) => b.storage.export_json(path),
+                    (SyncAction::Import(path), _) => b.storage.import_json(path),
+                    (SyncAction::Now, None) => return Err(String::new()),
+                };
+                result.map_err(|e| e.to_string())
+            },
+            move |state, result, cx| match result {
+                Ok(report) => {
+                    if announce || report.pulled > 0 {
+                        let text = trx(
+                            lang,
+                            "ui.sync_done",
+                            &[
+                                ("pulled", &report.pulled.to_string()),
+                                ("pushed", &report.pushed.to_string()),
+                                ("skipped", &report.skipped_secrets.to_string()),
+                            ],
+                        );
+                        state.notify_user(text, cx);
+                    }
+                    state.reload(cx);
+                }
+                Err(error) => {
+                    let text = trx(lang, "ui.sync_error", &[("error", &error)]);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Abre um arquivo do contexto (caminho relativo ao projeto) no editor configurado.
+    pub fn open_context_file(&mut self, relative: String, cx: &mut Context<Self>) {
+        let rel = Path::new(&relative);
+        let unsafe_path = rel.components().any(|c| {
+            matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))
+        });
+        let Some(root) = self.project_path().filter(|_| !unsafe_path) else { return };
+        let path = root.join(rel);
+        let editor = self.prefs.editor.clone();
+        let lang = self.lang;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { WindowsFileOpener.open(&OpenRequest { path, line: None, editor }) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |state, cx| {
+                    let text = trx(lang, "ui.open_file_error", &[("error", &error)]);
+                    state.notify_user(text, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Projeto, nível e modo rápido
+    // ------------------------------------------------------------------------------------
+
+    pub fn select_project(&mut self, project: Option<Project>, prompt: String, cx: &mut Context<Self>) {
+        self.live_vars = Variables::default();
+        self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
+        self.project = project.clone();
+        self.excluded.clear();
+        self.save_prefs(cx);
+        if let Some(p) = project {
+            let path = PathBuf::from(p.path);
+            self.run_bg(
+                cx,
+                move |b| b.storage.touch_project(&path).ok(),
+                |state, _, cx| state.reload(cx),
+            );
+        }
+        self.refresh_context(prompt, cx);
+        self.refresh_live_vars(cx);
+        cx.notify();
+    }
+
+    pub fn add_project(&mut self, path: PathBuf, prompt: String, cx: &mut Context<Self>) {
+        self.run_bg(
+            cx,
+            move |b| b.storage.touch_project(&path).map_err(|e| e.to_string()),
+            move |state, result, cx| match result {
+                Ok(project) => {
+                    if !state.projects.iter().any(|p| p.key == project.key) {
+                        state.projects.push(project.clone());
+                    }
+                    state.select_project(Some(project), prompt, cx);
+                }
+                Err(error) => state.report_save(Err(error), cx),
+            },
+        );
+    }
+
+    pub fn toggle_pin(&mut self, project: &Project, cx: &mut Context<Self>) {
+        let path = PathBuf::from(&project.path);
+        let pinned = !project.pinned;
+        if let Some(p) = self.projects.iter_mut().find(|p| p.key == project.key) {
+            p.pinned = pinned;
+        }
+        self.run_bg(
+            cx,
+            move |b| b.storage.set_project_pinned(&path, pinned).ok(),
+            |state, _, cx| state.reload(cx),
+        );
+        cx.notify();
+    }
+
+    pub fn set_level(&mut self, level: Level, prompt: String, cx: &mut Context<Self>) {
+        self.level = level;
+        self.settings.context_level = level.as_str().to_string();
+        self.save_settings(cx);
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn set_quick(&mut self, quick: QuickSel, cx: &mut Context<Self>) {
+        self.quick = quick;
+        match &self.quick {
+            QuickSel::Auto => {
+                self.settings.style = Style::Balanced.as_str().into();
+                self.settings.structure_id = None;
+            }
+            QuickSel::Style(s) => {
+                self.settings.style = s.as_str().into();
+                self.settings.structure_id = None;
+            }
+            QuickSel::Structure(id) => self.settings.structure_id = Some(id.clone()),
+        }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
+        self.set_quick(
+            if style == Style::Balanced { QuickSel::Auto } else { QuickSel::Style(style) },
+            cx,
+        );
+    }
+
+    pub fn set_output_language(&mut self, code: &str, cx: &mut Context<Self>) {
+        self.settings.output_language = code.to_string();
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
+    pub fn chain_labels(&self) -> Vec<String> {
+        let source: Vec<Profile> = if self.profiles.is_empty() {
+            crate::backend::profiles_from_clis(&self.clis)
+        } else {
+            self.profiles.iter().filter(|p| p.enabled).cloned().collect()
+        };
+        source.into_iter().map(|p| p.label).collect()
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Contexto (preview com checkboxes)
+    // ------------------------------------------------------------------------------------
+
+    fn context_request(&self, prompt: &str) -> Request {
+        let mut req = Request::new(prompt, self.level);
+        req.root = self.project_path();
+        req.workspace_name = self.project.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        req.agent = self.settings.agent.clone();
+        req.options.exclude_ids = self.excluded.clone();
+        req
+    }
+
+    /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
+    pub fn refresh_context(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else { return };
+        if let Some(old) = self.ctx_cancel.take() {
+            old.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.ctx_cancel = Some(cancel.clone());
+        self.ctx_gen += 1;
+        let generation = self.ctx_gen;
+        self.context_busy = true;
+        // O preview mostra todos os itens; as caixas desmarcadas viram `exclude_ids` só no envio.
+        let mut request = self.context_request(&prompt);
+        request.options.exclude_ids.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // Pequena espera: digitar rápido não dispara uma coleta por tecla.
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            let alive = this.update(cx, |state, _| state.ctx_gen == generation).unwrap_or(false);
+            if !alive || cancel.is_cancelled() {
+                return;
+            }
+            let outcome = backend.engine.gather_async(request, cancel).await;
+            let _ = this.update(cx, |state, cx| {
+                if state.ctx_gen != generation {
+                    return;
+                }
+                state.context_busy = false;
+                if let Ok(block) = outcome {
+                    state.apply_block(&block);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_block(&mut self, block: &ContextBlock) {
+        self.context = block
+            .items
+            .iter()
+            .map(|i| CtxEntry {
+                id: i.id.clone(),
+                kind: i.kind.clone(),
+                label: i.label.clone(),
+                note: i.note.clone(),
+                chars: i.chars,
+                masked: i.content.contains(promptlens_core::context::secrets::REDACTED),
+            })
+            .collect();
+        self.context_secrets = block.secrets_masked;
+        self.capabilities = block.capabilities.clone();
+    }
+
+    pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.excluded.remove(id) {
+            self.excluded.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    pub fn context_chars(&self) -> usize {
+        self.context.iter().filter(|c| !self.excluded.contains(&c.id)).map(|c| c.chars).sum()
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Anexos
+    // ------------------------------------------------------------------------------------
+
+    pub fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.run_bg(
+            cx,
+            move |b| {
+                let store = AttachmentStore::new(&b.storage);
+                let mut files = Vec::new();
+                for path in &paths {
+                    let name = path
+                        .file_name()
+                        .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
+                    match std::fs::read(path) {
+                        Ok(bytes) => files.push((name, bytes)),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                let refs: Vec<(&str, &[u8])> =
+                    files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+                store.save_all(&refs).map_err(|e| e.to_string())
+            },
+            |state, result, cx| state.finish_attach(result, cx),
+        );
+    }
+
+    pub fn add_attachment_bytes(&mut self, name: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.run_bg(
+            cx,
+            move |b| {
+                AttachmentStore::new(&b.storage)
+                    .save(&name, &bytes)
+                    .map(|a| vec![a])
+                    .map_err(|e| e.to_string())
+            },
+            |state, result, cx| state.finish_attach(result, cx),
+        );
+    }
+
+    fn finish_attach(&mut self, result: Result<Vec<SavedAttachment>, String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(saved) => {
+                self.attachments.extend(saved);
+                cx.notify();
+            }
+            Err(error) => {
+                let text = trx(self.lang, "ui.attach_error", &[("error", &error)]);
+                self.notify_user(text, cx);
+            }
+        }
+    }
+
+    pub fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.attachments.len() {
+            let removed = self.attachments.remove(index);
+            self.run_bg(
+                cx,
+                move |b| AttachmentStore::new(&b.storage).remove(&removed),
+                |_, _, _| {},
+            );
+            cx.notify();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Melhorar
+    // ------------------------------------------------------------------------------------
+
+    pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
+        if let Some(token) = &self.cancel {
+            token.cancel();
+        }
+        self.finish_cancelled(cx);
+    }
+
+    fn finish_cancelled(&mut self, cx: &mut Context<Self>) {
+        if self.phase.busy() {
+            self.phase = Phase::Cancelled;
+            if let Some(entry) = self.undo.pop() {
+                self.result = entry.result;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
+        if self.phase.busy() {
+            return;
+        }
+        if prompt.trim().is_empty() {
+            let text = tx(self.lang, "ui.empty_prompt").to_string();
+            self.notify_user(text, cx);
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            let text = tx(self.lang, "ui.loading").to_string();
+            self.notify_user(text, cx);
+            return;
+        };
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.undo.push(UndoEntry { text: prompt.clone(), result: self.result.take() });
+        self.phase = Phase::Gathering;
+        let request = self.context_request(&prompt);
+        let quick = self.quick.clone();
+        let structure = match &quick {
+            QuickSel::Structure(id) => find_structure(id, &self.structures),
+            _ => None,
+        };
+        let style = match &quick {
+            QuickSel::Style(s) => *s,
+            _ => Style::parse(&self.settings.style).unwrap_or(Style::Balanced),
+        };
+        let project_key = self.project_key();
+        let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
+        let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
+        let (settings, prefs, profiles, clis, attachments) = (
+            self.settings.clone(),
+            self.prefs.clone(),
+            self.profiles.clone(),
+            self.clis.clone(),
+            self.attachments.clone(),
+        );
+        let lang = self.lang;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Ok(block) = backend.engine.gather_async(request, cancel.clone()).await else {
+                let _ = this.update(cx, |state, cx| state.finish_cancelled(cx));
+                return;
+            };
+            let cancelled = this
+                .update(cx, |state, cx| {
+                    if state.phase != Phase::Gathering {
+                        return true;
+                    }
+                    state.apply_block(&block);
+                    state.phase = Phase::Calling;
+                    cx.notify();
+                    false
+                })
+                .unwrap_or(true);
+            if cancelled {
+                return;
+            }
+            // Variáveis vivas: expandidas em regras, estrutura e prompt antes de qualquer envio.
+            let wants_clipboard = mentions_clipboard(&prompt)
+                || rules.iter().any(|r| mentions_clipboard(r))
+                || structure.as_ref().is_some_and(|s| {
+                    mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
+                });
+            let clipboard = if wants_clipboard {
+                this.update(cx, |_, cx| cx.read_from_clipboard().and_then(|item| item.text())).ok().flatten()
+            } else {
+                None
+            };
+            let vars = cx
+                .background_executor()
+                .spawn(async move { Variables::from_project(var_root.as_deref(), &var_workspace, clipboard) })
+                .await;
+            let live = Variables { clipboard: None, ..vars.clone() };
+            let _ = this.update(cx, |state, _| state.live_vars = live);
+            let rules = expand_all(&rules, &vars);
+            let structure = structure.map(|s| expand_structure(&s, &vars));
+            let job = RunJob {
+                backend: backend.clone(),
+                prompt: expand(&prompt, &vars),
+                context: block.clone(),
+                style,
+                structure,
+                agent: settings.agent.clone(),
+                output_language: settings.output_language.clone(),
+                custom_instructions: settings.custom_instructions.clone(),
+                rules,
+                attachments,
+                mask_secrets: prefs.mask_secrets,
+                profiles,
+                clis,
+                preferred: settings.preferred_profile_id.clone(),
+                fallback: settings.fallback_enabled,
+                fallback_on: settings.fallback_on,
+                timeout_s: settings.timeout_seconds,
+                allow_env: settings.allow_env_keys,
+            };
+            let handle = promptlens_core::runtime::shared().spawn(run_job(job, cancel.clone()));
+            let outcome = handle.await;
+            let _ = this.update(cx, |state, cx| match outcome {
+                Ok(outcome) => state.finish_enhance(outcome, block, prompt, quick, lang, cx),
+                Err(error) => {
+                    state.phase = Phase::Failed(error.to_string());
+                    if let Some(entry) = state.undo.pop() {
+                        state.result = entry.result;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_enhance(
+        &mut self,
+        outcome: RunOutcome,
+        block: ContextBlock,
+        original: String,
+        quick: QuickSel,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) {
+        if self.phase == Phase::Cancelled {
+            return;
+        }
+        match &outcome.result {
+            Ok(out) => {
+                let enhanced = self.build_enhanced(out, &block, &outcome, original, quick, lang);
+                self.save_history_entry(out, &outcome.sent_prompt, cx);
+                self.result = Some(enhanced);
+                self.phase = Phase::Done;
+            }
+            Err(error) => {
+                let mut text = promptlens_core::i18n::error_text(lang, &error.error);
+                if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
+                    self.phase = Phase::Cancelled;
+                } else {
+                    for a in error.attempts.iter().filter(|a| !a.ok) {
+                        if let Some(e) = &a.error {
+                            let name = outcome
+                                .labels
+                                .get(&a.profile_id)
+                                .cloned()
+                                .unwrap_or_else(|| a.profile_id.clone());
+                            text.push_str(&format!("\n{name}: {}", attempt_reason(lang, a, e)));
+                        }
+                    }
+                    self.phase = Phase::Failed(text);
+                }
+                if let Some(entry) = self.undo.pop() {
+                    self.result = entry.result;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn build_enhanced(
+        &self,
+        out: &EnhanceOutput,
+        block: &ContextBlock,
+        outcome: &RunOutcome,
+        original: String,
+        quick: QuickSel,
+        lang: Lang,
+    ) -> Enhanced {
+        let label_of =
+            |id: &str| outcome.labels.get(id).cloned().unwrap_or_else(|| id.to_string());
+        let failed: Vec<FallbackLine> = out
+            .attempts
+            .iter()
+            .filter(|a| !a.ok)
+            .map(|a| FallbackLine {
+                from: label_of(&a.profile_id),
+                reason: a.error.as_deref().map(|e| attempt_reason(lang, a, e)).unwrap_or_default(),
+            })
+            .collect();
+        let model = out.profile_id.as_deref().map(label_of).unwrap_or_default();
+        let fell_back = (!failed.is_empty() && out.profile_id.is_some()).then(|| (failed, model.clone()));
+        let masked_labels: Vec<String> = self
+            .context
+            .iter()
+            .filter(|c| c.masked && !self.excluded.contains(&c.id))
+            .map(|c| c.label.clone())
+            .collect();
+        Enhanced {
+            text: out.text.clone(),
+            original,
+            model,
+            profile_id: out.profile_id.clone(),
+            ms: out.ms,
+            bypassed: out.bypassed,
+            quick,
+            fell_back,
+            secrets: block.secrets_masked + outcome.prompt_secrets,
+            masked_labels,
+            notes: block.notes.clone(),
+        }
+    }
+
+    fn save_history_entry(&mut self, out: &EnhanceOutput, sent_prompt: &str, cx: &mut Context<Self>) {
+        if !self.prefs.save_history || out.bypassed {
+            return;
+        }
+        let entry = NewEntry {
+            project: self.project_key(),
+            model: out.model.clone().unwrap_or_default(),
+            profile_id: out.profile_id.clone().unwrap_or_default(),
+            style: self.settings.style.clone(),
+            original: sent_prompt.to_string(),
+            enhanced: out.text.clone(),
+            duration_ms: i64::try_from(out.ms).unwrap_or(i64::MAX),
+        };
+        self.run_bg(
+            cx,
+            move |b| b.storage.history().and_then(|h| h.add(&entry)).is_ok(),
+            |state, ok, cx| {
+                if ok {
+                    state.history_count += 1;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// `Desfazer`: volta ao texto e ao resultado anteriores ao último "Melhorar".
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.undo.pop() {
+            self.result = entry.result;
+            self.phase = if self.result.is_some() { Phase::Done } else { Phase::Idle };
+            cx.emit(StateEvent::SetComposer(entry.text));
+            cx.notify();
+        }
+    }
+
+    /// Edição do rascunho: o texto do resultado muda, o original e o desfazer continuam.
+    pub fn set_result_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(result) = &mut self.result {
+            result.text = text;
+            cx.notify();
+        }
+    }
+
+    pub fn secrets_total(&self) -> usize {
+        self.result.as_ref().map_or(self.context_secrets, |r| r.secrets)
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Histórico
+    // ------------------------------------------------------------------------------------
+
+    pub fn search_history(&mut self, cx: &mut Context<Self>) {
+        self.history_gen += 1;
+        let generation = self.history_gen;
+        let query = Query {
+            text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
+            project: self.history_project.clone(),
+            model: self.history_model.clone(),
+            limit: 100,
+            offset: 0,
+        };
+        self.run_bg(
+            cx,
+            move |b| {
+                let history = b.storage.history().map_err(|e| e.to_string())?;
+                let list = history.search(&query).map_err(|e| e.to_string())?;
+                let projects = history.projects().unwrap_or_default();
+                let models = history.models().unwrap_or_default();
+                Ok::<_, String>((list, projects, models))
+            },
+            move |state, result, cx| {
+                if state.history_gen != generation {
+                    return;
+                }
+                if let Ok((list, projects, models)) = result {
+                    state.history = list;
+                    state.history_projects = projects;
+                    state.history_models = models;
+                    if state.history_selected.is_none_or(|id| !state.history.iter().any(|e| e.id == id)) {
+                        state.history_selected = state.history.first().map(|e| e.id);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn delete_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.history.retain(|e| e.id != id);
+        if self.history_selected == Some(id) {
+            self.history_selected = self.history.first().map(|e| e.id);
+        }
+        self.run_bg(
+            cx,
+            move |b| b.storage.history().and_then(|h| h.delete(id)).ok(),
+            |state, _, cx| {
+                state.history_count = (state.history_count - 1).max(0);
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.history.clear();
+        self.history_selected = None;
+        self.history_count = 0;
+        self.run_bg(cx, |b| b.storage.history().and_then(|h| h.clear()).ok(), |_, _, _| {});
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Regras e estruturas
+    // ------------------------------------------------------------------------------------
+
+    /// Grava uma regra (nova ou existente). `project_only` vale só para o projeto atual.
+    pub fn save_rule(&mut self, id: Option<String>, text: String, project_only: bool, cx: &mut Context<Self>) {
+        let scope = if project_only {
+            self.project_key().map(|k| project_scope(&k)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let mut rules = self.rules.clone();
+        match id.as_ref().and_then(|id| rules.iter_mut().find(|r| &r.id == id)) {
+            Some(rule) => {
+                rule.text = text;
+                rule.scope = scope;
+            }
+            None => rules.push(Rule { id: new_id(), text, scope, enabled: true }),
+        }
+        self.persist_rules(rules, cx);
+    }
+
+    pub fn delete_rule(&mut self, id: &str, cx: &mut Context<Self>) {
+        let rules: Vec<Rule> = self.rules.iter().filter(|r| r.id != id).cloned().collect();
+        self.persist_rules(rules, cx);
+    }
+
+    pub fn toggle_rule(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut rules = self.rules.clone();
+        if let Some(r) = rules.iter_mut().find(|r| r.id == id) {
+            r.enabled = !r.enabled;
+        }
+        self.persist_rules(rules, cx);
+    }
+
+    fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
+        self.rules = rules.clone();
+        self.run_bg(
+            cx,
+            move |b| {
+                let saved = b.storage.save_rules(rules).map_err(|e| e.to_string());
+                b.auto_sync();
+                saved
+            },
+            |state, result, cx| {
+                state.report_save(result, cx);
+                state.reload(cx);
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn save_structure(&mut self, id: Option<String>, label: String, sections: Vec<String>, cx: &mut Context<Self>) {
+        let mut list = self.structures.clone();
+        match id.as_ref().and_then(|id| list.iter_mut().find(|s| &s.id == id)) {
+            Some(s) => {
+                s.label = label;
+                s.sections = sections;
+            }
+            None => list.push(Structure { id: format!("custom-{}", new_id()), label, sections }),
+        }
+        self.persist_structures(list, cx);
+    }
+
+    pub fn delete_structure(&mut self, id: &str, cx: &mut Context<Self>) {
+        let list: Vec<Structure> = self.structures.iter().filter(|s| s.id != id).cloned().collect();
+        if self.settings.structure_id.as_deref() == Some(id) {
+            self.settings.structure_id = None;
+            self.quick = QuickSel::Auto;
+            self.save_settings(cx);
+        }
+        self.persist_structures(list, cx);
+    }
+
+    fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
+        self.structures = list.clone();
+        self.run_bg(
+            cx,
+            move |b| {
+                let saved = b.storage.save_structures(list).map_err(|e| e.to_string());
+                b.auto_sync();
+                saved
+            },
+            |state, result, cx| {
+                state.report_save(result, cx);
+                state.reload(cx);
+            },
+        );
+        cx.notify();
+    }
+
+    pub fn set_default_structure(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.quick = id.clone().map_or(QuickSel::Auto, QuickSel::Structure);
+        self.settings.structure_id = id;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Quick Prompts, pastas e slots fixos 1–8 (P5)
+    // ------------------------------------------------------------------------------------
+
+    pub fn find_quick(&self, id: &str) -> Option<QuickPrompt> {
+        self.quick_lib.prompts.iter().find(|p| p.id == id).cloned()
+    }
+
+    /// Os 8 slots fixos do projeto atual (posicionais: um slot vazio nunca desloca os outros).
+    pub fn quick_slots(&self) -> [Option<QuickPrompt>; SLOT_COUNT] {
+        let key = self.project_key();
+        resolve_slots(&self.quick_lib.prompts, key.as_deref()).map(|p| p.cloned())
+    }
+
+    /// Escopo para um item novo: o projeto atual (se `project_only` e houver um) ou global.
+    pub fn quick_scope(&self, project_only: bool) -> promptlens_core::quick::QuickScope {
+        match (project_only, self.project_key()) {
+            (true, Some(key)) => promptlens_core::quick::QuickScope::project(&key),
+            _ => promptlens_core::quick::QuickScope::Global,
+        }
+    }
+
+    /// Variáveis vivas para disparar um Quick Prompt: sem processos, sem rede (`.git/HEAD` +
+    /// clipboard só se o texto o mencionar).
+    pub fn quick_vars(&self, text: &str, cx: &gpui::App) -> Variables {
+        let clipboard = if mentions_clipboard(text) { cx.read_from_clipboard().and_then(|item| item.text()) } else { None };
+        Variables::from_project_fast(self.project_path().as_deref(), &self.project_name_raw(), clipboard)
+    }
+
+    /// Cria ou atualiza um snippet. Pedir um slot ocupado (no mesmo escopo) desafixa o ocupante.
+    pub fn save_quick_prompt(&mut self, mut prompt: QuickPrompt, cx: &mut Context<Self>) {
+        let now = now_ms();
+        if prompt.id.is_empty() {
+            prompt.id = new_id();
+        }
+        prompt.updated_at = now;
+        let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
+        let mut lib = self.quick_lib.clone();
+        match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
+            Some(existing) => *existing = prompt,
+            None => lib.prompts.push(prompt),
+        }
+        assign_slot(&mut lib.prompts, &id, slot, now);
+        self.persist_quick(lib, cx);
+    }
+
+    pub fn delete_quick_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut lib = self.quick_lib.clone();
+        lib.prompts.retain(|p| p.id != id);
+        self.persist_quick(lib, cx);
+    }
+
+    /// Fixa/desafixa um snippet num slot. Só mexe no slot pedido (e no ocupante dele).
+    pub fn set_quick_slot(&mut self, id: &str, slot: Option<u8>, cx: &mut Context<Self>) {
+        let mut lib = self.quick_lib.clone();
+        if assign_slot(&mut lib.prompts, id, slot, now_ms()) {
+            self.persist_quick(lib, cx);
+        }
+    }
+
+    pub fn save_quick_folder(&mut self, mut folder: QuickFolder, cx: &mut Context<Self>) {
+        if folder.id.is_empty() {
+            folder.id = new_id();
+        }
+        folder.updated_at = now_ms();
+        let mut lib = self.quick_lib.clone();
+        match lib.folders.iter_mut().find(|f| f.id == folder.id) {
+            Some(existing) => *existing = folder,
+            None => lib.folders.push(folder),
+        }
+        self.persist_quick(lib, cx);
+    }
+
+    /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
+    pub fn delete_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let mut lib = self.quick_lib.clone();
+        lib.folders.retain(|f| f.id != id);
+        for p in lib.prompts.iter_mut().filter(|p| p.folder_id.as_deref() == Some(id)) {
+            p.folder_id = None;
+            p.updated_at = now;
+        }
+        self.persist_quick(lib, cx);
+    }
+
+    pub fn toggle_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut lib = self.quick_lib.clone();
+        if let Some(f) = lib.folders.iter_mut().find(|f| f.id == id) {
+            f.collapsed = !f.collapsed;
+            f.updated_at = now_ms();
+        }
+        self.persist_quick(lib, cx);
+    }
+
+    /// Reordena uma pasta (`delta` = -1 sobe, +1 desce) entre as pastas.
+    pub fn move_quick_folder(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        let mut lib = self.quick_lib.clone();
+        let Some(from) = lib.folders.iter().position(|f| f.id == id) else { return };
+        let to = from.saturating_add_signed(delta).min(lib.folders.len() - 1);
+        if to != from {
+            let folder = lib.folders.remove(from);
+            lib.folders.insert(to, folder);
+            self.persist_quick(lib, cx);
+        }
+    }
+
+    fn persist_quick(&mut self, lib: QuickLibrary, cx: &mut Context<Self>) {
+        let lib = sanitize_library(lib);
+        self.quick_lib = lib.clone();
+        self.run_bg(
+            cx,
+            move |b| {
+                let saved = b.storage.save_quick(lib).map_err(|e| e.to_string());
+                b.auto_sync();
+                saved
+            },
+            |state, result, cx| {
+                state.report_save(result, cx);
+                state.reload(cx);
+            },
+        );
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Modelos e fallback
+    // ------------------------------------------------------------------------------------
+
+    pub fn detect_clis(&mut self, cx: &mut Context<Self>) {
+        self.run_bg(
+            cx,
+            |_| promptlens_core::cli_runner::detect_installed_clis(),
+            |state, clis, cx| {
+                state.clis = clis;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Sem perfis salvos e com CLIs detectadas, monta a cadeia (Claude → Codex → Agy) para o app
+    /// abrir pronto para melhorar prompts. `chain_auto_seeded` só vira `true` quando alguma CLI foi
+    /// de fato adicionada: uma execução anterior que não achou nenhuma (PATH incompleto) não impede
+    /// a semeadura quando as CLIs aparecem.
+    fn seed_chain_from_clis(&mut self, cx: &mut Context<Self>) {
+        let plan = seed_plan(
+            !self.profiles.is_empty(),
+            !self.clis.is_empty(),
+            self.prefs.chain_auto_seeded,
+            self.prefs.chain_user_emptied,
+        );
+        let seeded = match plan {
+            SeedPlan::Skip => return,
+            SeedPlan::MarkSeeded => true,
+            SeedPlan::Seed => self.add_detected_clis(None, cx) > 0,
+        };
+        if seeded {
+            self.prefs.chain_auto_seeded = true;
+            self.save_prefs(cx);
+        }
+    }
+
+    /// Resumo do 1º modelo da cadeia para o rodapé: `Claude Code · haiku · Medium`.
+    /// `None` quando não há nada configurado nem detectado.
+    pub fn primary_model_line(&self, lang: Lang) -> Option<String> {
+        let source: Vec<Profile> = if self.profiles.is_empty() {
+            crate::backend::profiles_from_clis(&self.clis)
+        } else {
+            self.profiles.iter().filter(|p| p.enabled).cloned().collect()
+        };
+        let first = source.first()?;
+        Some(model_line(lang, first))
+    }
+
+    /// Adiciona à cadeia as CLIs detectadas que ainda não estão nela; devolve quantas entraram.
+    pub fn add_detected_clis(&mut self, only: Option<CliKind>, cx: &mut Context<Self>) -> usize {
+        let mut profiles = self.profiles.clone();
+        let before = profiles.len();
+        for cli in &self.clis {
+            if only.is_some_and(|k| k != cli.kind) || profiles.iter().any(|p| p.preset == cli.kind.preset_id()) {
+                continue;
+            }
+            profiles.push(Profile::from_preset(&new_id(), cli.kind.preset_id()));
+        }
+        let added = profiles.len() - before;
+        if added > 0 {
+            self.persist_profiles(profiles, cx);
+        }
+        added
+    }
+
+    pub fn move_profile(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+        let target = index as isize + delta;
+        if target < 0 || target as usize >= self.profiles.len() {
+            return;
+        }
+        let mut profiles = self.profiles.clone();
+        profiles.swap(index, target as usize);
+        self.persist_profiles(profiles, cx);
+    }
+
+    pub fn toggle_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut profiles = self.profiles.clone();
+        if let Some(p) = profiles.iter_mut().find(|p| p.id == id) {
+            p.enabled = !p.enabled;
+        }
+        self.persist_profiles(profiles, cx);
+    }
+
+    /// Troca o modelo de um perfil (vazio = padrão do CLI) e salva na hora.
+    pub fn set_profile_model(&mut self, id: &str, model: String, cx: &mut Context<Self>) {
+        let mut profiles = self.profiles.clone();
+        if let Some(p) = profiles.iter_mut().find(|p| p.id == id) {
+            p.model = model;
+        }
+        self.persist_profiles(profiles, cx);
+    }
+
+    /// Troca o esforço de um perfil (`None` = Auto) e salva na hora.
+    pub fn set_profile_effort(&mut self, id: &str, effort: Option<String>, cx: &mut Context<Self>) {
+        let mut profiles = self.profiles.clone();
+        if let Some(p) = profiles.iter_mut().find(|p| p.id == id) {
+            p.effort = effort;
+        }
+        self.persist_profiles(profiles, cx);
+    }
+
+    pub fn remove_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let profiles: Vec<Profile> = self.profiles.iter().filter(|p| p.id != id).cloned().collect();
+        let key = secret_key_name(id);
+        self.run_bg(cx, move |b| b.secrets.delete(&key).ok(), |_, _, _| {});
+        self.persist_profiles(profiles, cx);
+    }
+
+    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+        // Esvaziar a cadeia é escolha do usuário: lembrar para não semeá-la de novo no próximo start.
+        let emptied = profiles.is_empty();
+        if emptied != self.prefs.chain_user_emptied {
+            self.prefs.chain_user_emptied = emptied;
+            self.save_prefs(cx);
+        }
+        self.profiles = profiles.clone();
+        let allow_env = self.settings.allow_env_keys;
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage.save_profiles(profiles.clone()).map_err(|e| e.to_string())?;
+                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+            },
+            |state, result, cx| {
+                match result {
+                    Ok(sources) => state.key_sources = sources,
+                    Err(error) => state.report_save(Err(error), cx),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager.
+    pub fn save_provider(&mut self, profile: Profile, key: Option<String>, cx: &mut Context<Self>) {
+        let mut profiles = self.profiles.clone();
+        match profiles.iter_mut().find(|p| p.id == profile.id) {
+            Some(existing) => *existing = profile.clone(),
+            None => profiles.push(profile.clone()),
+        }
+        if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
+            let name = secret_key_name(&profile.id);
+            self.run_bg(
+                cx,
+                move |b| b.secrets.set(&name, key.trim()),
+                |state, result, cx| {
+                    state.report_save(result, cx);
+                    state.reload(cx);
+                },
+            );
+        }
+        self.draft = None;
+        self.persist_profiles(profiles, cx);
+    }
+
+    pub fn test_profile(&mut self, profile: Profile, key: Option<String>, for_draft: bool, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else { return };
+        let id = profile.id.clone();
+        self.conn.insert(id.clone(), Conn::Testing);
+        if for_draft && let Some(d) = &mut self.draft {
+            d.conn = Some(Conn::Testing);
+        }
+        let allow_env = self.settings.allow_env_keys;
+        let online = self.prefs.online_models;
+        let lang = self.lang;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let handle =
+                promptlens_core::runtime::shared().spawn(test_connection(backend, profile, key, allow_env));
+            let outcome = handle.await;
+            let _ = this.update(cx, |state, cx| {
+                let conn = match &outcome {
+                    Ok(Ok((ms, _))) => Conn::Ok(*ms),
+                    Ok(Err(e)) => Conn::Failed(promptlens_core::i18n::error_text(lang, e)),
+                    Err(e) => Conn::Failed(e.to_string()),
+                };
+                if for_draft && let Some(d) = &mut state.draft {
+                    d.conn = Some(conn.clone());
+                    if online && let Ok(Ok((_, models))) = &outcome {
+                        d.models = models.iter().take(8).cloned().collect();
+                    }
+                }
+                state.conn.insert(id, conn);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn average_ms(&self, profile_id: &str) -> Option<u64> {
+        self.telemetry.stats(profile_id).filter(|s| s.runs > 0).map(|s| s.average_ms())
+    }
+
+    pub fn set_fallback_on(&mut self, on: FallbackOn, cx: &mut Context<Self>) {
+        self.settings.fallback_on = on;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_fallback_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.fallback_enabled = on;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.allow_env_keys = on;
+        self.save_settings(cx);
+        self.reload(cx);
+        cx.notify();
+    }
+}
+
+/// Motivo curto de uma tentativa que falhou (texto traduzido quando o erro é uma chave i18n).
+fn attempt_reason(lang: Lang, attempt: &Attempt, raw: &str) -> String {
+    match promptlens_core::i18n::keys().find(|k| *k == raw) {
+        Some(key) => tx(lang, key).to_string(),
+        None => attempt.class.map_or_else(|| raw.to_string(), |c| format!("{c:?}").to_lowercase()),
+    }
+}
+
+/// `há 5 min`, `há 2 h`... sem depender de fuso horário.
+/// `<agente> · <modelo> · <esforço>` de um perfil (`—`/`Auto` quando não definido).
+pub fn model_line(lang: Lang, profile: &Profile) -> String {
+    let model = promptlens_core::presets::effective_model(profile);
+    let model = if model.is_empty() { trx(lang, "ui.model_default", &[]) } else { model };
+    let effort = match profile.effort.as_deref() {
+        Some("low") => "Low",
+        Some("medium") => "Medium",
+        Some("high") => "High",
+        _ => "Auto",
+    };
+    let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+    format!("{name} · {model} · {effort}")
+}
+
+pub fn ago(lang: Lang, created_ms: i64) -> String {
+    let now = promptlens_core::storage::now_ms();
+    let secs = ((now - created_ms) / 1000).max(0);
+    let (key, n) = match secs {
+        0..=59 => return tx(lang, "ui.ago_now").to_string(),
+        60..=3599 => ("ui.ago_min", secs / 60),
+        3600..=86399 => ("ui.ago_hour", secs / 3600),
+        _ => ("ui.ago_day", secs / 86400),
+    };
+    trx(lang, key, &[("n", &n.to_string())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_choices_match_the_stitch_pills() {
+        let labels: Vec<_> = quick_choices().iter().map(QuickSel::label_key).collect();
+        assert_eq!(
+            labels,
+            ["ui.mode_auto", "ui.mode_bugfix", "ui.mode_sdd", "ui.mode_refactor", "ui.mode_review"]
+        );
+    }
+
+    #[test]
+    fn seed_plan_retries_after_a_run_that_found_no_clis() {
+        // 1ª execução sem CLIs (flag gravada por engano) e depois com CLIs: semeia.
+        assert_eq!(seed_plan(false, false, false, false), SeedPlan::Skip);
+        assert_eq!(seed_plan(false, true, true, false), SeedPlan::Seed);
+        assert_eq!(seed_plan(false, true, false, false), SeedPlan::Seed);
+        // Usuário esvaziou a cadeia de propósito: respeita.
+        assert_eq!(seed_plan(false, true, true, true), SeedPlan::Skip);
+        // Já tem perfis: só marca (uma vez).
+        assert_eq!(seed_plan(true, true, false, false), SeedPlan::MarkSeeded);
+        assert_eq!(seed_plan(true, true, true, false), SeedPlan::Skip);
+        assert_eq!(seed_plan(true, false, false, false), SeedPlan::MarkSeeded);
+    }
+
+    #[test]
+    fn clipboard_is_only_read_when_a_template_asks_for_it() {
+        assert!(mentions_clipboard("cole {{clipboard}} aqui"));
+        assert!(mentions_clipboard("{{ Clipboard }}"));
+        assert!(!mentions_clipboard("branch {{branch}}"));
+        assert!(!mentions_clipboard("sem variáveis"));
+    }
+
+    #[test]
+    fn busy_phases_block_a_second_enhance() {
+        assert!(Phase::Gathering.busy() && Phase::Calling.busy());
+        assert!(!Phase::Idle.busy() && !Phase::Done.busy() && !Phase::Cancelled.busy());
+    }
+
+    #[test]
+    fn footer_line_shows_agent_model_and_effort() {
+        let mut cc = Profile::from_preset("cc", "claude-code");
+        assert_eq!(model_line(Lang::En, &cc), "Claude Code · default · Auto");
+        cc.model = "sonnet".into();
+        cc.effort = Some("high".into());
+        assert_eq!(model_line(Lang::En, &cc), "Claude Code · sonnet · High");
+        let cx = Profile::from_preset("cx", "codex");
+        assert_eq!(model_line(Lang::PtBr, &cx), "Codex CLI · padrão · Auto");
+
+        let mut state = AppState::new();
+        assert_eq!(state.primary_model_line(Lang::En), None);
+        state.profiles = vec![cc];
+        assert_eq!(state.primary_model_line(Lang::En).as_deref(), Some("Claude Code · sonnet · High"));
+    }
+
+    #[test]
+    fn ago_is_relative_and_localised() {
+        let now = promptlens_core::storage::now_ms();
+        assert_eq!(ago(Lang::PtBr, now), "agora");
+        assert_eq!(ago(Lang::PtBr, now - 5 * 60_000), "há 5 min");
+        assert_eq!(ago(Lang::En, now - 3 * 3_600_000), "3 h ago");
+        assert_eq!(ago(Lang::En, now - 2 * 86_400_000), "2 d ago");
+    }
+
+    #[test]
+    fn quick_tab_follows_improve_and_slots_stay_positional_per_project() {
+        use promptlens_core::quick::{QuickPrompt, QuickScope};
+        assert_eq!(Tab::ALL[1], Tab::Quick);
+        assert_eq!(Tab::Quick.label_key(), "ui.nav_quick");
+
+        let mut state = AppState::new();
+        let pin = |id: &str, slot: u8, scope: QuickScope| QuickPrompt { pin_slot: Some(slot), scope, ..QuickPrompt::new(id, id, "x", 1) };
+        state.quick_lib.prompts = vec![
+            pin("g4", 4, QuickScope::Global),
+            pin("g5", 5, QuickScope::Global),
+            pin("other", 1, QuickScope::project("c:/other")),
+        ];
+        let ids = |s: &AppState| s.quick_slots().iter().map(|p| p.as_ref().map_or("-".to_string(), |p| p.id.clone())).collect::<Vec<_>>();
+        assert_eq!(ids(&state), ["-", "-", "-", "g4", "g5", "-", "-", "-"], "projeto alheio não aparece");
+        state.quick_lib.prompts.retain(|p| p.id != "g4");
+        assert_eq!(ids(&state), ["-", "-", "-", "-", "g5", "-", "-", "-"], "desfixar o 4 não desloca o 5");
+    }
+
+    #[test]
+    fn app_state_starts_in_floating_mode_with_the_improve_tab() {
+        let state = AppState::new();
+        assert_eq!(state.mode, Mode::Floating);
+        assert_eq!(state.tab, Tab::Improve);
+        assert_eq!(state.quick, QuickSel::Auto);
+        assert!(state.result.is_none() && state.undo.is_empty());
+    }
+}

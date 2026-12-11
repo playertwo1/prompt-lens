@@ -1,0 +1,630 @@
+//! Descoberta de arquivos, filtros de segurança, árvore e snippets
+//! (port de `src/context/files.ts` e `gitignore.ts`).
+//!
+//! Nada aqui escreve no repositório alvo: só leitura.
+
+use super::cancel::{Cancelled, CancellationToken};
+use fancy_regex::Regex;
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+pub const WALK_SKIP: &[&str] = &[
+    ".git", "node_modules", ".orca", "dist", "build", "out", "target", ".next", ".nuxt", ".venv",
+    "venv", "__pycache__", ".cache", "coverage", "vendor", ".idea", ".vscode", ".turbo",
+    ".svelte-kit", "Pods",
+];
+pub const AGENT_DOTDIRS: &[&str] =
+    &[".claude", ".agents", ".codex", ".gemini", ".cursor", ".specify", ".openspec", ".github"];
+pub const LOCAL_AGENT_FILES: &[&str] = &["CLAUDE.local.md", ".mcp.json"];
+pub const AGENT_WORKTREES: &str = "worktrees";
+pub const SKIP_IN_SKILLS: &[&str] =
+    &["references", "scripts", "assets", "templates", "examples", "fixtures", "data"];
+pub const OUTPUT_FOLDERS: &[&str] = &["dist", "build", "out", "coverage"];
+
+pub const MAX_WALK_FILES: usize = 8000;
+pub const MAX_WALK_DEPTH: usize = 6;
+pub const AGENT_DIR_MAX_FILES: usize = 150;
+pub const AGENT_DIR_MAX_DEPTH: usize = 4;
+
+// ---------------------------------------------------------------------------
+// Filtros de caminho
+// ---------------------------------------------------------------------------
+
+fn is_match(r: &Regex, s: &str) -> bool {
+    r.is_match(s).unwrap_or(false)
+}
+
+fn norm(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+pub fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+const SENSITIVE_EXACT: &[&str] =
+    &["keystore.properties", ".npmrc", ".netrc", ".pgpass", ".pypirc", ".htpasswd", "kubeconfig"];
+const SENSITIVE_PREFIXES: &[&str] = &[".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const SENSITIVE_SUFFIXES: &[&str] = &[
+    ".env", ".pem", ".key", ".p12", ".pfx", ".p8", ".ppk", ".keystore", ".jks", ".tfvars",
+    ".tfvars.json", ".tfstate",
+];
+const SENSITIVE_WORDS: &[&str] = &["secret", "secrets", "credential", "credentials"];
+
+fn is_sep(c: Option<u8>) -> bool {
+    matches!(c, Some(b'.' | b'_' | b'-'))
+}
+
+/// Nome do arquivo (sem diferenciar maiúsculas) contra os globs de `SENSITIVE_NAMES`:
+/// `.env*`, `*.env`, `*.pem`, `id_rsa*`, `*.tfstate.*`, `*service*account*.json`,
+/// `password*.txt|csv` e, para cada palavra, `w`, `w[._-]*`, `*[._-]w` e `*[._-]w[._-]*`.
+fn is_sensitive_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let b = n.as_bytes();
+    if SENSITIVE_EXACT.contains(&n.as_str())
+        || SENSITIVE_PREFIXES.iter().any(|p| n.starts_with(p))
+        || SENSITIVE_SUFFIXES.iter().any(|x| n.ends_with(x))
+        || n.contains(".tfstate.")
+    {
+        return true;
+    }
+    if n.starts_with("password") && (n.ends_with(".txt") || n.ends_with(".csv")) {
+        return true;
+    }
+    if n.ends_with(".json") {
+        if let Some(i) = n.find("service") {
+            if n[i + 7..].contains("account") {
+                return true;
+            }
+        }
+    }
+    for word in SENSITIVE_WORDS {
+        let mut from = 0;
+        while let Some(rel) = n[from..].find(word) {
+            let idx = from + rel;
+            let end = idx + word.len();
+            let before = idx.checked_sub(1).map(|i| b[i]);
+            let after = b.get(end).copied();
+            let starts = idx == 0;
+            let ends = end == b.len();
+            if (starts && ends)
+                || (starts && is_sep(after))
+                || (is_sep(before) && ends)
+                || (is_sep(before) && is_sep(after))
+            {
+                return true;
+            }
+            from = idx + 1;
+        }
+    }
+    false
+}
+
+const SENSITIVE_FOLDERS: &[&str] = &["secrets", ".ssh"];
+const BINARY_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "tgz", "7z", "rar", "jar",
+    "exe", "dll", "so", "dylib", "wasm", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "avi",
+    "bin", "dat", "db", "sqlite",
+];
+
+/// Credenciais, chaves e afins: nunca listadas, lidas nem citadas.
+/// Casa o nome do arquivo com `SENSITIVE_NAMES` ou qualquer pasta-pai `secrets/`/`.ssh/`.
+pub fn is_sensitive(path: &str) -> bool {
+    let p = norm(path);
+    if is_sensitive_name(basename(&p)) {
+        return true;
+    }
+    let mut parts = p.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_some()
+            && SENSITIVE_FOLDERS.iter().any(|f| part.eq_ignore_ascii_case(f))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// `mcp.json`, `.mcp.json`, `mcp-xyz.json`, `settings.local.json` e
+/// `.claude|.gemini|.codex|.cursor/settings.json|config.toml`.
+/// Só `read_agent_config` pode lê-las (apenas nomes de servidores MCP).
+pub fn is_agent_config(path: &str) -> bool {
+    let p = norm(path).to_ascii_lowercase();
+    let mut it = p.rsplit('/');
+    let name = it.next().unwrap_or("");
+    if name == "settings.local.json" {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix('.').unwrap_or(name).strip_prefix("mcp") {
+        if let Some(mid) = rest.strip_suffix(".json") {
+            let ok = mid.is_empty()
+                || (mid.starts_with(['.', '_', '-'])
+                    && mid.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)));
+            if ok {
+                return true;
+            }
+        }
+    }
+    let parent = it.next().unwrap_or("");
+    matches!(parent, ".claude" | ".gemini" | ".codex" | ".cursor")
+        && matches!(name, "settings.json" | "config.toml")
+}
+
+/// Notas pessoais (`CLAUDE.local.md`): reconhecidas mas jamais lidas.
+pub fn is_personal_notes(path: &str) -> bool {
+    basename(&norm(path)).eq_ignore_ascii_case("claude.local.md")
+}
+
+pub fn is_binary_path(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| BINARY_EXTENSIONS.iter().any(|b| ext.eq_ignore_ascii_case(b)))
+}
+
+// ---------------------------------------------------------------------------
+// Padrões de exclusão configuráveis (`excludePatterns`)
+// ---------------------------------------------------------------------------
+
+/// Regra de exclusão compilada. Os casos comuns (nome de pasta e glob de nome de
+/// arquivo) são casados sem regex; o resto cai no regex.
+enum Rule {
+    /// `build/`: qualquer pasta-pai com esse nome. `skip_agent`: ignora caminhos que
+    /// começam em `.claude/`, `.agents/`... (só para pastas de saída como `dist/`).
+    DirName { name: String, skip_agent: bool },
+    /// `*.lock`, `package-lock.json`: glob (`*`/`?`) sobre o nome do arquivo.
+    BaseGlob(Vec<u8>),
+    Re(Regex),
+}
+
+/// Casamento com `*` e `?` (iterativo, sem recursão), já em minúsculas.
+fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while t < text.len() {
+        if p < pat.len() && (pat[p] == b'?' || pat[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pat.len() && pat[p] == b'*' {
+            star = p;
+            mark = t;
+            p += 1;
+        } else if star != usize::MAX {
+            p = star + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pat.len() && pat[p] == b'*' {
+        p += 1;
+    }
+    p == pat.len()
+}
+
+/// Padrões de exclusão compilados (`dist/`, `*.lock`, ...).
+#[derive(Default)]
+pub struct Excludes(Vec<Rule>);
+
+fn glob_source(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '*' && chars.get(i + 1) == Some(&'*') {
+            if chars.get(i + 2) == Some(&'/') {
+                out.push_str("(?:.*/)?");
+                i += 3;
+            } else {
+                out.push_str(".*");
+                i += 2;
+            }
+        } else if c == '*' {
+            out.push_str("[^/]*");
+            i += 1;
+        } else if c == '?' {
+            out.push_str("[^/]");
+            i += 1;
+        } else {
+            out.push_str(&fancy_regex::escape(&c.to_string()));
+            i += 1;
+        }
+    }
+    out
+}
+
+impl Excludes {
+    /// Cada linha é um padrão; linhas vazias e `#` são ignoradas.
+    pub fn compile<S: AsRef<str>>(patterns: &[S]) -> Self {
+        let mut out = Vec::new();
+        for raw in patterns {
+            let line = raw.as_ref().trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let dir_only = line.ends_with('/');
+            let body = line.trim_end_matches('/');
+            let anchored = body.contains('/');
+            let body = body.trim_start_matches('/');
+            let wild = body.contains(['*', '?']);
+            if !anchored && !dir_only {
+                out.push(Rule::BaseGlob(body.to_ascii_lowercase().into_bytes()));
+                continue;
+            }
+            if !anchored && dir_only && !wild {
+                out.push(Rule::DirName {
+                    name: body.to_ascii_lowercase(),
+                    skip_agent: OUTPUT_FOLDERS.contains(&body),
+                });
+                continue;
+            }
+            let src = glob_source(body);
+            let pattern = if dir_only {
+                if !anchored && OUTPUT_FOLDERS.contains(&body) {
+                    // `build/` não pode excluir `.claude/skills/build/`.
+                    let dots: Vec<String> =
+                        AGENT_DOTDIRS.iter().map(|d| fancy_regex::escape(d).into_owned()).collect();
+                    format!("^(?!(?:{})/)(?:.*/)?{src}/", dots.join("|"))
+                } else if anchored {
+                    format!("^{src}/")
+                } else {
+                    format!("(?:^|/){src}/")
+                }
+            } else {
+                format!("^{src}$")
+            };
+            if let Ok(r) = Regex::new(&format!("(?i){pattern}")) {
+                out.push(Rule::Re(r));
+            }
+        }
+        Excludes(out)
+    }
+
+    pub fn is_excluded(&self, path: &str) -> bool {
+        let p = norm(path);
+        let base = basename(&p).to_ascii_lowercase();
+        let in_agent_dir = AGENT_DOTDIRS.iter().any(|d| {
+            p.len() > d.len() && p.as_bytes()[d.len()] == b'/' && p[..d.len()].eq_ignore_ascii_case(d)
+        });
+        self.0.iter().any(|rule| match rule {
+            Rule::BaseGlob(g) => wildcard_match(g, base.as_bytes()),
+            Rule::DirName { name, skip_agent } => {
+                if *skip_agent && in_agent_dir {
+                    return false;
+                }
+                let mut parts = p.split('/').peekable();
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_some() && part.eq_ignore_ascii_case(name) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Rule::Re(r) => is_match(r, &p),
+        })
+    }
+
+    pub fn allows(&self, path: &str) -> bool {
+        !self.is_excluded(path)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Leitura confinada
+// ---------------------------------------------------------------------------
+
+fn refused_name(rel: &str) -> bool {
+    is_sensitive(rel) || is_agent_config(rel) || is_personal_notes(rel) || is_binary_path(rel)
+}
+
+/// Leitor confinado a uma raiz. Canonicaliza a raiz uma única vez, o que
+/// importa quando milhares de arquivos são lidos na mesma coleta.
+pub struct Reader {
+    root: std::path::PathBuf,
+    real_root: Option<std::path::PathBuf>,
+}
+
+impl Reader {
+    pub fn new(root: &Path) -> Self {
+        Self { root: root.to_path_buf(), real_root: std::fs::canonicalize(root).ok() }
+    }
+
+    fn confined(&self, rel: &str) -> Option<std::path::PathBuf> {
+        if rel.contains("..") {
+            return None;
+        }
+        let real_root = self.real_root.as_ref()?;
+        let real = std::fs::canonicalize(self.root.join(rel)).ok()?;
+        let inside = real.strip_prefix(real_root).ok()?;
+        // Um link `README.md -> .env` aponta para um nome recusado.
+        let target_rel = inside.to_string_lossy().replace('\\', "/");
+        if refused_name(&target_rel) {
+            return None;
+        }
+        Some(real)
+    }
+
+    /// Lê texto de um arquivo do projeto, recusando sensíveis, configs de agente,
+    /// notas pessoais, binários, `..`, links que escapam da raiz e arquivos com NUL.
+    pub fn read_text(&self, rel: &str, max_bytes: usize) -> Option<String> {
+        if refused_name(rel) {
+            return None;
+        }
+        read_limited(&self.confined(rel)?, max_bytes)
+    }
+}
+
+fn read_limited(path: &Path, max_bytes: usize) -> Option<String> {
+    let mut buf = Vec::new();
+    File::open(path).ok()?.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    if buf.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Atalho de [`Reader::read_text`] para leituras avulsas.
+pub fn read_text(root: &Path, rel: &str, max_bytes: usize) -> Option<String> {
+    Reader::new(root).read_text(rel, max_bytes)
+}
+
+/// Leitura restrita a configs de agente (só para descobrir nomes de servidores MCP).
+pub fn read_agent_config(root: &Path, rel: &str) -> Option<String> {
+    if rel.contains("..") || !is_agent_config(rel) {
+        return None;
+    }
+    let real_root = std::fs::canonicalize(root).ok()?;
+    let real = std::fs::canonicalize(root.join(rel)).ok()?;
+    real.strip_prefix(&real_root).ok()?;
+    read_limited(&real, 200_000)
+}
+
+// ---------------------------------------------------------------------------
+// Walk (crate `ignore`)
+// ---------------------------------------------------------------------------
+
+fn entry_is_dir(e: &ignore::DirEntry) -> bool {
+    e.file_type().is_some_and(|t| t.is_dir())
+}
+
+fn rel_path(root: &Path, p: &Path) -> Option<String> {
+    Some(p.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))
+}
+
+/// Caminha pelo projeto respeitando o `.gitignore` de cada diretório (nunca
+/// `.git/info/exclude`, ignore global ou `.gitignore` acima da raiz).
+pub fn walk_files(
+    root: &Path,
+    max_files: usize,
+    max_depth: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, Cancelled> {
+    let walker = ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .hidden(false)
+        .parents(false)
+        .require_git(false)
+        .git_ignore(true)
+        .add_custom_ignore_filename(".gitignore")
+        .max_depth(Some(max_depth + 1))
+        .filter_entry(|e| {
+            if e.depth() == 0 || !entry_is_dir(e) {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            if WALK_SKIP.contains(&name.as_str()) {
+                return false;
+            }
+            if name.starts_with('.') && !(e.depth() == 1 && AGENT_DOTDIRS.contains(&name.as_str())) {
+                return false;
+            }
+            if e.depth() == 2 && name == AGENT_WORKTREES {
+                let parent_is_agent = e
+                    .path()
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| AGENT_DOTDIRS.contains(&n.to_string_lossy().as_ref()));
+                if parent_is_agent {
+                    return false;
+                }
+            }
+            true
+        })
+        .build();
+    let mut out = Vec::new();
+    for entry in walker {
+        cancel.check()?;
+        let Ok(entry) = entry else { continue };
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            if let Some(rel) = rel_path(root, entry.path()) {
+                out.push(rel);
+                if out.len() >= max_files {
+                    break;
+                }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Lista os arquivos das pastas de agentes (`.claude`, `.codex`...), mesmo que
+/// estejam no `.gitignore`: regras, skills e nomes de MCP continuam descobertos
+/// sem aparecer na árvore.
+pub fn walk_agent_dirs(
+    root: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, Cancelled> {
+    let mut out = Vec::new();
+    for dir in AGENT_DOTDIRS {
+        cancel.check()?;
+        let base = root.join(dir);
+        if !base.is_dir() {
+            continue;
+        }
+        let base_for_filter = base.clone();
+        let walker = ignore::WalkBuilder::new(&base)
+            .standard_filters(false)
+            .hidden(false)
+            .max_depth(Some(AGENT_DIR_MAX_DEPTH))
+            .filter_entry(move |e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                if !entry_is_dir(e) {
+                    // Pastas de referência dentro de `skills/` não devem esgotar o limite.
+                    return true;
+                }
+                if WALK_SKIP.contains(&name.as_str()) || name.starts_with('.') {
+                    return false;
+                }
+                if e.depth() == 1 && name == AGENT_WORKTREES {
+                    return false;
+                }
+                if SKIP_IN_SKILLS.contains(&name.to_lowercase().as_str()) {
+                    let in_skills = e
+                        .path()
+                        .strip_prefix(&base_for_filter)
+                        .ok()
+                        .and_then(|r| r.parent())
+                        .is_some_and(|parent| {
+                            parent.components().any(|c| {
+                                c.as_os_str().to_string_lossy().eq_ignore_ascii_case("skills")
+                            })
+                        });
+                    if in_skills {
+                        return false;
+                    }
+                }
+                true
+            })
+            .build();
+        let mut count = 0;
+        for entry in walker {
+            cancel.check()?;
+            let Ok(entry) = entry else { continue };
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                continue;
+            }
+            if let Some(rel) = rel_path(root, entry.path()) {
+                if !is_sensitive(&rel) {
+                    out.push(rel);
+                    count += 1;
+                    if count >= AGENT_DIR_MAX_FILES {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for name in LOCAL_AGENT_FILES {
+        if root.join(name).is_file() {
+            out.push((*name).to_string());
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// Remove duplicados mantendo a primeira ocorrência.
+pub fn dedup_keep_order(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    items.into_iter().filter(|s| seen.insert(s.clone())).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Árvore e snippets
+// ---------------------------------------------------------------------------
+
+/// Resumo da árvore: contagem por pasta de nível 1 e subpasta de nível 2, mais
+/// os arquivos da raiz em ordem alfabética.
+pub fn tree_summary(files: &[String], max_lines: usize) -> String {
+    use std::collections::BTreeMap;
+    let mut dirs: BTreeMap<String, (usize, BTreeMap<String, usize>, Vec<String>)> = BTreeMap::new();
+    let mut top_files: Vec<String> = Vec::new();
+    for f in files {
+        let parts: Vec<&str> = f.split('/').collect();
+        match parts.len() {
+            1 => top_files.push(f.clone()),
+            n => {
+                let entry = dirs.entry(parts[0].to_string()).or_default();
+                entry.0 += 1;
+                if n == 2 {
+                    entry.2.push(f.clone());
+                } else {
+                    *entry.1.entry(format!("{}/{}", parts[0], parts[1])).or_default() += 1;
+                }
+            }
+        }
+    }
+    top_files.sort();
+    let mut lines: Vec<String> = Vec::new();
+    for (dir, (total, subs, direct)) in &dirs {
+        if subs.is_empty() {
+            lines.push(format!("{dir}/ ({total})"));
+            continue;
+        }
+        lines.push(format!("{dir}/"));
+        for (sub, n) in subs {
+            lines.push(format!("  {sub}/ ({n})"));
+        }
+        let mut direct = direct.clone();
+        direct.sort();
+        lines.extend(direct);
+    }
+    lines.extend(top_files);
+    if lines.len() <= max_lines {
+        return lines.join("\n");
+    }
+    let omitted = lines.len() - max_lines;
+    lines.truncate(max_lines);
+    format!("{}\n…({omitted} more)", lines.join("\n"))
+}
+
+fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Trecho de um arquivo: 40 primeiras linhas sem acertos; senão, até 6 acertos
+/// (1-based) com 4 linhas acima e 2 abaixo, numerados e separados por `…`.
+pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut keep: Vec<usize> = Vec::new();
+    if hits.is_empty() {
+        keep.extend(0..lines.len().min(40));
+    } else {
+        for &hit in hits.iter().take(6) {
+            let start = hit.saturating_sub(5);
+            let end = lines.len().min(hit + 2);
+            for i in start..end {
+                if !keep.contains(&i) {
+                    keep.push(i);
+                }
+            }
+        }
+        keep.sort_unstable();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut size = 0;
+    let mut prev: Option<usize> = None;
+    for i in keep {
+        let line = format!("{}: {}", i + 1, clip(lines[i], 240));
+        if let Some(p) = prev {
+            if i != p + 1 {
+                out.push("…".to_string());
+            }
+        }
+        if size + line.chars().count() > max_chars {
+            out.push("…".to_string());
+            break;
+        }
+        size += line.chars().count();
+        out.push(line);
+        prev = Some(i);
+    }
+    out.join("\n")
+}

@@ -1,0 +1,325 @@
+//! Tokens do Stitch UI Kit (`DESIGN.md`, seção 2): Dark + Light, acento tangerina.
+//!
+//! Nenhuma cor fora desta tabela é usada pela interface. O piso tipográfico é `11px`.
+
+use gpui::{App, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
+use gpui_component::{Theme, ThemeMode};
+
+/// Menor tamanho de texto funcional permitido pelo design (`label-sm`).
+pub const MIN_TEXT_PX: f32 = 11.0;
+pub const TEXT_BODY: f32 = 13.0;
+pub const TEXT_SMALL: f32 = 12.0;
+pub const TEXT_MICRO: f32 = 11.0;
+pub const TEXT_TITLE_LG: f32 = 18.0;
+pub const TEXT_TITLE_MD: f32 = 15.0;
+
+pub const RADIUS_LG: f32 = 14.0;
+pub const RADIUS_MD: f32 = 10.0;
+pub const RADIUS_SM: f32 = 6.0;
+pub const RADIUS_FULL: f32 = 9999.0;
+
+pub const FLOATING_SIZE: (f32, f32) = (760.0, 460.0);
+pub const WORKBENCH_SIZE: (f32, f32) = (1280.0, 820.0);
+pub const SIDEBAR_WIDTH: f32 = 200.0;
+pub const TITLEBAR_HEIGHT: f32 = 40.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePref {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemePref {
+    pub const ALL: [ThemePref; 3] = [ThemePref::Dark, ThemePref::Light, ThemePref::System];
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            ThemePref::Dark => "dark",
+            ThemePref::Light => "light",
+            ThemePref::System => "system",
+        }
+    }
+
+    pub fn parse(tag: &str) -> Self {
+        match tag {
+            "light" => ThemePref::Light,
+            "system" => ThemePref::System,
+            _ => ThemePref::Dark,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            ThemePref::Dark => "ui.theme_dark",
+            ThemePref::Light => "ui.theme_light",
+            ThemePref::System => "ui.theme_system",
+        }
+    }
+
+    /// Escolhe a paleta efetiva (o modo `Sistema` segue a aparência do Windows).
+    pub fn resolve(self, system: WindowAppearance) -> &'static Palette {
+        match self {
+            ThemePref::Dark => &DARK,
+            ThemePref::Light => &LIGHT,
+            ThemePref::System => match system {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => &LIGHT,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => &DARK,
+            },
+        }
+    }
+}
+
+/// Paleta completa de um tema. Valores `0xRRGGBB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub dark: bool,
+    pub primary: u32,
+    pub on_primary: u32,
+    pub surface: u32,
+    pub sidebar: u32,
+    pub card: u32,
+    pub hover: u32,
+    pub border: u32,
+    pub on_surface: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+    pub success: u32,
+    pub warning: u32,
+    pub danger: u32,
+    pub on_semantic: u32,
+}
+
+pub const DARK: Palette = Palette {
+    dark: true,
+    primary: 0xFB923C,
+    on_primary: 0x0B0B0D,
+    surface: 0x0B0B0D,
+    sidebar: 0x111114,
+    card: 0x17171C,
+    hover: 0x202027,
+    border: 0x27272F,
+    on_surface: 0xF4F4F5,
+    text_secondary: 0xA1A1AA,
+    text_muted: 0x71717A,
+    success: 0x34D399,
+    warning: 0xFBBF24,
+    danger: 0xF87171,
+    on_semantic: 0x0B0B0D,
+};
+
+pub const LIGHT: Palette = Palette {
+    dark: false,
+    primary: 0xC2410C,
+    on_primary: 0xFFFFFF,
+    surface: 0xFAFAFA,
+    sidebar: 0xF4F4F5,
+    card: 0xFFFFFF,
+    hover: 0xE4E4E7,
+    border: 0xE4E4E7,
+    on_surface: 0x18181B,
+    text_secondary: 0x52525B,
+    text_muted: 0xA1A1AA,
+    success: 0x34D399,
+    warning: 0xFBBF24,
+    danger: 0xF87171,
+    on_semantic: 0x0B0B0D,
+};
+
+impl Palette {
+    pub fn color(&self, hex: u32) -> Rgba {
+        rgb(hex)
+    }
+
+    /// `hex` com opacidade `alpha` (0–255).
+    pub fn alpha(&self, hex: u32, alpha: u8) -> Rgba {
+        rgba((hex << 8) | u32::from(alpha))
+    }
+
+    pub fn primary(&self) -> Rgba {
+        rgb(self.primary)
+    }
+    pub fn on_primary(&self) -> Rgba {
+        rgb(self.on_primary)
+    }
+    pub fn surface(&self) -> Rgba {
+        rgb(self.surface)
+    }
+    pub fn sidebar(&self) -> Rgba {
+        rgb(self.sidebar)
+    }
+    pub fn card(&self) -> Rgba {
+        rgb(self.card)
+    }
+    pub fn hover(&self) -> Rgba {
+        rgb(self.hover)
+    }
+    pub fn border(&self) -> Rgba {
+        rgb(self.border)
+    }
+    pub fn text(&self) -> Rgba {
+        rgb(self.on_surface)
+    }
+    pub fn text2(&self) -> Rgba {
+        rgb(self.text_secondary)
+    }
+    pub fn muted(&self) -> Rgba {
+        rgb(self.text_muted)
+    }
+    pub fn success(&self) -> Rgba {
+        rgb(self.success)
+    }
+    pub fn warning(&self) -> Rgba {
+        rgb(self.warning)
+    }
+    pub fn danger(&self) -> Rgba {
+        rgb(self.danger)
+    }
+    pub fn on_semantic(&self) -> Rgba {
+        rgb(self.on_semantic)
+    }
+    /// Tint do acento para pill ativa / item selecionado (`primary/15`).
+    pub fn primary_tint(&self) -> Rgba {
+        self.alpha(self.primary, 0x26)
+    }
+    /// Anel luminoso da command bar (`ring-primary/25`).
+    pub fn primary_ring(&self) -> Rgba {
+        self.alpha(self.primary, 0x40)
+    }
+    pub fn warning_tint(&self) -> Rgba {
+        self.alpha(self.warning, 0x1F)
+    }
+    pub fn success_tint(&self) -> Rgba {
+        self.alpha(self.success, 0x1F)
+    }
+    pub fn danger_tint(&self) -> Rgba {
+        self.alpha(self.danger, 0x1F)
+    }
+    pub fn overlay(&self) -> Rgba {
+        self.alpha(if self.dark { 0x000000 } else { 0x18181B }, 0x66)
+    }
+}
+
+/// Famílias de fonte resolvidas a partir das instaladas (Inter / JetBrains Mono quando existem).
+#[derive(Debug, Clone)]
+pub struct Fonts {
+    pub ui: SharedString,
+    pub mono: SharedString,
+}
+
+impl Fonts {
+    pub fn detect(cx: &App) -> Self {
+        let installed = cx.text_system().all_font_names();
+        let pick = |wanted: &[&str], fallback: &str| -> SharedString {
+            wanted
+                .iter()
+                .find(|w| installed.iter().any(|n| n.eq_ignore_ascii_case(w)))
+                .map_or_else(|| fallback.to_string(), |w| (*w).to_string())
+                .into()
+        };
+        Self {
+            ui: pick(&["Inter", "Segoe UI Variable Text", "Segoe UI"], "Segoe UI"),
+            mono: pick(&["JetBrains Mono", "Cascadia Mono", "Consolas"], "Consolas"),
+        }
+    }
+}
+
+pub fn hsla(c: Rgba) -> Hsla {
+    c.into()
+}
+
+pub fn px_f(v: f32) -> Pixels {
+    px(v)
+}
+
+/// Aplica a paleta ao tema do `gpui-component` (campos de texto, scrollbars, cursor).
+pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
+    Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    let (ui, mono) = (fonts.ui.clone(), fonts.mono.clone());
+    let p = *p;
+    Theme::update(cx, move |theme| {
+        let c = &mut theme.colors;
+        c.background = hsla(p.card());
+        c.foreground = hsla(p.text());
+        c.border = hsla(p.border());
+        c.input = hsla(p.border());
+        c.caret = hsla(p.primary());
+        c.ring = hsla(p.primary());
+        c.primary = hsla(p.primary());
+        c.primary_foreground = hsla(p.on_primary());
+        c.muted = hsla(p.hover());
+        c.muted_foreground = hsla(p.muted());
+        c.popover = hsla(p.card());
+        c.popover_foreground = hsla(p.text());
+        c.selection = hsla(p.alpha(p.primary, 0x55));
+        c.accent = hsla(p.hover());
+        c.accent_foreground = hsla(p.text());
+        c.scrollbar = hsla(p.alpha(p.border, 0x00));
+        c.scrollbar_thumb = hsla(p.alpha(p.text_muted, 0x99));
+        c.scrollbar_thumb_hover = hsla(p.alpha(p.text_secondary, 0xCC));
+        theme.font_family = ui;
+        theme.mono_font_family = mono;
+        theme.font_size = px(TEXT_BODY);
+        theme.mono_font_size = px(TEXT_SMALL);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forbidden() -> String {
+        ["38BD", "F8"].concat()
+    }
+
+    #[test]
+    fn tokens_match_design_md() {
+        assert_eq!(DARK.primary, 0xFB923C);
+        assert_eq!(LIGHT.primary, 0xC2410C);
+        assert_eq!((DARK.surface, DARK.sidebar, DARK.card), (0x0B0B0D, 0x111114, 0x17171C));
+        assert_eq!((LIGHT.surface, LIGHT.sidebar, LIGHT.card), (0xFAFAFA, 0xF4F4F5, 0xFFFFFF));
+        assert_eq!((DARK.border, LIGHT.border), (0x27272F, 0xE4E4E7));
+        assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xE4E4E7));
+        assert_eq!((DARK.on_surface, LIGHT.on_surface), (0xF4F4F5, 0x18181B));
+        assert_eq!((DARK.success, DARK.warning, DARK.danger), (0x34D399, 0xFBBF24, 0xF87171));
+    }
+
+    #[test]
+    fn text_floor_is_eleven_pixels() {
+        assert!(MIN_TEXT_PX >= 11.0);
+        for size in [TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
+            assert!(size >= MIN_TEXT_PX);
+        }
+    }
+
+    #[test]
+    fn system_theme_follows_the_window_appearance() {
+        assert!(!ThemePref::System.resolve(WindowAppearance::Light).dark);
+        assert!(ThemePref::System.resolve(WindowAppearance::Dark).dark);
+        assert!(ThemePref::Dark.resolve(WindowAppearance::Light).dark);
+        assert!(!ThemePref::Light.resolve(WindowAppearance::Dark).dark);
+        assert_eq!(ThemePref::parse(ThemePref::System.tag()), ThemePref::System);
+    }
+
+    #[test]
+    fn no_source_file_uses_the_obsolete_accent() {
+        let needle = forbidden().to_lowercase();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![dir];
+        let mut checked = 0;
+        while let Some(path) = stack.pop() {
+            for entry in std::fs::read_dir(path).unwrap().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap().to_lowercase();
+                    assert!(!text.contains(&needle), "{} usa a cor obsoleta", p.display());
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+}

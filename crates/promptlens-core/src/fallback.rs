@@ -1,0 +1,643 @@
+//! Cadeia de fallback entre perfis (`runChain` de `src/worker.ts`) e telemetria local de latência.
+//!
+//! O `Completer` é um trait para que a cadeia seja testável sem rede nem processos:
+//! [`DefaultCompleter`] fala HTTP (`providers`) ou executa o CLI (`cli_runner`).
+
+use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable, run_cli};
+use crate::context::CancellationToken;
+use crate::error::{ErrorCode, LlmError};
+use crate::presets::{Profile, ProviderKind, needs_key};
+use crate::providers::{ApiConfig, ImageData, build_client, complete};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = 60;
+/// Abaixo disso não vale mais iniciar outro modelo.
+pub const MIN_REMAINING_MS: u64 = 50;
+
+/// O que mandar ao modelo.
+#[derive(Debug, Clone, Default)]
+pub struct CompletionRequest {
+    pub system: String,
+    pub user: String,
+    /// Imagens embutidas (provedores com suporte a `data`).
+    pub images: Vec<ImageData>,
+    /// Imagens por caminho (Codex, `-i`).
+    pub image_paths: Vec<String>,
+}
+
+pub trait Completer: Send + Sync {
+    /// Executa uma tentativa em `profile`. `limit` é o tempo máximo dela.
+    fn complete<'a>(
+        &'a self,
+        profile: &'a Profile,
+        key: Option<&'a str>,
+        req: &'a CompletionRequest,
+        limit: Duration,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, LlmError>>;
+}
+
+/// HTTP para perfis de API e processo para perfis de CLI.
+pub struct DefaultCompleter {
+    client: reqwest::Client,
+}
+
+impl DefaultCompleter {
+    pub fn new() -> Result<Self, LlmError> {
+        Ok(Self { client: build_client()? })
+    }
+}
+
+impl Completer for DefaultCompleter {
+    fn complete<'a>(
+        &'a self,
+        profile: &'a Profile,
+        key: Option<&'a str>,
+        req: &'a CompletionRequest,
+        limit: Duration,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, LlmError>> {
+        Box::pin(async move {
+            if profile.provider == ProviderKind::Cli {
+                let kind = CliKind::from_preset(&profile.preset)
+                    .ok_or_else(|| LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile"))?;
+                let executable = resolve_executable(kind, &profile.command)
+                    .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found").with_detail(profile.preset.clone()))?;
+                let cfg = CliRunConfig {
+                    kind,
+                    executable,
+                    model: crate::presets::effective_model(profile),
+                    effort: profile.effort.clone(),
+                    custom_args: profile.custom_args.clone(),
+                    image_paths: req.image_paths.clone(),
+                    timeout: limit,
+                };
+                return run_cli(&cfg, &req.system, &req.user, cancel).await;
+            }
+            let cfg = ApiConfig::from_profile(profile, key.map(str::to_string));
+            complete(&self.client, &cfg, &req.system, &req.user, &req.images, limit).await
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Classificação e telemetria
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorClass {
+    Timeout,
+    RateLimited,
+    ServerError,
+    Auth,
+    Cancelled,
+    Other,
+}
+
+/// Timeout / 429 / 5xx / autenticação (401, 403 ou "sign in") / cancelado / outro.
+pub fn classify_error(e: &LlmError) -> ErrorClass {
+    match e.code {
+        ErrorCode::Cancelled => return ErrorClass::Cancelled,
+        ErrorCode::Timeout => return ErrorClass::Timeout,
+        ErrorCode::RateLimited => return ErrorClass::RateLimited,
+        _ => {}
+    }
+    match e.status {
+        Some(429) => ErrorClass::RateLimited,
+        Some(408) => ErrorClass::Timeout,
+        Some(401 | 403) => ErrorClass::Auth,
+        Some(s) if s >= 500 => ErrorClass::ServerError,
+        _ if e.message == "error.cli_sign_in" || e.message == "error.no_key" => ErrorClass::Auth,
+        _ if e.code == ErrorCode::Unavailable => ErrorClass::ServerError,
+        _ => ErrorClass::Other,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStats {
+    pub runs: u64,
+    pub failures: u64,
+    pub total_ms: u64,
+    pub last_ms: u64,
+    pub last_error: Option<ErrorClass>,
+}
+
+impl ProfileStats {
+    pub fn average_ms(&self) -> u64 {
+        if self.runs == 0 { 0 } else { self.total_ms / self.runs }
+    }
+}
+
+/// Latência por perfil, só em arquivo local (nada sai da máquina).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Telemetry {
+    pub profiles: BTreeMap<String, ProfileStats>,
+}
+
+impl Telemetry {
+    pub fn record(&mut self, profile_id: &str, ms: u64, error: Option<ErrorClass>) {
+        let s = self.profiles.entry(profile_id.to_string()).or_default();
+        s.runs += 1;
+        s.total_ms += ms;
+        s.last_ms = ms;
+        if error.is_some() {
+            s.failures += 1;
+        }
+        s.last_error = error;
+    }
+
+    pub fn stats(&self, profile_id: &str) -> Option<&ProfileStats> {
+        self.profiles.get(profile_id)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// run_chain
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FallbackOn {
+    /// Só erros transitórios (timeout, 429, 5xx) levam ao próximo modelo.
+    #[default]
+    Transient,
+    Any,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChainOptions {
+    /// Tempo de cada modelo (padrão 60 s).
+    pub timeout: Duration,
+    /// Orçamento total da cadeia; o último modelo que pode rodar recebe tudo o que sobrou.
+    pub total: Option<Duration>,
+    pub fallback_on: FallbackOn,
+}
+
+impl Default for ChainOptions {
+    fn default() -> Self {
+        Self { timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS), total: None, fallback_on: FallbackOn::Transient }
+    }
+}
+
+/// Um perfil já com a chave resolvida.
+#[derive(Debug, Clone)]
+pub struct ChainProfile {
+    pub profile: Profile,
+    pub key: Option<String>,
+}
+
+impl ChainProfile {
+    fn can_run(&self) -> bool {
+        !needs_key(&self.profile) || self.key.is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attempt {
+    pub profile_id: String,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub class: Option<ErrorClass>,
+    pub ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainSuccess {
+    pub text: String,
+    pub profile_id: String,
+    pub model: String,
+    pub ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChainOutcome {
+    pub result: Result<ChainSuccess, LlmError>,
+    /// Uma entrada por perfil tentado (ou pulado por falta de chave), na ordem.
+    pub attempts: Vec<Attempt>,
+}
+
+fn as_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Roda a lista em ordem até um perfil responder.
+///
+/// Regras do fork: perfil que precisa de chave e não tem é pulado na hora (`no API key`); para se
+/// cancelado ou se sobram ≤ 50 ms; um timeout vira `error.model_timeout`; com `fallback_on =
+/// Transient` um erro não transitório (ex.: 401) encerra a cadeia.
+pub async fn run_chain(
+    list: &[ChainProfile],
+    completer: &dyn Completer,
+    req: &CompletionRequest,
+    opts: &ChainOptions,
+    cancel: &CancellationToken,
+    telemetry: Option<&Mutex<Telemetry>>,
+) -> ChainOutcome {
+    let started = Instant::now();
+    let mut attempts: Vec<Attempt> = Vec::new();
+    let mut last_error: Option<LlmError> = None;
+    let last_to_run = list.iter().rposition(ChainProfile::can_run);
+    let record = |id: &str, ms: u64, class: Option<ErrorClass>| {
+        if let Some(t) = telemetry {
+            t.lock().unwrap().record(id, ms, class);
+        }
+    };
+
+    for (index, entry) in list.iter().enumerate() {
+        let profile = &entry.profile;
+        if cancel.is_cancelled() {
+            last_error = Some(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+            break;
+        }
+        let remaining = opts.total.map(|t| t.saturating_sub(started.elapsed()));
+        if remaining.is_some_and(|r| as_ms(r) <= MIN_REMAINING_MS) {
+            break;
+        }
+        if !entry.can_run() {
+            attempts.push(Attempt { profile_id: profile.id.clone(), ok: false, error: Some("no API key".into()), class: Some(ErrorClass::Auth), ms: 0 });
+            last_error.get_or_insert_with(|| LlmError::new(ErrorCode::InvalidParams, "error.no_key"));
+            continue;
+        }
+        let limit = match remaining {
+            Some(r) if Some(index) == last_to_run => r,
+            Some(r) => opts.timeout.min(r),
+            None => opts.timeout,
+        };
+        let t0 = Instant::now();
+        let outcome = tokio::time::timeout(limit, completer.complete(profile, entry.key.as_deref(), req, limit, cancel)).await;
+        let ms = as_ms(t0.elapsed());
+        let result = match outcome {
+            Ok(r) => r,
+            Err(_) => Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout")),
+        };
+        match result {
+            Ok(text) => {
+                attempts.push(Attempt { profile_id: profile.id.clone(), ok: true, error: None, class: None, ms });
+                record(&profile.id, ms, None);
+                let model = crate::presets::effective_model(profile);
+                return ChainOutcome { result: Ok(ChainSuccess { text, profile_id: profile.id.clone(), model, ms }), attempts };
+            }
+            Err(mut err) => {
+                // um CLI que estourou o próprio limite também é "timeout do modelo"
+                if err.code == ErrorCode::Timeout {
+                    err.message = "error.model_timeout".into();
+                }
+                let class = classify_error(&err);
+                attempts.push(Attempt { profile_id: profile.id.clone(), ok: false, error: Some(err.to_string()), class: Some(class), ms });
+                if class != ErrorClass::Cancelled {
+                    record(&profile.id, ms, Some(class));
+                }
+                let stop = cancel.is_cancelled()
+                    || class == ErrorClass::Cancelled
+                    || (opts.fallback_on == FallbackOn::Transient && !err.is_transient());
+                last_error = Some(err);
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+    let error = last_error.unwrap_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.no_model_ran"));
+    ChainOutcome { result: Err(error), attempts }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::testing::{Canned, serve};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
+
+    /// Respostas roteirizadas por perfil: `Ok(texto)`, `Err(erro)` ou espera (`delay`).
+    #[derive(Clone)]
+    enum Step {
+        Reply(Result<String, LlmError>),
+        Hang,
+    }
+
+    #[derive(Default)]
+    struct Script {
+        steps: Mutex<HashMap<String, VecDeque<Step>>>,
+        calls: Mutex<Vec<(String, Duration)>>,
+    }
+
+    impl Script {
+        fn with(list: Vec<(&str, Step)>) -> Self {
+            let s = Script::default();
+            for (id, step) in list {
+                s.steps.lock().unwrap().entry(id.to_string()).or_default().push_back(step);
+            }
+            s
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().iter().map(|(id, _)| id.clone()).collect()
+        }
+    }
+
+    impl Completer for Script {
+        fn complete<'a>(
+            &'a self,
+            profile: &'a Profile,
+            _key: Option<&'a str>,
+            _req: &'a CompletionRequest,
+            limit: Duration,
+            _cancel: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<String, LlmError>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((profile.id.clone(), limit));
+                let step = self.steps.lock().unwrap().get_mut(&profile.id).and_then(VecDeque::pop_front);
+                match step {
+                    Some(Step::Reply(r)) => r,
+                    Some(Step::Hang) => {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        Ok("late".into())
+                    }
+                    None => Err(LlmError::new(ErrorCode::ActionFailed, "error.unscripted")),
+                }
+            })
+        }
+    }
+
+    fn chain(ids: &[(&str, &str)]) -> Vec<ChainProfile> {
+        ids.iter()
+            .map(|(id, preset)| ChainProfile { profile: Profile::from_preset(id, preset), key: Some("k".into()) })
+            .collect()
+    }
+
+    fn ok(text: &str) -> Step {
+        Step::Reply(Ok(text.into()))
+    }
+
+    fn http_err(status: u16) -> Step {
+        let code = if status == 429 { ErrorCode::RateLimited } else { ErrorCode::ActionFailed };
+        Step::Reply(Err(LlmError::new(code, "error.http").with_status(status)))
+    }
+
+    fn opts(ms: u64) -> ChainOptions {
+        ChainOptions { timeout: Duration::from_millis(ms), total: None, fallback_on: FallbackOn::Transient }
+    }
+
+    fn run(list: &[ChainProfile], script: &Script, o: &ChainOptions) -> ChainOutcome {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(run_chain(list, script, &CompletionRequest::default(), o, &CancellationToken::new(), None))
+    }
+
+    #[test]
+    fn first_profile_wins_when_it_works() {
+        let script = Script::with(vec![("a", ok("answer")), ("b", ok("never"))]);
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let s = out.result.unwrap();
+        assert_eq!((s.text.as_str(), s.profile_id.as_str(), s.model.as_str()), ("answer", "a", "gpt-4.1-mini"));
+        assert_eq!(script.calls(), ["a"]);
+        assert_eq!(out.attempts.len(), 1);
+        assert!(out.attempts[0].ok);
+    }
+
+    #[test]
+    fn falls_back_on_http_500() {
+        let script = Script::with(vec![("a", http_err(500)), ("b", ok("from b"))]);
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        assert_eq!(out.result.unwrap().profile_id, "b");
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::ServerError));
+        assert!(!out.attempts[0].ok);
+    }
+
+    #[test]
+    fn falls_back_on_rate_limit_429() {
+        let script = Script::with(vec![("a", http_err(429)), ("b", ok("from b"))]);
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        assert_eq!(out.result.unwrap().text, "from b");
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::RateLimited));
+    }
+
+    #[test]
+    fn falls_back_on_timeout() {
+        let script = Script::with(vec![("a", Step::Hang), ("b", ok("from b"))]);
+        let started = Instant::now();
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(150));
+        assert_eq!(out.result.unwrap().profile_id, "b");
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::Timeout));
+        assert!(out.attempts[0].error.as_deref().unwrap().contains("error.model_timeout"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn auth_error_stops_the_chain_in_transient_mode_but_not_in_any_mode() {
+        let auth = || Step::Reply(Err(LlmError::new(ErrorCode::ActionFailed, "error.http").with_status(401)));
+        let script = Script::with(vec![("a", auth()), ("b", ok("from b"))]);
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let err = out.result.unwrap_err();
+        assert_eq!(err.status, Some(401));
+        assert_eq!(script.calls(), ["a"]);
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::Auth));
+
+        let script = Script::with(vec![("a", auth()), ("b", ok("from b"))]);
+        let any = ChainOptions { fallback_on: FallbackOn::Any, ..opts(1000) };
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &any);
+        assert_eq!(out.result.unwrap().profile_id, "b");
+    }
+
+    #[test]
+    fn profiles_without_a_key_are_skipped_instantly() {
+        let mut list = chain(&[("a", "openai"), ("b", "groq")]);
+        list[0].key = None;
+        let script = Script::with(vec![("b", ok("from b"))]);
+        let out = run(&list, &script, &opts(1000));
+        assert_eq!(out.result.unwrap().profile_id, "b");
+        assert_eq!(out.attempts[0].error.as_deref(), Some("no API key"));
+        assert_eq!(out.attempts[0].ms, 0);
+        assert_eq!(script.calls(), ["b"]);
+    }
+
+    #[test]
+    fn all_failing_returns_the_last_error_and_every_attempt() {
+        let script = Script::with(vec![("a", http_err(500)), ("b", http_err(503))]);
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        assert_eq!(out.result.unwrap_err().status, Some(503));
+        assert_eq!(out.attempts.len(), 2);
+    }
+
+    #[test]
+    fn only_keyless_profiles_report_no_key() {
+        let mut list = chain(&[("a", "openai")]);
+        list[0].key = None;
+        let out = run(&list, &Script::default(), &opts(1000));
+        assert_eq!(out.result.unwrap_err().message, "error.no_key");
+        let empty = run(&[], &Script::default(), &opts(1000));
+        assert_eq!(empty.result.unwrap_err().message, "error.no_model_ran");
+    }
+
+    #[test]
+    fn local_and_cli_profiles_run_without_keys() {
+        let list = vec![
+            ChainProfile { profile: Profile::from_preset("ol", "ollama"), key: None },
+            ChainProfile { profile: Profile::from_preset("cc", "claude-code"), key: None },
+        ];
+        let script = Script::with(vec![("ol", http_err(500)), ("cc", ok("from cli"))]);
+        let out = run(&list, &script, &opts(1000));
+        assert_eq!(out.result.unwrap().profile_id, "cc");
+    }
+
+    #[test]
+    fn total_budget_caps_attempts_and_gives_the_last_runner_the_rest() {
+        let script = Script::with(vec![("a", http_err(500)), ("b", ok("ok"))]);
+        let o = ChainOptions { timeout: Duration::from_secs(10), total: Some(Duration::from_secs(2)), fallback_on: FallbackOn::Transient };
+        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &o);
+        assert!(out.result.is_ok());
+        let calls = script.calls.lock().unwrap().clone();
+        assert!(calls[0].1 <= Duration::from_secs(2), "primeiro limitado pelo total: {:?}", calls[0].1);
+        assert!(calls[1].1 > Duration::from_millis(1500), "último recebe o que sobrou: {:?}", calls[1].1);
+
+        // orçamento já esgotado: nada roda
+        let script = Script::default();
+        let none = ChainOptions { total: Some(Duration::from_millis(10)), ..opts(1000) };
+        let out = run(&chain(&[("a", "openai")]), &script, &none);
+        assert!(out.result.is_err());
+        assert!(script.calls().is_empty());
+    }
+
+    #[test]
+    fn cancellation_stops_before_the_next_profile() {
+        let list = chain(&[("a", "openai"), ("b", "groq")]);
+        let token = CancellationToken::new();
+        token.cancel();
+        let script = Script::with(vec![("a", ok("x"))]);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let out = rt.block_on(run_chain(&list, &script, &CompletionRequest::default(), &opts(1000), &token, None));
+        assert_eq!(out.result.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(script.calls().is_empty());
+    }
+
+    #[test]
+    fn telemetry_records_latency_and_failures() {
+        let script = Script::with(vec![("a", http_err(500)), ("b", ok("ok"))]);
+        let t = Mutex::new(Telemetry::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let list = chain(&[("a", "openai"), ("b", "groq")]);
+        let out = rt.block_on(run_chain(&list, &script, &CompletionRequest::default(), &opts(1000), &CancellationToken::new(), Some(&t)));
+        assert!(out.result.is_ok());
+        let t = t.lock().unwrap();
+        assert_eq!(t.stats("a").unwrap().failures, 1);
+        assert_eq!(t.stats("a").unwrap().last_error, Some(ErrorClass::ServerError));
+        assert_eq!(t.stats("b").unwrap().failures, 0);
+        assert_eq!(t.stats("b").unwrap().runs, 1);
+        let json = serde_json::to_string(&*t).unwrap();
+        assert!(!json.contains("sk-"));
+        let back: Telemetry = serde_json::from_str(&json).unwrap();
+        assert_eq!(&back, &*t);
+    }
+
+    #[test]
+    fn error_classification() {
+        let e = |code, status: Option<u16>| {
+            let mut e = LlmError::new(code, "error.http");
+            e.status = status;
+            e
+        };
+        assert_eq!(classify_error(&e(ErrorCode::Timeout, None)), ErrorClass::Timeout);
+        assert_eq!(classify_error(&e(ErrorCode::RateLimited, Some(429))), ErrorClass::RateLimited);
+        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(429))), ErrorClass::RateLimited);
+        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(500))), ErrorClass::ServerError);
+        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(401))), ErrorClass::Auth);
+        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(403))), ErrorClass::Auth);
+        assert_eq!(classify_error(&LlmError::new(ErrorCode::ActionFailed, "error.cli_sign_in")), ErrorClass::Auth);
+        assert_eq!(classify_error(&e(ErrorCode::Unavailable, None)), ErrorClass::ServerError);
+        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(400))), ErrorClass::Other);
+        assert_eq!(classify_error(&e(ErrorCode::Cancelled, None)), ErrorClass::Cancelled);
+    }
+
+    // --- ponta a ponta contra servidores HTTP de mentira --------------------------------------
+
+    fn api_profile(id: &str, preset: &str, base: &str, model: &str) -> ChainProfile {
+        let mut p = Profile::from_preset(id, preset);
+        p.base_url = format!("{base}/v1");
+        p.model = model.into();
+        ChainProfile { profile: p, key: Some("sk-test-123".into()) }
+    }
+
+    const OK_BODY: &str = r#"{"choices":[{"message":{"content":"Final prompt."},"finish_reason":"stop"}]}"#;
+
+    fn real(list: Vec<ChainProfile>, o: ChainOptions) -> ChainOutcome {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let completer = DefaultCompleter::new().unwrap();
+        let req = CompletionRequest { system: "SYS".into(), user: "USR".into(), ..Default::default() };
+        rt.block_on(run_chain(&list, &completer, &req, &o, &CancellationToken::new(), None))
+    }
+
+    #[test]
+    fn http_fallback_from_a_500_provider_to_a_healthy_one() {
+        let bad = serve(vec![Canned::status(500, r#"{"error":{"message":"boom"}}"#)]);
+        let good = serve(vec![Canned::ok(OK_BODY)]);
+        let out = real(
+            vec![api_profile("one", "custom", &bad.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            opts(5000),
+        );
+        let s = out.result.unwrap();
+        assert_eq!((s.text.as_str(), s.profile_id.as_str(), s.model.as_str()), ("Final prompt.", "two", "m2"));
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::ServerError));
+        assert!(bad.requests.lock().unwrap()[0].contains("\"model\":\"m1\""));
+        assert!(good.requests.lock().unwrap()[0].contains("\"model\":\"m2\""));
+    }
+
+    #[test]
+    fn http_fallback_from_a_429_provider() {
+        let limited = serve(vec![Canned::status(429, r#"{"error":{"message":"rate limit"}}"#)]);
+        let good = serve(vec![Canned::ok(OK_BODY)]);
+        let out = real(
+            vec![api_profile("one", "custom", &limited.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            opts(5000),
+        );
+        assert_eq!(out.result.unwrap().profile_id, "two");
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::RateLimited));
+    }
+
+    #[test]
+    fn http_fallback_from_a_provider_that_times_out() {
+        let slow = serve(vec![Canned::slow(Duration::from_secs(4))]);
+        let good = serve(vec![Canned::ok(OK_BODY)]);
+        let out = real(
+            vec![api_profile("one", "custom", &slow.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            ChainOptions { timeout: Duration::from_millis(300), ..opts(0) },
+        );
+        assert_eq!(out.result.unwrap().profile_id, "two");
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::Timeout));
+    }
+
+    #[test]
+    fn http_auth_failure_does_not_cascade_by_default() {
+        let unauthorized = serve(vec![Canned::status(401, r#"{"error":{"message":"invalid key"}}"#)]);
+        let good = serve(vec![Canned::ok(OK_BODY)]);
+        let out = real(
+            vec![api_profile("one", "custom", &unauthorized.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            opts(5000),
+        );
+        assert_eq!(out.result.unwrap_err().status, Some(401));
+        assert!(good.requests.lock().unwrap().is_empty());
+        assert_eq!(out.attempts.len(), 1);
+    }
+
+    #[test]
+    fn anthropic_profile_runs_through_the_chain() {
+        let server = serve(vec![Canned::ok(r#"{"content":[{"type":"text","text":"From Claude."}],"stop_reason":"end_turn"}"#)]);
+        let mut p = Profile::from_preset("an", "anthropic");
+        p.base_url = server.base.clone();
+        let out = real(vec![ChainProfile { profile: p, key: Some("sk-ant-test".into()) }], opts(5000));
+        assert_eq!(out.result.unwrap().text, "From Claude.");
+        let req = server.requests.lock().unwrap()[0].clone();
+        assert!(req.starts_with("POST /v1/messages"), "{req}");
+        assert!(req.to_lowercase().contains("x-api-key: sk-ant-test"));
+        assert!(req.contains("anthropic-version: 2023-06-01"));
+    }
+
+    #[allow(dead_code)]
+    fn _assert_send_sync(_: Arc<dyn Completer>) {}
+}

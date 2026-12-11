@@ -1,0 +1,1180 @@
+//! Blocos compartilhados entre o Modo Flutuante e a aba Melhorar do Workbench:
+//! composer, pills, preview de contexto, resultado, entrega e os popovers (T9–T12).
+
+use crate::app::{Pop, PromptLens, clipboard_image};
+use crate::markdown;
+use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
+use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::widgets::Ui;
+use gpui::{
+    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, div,
+    prelude::*, px,
+};
+use gpui_component::input::Textarea;
+use promptlens_core::context::Level;
+use promptlens_core::fallback::FallbackOn;
+use promptlens_core::prompts::Style;
+use promptlens_core::rules::built_in_structures;
+use promptlens_core::storage::Project;
+
+pub use crate::backend::LEVELS;
+
+pub fn level_label_key(level: Level) -> &'static str {
+    match level {
+        Level::Off => "context.level.off",
+        Level::Basic => "context.level.basic",
+        Level::Standard => "context.level.standard",
+        Level::Deep => "context.level.deep",
+        Level::Max => "context.level.max",
+    }
+}
+
+pub fn style_key(style: Style) -> &'static str {
+    match style {
+        Style::Balanced => "style.balanced",
+        Style::Concise => "style.concise",
+        Style::Detailed => "style.detailed",
+        Style::Bugfix => "style.bugfix",
+        Style::Feature => "style.feature",
+        Style::Refactor => "style.refactor",
+        Style::Review => "style.review",
+        Style::Plan => "style.plan",
+        Style::Custom => "style.custom",
+    }
+}
+
+pub fn structure_label(lang: crate::i18n::Lang, id: &str, fallback: &str) -> String {
+    match id {
+        "brief" => crate::i18n::tx(lang, "structure.brief").to_string(),
+        "steps" => crate::i18n::tx(lang, "structure.steps").to_string(),
+        "spec" => crate::i18n::tx(lang, "structure.spec").to_string(),
+        "plan" => crate::i18n::tx(lang, "structure.plan").to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+/// `Deep · 4/5`.
+pub fn level_summary(ui: &Ui, level: Level) -> String {
+    format!("{} · {}/5", ui.l.t(level_label_key(level)), level.rank() + 1)
+}
+
+fn short_name(path: &str) -> String {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
+}
+
+// ------------------------------------------------------------------------------------------
+// Barra de topo
+// ------------------------------------------------------------------------------------------
+
+pub fn brand(ui: &Ui) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().text_size(px(16.)).text_color(ui.p.primary()).child("◎"))
+        .child(ui.title_md("PromptLens"))
+}
+
+pub fn project_pill(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let _ = this;
+    let p = ui.p;
+    div()
+        .id("project-pill")
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .cursor_pointer()
+        .hover(|d| d.bg(p.hover()))
+        .child(div().text_size(px(TEXT_SMALL)).text_color(p.text2()).child("▣"))
+        .child(ui.label(s.project_name()).text_color(p.text()))
+        .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
+        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Projects, window, cx)))
+}
+
+pub fn level_pill(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    div()
+        .id("level-pill")
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .cursor_pointer()
+        .hover(|d| d.bg(p.hover()))
+        .child(div().text_size(px(TEXT_SMALL)).text_color(p.primary()).child("≋"))
+        .child(ui.mono(level_summary(ui, s.level), TEXT_MICRO).text_color(p.text()))
+        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Level, window, cx)))
+}
+
+pub fn expand_button(ui: &Ui, mode: Mode, cx: &Context<PromptLens>) -> impl IntoElement {
+    let key = if mode == Mode::Floating { "ui.expand" } else { "ui.floating_mode" };
+    let glyph = if mode == Mode::Floating { "⤢" } else { "⤡" };
+    ui.btn_secondary("toggle-mode", format!("{glyph}  {}", ui.l.t(key)))
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_mode(window, cx)))
+}
+
+/// Botão compacto `⚙ Configurações` do Modo Flutuante: expande já na aba Configurações.
+pub fn settings_button(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    ui.btn_secondary("open-settings", format!("⚙  {}", ui.l.t("ui.nav_settings")))
+        .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Settings, window, cx)))
+}
+
+// ------------------------------------------------------------------------------------------
+// Composer
+// ------------------------------------------------------------------------------------------
+
+pub fn composer_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    let st = this.st.clone();
+    let composer = Textarea::new(&this.inp.composer)
+        .appearance(false)
+        .bordered(false)
+        .on_paste(move |item, _window, cx| {
+            if let Some((name, bytes)) = clipboard_image(item) {
+                st.update(cx, |s, cx| s.add_attachment_bytes(name, bytes, cx));
+                true
+            } else {
+                false
+            }
+        });
+    div()
+        .id("composer-card")
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.card())
+        .px(px(12.))
+        .pt(px(8.))
+        .pb(px(8.))
+        .gap(px(6.))
+        .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(p.primary_tint()))
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| this.on_drop_paths(paths, cx)))
+        .child(div().w_full().child(composer))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(s.attachments.iter().enumerate().map(|(i, a)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.hover())
+                                .child(div().text_size(px(TEXT_MICRO)).text_color(p.text2()).child("⎘"))
+                                .child(ui.mono(a.name.clone(), TEXT_MICRO))
+                                .child(
+                                    div()
+                                        .id(("rm-attachment", i))
+                                        .cursor_pointer()
+                                        .px(px(2.))
+                                        .text_size(px(TEXT_SMALL))
+                                        .text_color(p.text2())
+                                        .hover(|d| d.text_color(p.danger()))
+                                        .child("✕")
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.st.update(cx, |s, cx| s.remove_attachment(i, cx));
+                                        })),
+                                )
+                        }))
+                        .child(
+                            ui.btn_ghost("attach", format!("+ {}", ui.l.t("ui.attach")))
+                                .on_click(cx.listener(|this, _, _window, cx| this.pick_attachments(cx))),
+                        ),
+                )
+                .child(
+                    ui.btn_ghost("skills", ui.l.t("ui.skills"))
+                        .child(ui.kbd("Ctrl+/"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Skills, window, cx))),
+                ),
+        )
+}
+
+pub fn quick_pills(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let _ = this;
+    div().flex().flex_wrap().items_center().gap(px(8.)).children(quick_choices().into_iter().enumerate().map(
+        |(i, choice)| {
+            let active = s.quick == choice;
+            let label = ui.l.t(choice.label_key());
+            ui.pill(("quick", i), label, active).on_click(cx.listener(move |this, _, _window, cx| {
+                let choice = quick_choices()[i].clone();
+                this.st.update(cx, |s, cx| s.set_quick(choice, cx));
+            }))
+        },
+    ))
+}
+
+// ------------------------------------------------------------------------------------------
+// Preview de contexto
+// ------------------------------------------------------------------------------------------
+
+/// Resumo da cadeia (`Claude Code (Assinatura) · Fallback: Gemini`).
+pub fn chain_summary(ui: &Ui, s: &AppState) -> String {
+    let labels = s.chain_labels();
+    match labels.as_slice() {
+        [] if s.loaded => ui.l.t("ui.chain_empty").to_string(),
+        [] => ui.l.t("ui.chain_auto").to_string(),
+        [first] => ui.l.f("ui.chain_single", &[("first", first)]),
+        [first, rest @ ..] => ui.l.f("ui.chain_summary", &[("first", first), ("next", &rest[0])]),
+    }
+}
+
+pub fn context_strip(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+    limit: usize,
+) -> impl IntoElement {
+    let _ = this;
+    let p = ui.p;
+    let secrets = s.secrets_total();
+    let shown = s.context.iter().take(limit);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div().flex().flex_wrap().items_center().gap(px(6.)).children(shown.enumerate().map(|(i, c)| {
+                let id = c.id.clone();
+                let checked = !s.excluded.contains(&c.id);
+                ui.check_chip(("ctx", i), c.label.clone(), checked)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let id = id.clone();
+                        this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                    }))
+            }))
+            .when(s.context.is_empty(), |d| {
+                let text = if s.context_busy { ui.l.t("ui.ctx_gathering") } else { ui.l.t("ui.ctx_empty") };
+                d.child(ui.micro(text).text_color(p.muted()))
+            })
+            .when(s.context.len() > limit, |d| {
+                d.child(ui.micro(ui.l.f("ui.n_items", &[("count", &s.context.len().to_string())])).text_color(p.muted()))
+            })
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(if secrets > 0 { p.warning() } else { p.border() })
+                    .bg(if secrets > 0 { p.warning_tint() } else { p.card() })
+                    .child(
+                        ui.mono(ui.l.f("ui.secrets_n", &[("count", &secrets.to_string())]), TEXT_MICRO).text_color(
+                            if secrets > 0 { p.warning() } else { p.text2() },
+                        ),
+                    ),
+            ),
+        )
+}
+
+/// Indicador do rodapé (`● Claude Code · haiku · Auto`). Clicável: abre a aba Modelos no Workbench.
+pub fn model_indicator(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    let line = s.primary_model_line(ui.l.lang());
+    let configured = line.is_some();
+    let text = match line {
+        Some(line) => match s.chain_labels().as_slice() {
+            [_, next, ..] => format!("{line} · Fallback: {next}"),
+            _ => line,
+        },
+        None => chain_summary(ui, s),
+    };
+    let dot = if configured || !s.loaded { p.success() } else { p.danger() };
+    div()
+        .id("model-indicator")
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(|d| d.bg(p.hover()))
+        .child(div().size(px(6.)).rounded(px(9999.)).bg(dot))
+        .child(ui.micro(text))
+        .child(ui.micro("⚙").text_color(p.muted()))
+        .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx)))
+}
+
+pub fn shortcut_hint(ui: &Ui, key: &str, label: impl Into<SharedString>) -> impl IntoElement {
+    div().flex().items_center().gap(px(6.)).child(ui.kbd(key.to_string())).child(ui.micro(label))
+}
+
+// ------------------------------------------------------------------------------------------
+// Resultado, banners e entrega
+// ------------------------------------------------------------------------------------------
+
+pub fn secrets_banner(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> Option<AnyElement> {
+    let result = s.result.as_ref()?;
+    if result.secrets == 0 {
+        return None;
+    }
+    let p = ui.p;
+    let detail = if this.inspect {
+        let names = if result.masked_labels.is_empty() {
+            ui.l.t("ui.inspect_none").to_string()
+        } else {
+            result.masked_labels.join(", ")
+        };
+        Some(ui.mono(names, TEXT_MICRO).text_color(p.text2()))
+    } else {
+        None
+    };
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().text_size(px(TEXT_SMALL)).text_color(p.warning()).child("⚠"))
+                            .child(
+                                ui.label(ui.l.f("ui.secrets_banner", &[("count", &result.secrets.to_string())]))
+                                    .text_color(p.text()),
+                            ),
+                    )
+                    .child(
+                        ui.btn_ghost("inspect-secrets", ui.l.t("ui.inspect"))
+                            .text_color(p.warning())
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.inspect = !this.inspect;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(detail)
+            .into_any_element(),
+    )
+}
+
+pub fn fallback_log(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    let (failed, to) = s.result.as_ref()?.fell_back.as_ref()?;
+    let p = ui.p;
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .child(ui.micro(ui.l.t("ui.fallback_log")).text_color(p.warning()).font_weight(FontWeight::SEMIBOLD))
+            .children(failed.iter().map(|line| {
+                ui.mono(
+                    ui.l.f("ui.fallback_line", &[("from", &line.from), ("reason", &line.reason), ("to", to)]),
+                    TEXT_SMALL,
+                )
+                .text_color(p.text2())
+            }))
+            .into_any_element(),
+    )
+}
+
+/// Selo do topo do resultado: `Melhorado em 1.3s · Claude Code` ou `Fallback ativo · ...`.
+pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    let r = s.result.as_ref()?;
+    let p = ui.p;
+    let secs = format!("{:.1}", r.ms as f64 / 1000.0);
+    let badge = if r.bypassed {
+        ui.status_badge(p.text2(), p.hover(), ui.l.f("ui.kept_as_is", &[("model", &ui.l.t("note.command_only"))]))
+    } else if r.fell_back.is_some() {
+        ui.status_badge(p.warning(), p.warning_tint(), ui.l.f("ui.fallback_active", &[("model", &r.model), ("secs", &secs)]))
+    } else {
+        ui.status_badge(p.success(), p.success_tint(), ui.l.f("ui.improved_in", &[("secs", &secs), ("model", &r.model)]))
+    };
+    Some(badge.into_any_element())
+}
+
+/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
+pub fn result_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let Some(result) = &s.result else {
+        return div().into_any_element();
+    };
+    let long = result.text.chars().count() > 900;
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(9999.))
+                        .bg(p.primary_tint())
+                        .child(ui.micro(ui.l.t(result.quick.label_key())).text_color(p.primary())),
+                )
+                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(ui.btn_ghost("undo", format!("↶ {}", ui.l.t("ui.undo"))).on_click(
+                    cx.listener(|this, _, _window, cx| {
+                        this.editing_draft = false;
+                        this.st.update(cx, |s, cx| s.undo(cx));
+                    }),
+                ))
+                .child(if this.editing_draft {
+                    ui.btn_ghost("edit-draft", ui.l.t("ui.done_editing"))
+                        .on_click(cx.listener(|this, _, window, cx| this.finish_editing_draft(window, cx)))
+                } else {
+                    ui.btn_ghost("edit-draft", format!("✎ {}", ui.l.t("ui.edit_draft")))
+                        .on_click(cx.listener(|this, _, window, cx| this.start_editing_draft(window, cx)))
+                }),
+        );
+    let body: AnyElement = if this.editing_draft {
+        div().w_full().child(Textarea::new(&this.inp.draft).appearance(false).bordered(false)).into_any_element()
+    } else {
+        markdown::render(p, &ui.fonts, &result.text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(px(8.))
+        .child(head)
+        .child(
+            div()
+                .id("result-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.card())
+                .p(px(14.))
+                .child(body),
+        )
+        .when(long && !this.editing_draft, |d| d.child(ui.scroll_hint()))
+        .into_any_element()
+}
+
+pub fn progress_view(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let text = match &s.phase {
+        Phase::Gathering => ui.l.t("ui.gathering").to_string(),
+        _ => {
+            let model = s.chain_labels().first().cloned().unwrap_or_else(|| "…".into());
+            ui.l.f("ui.calling", &[("model", &model)])
+        }
+    };
+    div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .flex_col()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .child(ui.text(text)),
+        )
+        .child(
+            ui.btn_secondary("cancel-enhance", ui.l.t("improve.cancel")).child(ui.kbd("Esc")).on_click(
+                cx.listener(|this, _, _window, cx| this.st.update(cx, |s, cx| s.cancel_enhance(cx))),
+            ),
+        )
+        .into_any_element()
+}
+
+pub fn failure_view(ui: &Ui, message: &str, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.danger())
+        .bg(p.danger_tint())
+        .child(ui.label(ui.l.t("ui.failed_title")).text_color(p.danger()))
+        .child(ui.body_sm(message.to_string()).text_color(p.text()))
+        .child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    ui.btn_secondary("retry", ui.l.t("common.retry"))
+                        .on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))),
+                )
+                .child(
+                    ui.btn_secondary("configure-models", ui.l.t("ui.configure_models"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx))),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar na janela anterior  Ctrl+Enter`.
+pub fn delivery_bar(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            ui.btn_secondary("fire-cli", format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")))
+                .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx))),
+        )
+        .child(ui.btn_secondary("copy", format!("⧉ {}", ui.l.t("ui.copy"))).on_click(cx.listener(
+            |this, _, _window, cx| {
+                let text = this.delivery_text(cx);
+                this.copy_text(text, cx);
+            },
+        )))
+        .child(
+            ui.btn_primary("paste-back", ui.l.t("ui.paste_prev"), Some("Ctrl+Enter"))
+                .on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))),
+        )
+}
+
+// ------------------------------------------------------------------------------------------
+// Popovers
+// ------------------------------------------------------------------------------------------
+
+/// Entradas navegáveis do seletor de projetos (fixados, recentes), já filtradas pela busca.
+pub fn project_entries(s: &AppState, filter: &str) -> Vec<Project> {
+    let needle = filter.trim().to_lowercase();
+    s.projects
+        .iter()
+        .filter(|p| needle.is_empty() || p.name.to_lowercase().contains(&needle) || p.path.to_lowercase().contains(&needle))
+        .cloned()
+        .collect()
+}
+
+pub struct SkillEntry {
+    pub title: String,
+    pub desc: String,
+    pub trigger: String,
+    pub quick: Option<QuickSel>,
+}
+
+pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
+    let mut list = vec![
+        SkillEntry {
+            title: ui.l.t("ui.skill_fix").into(),
+            desc: ui.l.t("ui.skill_fix_desc").into(),
+            trigger: "/fix".into(),
+            quick: Some(QuickSel::Style(Style::Bugfix)),
+        },
+        SkillEntry {
+            title: ui.l.t("ui.skill_sdd").into(),
+            desc: ui.l.t("ui.skill_sdd_desc").into(),
+            trigger: "/sdd".into(),
+            quick: Some(QuickSel::Structure("spec".into())),
+        },
+        SkillEntry {
+            title: ui.l.t("ui.skill_refactor").into(),
+            desc: ui.l.t("ui.skill_refactor_desc").into(),
+            trigger: "/refactor".into(),
+            quick: Some(QuickSel::Style(Style::Refactor)),
+        },
+        SkillEntry {
+            title: ui.l.t("ui.skill_review").into(),
+            desc: ui.l.t("ui.skill_review_desc").into(),
+            trigger: "/review".into(),
+            quick: Some(QuickSel::Style(Style::Review)),
+        },
+    ];
+    for cap in s.capabilities.iter().take(8) {
+        if list.iter().any(|e| e.trigger == cap.trigger) {
+            continue;
+        }
+        list.push(SkillEntry {
+            title: cap.name.clone(),
+            desc: if cap.description.is_empty() { ui.l.t("ui.skill_project").into() } else { cap.description.clone() },
+            trigger: cap.trigger.clone(),
+            quick: None,
+        });
+    }
+    list
+}
+
+/// Itens dos menus simples: `(rótulo, selecionado)`.
+pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
+    match pop {
+        Pop::Style => Style::ALL
+            .iter()
+            .map(|st| (ui.l.t(style_key(*st)).to_string(), s.settings.style == st.as_str()))
+            .collect(),
+        Pop::Output => vec![
+            (ui.l.t("ui.output_auto").to_string(), s.settings.output_language == "auto"),
+            (ui.l.t("ui.output_en").to_string(), s.settings.output_language == "en"),
+            (ui.l.t("ui.output_pt").to_string(), s.settings.output_language == "pt"),
+        ],
+        Pop::Structure => {
+            let mut items = vec![(ui.l.t("ui.structure_none").to_string(), s.settings.structure_id.is_none())];
+            for st in built_in_structures().into_iter().chain(s.structures.iter().cloned()) {
+                let label = structure_label(ui.l.lang(), &st.id, &st.label);
+                items.push((label, s.settings.structure_id.as_deref() == Some(st.id.as_str())));
+            }
+            items
+        }
+        Pop::HistoryProject => {
+            let mut items = vec![(ui.l.t("ui.all_projects").to_string(), s.history_project.is_none())];
+            for key in &s.history_projects {
+                items.push((short_name(key), s.history_project.as_deref() == Some(key.as_str())));
+            }
+            items
+        }
+        Pop::HistoryModel => {
+            let mut items = vec![(ui.l.t("ui.all_models").to_string(), s.history_model.is_none())];
+            for m in &s.history_models {
+                items.push((m.clone(), s.history_model.as_deref() == Some(m.as_str())));
+            }
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
+    let s = this.st.read(cx);
+    let ui = Ui { p: &crate::theme::DARK, fonts: this.fonts.clone(), l: s.l() };
+    match pop {
+        Pop::Projects => project_entries(s, this.inp.project_filter.read(cx).value().as_ref()).len() + 2,
+        Pop::Level => 5,
+        Pop::Skills => skill_entries(&ui, s).len(),
+        Pop::Cli => s.clis.len() + 1,
+        other => menu_items(&ui, s, other).len(),
+    }
+}
+
+pub fn pop_apply(this: &mut PromptLens, pop: Pop, index: usize, window: &mut gpui::Window, cx: &mut Context<PromptLens>) {
+    let (items_ui, prompt) = {
+        let s = this.st.read(cx);
+        (Ui { p: &crate::theme::DARK, fonts: this.fonts.clone(), l: s.l() }, this.composer_text(cx))
+    };
+    match pop {
+        Pop::Projects => {
+            let (entries, filter) = {
+                let s = this.st.read(cx);
+                let filter = this.inp.project_filter.read(cx).value().to_string();
+                (project_entries(s, &filter), filter)
+            };
+            let _ = filter;
+            if index < entries.len() {
+                let project = entries[index].clone();
+                this.st.update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
+            } else if index == entries.len() {
+                this.st.update(cx, |s, cx| s.select_project(None, prompt, cx));
+            } else {
+                this.pick_folder(window, cx);
+                return;
+            }
+        }
+        Pop::Level => {
+            if let Some(level) = LEVELS.get(index).copied() {
+                this.st.update(cx, |s, cx| s.set_level(level, prompt, cx));
+            }
+        }
+        Pop::Skills => {
+            let entry = {
+                let s = this.st.read(cx);
+                skill_entries(&items_ui, s).into_iter().nth(index)
+            };
+            if let Some(entry) = entry {
+                match entry.quick {
+                    Some(quick) => this.st.update(cx, |s, cx| s.set_quick(quick, cx)),
+                    None => {
+                        let text = format!("{} {}", entry.trigger, prompt.trim_start());
+                        this.close_pop(window, cx);
+                        this.set_composer(&text, window, cx);
+                        return;
+                    }
+                }
+            }
+        }
+        Pop::Cli => {
+            // Trava de 2 cliques: o 1º arma a linha (vermelha), o 2º dispara.
+            if !this.confirm_click(&format!("cli:{index}"), cx) {
+                this.pop_sel = index;
+                return;
+            }
+            let binary = this.st.read(cx).clis.get(index).map(|c| c.binary.clone());
+            this.launch_cli(binary, cx);
+            this.close_pop(window, cx);
+            return;
+        }
+        Pop::Style => {
+            if let Some(style) = Style::ALL.get(index).copied() {
+                this.st.update(cx, |s, cx| s.set_style(style, cx));
+            }
+        }
+        Pop::Output => {
+            let code = ["auto", "en", "pt"].get(index).copied().unwrap_or("auto");
+            this.st.update(cx, |s, cx| s.set_output_language(code, cx));
+        }
+        Pop::Structure => {
+            let id = {
+                let s = this.st.read(cx);
+                let all: Vec<String> =
+                    built_in_structures().into_iter().chain(s.structures.iter().cloned()).map(|x| x.id).collect();
+                if index == 0 { None } else { all.get(index - 1).cloned() }
+            };
+            this.st.update(cx, |s, cx| s.set_default_structure(id, cx));
+        }
+        Pop::HistoryProject => {
+            let key = if index == 0 { None } else { this.st.read(cx).history_projects.get(index - 1).cloned() };
+            this.st.update(cx, |s, cx| {
+                s.history_project = key;
+                s.search_history(cx);
+            });
+        }
+        Pop::HistoryModel => {
+            let model = if index == 0 { None } else { this.st.read(cx).history_models.get(index - 1).cloned() };
+            this.st.update(cx, |s, cx| {
+                s.history_model = model;
+                s.search_history(cx);
+            });
+        }
+    }
+    this.close_pop(window, cx);
+}
+
+fn popover_header(ui: &Ui, title: impl Into<SharedString>, right: Option<AnyElement>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(12.))
+        .py(px(8.))
+        .border_b_1()
+        .border_color(ui.p.border())
+        .child(ui.label(title).text_color(ui.p.text()))
+        .children(right)
+}
+
+pub fn projects_popover(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let filter = this.inp.project_filter.read(cx).value().to_string();
+    let entries = project_entries(s, &filter);
+    let pinned: Vec<(usize, &Project)> = entries.iter().enumerate().filter(|(_, p)| p.pinned).collect();
+    let recent: Vec<(usize, &Project)> = entries.iter().enumerate().filter(|(_, p)| !p.pinned).collect();
+    let row = |i: usize, project: &Project, pinned_section: bool| {
+        let project_c = project.clone();
+        let pin_target = project.clone();
+        let active = this.pop_sel == i;
+        let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
+        ui.menu_row(("proj", i), active)
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(ui.label(project.name.clone()).text_color(if current { p.primary() } else { p.text() }))
+                    .child(ui.mono(project.path.clone(), TEXT_MICRO).text_color(p.muted()).truncate()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(if pinned_section {
+                        ui.micro(ui.l.t("context.unpin")).into_any_element()
+                    } else {
+                        ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms)).into_any_element()
+                    })
+                    .child(
+                        div()
+                            .id(("pin", i))
+                            .px(px(4.))
+                            .cursor_pointer()
+                            .text_color(if pinned_section { p.primary() } else { p.muted() })
+                            .child("★")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                let project = pin_target.clone();
+                                cx.stop_propagation();
+                                this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
+                            })),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let prompt = this.composer_text(cx);
+                let project = project_c.clone();
+                this.st.update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
+                this.close_pop(window, cx);
+            }))
+    };
+    let none_index = entries.len();
+    let panel = ui
+        .popover_surface()
+        .w(px(380.))
+        .max_h(px(340.))
+        .flex()
+        .flex_col()
+        .child(popover_header(ui, ui.l.t("context.project"), Some(ui.kbd("Esc").into_any_element())))
+        .child(
+            div().px(px(10.)).py(px(8.)).child(crate::app::framed_input(ui, &this.inp.project_filter)),
+        )
+        .child(
+            div()
+                .id("projects-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(6.))
+                .pb(px(6.))
+                .flex()
+                .flex_col()
+                .when(!pinned.is_empty(), |d| {
+                    d.child(div().px(px(10.)).py(px(4.)).child(ui.micro(ui.l.t("ui.pinned")).text_color(p.muted())))
+                        .children(pinned.iter().map(|(i, pr)| row(*i, pr, true)))
+                })
+                .when(!recent.is_empty(), |d| {
+                    d.child(div().px(px(10.)).py(px(4.)).child(ui.micro(ui.l.t("ui.recent")).text_color(p.muted())))
+                        .children(recent.iter().map(|(i, pr)| row(*i, pr, false)))
+                })
+                .child(
+                    ui.menu_row("proj-none", this.pop_sel == none_index)
+                        .flex_col()
+                        .items_start()
+                        .gap(px(0.))
+                        .child(ui.label(ui.l.t("context.no_project")).text_color(p.text()))
+                        .child(ui.micro(ui.l.t("ui.no_project_desc")).text_color(p.muted()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let prompt = this.composer_text(cx);
+                            this.st.update(cx, |s, cx| s.select_project(None, prompt, cx));
+                            this.close_pop(window, cx);
+                        })),
+                ),
+        )
+        .child(
+            div().border_t_1().border_color(p.border()).p(px(6.)).child(
+                ui.menu_row("proj-add", this.pop_sel == none_index + 1)
+                    .justify_between()
+                    .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
+                    .child(ui.kbd("Ctrl+O"))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+            ),
+        );
+    panel.into_any_element()
+}
+
+pub fn level_popover(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let used = (s.context_chars() / 4) as f64 / 1000.0;
+    let budget = (s.level.budget() / 4) as f64 / 1000.0;
+    let budget_text = ui.l.f("ui.ctx_budget", &[("used", &format!("{used:.1}")), ("budget", &format!("{budget:.0}"))]);
+    let checklist: [(&str, Level); 6] = [
+        ("ui.ctx_item_rules", Level::Basic),
+        ("ui.ctx_item_tree", Level::Standard),
+        ("ui.ctx_item_git", Level::Standard),
+        ("ui.ctx_item_diff", Level::Deep),
+        ("ui.ctx_item_files", Level::Deep),
+        ("ui.ctx_item_max", Level::Max),
+    ];
+    let panel = ui
+        .popover_surface()
+        .w(px(380.))
+        .flex()
+        .flex_col()
+        .child(popover_header(ui, ui.l.t("ui.ctx_depth"), Some(ui.mono(budget_text, TEXT_MICRO).text_color(p.text2()).into_any_element())))
+        .child(div().flex().flex_col().p(px(6.)).children(LEVELS.iter().enumerate().map(|(i, level)| {
+            let active = s.level == *level;
+            ui.menu_row(("level", i), this.pop_sel == i)
+                .child(
+                    div()
+                        .min_w(px(30.))
+                        .child(ui.mono(format!("{}/5", i + 1), TEXT_MICRO).text_color(if active { p.primary() } else { p.muted() })),
+                )
+                .child(ui.label(ui.l.t(level_label_key(*level))).text_color(if active { p.primary() } else { p.text() }))
+                .when(active, |d| d.child(div().flex_1().flex().justify_end().text_color(p.primary()).child("✓")))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let prompt = this.composer_text(cx);
+                    this.st.update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
+                    this.close_pop(window, cx);
+                }))
+        })))
+        .child(
+            div()
+                .border_t_1()
+                .border_color(p.border())
+                .px(px(14.))
+                .py(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(checklist.iter().map(|(key, min)| {
+                    let on = s.level.at_least(*min) && s.level != Level::Off;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(ui.checkbox_mark(on))
+                        .child(ui.body_sm(ui.l.t(key)).text_color(if on { p.text() } else { p.muted() }))
+                })),
+        )
+        .child(
+            div()
+                .border_t_1()
+                .border_color(p.border())
+                .px(px(14.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
+                .child(ui.micro(if s.prefs.mask_secrets {
+                    ui.l.t("ui.secret_filter_on")
+                } else {
+                    ui.l.t("ui.secret_filter_off")
+                })
+                .text_color(if s.prefs.mask_secrets { p.success() } else { p.warning() })),
+        );
+    panel.into_any_element()
+}
+
+pub fn skills_popover(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let entries = skill_entries(ui, s);
+    let count = entries.len().to_string();
+    ui.popover_surface()
+        .w(px(440.))
+        .max_h(px(300.))
+        .flex()
+        .flex_col()
+        .child(popover_header(ui, ui.l.t("ui.skills"), Some(ui.kbd("Esc").into_any_element())))
+        .child(
+            div()
+                .id("skills-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .children(entries.into_iter().enumerate().map(|(i, e)| {
+                    let selected = s.quick == e.quick.clone().unwrap_or(QuickSel::Auto) && e.quick.is_some();
+                    ui.menu_row(("skill", i), this.pop_sel == i)
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(ui.label(e.title).text_color(if selected { p.primary() } else { p.text() }))
+                                .child(ui.micro(e.desc).text_color(p.muted())),
+                        )
+                        .child(ui.mono(e.trigger, TEXT_MICRO).text_color(p.text2()))
+                        .on_click(cx.listener(move |this, _, window, cx| pop_apply(this, Pop::Skills, i, window, cx)))
+                })),
+        )
+        .child(
+            div()
+                .border_t_1()
+                .border_color(p.border())
+                .px(px(14.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(ui.micro(ui.l.t("ui.nav_hint")))
+                .child(ui.micro(ui.l.f("ui.skills_count", &[("count", &count)]))),
+        )
+        .into_any_element()
+}
+
+pub fn cli_popover(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let n = s.clis.len();
+    ui.popover_surface()
+        .w(px(320.))
+        .flex()
+        .flex_col()
+        .child(popover_header(ui, ui.l.t("ui.send_to_agent"), Some(ui.micro(s.project_name()).into_any_element())))
+        .child(div().p(px(6.)).flex().flex_col().children(s.clis.iter().enumerate().map(|(i, cli)| {
+            let name = match cli.kind {
+                promptlens_core::cli_runner::CliKind::ClaudeCode => "Claude Code CLI",
+                promptlens_core::cli_runner::CliKind::Codex => "Codex CLI",
+                promptlens_core::cli_runner::CliKind::AgyCli => "Agy CLI",
+                promptlens_core::cli_runner::CliKind::CustomCli => "CLI",
+            };
+            let armed = this.is_armed(&format!("cli:{i}"));
+            ui.menu_row(("cli", i), this.pop_sel == i)
+                .justify_between()
+                .when(armed, |d| d.bg(p.danger_tint()).border_1().border_color(p.danger()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(ui.label(name).text_color(if armed { p.danger() } else { p.text() }))
+                        .child(
+                            ui.mono(if armed { ui.l.t("ui.confirm_launch").to_string() } else { cli.binary.clone() }, TEXT_MICRO)
+                                .text_color(if armed { p.danger() } else { p.muted() }),
+                        ),
+                )
+                .child(ui.kbd((i + 1).to_string()))
+                .on_click(cx.listener(move |this, _, window, cx| pop_apply(this, Pop::Cli, i, window, cx)))
+        })))
+        .child(
+            div().border_t_1().border_color(p.border()).p(px(6.)).child(
+                ui.menu_row("cli-wt", this.pop_sel == n)
+                    .justify_between()
+                    .when(this.is_armed(&format!("cli:{n}")), |d| d.bg(p.danger_tint()).border_1().border_color(p.danger()))
+                    .child(
+                        ui.label(if this.is_armed(&format!("cli:{n}")) {
+                            ui.l.t("ui.confirm_launch")
+                        } else {
+                            ui.l.t("ui.open_wt")
+                        })
+                        .text_color(if this.is_armed(&format!("cli:{n}")) { p.danger() } else { p.text() }),
+                    )
+                    .child(ui.kbd("Ctrl+T"))
+                    .on_click(cx.listener(move |this, _, window, cx| pop_apply(this, Pop::Cli, n, window, cx))),
+            ),
+        )
+        .child(
+            div().px(px(14.)).pb(px(8.)).child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted())),
+        )
+        .into_any_element()
+}
+
+pub fn menu_popover(this: &PromptLens, ui: &Ui, s: &AppState, pop: Pop, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let items = menu_items(ui, s, pop);
+    ui.popover_surface()
+        .w(px(300.))
+        .max_h(px(320.))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id("menu-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .children(items.into_iter().enumerate().map(|(i, (label, selected))| {
+                    ui.menu_row(("menu", i), this.pop_sel == i)
+                        .justify_between()
+                        .child(ui.label(label).text_color(if selected { p.primary() } else { p.text() }))
+                        .when(selected, |d| d.child(div().text_color(p.primary()).child("✓")))
+                        .on_click(cx.listener(move |this, _, window, cx| pop_apply(this, pop, i, window, cx)))
+                })),
+        )
+        .into_any_element()
+}
+
+/// Camada de popover: captura o foco/teclado enquanto está aberta e fecha ao clicar fora.
+pub fn overlay(this: &PromptLens, ui: &Ui, s: &AppState, mode: Mode, cx: &Context<PromptLens>) -> Option<AnyElement> {
+    let pop = this.pop?;
+    let panel = match pop {
+        Pop::Projects => projects_popover(this, ui, s, cx),
+        Pop::Level => level_popover(this, ui, s, cx),
+        Pop::Skills => skills_popover(this, ui, s, cx),
+        Pop::Cli => cli_popover(this, ui, s, cx),
+        other => menu_popover(this, ui, s, other, cx),
+    };
+    let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) = match (mode, pop) {
+        (Mode::Floating, Pop::Projects) => (Some(14.), Some(50.), None, None),
+        (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
+        (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
+        (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
+        (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
+        (Mode::Workbench, Pop::Level) => (Some(240.), Some(360.), None, None),
+        (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
+        (Mode::Workbench, Pop::Cli) => (None, None, Some(24.), Some(70.)),
+        (Mode::Workbench, Pop::HistoryProject) => (Some(560.), Some(120.), None, None),
+        (Mode::Workbench, Pop::HistoryModel) => (Some(720.), Some(120.), None, None),
+        (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
+        (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
+    };
+    let anchored = div()
+        .absolute()
+        .when_some(left, |d, v| d.left(px(v)))
+        .when_some(top, |d, v| d.top(px(v)))
+        .when_some(right, |d, v| d.right(px(v)))
+        .when_some(bottom, |d, v| d.bottom(px(v)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(panel);
+    Some(
+        div()
+            .id("popover-layer")
+            .absolute()
+            .inset_0()
+            .track_focus(&this.overlay_focus)
+            .key_context("PromptLens Popover")
+            .on_key_down(cx.listener(|this, event, window, cx| this.on_overlay_key(event, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_pop(window, cx)))
+            .child(anchored)
+            .into_any_element(),
+    )
+}
+
+/// `Testar` / estado da conexão como texto curto colorido.
+pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
+    let p = ui.p;
+    Some(match conn? {
+        Conn::Testing => ui.micro(ui.l.t("ui.testing")).into_any_element(),
+        Conn::Ok(ms) => ui.micro(ui.l.f("ui.conn_ok", &[("ms", &ms.to_string())])).text_color(p.success()).into_any_element(),
+        Conn::Failed(error) => ui.micro(ui.l.f("ui.conn_fail", &[("error", error)])).text_color(p.danger()).into_any_element(),
+    })
+}
+
+pub fn fallback_on_label(ui: &Ui, on: FallbackOn) -> SharedString {
+    match on {
+        FallbackOn::Transient => ui.l.t("models.fallback_transient"),
+        FallbackOn::Any => ui.l.t("models.fallback_any"),
+    }
+}

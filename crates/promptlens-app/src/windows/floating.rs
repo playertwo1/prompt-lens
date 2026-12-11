@@ -1,0 +1,143 @@
+//! Modo Flutuante (command bar `760×460`): T1, T2, T9–T12, T15 e T16 do Stitch UI Kit.
+//!
+//! T1/T15: composer + pills + preview de contexto (Dark/Light pelo mesmo código, só a paleta muda).
+//! T2/T16: resultado estruturado, banner de segredos mascarados e log de fallback.
+//! T9–T12: popovers de skills, CLI, projetos e nível de contexto (`views::shared::overlay`).
+
+use crate::app::PromptLens;
+use crate::state::{AppState, Mode, Phase};
+use crate::theme::{RADIUS_LG, TEXT_MICRO};
+use crate::views::shared::{
+    brand, composer_card, context_strip, delivery_bar, expand_button, failure_view, fallback_log, level_pill,
+    model_indicator, overlay, progress_view, project_pill, quick_pills, result_badge, result_card, secrets_banner,
+    settings_button, shortcut_hint,
+};
+use crate::widgets::Ui;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+
+pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
+    let s = this.st.read(cx);
+    let p = ui.p;
+    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let busy = s.phase.busy();
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .py(px(10.))
+        .border_b_1()
+        .border_color(p.border())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(brand(ui))
+                .child(project_pill(this, ui, s, cx))
+                .child(if has_result {
+                    result_badge(ui, s).unwrap_or_else(|| level_pill(ui, s, cx).into_any_element())
+                } else {
+                    level_pill(ui, s, cx).into_any_element()
+                }),
+        )
+        .child(div().flex().items_center().gap(px(8.)).child(settings_button(ui, cx)).child(expand_button(ui, Mode::Floating, cx)));
+
+    let (body, footer): (AnyElement, AnyElement) = if busy {
+        (progress_view(ui, s, cx), footer_input(ui, s, cx).into_any_element())
+    } else if has_result {
+        (result_body(this, ui, s, cx), footer_result(ui, cx).into_any_element())
+    } else {
+        (input_body(this, ui, s, cx), footer_input(ui, s, cx).into_any_element())
+    };
+
+    let panel = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_LG))
+        .overflow_hidden()
+        .bg(p.surface())
+        .child(header)
+        .child(div().flex().flex_col().flex_1().min_h_0().px(px(14.)).py(px(12.)).gap(px(10.)).child(body))
+        .child(footer);
+
+    div()
+        .size_full()
+        .relative()
+        .child(panel)
+        .children(overlay(this, ui, s, Mode::Floating, cx))
+        .into_any_element()
+}
+
+fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(px(10.))
+        .child(composer_card(this, ui, s, cx))
+        .child(quick_pills(this, ui, s, cx))
+        .child(crate::views::quick::slots_bar(this, ui, s, cx))
+        .child(match &s.phase {
+            Phase::Failed(message) => failure_view(ui, message, cx),
+            _ => context_strip(this, ui, s, cx, 8).into_any_element(),
+        })
+        .into_any_element()
+}
+
+fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(px(8.))
+        .children(secrets_banner(this, ui, s, cx))
+        .children(fallback_log(ui, s))
+        .child(result_card(this, ui, s, cx))
+        .into_any_element()
+}
+
+fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(ui.p.border())
+        .child(model_indicator(ui, s, cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
+                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
+        )
+}
+
+fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(ui.p.border())
+        .child(shortcut_hint(ui, "Esc", ui.l.t("ui.close")))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(2.))
+                .child(delivery_bar(ui, cx))
+                .child(ui.micro(ui.l.t("ui.paste_hint")).text_size(px(TEXT_MICRO)).text_color(ui.p.muted())),
+        )
+}

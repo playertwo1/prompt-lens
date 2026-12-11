@@ -1,0 +1,276 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(dead_code)]
+mod app;
+mod backend;
+mod engine;
+mod i18n;
+mod markdown;
+mod prefs;
+mod state;
+mod theme;
+mod views;
+mod widgets;
+mod windows;
+
+use app::{
+    PasteKind, PromptLens, bind_keys, close_window, focus_editor, install_rebind_channel, mode_size, push_startup_warning,
+    set_active_hotkey, trim_when_idle,
+};
+use async_channel::Sender;
+use gpui::{App, AsyncApp, Bounds, QuitMode, WindowBounds, WindowHandle, WindowOptions, prelude::*};
+use gpui_component::Root;
+use promptlens_platform::{
+    traits::HotkeySpec,
+    windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray},
+};
+use state::Mode;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+struct ComponentsInitialized;
+impl gpui::Global for ComponentsInitialized {}
+
+fn open_window(
+    cx: &mut App,
+    mode: Mode,
+    previous: WindowsPasteBack,
+    selection: Option<String>,
+    benchmark: Option<(Instant, Sender<Option<f64>>)>,
+) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
+    if !cx.has_global::<ComponentsInitialized>() {
+        gpui_component::init(cx);
+        bind_keys(cx);
+        cx.set_global(ComponentsInitialized);
+    }
+    let bounds = Bounds::centered(None, mode_size(mode), cx);
+    cx.open_window(
+        WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+        move |window, cx| {
+            window.set_window_title("PromptLens");
+            focus_editor(window, cx);
+            if let Some((started, finished)) = benchmark {
+                // GPUI calls on_next_frame before drawing/presenting. The second
+                // callback runs after the first frame has been submitted to D3D.
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |_, _| {
+                        let _ = finished.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
+                    });
+                });
+            }
+            let view = cx.new(|cx| {
+                let mut view = PromptLens::new(mode, previous, window, cx);
+                if let Some(text) = &selection {
+                    view.set_composer(text, window, cx);
+                }
+                view.focus_composer(window, cx);
+                view
+            });
+            let editor = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let previous = editor.upgrade().map(|view| view.read(cx).previous);
+                if let Some(previous) = previous {
+                    close_window(window, cx, previous, PasteKind::None);
+                }
+                false
+            });
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    )
+}
+
+fn ui_prefs() -> prefs::Prefs {
+    prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir())
+}
+
+/// Atalho das preferências; inválido vira o padrão (com aviso na janela).
+fn configured_hotkey() -> HotkeySpec {
+    let text = ui_prefs().hotkey;
+    HotkeySpec::parse(&text).unwrap_or_else(|error| {
+        push_startup_warning(format!("Atalho configurado inválido ({error}). Usando {}.", HotkeySpec::default_hotkey()));
+        HotkeySpec::default_hotkey()
+    })
+}
+
+async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
+    let (send, events) = async_channel::unbounded();
+    // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
+    let tray = WindowsTray::new()?;
+    tray.on_event({
+        let send = send.clone();
+        move |event| {
+            let _ = send.try_send(event);
+        }
+    });
+    let requested = configured_hotkey();
+    let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
+        hotkey.on_open(move |event| {
+            let _ = send.try_send(event);
+        });
+        // Atalho ocupado por outro programa: cai em Ctrl+Alt+P e avisa na janela.
+        let outcome = hotkey.register(&requested)?;
+        set_active_hotkey(outcome.active.to_string());
+        if let Some(warning) = outcome.warning {
+            eprintln!("PromptLens: {warning}");
+            push_startup_warning(warning);
+        }
+        Ok(hotkey)
+    }));
+    // Configurações troca o atalho ao vivo: esta tarefa (mesma thread que registrou o atalho)
+    // desregistra o anterior e registra o novo, e devolve o resultado.
+    let rebind_requests = install_rebind_channel();
+    let rebind_task = cx.spawn({
+        let hotkey = hotkey.clone();
+        async move |_cx| {
+            while let Ok(request) = rebind_requests.recv().await {
+                let result = match &*hotkey {
+                    Ok(hotkey) => hotkey.rebind(&request.spec).map(|active| {
+                        set_active_hotkey(active.to_string());
+                        active.to_string()
+                    }),
+                    Err(error) => Err(error.clone()),
+                };
+                let _ = request.reply.send(result).await;
+            }
+        }
+    });
+    if let Err(error) = &*hotkey {
+        eprintln!("PromptLens: {error}");
+        push_startup_warning(format!("Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja."));
+    }
+    if tray_only {
+        trim_when_idle(cx).await;
+    }
+    let mut handle = None::<WindowHandle<Root>>;
+    if !tray_only {
+        handle = Some(
+            cx.update(|cx| open_window(cx, Mode::Floating, WindowsPasteBack::capture(), None, None))
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+    }
+
+    while let Ok(event) = events.recv().await {
+        let (target, toggle) = match event {
+            DesktopEvent::Open(target) => (target, false),
+            DesktopEvent::ToggleMode(target) => (target, true),
+            DesktopEvent::Exit => break,
+        };
+        // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
+        // Precisa rodar antes de o PromptLens tomar o foco.
+        let selection = if !toggle && ui_prefs().capture_selection {
+            cx.background_executor().spawn(async move { target.capture_selected_text() }).await
+        } else {
+            None
+        };
+        if let Some(open) = handle
+            && open
+                .update(cx, |root, window, cx| {
+                    focus_editor(window, cx);
+                    let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
+                    view.update(cx, |view, cx| {
+                        if target.validate_target().is_ok() {
+                            view.previous = target;
+                        }
+                        if let Some(text) = &selection {
+                            view.set_composer(text, window, cx);
+                        }
+                        if toggle {
+                            view.toggle_mode(window, cx);
+                        } else {
+                            view.focus_composer(window, cx);
+                        }
+                    });
+                })
+                .is_ok()
+        {
+            continue;
+        }
+        let mode = if toggle {
+            Mode::Workbench
+        } else {
+            Mode::Floating
+        };
+        let task = cx.update(|cx| open_window(cx, mode, target, selection, None));
+        match task.await {
+            Ok(open) => handle = Some(open),
+            Err(error) => eprintln!("PromptLens: {error}"),
+        }
+    }
+    drop(rebind_task);
+    drop(hotkey);
+    drop(tray);
+    Ok(())
+}
+
+async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
+    let mut samples = Vec::new();
+    for cycle in 1..=5 {
+        trim_when_idle(cx).await;
+        let (finished, rendered) = async_channel::bounded(1);
+        let task = cx.update(|cx| {
+            open_window(
+                cx,
+                Mode::Floating,
+                WindowsPasteBack::capture(),
+                None,
+                Some((Instant::now(), finished.clone())),
+            )
+        });
+        let window = task.await.map_err(|e| e.to_string())?;
+        let timeout = cx.background_executor().spawn({
+            let timer = cx.background_executor().timer(Duration::from_secs(5));
+            async move {
+                timer.await;
+                let _ = finished.try_send(None);
+            }
+        });
+        let sample = rendered.recv().await.ok().flatten();
+        drop(timeout);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .map_err(|e| e.to_string())?;
+        let ms = sample.ok_or_else(|| format!("ciclo {cycle}: nenhum frame em 5 s"))?;
+        println!("open-{cycle}-ms={ms:.3}");
+        samples.push(ms);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!("median-open-ms={:.3}", samples[2]);
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    let mut tray_only = false;
+    let mut benchmark = false;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--tray" => tray_only = true,
+            "--bench-open" => benchmark = true,
+            _ => {}
+        }
+    }
+
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let run_failed = failed.clone();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.spawn(async move |cx| {
+                let result = if benchmark {
+                    bench_open(cx).await
+                } else {
+                    desktop(cx, tray_only).await
+                };
+                if let Err(error) = result {
+                    eprintln!("PromptLens: {error}");
+                    run_failed.set(true);
+                }
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    if failed.get() {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}

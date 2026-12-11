@@ -1,0 +1,861 @@
+use crate::autostart::{RUN_KEY_PATH, RunKeyStore};
+use crate::opener::{OpenPlan, OpenRequest, plan_open};
+use crate::terminal::{LaunchRequest, plan_launch};
+use crate::traits::{
+    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteBack, PasteMode, SystemTray, TerminalLauncher,
+    register_with_fallback, swap_registration, uipi_blocks,
+};
+use global_hotkey::{
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+    hotkey::{Code, HotKey, Modifiers},
+};
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem},
+};
+use windows::{
+    Win32::{
+    Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND},
+    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    System::{
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+            OpenClipboard, SetClipboardData,
+        },
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        ProcessStatus::K32EmptyWorkingSet,
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+            RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+        },
+        Threading::{
+            AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+            OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    },
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+            SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+            VK_V,
+        },
+        WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
+            SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
+        },
+        Shell::ShellExecuteW,
+    },
+    },
+    core::{PCWSTR, w},
+};
+
+const TRAY_ID: &str = "promptlens";
+const TRAY_OPEN_ID: &str = "open-promptlens";
+const TRAY_TOGGLE_ID: &str = "toggle-mode";
+const TRAY_EXIT_ID: &str = "exit-promptlens";
+
+#[derive(Clone, Copy)]
+pub enum DesktopEvent {
+    Open(WindowsPasteBack),
+    ToggleMode(WindowsPasteBack),
+    Exit,
+}
+
+pub struct WindowsHotkey {
+    manager: GlobalHotKeyManager,
+    /// Id do atalho ativo, lido pelo handler de eventos (muda quando cai na reserva).
+    active_id: Arc<AtomicU32>,
+    registered: Mutex<Option<HotKey>>,
+}
+
+/// `HotkeySpec` → `HotKey` do `global-hotkey`.
+pub fn to_hotkey(spec: &HotkeySpec) -> Result<HotKey, String> {
+    let mut mods = Modifiers::empty();
+    for (on, flag) in [
+        (spec.ctrl, Modifiers::CONTROL),
+        (spec.alt, Modifiers::ALT),
+        (spec.shift, Modifiers::SHIFT),
+        (spec.win, Modifiers::META),
+    ] {
+        if on {
+            mods |= flag;
+        }
+    }
+    let name = match spec.key.as_str() {
+        k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic() => format!("Key{k}"),
+        k if k.len() == 1 => format!("Digit{k}"),
+        "Up" => "ArrowUp".to_string(),
+        "Down" => "ArrowDown".to_string(),
+        "Left" => "ArrowLeft".to_string(),
+        "Right" => "ArrowRight".to_string(),
+        other => other.to_string(),
+    };
+    let code = Code::from_str(&name).map_err(|_| format!("tecla não suportada: {}", spec.key))?;
+    Ok(HotKey::new(Some(mods), code))
+}
+
+impl WindowsHotkey {
+    pub fn new() -> Result<Self, String> {
+        let manager = GlobalHotKeyManager::new()
+            .map_err(|e| format!("could not initialize global hotkey manager: {e}"))?;
+        Ok(Self { manager, active_id: Arc::new(AtomicU32::new(0)), registered: Mutex::new(None) })
+    }
+
+    pub fn on_open(&self, emit: impl Fn(DesktopEvent) + Send + Sync + 'static) {
+        let active = self.active_id.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            if event.id == active.load(Ordering::Relaxed) && event.state == HotKeyState::Pressed {
+                emit(DesktopEvent::Open(WindowsPasteBack::capture()));
+            }
+        }));
+    }
+
+    /// Registra `requested`; se estiver ocupado, cai em `Ctrl+Alt+P` e devolve um aviso para a UI.
+    pub fn register(&self, requested: &HotkeySpec) -> Result<HotkeyOutcome, String> {
+        register_with_fallback(requested, |spec| {
+            let hotkey = to_hotkey(spec)?;
+            self.manager.register(hotkey).map_err(|e| e.to_string())?;
+            let mut slot = self.registered.lock().unwrap();
+            if let Some(old) = slot.replace(hotkey) {
+                let _ = self.manager.unregister(old);
+            }
+            self.active_id.store(hotkey.id(), Ordering::Relaxed);
+            Ok(())
+        })
+    }
+}
+
+impl WindowsHotkey {
+    /// Troca o atalho ativo por `requested` sem reiniciar: desregistra o anterior, registra o novo
+    /// e, se estiver ocupado por outro programa, devolve o anterior ao lugar e retorna o erro (sem
+    /// cair na reserva: quem pediu precisa saber que o atalho escolhido não ficou ativo).
+    pub fn rebind(&self, requested: &HotkeySpec) -> Result<HotkeySpec, String> {
+        let next = to_hotkey(requested)?;
+        let mut slot = self.registered.lock().unwrap();
+        let previous = *slot;
+        swap_registration(
+            previous.as_ref(),
+            &next,
+            |old| {
+                let _ = self.manager.unregister(*old);
+            },
+            |key| self.manager.register(*key).map_err(|e| e.to_string()),
+        )?;
+        *slot = Some(next);
+        self.active_id.store(next.id(), Ordering::Relaxed);
+        Ok(requested.clone())
+    }
+}
+
+impl GlobalHotkey for WindowsHotkey {
+    fn register_prompt_lens(&self) -> Result<(), String> {
+        self.register(&HotkeySpec::default_hotkey()).map(|_| ())
+    }
+}
+
+pub struct WindowsTray {
+    _tray: TrayIcon,
+}
+
+impl WindowsTray {
+    pub fn new() -> Result<Self, String> {
+        let menu = Menu::new();
+        let open = MenuItem::with_id(TRAY_OPEN_ID, "Abrir PromptLens", true, None);
+        let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, "Alternar Modo", true, None);
+        let exit = MenuItem::with_id(TRAY_EXIT_ID, "Sair", true, None);
+        menu.append_items(&[&open, &toggle, &exit])
+            .map_err(|e| e.to_string())?;
+
+        // An opaque blue tile with a white prompt chevron and cursor.
+        let mut rgba = Vec::new();
+        for y in 0_i32..16 {
+            for x in 0_i32..16 {
+                let chevron = (4..=8).contains(&x) && ((y - 7).abs() - (8 - x)).abs() <= 1;
+                let cursor = (9..=12).contains(&x) && y == 11;
+                rgba.extend_from_slice(if chevron || cursor {
+                    &[255, 255, 255, 255]
+                } else {
+                    &[37, 99, 235, 255]
+                });
+            }
+        }
+        let icon = Icon::from_rgba(rgba, 16, 16).map_err(|e| e.to_string())?;
+        let tray = TrayIconBuilder::new()
+            .with_id(TRAY_ID)
+            .with_icon(icon)
+            .with_tooltip("PromptLens")
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .build()
+            .map_err(|e| format!("could not create system tray icon: {e}"))?;
+        Ok(Self { _tray: tray })
+    }
+
+    pub fn on_event(&self, emit: impl Fn(DesktopEvent) + Clone + Send + Sync + 'static) {
+        let menu_target = Arc::new(Mutex::new(WindowsPasteBack::default()));
+        let click_target = menu_target.clone();
+        let click_emit = emit.clone();
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if let TrayIconEvent::Click {
+                id,
+                button,
+                button_state: MouseButtonState::Down,
+                ..
+            } = event
+                && id.as_ref() == TRAY_ID
+            {
+                match button {
+                    // tray-icon activates its hidden menu window after this callback.
+                    MouseButton::Right => {
+                        *click_target.lock().unwrap() = WindowsPasteBack::capture()
+                    }
+                    MouseButton::Left => {
+                        click_emit(DesktopEvent::Open(WindowsPasteBack::capture()))
+                    }
+                    _ => {}
+                }
+            }
+        }));
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            let target = || *menu_target.lock().unwrap();
+            match event.id.as_ref() {
+                TRAY_OPEN_ID => emit(DesktopEvent::Open(target())),
+                TRAY_TOGGLE_ID => emit(DesktopEvent::ToggleMode(target())),
+                TRAY_EXIT_ID => emit(DesktopEvent::Exit),
+                _ => {}
+            }
+        }));
+    }
+}
+
+impl SystemTray for WindowsTray {
+    fn create(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct WindowsPasteBack {
+    // HWNDs identify windows across threads. Keep the numeric value in events.
+    previous: isize,
+}
+
+impl WindowsPasteBack {
+    pub fn capture() -> Self {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            let mut process = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process == GetCurrentProcessId() {
+                return Self::default();
+            }
+            Self::from_hwnd(hwnd)
+        }
+    }
+
+    pub fn from_hwnd(previous: HWND) -> Self {
+        Self {
+            previous: previous.0 as isize,
+        }
+    }
+
+    pub fn previous(&self) -> HWND {
+        HWND(self.previous as *mut _)
+    }
+
+    pub fn validate_target(&self) -> Result<(), String> {
+        if self.previous == 0 {
+            return Err("nenhuma janela anterior disponível".into());
+        }
+        if !unsafe { IsWindow(Some(self.previous())) }.as_bool() {
+            return Err("a janela anterior foi fechada ou é inválida".into());
+        }
+        Ok(())
+    }
+
+    pub fn restore_focus(&self) -> Result<(), String> {
+        self.validate_target()?;
+        let hwnd = self.previous();
+        unsafe {
+            if GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd).as_bool() {
+                return Err("o Windows não permitiu reativar a janela anterior".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_foreground(&self) -> bool {
+        (unsafe { GetForegroundWindow() }) == self.previous()
+    }
+
+    pub fn paste_clipboard(&self) -> Result<(), String> {
+        self.paste_clipboard_with(PasteMode::CtrlV)
+    }
+
+    /// A janela de destino roda como administrador e o PromptLens não: o Windows (UIPI) descarta
+    /// a entrada simulada. Nesse caso só dá para deixar o texto na área de transferência.
+    pub fn is_target_elevated(&self) -> bool {
+        self.previous != 0 && uipi_blocks(is_window_elevated(self.previous()), is_current_process_elevated())
+    }
+
+    /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
+    pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), String> {
+        self.validate_target()?;
+        if self.is_target_elevated() {
+            return Err(ELEVATED_TARGET.into());
+        }
+        unsafe {
+            if GetForegroundWindow() != self.previous() {
+                return Err("o foco saiu da janela anterior antes da colagem".into());
+            }
+            let inputs: Vec<INPUT> = match mode {
+                PasteMode::CtrlV => vec![
+                    key(VK_CONTROL, false),
+                    key(VK_V, false),
+                    key(VK_V, true),
+                    key(VK_CONTROL, true),
+                ],
+                PasteMode::CtrlShiftV => vec![
+                    key(VK_CONTROL, false),
+                    key(VK_SHIFT, false),
+                    key(VK_V, false),
+                    key(VK_V, true),
+                    key(VK_SHIFT, true),
+                    key(VK_CONTROL, true),
+                ],
+            };
+            if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
+                return Err(format!("o Windows não enviou todo o atalho {}", mode.label()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Captura o texto selecionado na janela anterior (`Ctrl+C` simulado), restaurando o texto que
+    /// estava na área de transferência. `None` se não há seleção, a janela é elevada (UIPI) ou o
+    /// foco já saiu dela. Deve rodar fora da thread de UI (espera as teclas do atalho subirem).
+    pub fn capture_selected_text(&self) -> Option<String> {
+        if self.validate_target().is_err() || self.is_target_elevated() {
+            return None;
+        }
+        // Com Ctrl/Shift/Alt do atalho global ainda pressionados, o Ctrl+C viraria outro comando.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        while !paste_keys_released() {
+            if std::time::Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !self.is_foreground() {
+            return None;
+        }
+        let owner = self.previous as isize;
+        let before = unsafe { GetClipboardSequenceNumber() };
+        let previous_text = read_clipboard_text();
+        let inputs = [key(VK_CONTROL, false), key(VK_C, false), key(VK_C, true), key(VK_CONTROL, true)];
+        if unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } != inputs.len() as u32 {
+            return None;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
+        while unsafe { GetClipboardSequenceNumber() } == before {
+            if std::time::Instant::now() > deadline {
+                return None; // nada selecionado: o clipboard não mudou
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let captured = read_clipboard_text().filter(|t| !t.trim().is_empty());
+        if let Some(old) = previous_text {
+            let _ = copy_to_clipboard(owner, &old);
+        }
+        captured
+    }
+}
+
+const ELEVATED_TARGET: &str = "a janela de destino roda como administrador e o Windows bloqueia a colagem automática; \
+     o texto está na área de transferência, cole com Ctrl+V";
+
+fn process_elevated(process: HANDLE) -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+pub fn is_current_process_elevated() -> bool {
+    process_elevated(unsafe { GetCurrentProcess() })
+}
+
+/// Sem acesso ao processo da janela (negado) conta como elevada: é o que o UIPI faria.
+pub fn is_window_elevated(hwnd: HWND) -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(process) => {
+                let elevated = process_elevated(process);
+                let _ = CloseHandle(process);
+                elevated
+            }
+            Err(_) => true,
+        }
+    }
+}
+
+impl PasteBack for WindowsPasteBack {
+    fn paste_text(&self, text: &str) -> Result<(), String> {
+        self.validate_target()?;
+        copy_to_clipboard(unsafe { GetForegroundWindow().0 as isize }, text)?;
+        self.restore_focus()?;
+        self.paste_clipboard()
+    }
+}
+
+pub fn activate_editor(handle: isize) -> Result<(), String> {
+    let window = HWND(handle as *mut _);
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() {
+            return Err("a janela do PromptLens foi fechada".into());
+        }
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindowAsync(window, SW_RESTORE);
+        }
+        let foreground = GetForegroundWindow();
+        if foreground == window || SetForegroundWindow(window).as_bool() {
+            return Ok(());
+        }
+
+        // Share the foreground queue briefly when Windows refuses a transfer.
+        // Simulating Alt here would leave menu focus in apps such as Notepad.
+        let current_thread = GetCurrentThreadId();
+        let foreground_thread = GetWindowThreadProcessId(foreground, None);
+        if foreground_thread != 0
+            && foreground_thread != current_thread
+            && !IsHungAppWindow(foreground).as_bool()
+            && AttachThreadInput(current_thread, foreground_thread, true).as_bool()
+        {
+            let activated = SetForegroundWindow(window).as_bool();
+            let _ = AttachThreadInput(current_thread, foreground_thread, false);
+            if activated {
+                return Ok(());
+            }
+        }
+    }
+    Err("o Windows não permitiu trazer o PromptLens para frente".into())
+}
+
+pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        // EmptyClipboard needs a real owner for subsequent SetClipboardData.
+        OpenClipboard(Some(HWND(owner as *mut _))).map_err(|e| format!("OpenClipboard: {e}"))?;
+        let result = (|| {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>())
+                .map_err(|e| format!("GlobalAlloc: {e}"))?;
+            let ptr = GlobalLock(handle);
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(handle));
+                return Err(
+                    "GlobalLock: falha ao preparar o texto da área de transferência".into(),
+                );
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+            let _ = GlobalUnlock(handle);
+            const CF_UNICODETEXT: u32 = 13;
+            if let Err(error) = EmptyClipboard()
+                .and_then(|()| SetClipboardData(CF_UNICODETEXT, Some(HANDLE(handle.0))).map(|_| ()))
+            {
+                let _ = GlobalFree(Some(handle));
+                return Err(format!("falha ao copiar o texto: {error}"));
+            }
+            Ok(())
+        })();
+        let close = CloseClipboard().map_err(|e| format!("CloseClipboard: {e}"));
+        result.and(close)
+    }
+}
+
+/// Texto atual da área de transferência (`CF_UNICODETEXT`), com algumas tentativas porque outro
+/// programa pode estar com o clipboard aberto.
+pub fn read_clipboard_text() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
+            return None;
+        }
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !opened {
+            return None;
+        }
+        let text = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let global = HGLOBAL(handle.0);
+            let ptr = GlobalLock(global).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let _ = GlobalUnlock(global);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+pub fn paste_keys_released() -> bool {
+    [
+        VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN, VK_V,
+    ]
+    .into_iter()
+    .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
+}
+
+pub fn trim_working_set() {
+    unsafe {
+        if !K32EmptyWorkingSet(GetCurrentProcess()).as_bool() {
+            eprintln!(
+                "PromptLens: trim do working set falhou: {}",
+                windows::core::Error::from_thread()
+            );
+        }
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
+            },
+        },
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Terminal externo, abrir arquivo e iniciar com o Windows
+// -------------------------------------------------------------------------------------------
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).exists()))
+}
+
+/// Abre o Windows Terminal (`wt.exe -d <pasta>`), com reserva para `pwsh.exe`/`powershell.exe`.
+pub struct WindowsTerminalLauncher;
+
+impl TerminalLauncher for WindowsTerminalLauncher {
+    fn launch(&self, request: &LaunchRequest) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        if let Some(dir) = &request.dir
+            && !dir.is_dir()
+        {
+            return Err(format!("pasta do projeto não encontrada: {}", dir.display()));
+        }
+        let prompt_file = write_prompt_file(&request.prompt)?;
+        let plans = plan_launch(request, &prompt_file, &on_path);
+        let mut last = String::from("nenhum terminal disponível");
+        for plan in plans {
+            let mut cmd = std::process::Command::new(&plan.program);
+            cmd.args(&plan.args);
+            if let Some(cwd) = &plan.cwd {
+                cmd.current_dir(cwd);
+            }
+            cmd.creation_flags(if plan.new_console { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW });
+            match cmd.spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last = format!("{}: {e}", plan.program),
+            }
+        }
+        let _ = std::fs::remove_file(&prompt_file);
+        Err(last)
+    }
+}
+
+/// Grava o prompt em `%TEMP%\promptlens-launch\` (o script do terminal lê e apaga o arquivo) e
+/// remove restos com mais de uma hora.
+fn write_prompt_file(prompt: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("promptlens-launch");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("pasta temporária: {e}"))?;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let stale = std::time::Duration::from_secs(3600);
+        for entry in entries.flatten() {
+            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if old.is_some_and(|age| age > stale) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = dir.join(format!("prompt-{}-{nanos}.txt", std::process::id()));
+    std::fs::write(&path, prompt).map_err(|e| format!("prompt temporário: {e}"))?;
+    Ok(path)
+}
+
+/// Abre arquivos no VS Code/Cursor (`-g caminho:linha`) ou no editor padrão do Windows.
+pub struct WindowsFileOpener;
+
+impl FileOpener for WindowsFileOpener {
+    fn open(&self, request: &OpenRequest) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        if !request.path.exists() {
+            return Err(format!("arquivo não encontrado: {}", request.path.display()));
+        }
+        let mut last = String::new();
+        for plan in plan_open(request) {
+            match plan {
+                OpenPlan::Program { program, args } => {
+                    let mut cmd = std::process::Command::new(&program);
+                    cmd.args(&args).creation_flags(CREATE_NO_WINDOW);
+                    match cmd.spawn() {
+                        Ok(_) => return Ok(()),
+                        Err(e) => last = format!("{program}: {e}"),
+                    }
+                }
+                OpenPlan::SystemDefault(path) => {
+                    let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+                    let result = unsafe {
+                        ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+                    };
+                    // ShellExecute devolve um valor > 32 quando funciona.
+                    if result.0 as usize > 32 {
+                        return Ok(());
+                    }
+                    last = format!("ShellExecute falhou (código {})", result.0 as usize);
+                }
+            }
+        }
+        Err(last)
+    }
+}
+
+/// `RunKeyStore` sobre `HKCU\<subkey>` (por padrão a chave `Run` do Windows).
+pub struct RegistryRunKey {
+    subkey: Vec<u16>,
+}
+
+impl Default for RegistryRunKey {
+    fn default() -> Self {
+        Self::at(RUN_KEY_PATH)
+    }
+}
+
+impl RegistryRunKey {
+    /// Outra subchave de `HKCU` (testes manuais usam uma descartável).
+    pub fn at(subkey: &str) -> Self {
+        Self { subkey: subkey.encode_utf16().chain(Some(0)).collect() }
+    }
+
+    fn open(&self, access: windows::Win32::System::Registry::REG_SAM_FLAGS, create: bool) -> Result<Option<HKEY>, String> {
+        let mut key = HKEY::default();
+        let status = unsafe {
+            if create {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(self.subkey.as_ptr()),
+                    None,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    access,
+                    None,
+                    &mut key,
+                    None,
+                )
+            } else {
+                RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(self.subkey.as_ptr()), None, access, &mut key)
+            }
+        };
+        if status.0 == 2 {
+            return Ok(None); // ERROR_FILE_NOT_FOUND
+        }
+        status.ok().map_err(|e| format!("registro: {e}"))?;
+        Ok(Some(key))
+    }
+}
+
+impl RunKeyStore for RegistryRunKey {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else { return Ok(None) };
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let mut len = 0u32;
+        let result = unsafe {
+            let probe = RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
+            if probe.0 == 2 {
+                let _ = RegCloseKey(key);
+                return Ok(None);
+            }
+            let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+            let mut bytes = (buf.len() * 2) as u32;
+            let status =
+                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes));
+            status.ok().map(|()| {
+                let units = (bytes as usize / 2).min(buf.len());
+                String::from_utf16_lossy(&buf[..units]).trim_end_matches('\0').to_string()
+            })
+        };
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        result.map(Some).map_err(|e| format!("registro: {e}"))
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        let key = self.open(KEY_SET_VALUE, true)?.ok_or("registro: chave indisponível")?;
+        let wide_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let data: Vec<u8> = value.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+        let status = unsafe { RegSetValueExW(key, PCWSTR(wide_name.as_ptr()), None, REG_SZ, Some(&data)) };
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        status.ok().map_err(|e| format!("registro: {e}"))
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        let Some(key) = self.open(KEY_SET_VALUE, false)? else { return Ok(()) };
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let status = unsafe { RegDeleteValueW(key, PCWSTR(wide.as_ptr())) };
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        if status.0 == 2 {
+            return Ok(());
+        }
+        status.ok().map_err(|e| format!("registro: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Registro real, mas numa subchave descartável (nunca na `Run` do usuário). Rode com
+    /// `cargo test -p promptlens-platform -- --ignored registry`.
+    #[test]
+    #[ignore = "toca no registro (subchave descartável em HKCU)"]
+    fn registry_run_key_round_trips_in_a_scratch_key() {
+        let store = RegistryRunKey::at(&format!(r"Software\PromptLensTest\{}", std::process::id()));
+        assert_eq!(store.get("PromptLens").unwrap(), None);
+        store.set("PromptLens", r#""C:\x y\promptlens.exe" --tray"#).unwrap();
+        assert_eq!(store.get("PromptLens").unwrap().as_deref(), Some(r#""C:\x y\promptlens.exe" --tray"#));
+        store.remove("PromptLens").unwrap();
+        store.remove("PromptLens").unwrap();
+        assert_eq!(store.get("PromptLens").unwrap(), None);
+        // Limpa a subchave descartável.
+        let _ = std::process::Command::new("reg")
+            .args(["delete", &format!(r"HKCU\Software\PromptLensTest\{}", std::process::id()), "/f"])
+            .output();
+    }
+
+    #[test]
+    fn hotkey_specs_map_to_global_hotkey_codes() {
+        for text in ["Ctrl+Shift+Space", "Ctrl+Alt+P", "Alt+Space", "Ctrl+Shift+P", "Win+Shift+K", "Ctrl+1", "Ctrl+F5", "Ctrl+Up", "Alt+Enter"] {
+            let spec = HotkeySpec::parse(text).unwrap();
+            assert!(to_hotkey(&spec).is_ok(), "{text}");
+        }
+        assert_ne!(
+            to_hotkey(&HotkeySpec::parse("Ctrl+Alt+P").unwrap()).unwrap().id(),
+            to_hotkey(&HotkeySpec::parse("Ctrl+Shift+P").unwrap()).unwrap().id()
+        );
+    }
+
+    #[test]
+    fn every_recorder_key_and_preset_maps_to_a_global_hotkey() {
+        let mut keys: Vec<String> = ('A'..='Z').map(String::from).collect();
+        keys.extend(('0'..='9').map(String::from));
+        keys.extend((1..=12).map(|n| format!("F{n}")));
+        keys.push("Space".into());
+        let mut ids = std::collections::HashSet::new();
+        for key in keys {
+            let spec = HotkeySpec::parse(&format!("Ctrl+Alt+{key}")).unwrap();
+            let hotkey = to_hotkey(&spec).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(ids.insert(hotkey.id()), "id repetido para {key}");
+        }
+        for preset in crate::traits::PRESET_HOTKEYS {
+            assert!(to_hotkey(&HotkeySpec::parse(preset).unwrap()).is_ok(), "{preset}");
+        }
+    }
+
+    #[test]
+    fn rebind_swaps_live_and_keeps_the_previous_when_the_new_one_is_taken() {
+        let spec = |t: &str| HotkeySpec::parse(t).unwrap();
+        let (a, b, c) = (spec("Ctrl+Alt+Shift+F10"), spec("Ctrl+Alt+Shift+F11"), spec("Ctrl+Alt+Shift+F12"));
+        let first = WindowsHotkey::new().unwrap();
+        let other = WindowsHotkey::new().unwrap();
+        first.register(&a).unwrap();
+        // outro "programa" segura B
+        other.register(&b).unwrap();
+
+        // B está ocupado: erro, e A continua ativo.
+        assert!(first.rebind(&b).is_err());
+        assert_eq!(first.active_id.load(Ordering::Relaxed), to_hotkey(&a).unwrap().id());
+        assert!(other.rebind(&b).is_ok(), "re-registrar o mesmo atalho funciona");
+
+        // C está livre: A é liberado (outro gerenciador consegue pegá-lo) e C fica ativo.
+        assert_eq!(first.rebind(&c).unwrap(), c);
+        assert_eq!(first.active_id.load(Ordering::Relaxed), to_hotkey(&c).unwrap().id());
+        let probe = WindowsHotkey::new().unwrap();
+        assert!(probe.rebind(&a).is_ok(), "A foi desregistrado");
+        assert!(probe.rebind(&c).is_err(), "C está registrado por `first`");
+    }
+
+    #[test]
+    fn the_test_process_is_not_elevated_unless_the_runner_is() {
+        // Só garante que a consulta funciona (não trava nem entra em pânico) para este processo.
+        let _ = is_current_process_elevated();
+        assert!(!is_window_elevated(HWND::default()));
+    }
+
+    #[test]
+    fn rejects_null_window_handle_before_touching_clipboard() {
+        let err = WindowsPasteBack::default().paste_text("test").unwrap_err();
+        assert!(err.contains("nenhuma janela"));
+    }
+
+    #[test]
+    fn rejects_invalid_window_handle_before_touching_clipboard() {
+        let err = WindowsPasteBack::from_hwnd(HWND(1usize as *mut _))
+            .paste_text("test")
+            .unwrap_err();
+        assert!(err.contains("inválida"));
+    }
+}

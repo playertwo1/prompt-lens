@@ -1,0 +1,498 @@
+//! Sync multi-máquina por um arquivo JSON compartilhado (OneDrive, pasta de rede, pendrive...) e
+//! Export/Import manual (P4.4, D13).
+//!
+//! - Sincroniza **regras**, **estruturas** personalizadas e **Quick Prompts/pastas** (P5.1). Perfis, configurações, histórico e
+//!   anexos ficam de fora: são da máquina.
+//! - **Nenhuma chave de API sai daqui.** Chaves vivem só no Credential Manager; além disso, todo
+//!   item cujo conteúdo pareça um segredo (`redact_secrets_counted`) é excluído, tanto ao gravar o
+//!   arquivo quanto ao importar um arquivo de terceiros, e o arquivo final é conferido de novo.
+//! - Resolução por `updatedAt`: vence o item mais novo (empate: o local). As alterações locais são
+//!   detectadas por hash do conteúdo (`sync-meta.json`), então nenhum ponto de gravação precisa
+//!   conhecer o sync; exclusões viram *tombstones* para não ressuscitarem na outra máquina.
+
+use super::{Result, Storage, StorageError, now_ms};
+use crate::context::secrets::redact_secrets_counted;
+use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};
+use crate::rules::{Rule, Structure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+pub const SYNC_VERSION: u32 = 1;
+const META_FILE: &str = "sync-meta.json";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncEntry<T> {
+    pub id: String,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default = "none")]
+    pub value: Option<T>,
+}
+
+fn none<T>() -> Option<T> {
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFile {
+    pub version: u32,
+    pub exported_at: i64,
+    #[serde(default)]
+    pub rules: Vec<SyncEntry<Rule>>,
+    #[serde(default)]
+    pub structures: Vec<SyncEntry<Structure>>,
+    #[serde(default)]
+    pub quick_folders: Vec<SyncEntry<QuickFolder>>,
+    #[serde(default)]
+    pub quick_prompts: Vec<SyncEntry<QuickPrompt>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    hash: String,
+    updated_at: i64,
+    deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct SyncMeta {
+    #[serde(default)]
+    rules: BTreeMap<String, Stamp>,
+    #[serde(default)]
+    structures: BTreeMap<String, Stamp>,
+    #[serde(default)]
+    quick_folders: BTreeMap<String, Stamp>,
+    #[serde(default)]
+    quick_prompts: BTreeMap<String, Stamp>,
+}
+
+/// O que um sync fez, para a UI mostrar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Itens que vieram do arquivo (novos, alterados ou excluídos lá).
+    pub pulled: usize,
+    /// Itens locais novos ou mais recentes gravados no arquivo.
+    pub pushed: usize,
+    /// Itens descartados por parecerem conter uma chave/segredo.
+    pub skipped_secrets: usize,
+}
+
+fn fnv(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn json_of<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn has_secret<T: Serialize>(value: &T) -> bool {
+    redact_secrets_counted(&json_of(value)).1 > 0
+}
+
+/// Resultado do merge de uma coleção.
+struct Merged<T> {
+    items: Vec<T>,
+    entries: Vec<SyncEntry<T>>,
+    pulled: usize,
+    pushed: usize,
+    skipped: usize,
+}
+
+fn merge<T>(
+    local: Vec<T>,
+    id_of: impl Fn(&T) -> String,
+    meta: &mut BTreeMap<String, Stamp>,
+    remote: Vec<SyncEntry<T>>,
+    now: i64,
+) -> Merged<T>
+where
+    T: Clone + Serialize,
+{
+    let mut skipped = 0;
+    // 1. Estado local: atualiza os carimbos (alterado => agora; sumiu => tombstone).
+    let mut order: Vec<String> = Vec::new();
+    let mut local_map: HashMap<String, SyncEntry<T>> = HashMap::new();
+    for item in local {
+        let id = id_of(&item);
+        let hash = fnv(&json_of(&item));
+        let stamp = match meta.get(&id) {
+            Some(s) if s.hash == hash && !s.deleted => s.clone(),
+            _ => Stamp { hash, updated_at: now, deleted: false },
+        };
+        meta.insert(id.clone(), stamp.clone());
+        order.push(id.clone());
+        local_map.insert(id.clone(), SyncEntry { id, updated_at: stamp.updated_at, deleted: false, value: Some(item) });
+    }
+    for (id, stamp) in meta.iter_mut() {
+        if local_map.contains_key(id) {
+            continue;
+        }
+        if !stamp.deleted {
+            *stamp = Stamp { hash: String::new(), updated_at: now, deleted: true };
+        }
+        local_map.insert(id.clone(), SyncEntry { id: id.clone(), updated_at: stamp.updated_at, deleted: true, value: None });
+    }
+
+    // 2. Remoto: vence o mais novo; segredos nunca entram.
+    let mut pulled = 0;
+    let mut remote_ids: HashMap<String, i64> = HashMap::new();
+    for entry in remote {
+        if entry.value.as_ref().is_some_and(has_secret) {
+            skipped += 1;
+            continue;
+        }
+        remote_ids.insert(entry.id.clone(), entry.updated_at);
+        let take = match local_map.get(&entry.id) {
+            None => true,
+            Some(mine) => entry.updated_at > mine.updated_at,
+        };
+        if !take {
+            continue;
+        }
+        let entry = if entry.deleted { SyncEntry { value: None, ..entry } } else { entry };
+        if entry.deleted == local_map.get(&entry.id).is_some_and(|m| m.deleted)
+            && entry.value.as_ref().map(json_of) == local_map.get(&entry.id).and_then(|m| m.value.as_ref().map(json_of))
+        {
+            // Mesmo conteúdo, só o carimbo mudou: adota o carimbo sem contar como mudança.
+        } else {
+            pulled += 1;
+        }
+        if !order.contains(&entry.id) {
+            order.push(entry.id.clone());
+        }
+        local_map.insert(entry.id.clone(), entry);
+    }
+
+    // 3. Monta o resultado na ordem local (novos do arquivo no fim).
+    let mut order_seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    let mut entries = Vec::new();
+    let mut pushed = 0;
+    let mut ids: Vec<String> = order.into_iter().filter(|id| order_seen.insert(id.clone())).collect();
+    for id in local_map.keys() {
+        if order_seen.insert(id.clone()) {
+            ids.push(id.clone());
+        }
+    }
+    for id in ids {
+        let Some(entry) = local_map.remove(&id) else { continue };
+        let leaky = entry.value.as_ref().is_some_and(has_secret);
+        if leaky {
+            // Fica na máquina de origem, mas nunca vai para o arquivo compartilhado.
+            skipped += 1;
+        }
+        meta.insert(
+            id.clone(),
+            Stamp {
+                hash: entry.value.as_ref().map(|v| fnv(&json_of(v))).unwrap_or_default(),
+                updated_at: entry.updated_at,
+                deleted: entry.deleted,
+            },
+        );
+        if let Some(v) = &entry.value {
+            items.push(v.clone());
+        }
+        if leaky {
+            continue;
+        }
+        if remote_ids.get(&id).is_none_or(|r| *r < entry.updated_at) {
+            pushed += 1;
+        }
+        entries.push(entry);
+    }
+    Merged { items, entries, pulled, pushed, skipped }
+}
+
+fn read_sync_file(path: &Path) -> Result<Option<SyncFile>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) if t.trim().is_empty() => return Ok(None),
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let file: SyncFile = serde_json::from_str(&text)?;
+    if file.version > SYNC_VERSION {
+        return Err(StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("arquivo de sync de uma versão mais nova ({})", file.version),
+        )));
+    }
+    Ok(Some(file))
+}
+
+fn write_sync_file(path: &Path, file: &SyncFile) -> Result<()> {
+    let text = serde_json::to_string_pretty(file)?;
+    // Cinto e suspensório: o arquivo compartilhado jamais carrega um segredo.
+    if redact_secrets_counted(&text).1 > 0 {
+        return Err(StorageError::SecretDetected("arquivo de sync"));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+impl Storage {
+    fn sync_meta(&self) -> SyncMeta {
+        self.load_json::<SyncMeta>(META_FILE).unwrap_or_default()
+    }
+
+    /// Núcleo: mescla `remote` no estado local, grava o local e devolve o arquivo mesclado.
+    fn merge_remote(&self, remote: Option<SyncFile>, now: i64) -> Result<(SyncFile, SyncReport)> {
+        let mut meta = self.sync_meta();
+        let remote = remote.unwrap_or(SyncFile {
+            version: SYNC_VERSION,
+            exported_at: now,
+            rules: Vec::new(),
+            structures: Vec::new(),
+            quick_folders: Vec::new(),
+            quick_prompts: Vec::new(),
+        });
+        let rules = merge(self.rules()?, |r| r.id.clone(), &mut meta.rules, remote.rules, now);
+        let structures = merge(self.structures()?, |s| s.id.clone(), &mut meta.structures, remote.structures, now);
+        let quick = self.quick()?;
+        let folders = merge(quick.folders, |f| f.id.clone(), &mut meta.quick_folders, remote.quick_folders, now);
+        let prompts = merge(quick.prompts, |p| p.id.clone(), &mut meta.quick_prompts, remote.quick_prompts, now);
+        self.save_rules(rules.items.clone())?;
+        self.save_structures(structures.items.clone())?;
+        self.save_quick(QuickLibrary { folders: folders.items.clone(), prompts: prompts.items.clone() })?;
+        self.save_json(META_FILE, &meta, false)?;
+        let report = SyncReport {
+            pulled: rules.pulled + structures.pulled + folders.pulled + prompts.pulled,
+            pushed: rules.pushed + structures.pushed + folders.pushed + prompts.pushed,
+            skipped_secrets: rules.skipped + structures.skipped + folders.skipped + prompts.skipped,
+        };
+        let file = SyncFile {
+            version: SYNC_VERSION,
+            exported_at: now,
+            rules: rules.entries,
+            structures: structures.entries,
+            quick_folders: folders.entries,
+            quick_prompts: prompts.entries,
+        };
+        Ok((file, report))
+    }
+
+    /// Sync completo: puxa o que for mais novo no arquivo e grava o resultado de volta.
+    pub fn sync_with_file(&self, path: &Path) -> Result<SyncReport> {
+        self.sync_with_file_at(path, now_ms())
+    }
+
+    pub fn sync_with_file_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let remote = read_sync_file(path)?;
+        let (file, report) = self.merge_remote(remote, now)?;
+        write_sync_file(path, &file)?;
+        Ok(report)
+    }
+
+    /// Export manual: grava só o estado local no destino (nada é puxado de lá).
+    pub fn export_json(&self, path: &Path) -> Result<SyncReport> {
+        let (file, report) = self.merge_remote(None, now_ms())?;
+        write_sync_file(path, &file)?;
+        Ok(report)
+    }
+
+    /// Import manual: traz os itens mais novos do arquivo, sem alterá-lo.
+    pub fn import_json(&self, path: &Path) -> Result<SyncReport> {
+        self.import_json_at(path, now_ms())
+    }
+
+    pub fn import_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
+        let (_, report) = self.merge_remote(Some(remote), now)?;
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::Profile;
+
+    const KEY: &str = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+
+    fn store() -> (tempfile::TempDir, Storage) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::open(dir.path().join("data")).unwrap();
+        (dir, s)
+    }
+
+    fn rule(id: &str, text: &str) -> Rule {
+        Rule { id: id.into(), text: text.into(), scope: String::new(), enabled: true }
+    }
+
+    #[test]
+    fn test_key_is_really_detected_as_a_secret() {
+        assert!(redact_secrets_counted(KEY).1 > 0, "o padrão do teste precisa ser reconhecido");
+    }
+
+    #[test]
+    fn two_machines_converge_with_newest_wins_and_deletions() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("shared").join("sync.json");
+
+        a.save_rules(vec![rule("1", "usar pnpm"), rule("2", "sem emojis")]).unwrap();
+        a.sync_with_file_at(&file, 1_000).unwrap();
+        let report = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(report.pulled, 2);
+        assert_eq!(b.rules().unwrap().len(), 2);
+
+        // B edita a regra 1 e apaga a 2; A, mais velha, edita a 1 antes.
+        a.save_rules(vec![rule("1", "usar npm"), rule("2", "sem emojis")]).unwrap();
+        a.sync_with_file_at(&file, 3_000).unwrap();
+        b.save_rules(vec![rule("1", "usar yarn")]).unwrap();
+        b.sync_with_file_at(&file, 4_000).unwrap();
+        a.sync_with_file_at(&file, 5_000).unwrap();
+
+        let on_a = a.rules().unwrap();
+        assert_eq!(on_a, vec![rule("1", "usar yarn")], "B (mais novo) vence e a exclusão se propaga");
+        assert_eq!(b.rules().unwrap(), on_a);
+    }
+
+    #[test]
+    fn tie_keeps_the_local_item() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("sync.json");
+        a.save_rules(vec![rule("1", "A")]).unwrap();
+        b.save_rules(vec![rule("1", "B")]).unwrap();
+        a.sync_with_file_at(&file, 10).unwrap();
+        b.sync_with_file_at(&file, 10).unwrap();
+        assert_eq!(b.rules().unwrap()[0].text, "B");
+    }
+
+    #[test]
+    fn export_then_import_moves_rules_and_structures_between_machines() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("export.json");
+        a.save_rules(vec![rule("1", "regra")]).unwrap();
+        a.save_structures(vec![Structure { id: "mine".into(), label: "Mine".into(), sections: vec!["A".into()] }]).unwrap();
+        a.export_json(&file).unwrap();
+        let report = b.import_json(&file).unwrap();
+        assert_eq!(report.pulled, 2);
+        assert_eq!(b.rules().unwrap().len(), 1);
+        assert_eq!(b.structures().unwrap()[0].id, "mine");
+        assert!(matches!(b.import_json(&dir.path().join("missing.json")), Err(StorageError::NotFound)));
+    }
+
+    #[test]
+    fn api_keys_never_reach_the_shared_file() {
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+        // Um perfil (que nunca é sincronizado) e uma regra "suja" com uma chave colada por engano.
+        a.save_profiles(vec![Profile::from_preset("p1", "openai")]).unwrap();
+        a.save_rules(vec![rule("ok", "usar pnpm"), rule("leak", &format!("minha chave é {KEY}"))]).unwrap();
+        a.save_structures(vec![Structure { id: "s".into(), label: format!("x {KEY}"), sections: vec!["A".into()] }]).unwrap();
+
+        let report = a.sync_with_file_at(&file, 1).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("sk-proj"), "a chave vazou para o arquivo: {text}");
+        assert!(!text.contains("profiles") && !text.contains("openai"));
+        assert!(text.contains("usar pnpm"));
+        assert_eq!(report.skipped_secrets, 2);
+        assert!(a.rules().unwrap().iter().any(|r| r.id == "leak"), "o item sujo continua só na máquina local");
+
+        // E um arquivo de terceiros com chave não é importado.
+        let hostile = SyncFile {
+            version: 1,
+            exported_at: 1,
+            rules: vec![SyncEntry { id: "evil".into(), updated_at: 99, deleted: false, value: Some(rule("evil", KEY)) }],
+            structures: vec![],
+            quick_folders: vec![],
+            quick_prompts: vec![],
+        };
+        let hostile_path = dir.path().join("hostile.json");
+        std::fs::write(&hostile_path, serde_json::to_string(&hostile).unwrap()).unwrap();
+        let report = a.import_json_at(&hostile_path, 100).unwrap();
+        assert_eq!(report.skipped_secrets, 3, "2 itens locais sujos + 1 hostil do arquivo");
+        assert!(a.rules().unwrap().iter().all(|r| r.id != "evil"));
+    }
+
+    #[test]
+    fn quick_prompts_and_folders_sync_between_machines_without_api_keys() {
+        use crate::quick::{QuickFolder, QuickPrompt, QuickScope};
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("sync.json");
+
+        let mut ok = QuickPrompt::new("ok", "Review", "Revise {{branch}}", 1);
+        ok.pin_slot = Some(5);
+        ok.confirm_2_clicks = true;
+        ok.scope = QuickScope::project("c:/app");
+        ok.folder_id = Some("f".into());
+        let leak = QuickPrompt::new("leak", "Chave", format!("use {KEY}"), 1);
+        a.save_quick(QuickLibrary { folders: vec![QuickFolder::new("f", "Git", 1)], prompts: vec![ok.clone(), leak] }).unwrap();
+        a.save_profiles(vec![Profile::from_preset("p1", "openai")]).unwrap();
+
+        let report = a.sync_with_file_at(&file, 1_000).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("sk-proj") && !text.contains("profiles"), "vazou: {text}");
+        assert!(text.contains("Revise {{branch}}") && text.contains("quickPrompts") && text.contains("quickFolders"));
+        assert_eq!(report.skipped_secrets, 1);
+        assert!(a.quick_prompts().unwrap().iter().any(|p| p.id == "leak"), "o sujo continua só local");
+
+        let pulled = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(pulled.pulled, 2, "1 pasta + 1 snippet");
+        let lib = b.quick().unwrap();
+        assert_eq!(lib.prompts.len(), 1);
+        assert_eq!((lib.prompts[0].pin_slot, lib.prompts[0].confirm_2_clicks), (Some(5), true));
+        assert_eq!(lib.folders[0].name, "Git");
+
+        // B desafixa o slot e apaga a pasta; A recebe as duas coisas.
+        let mut edited = lib.prompts[0].clone();
+        edited.pin_slot = None;
+        edited.folder_id = None;
+        b.save_quick(QuickLibrary { folders: vec![], prompts: vec![edited] }).unwrap();
+        b.sync_with_file_at(&file, 3_000).unwrap();
+        a.sync_with_file_at(&file, 4_000).unwrap();
+        let on_a = a.quick().unwrap();
+        assert!(on_a.folders.is_empty());
+        assert_eq!(on_a.prompts.iter().find(|p| p.id == "ok").unwrap().pin_slot, None);
+
+        // Arquivo de terceiros com chave num snippet não entra.
+        let hostile = SyncFile {
+            version: 1,
+            exported_at: 1,
+            rules: vec![],
+            structures: vec![],
+            quick_folders: vec![],
+            quick_prompts: vec![SyncEntry { id: "evil".into(), updated_at: 99, deleted: false, value: Some(QuickPrompt::new("evil", "x", KEY, 1)) }],
+        };
+        let hp = dir.path().join("hostile.json");
+        std::fs::write(&hp, serde_json::to_string(&hostile).unwrap()).unwrap();
+        a.import_json_at(&hp, 100).unwrap();
+        assert!(a.quick_prompts().unwrap().iter().all(|p| p.id != "evil"));
+    }
+
+    #[test]
+    fn old_sync_files_without_quick_sections_still_load() {
+        let (dir, a) = store();
+        let file = dir.path().join("old.json");
+        std::fs::write(&file, r#"{"version":1,"exportedAt":0,"rules":[],"structures":[]}"#).unwrap();
+        assert!(a.sync_with_file_at(&file, 1).is_ok());
+    }
+
+    #[test]
+    fn rejects_files_from_a_newer_format() {
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+        std::fs::write(&file, r#"{"version":99,"exportedAt":0}"#).unwrap();
+        assert!(a.sync_with_file(&file).is_err());
+    }
+}

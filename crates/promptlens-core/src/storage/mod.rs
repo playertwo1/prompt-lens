@@ -1,0 +1,743 @@
+//! Persistência local em `%APPDATA%\PromptLens` (D5/D11).
+//!
+//! - configurações, perfis, regras, estruturas, projetos e telemetria em JSON (escrita atômica);
+//! - histórico em SQLite com FTS5 (`history`);
+//! - anexos em `attachments/` (módulo `attachments`);
+//! - **nenhuma chave de API**: elas vivem só no `SecretStore` do sistema. Os tipos salvos nem têm
+//!   campo para isso e `save_json` ainda recusa qualquer coisa que pareça um segredo.
+//!
+//! O diretório é sempre configurável; os testes usam pastas temporárias. Um diretório dentro de um
+//! repositório Git é recusado (o app nunca escreve configuração em repositórios do usuário).
+
+pub mod history;
+pub mod sync;
+
+use crate::context::secrets::redact_secrets_counted;
+use crate::fallback::{FallbackOn, Telemetry};
+use crate::presets::{Profile, normalize_profile};
+use crate::providers::ModelInfo;
+use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt, sanitize_library};
+use crate::rules::{Rule, Structure, applicable_rules, project_scope, sanitize_rules, sanitize_structures};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const MAX_RECENT_PROJECTS: usize = 20;
+
+#[derive(Debug)]
+pub enum StorageError {
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    Sql(rusqlite::Error),
+    /// O diretório de dados estaria dentro de um repositório Git.
+    InsideRepository(PathBuf),
+    /// O conteúdo a gravar parece conter uma chave/segredo em texto puro.
+    SecretDetected(&'static str),
+    InvalidProfile(String),
+    NotFound,
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StorageError::Io(e) => write!(f, "erro de arquivo: {e}"),
+            StorageError::Json(e) => write!(f, "JSON inválido: {e}"),
+            StorageError::Sql(e) => write!(f, "erro no histórico: {e}"),
+            StorageError::InsideRepository(p) => write!(f, "o diretório de dados não pode ficar dentro de um repositório Git: {}", p.display()),
+            StorageError::SecretDetected(name) => write!(f, "recusado: {name} parece conter uma chave em texto puro"),
+            StorageError::InvalidProfile(id) => write!(f, "perfil inválido: {id}"),
+            StorageError::NotFound => write!(f, "não encontrado"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<std::io::Error> for StorageError {
+    fn from(e: std::io::Error) -> Self {
+        StorageError::Io(e)
+    }
+}
+impl From<serde_json::Error> for StorageError {
+    fn from(e: serde_json::Error) -> Self {
+        StorageError::Json(e)
+    }
+}
+impl From<rusqlite::Error> for StorageError {
+    fn from(e: rusqlite::Error) -> Self {
+        StorageError::Sql(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StorageError>;
+
+/// Chave canônica de um projeto: caminho real, `/` como separador, sem `\\?\`, sem barra final e
+/// em minúsculas no Windows (sistema de arquivos sem distinção de caixa).
+pub fn canonical_project_key(path: &Path) -> String {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut s = real.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    while s.len() > 1 && s.ends_with('/') && !s.ends_with(":/") {
+        s.pop();
+    }
+    if cfg!(windows) { s.to_lowercase() } else { s }
+}
+
+static ID_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Id curto único (relógio + contador), sem depender de `uuid`.
+pub fn new_id() -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{:x}{:03x}", nanos, ID_SEQ.fetch_add(1, Ordering::Relaxed) & 0xfff)
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn inside_git_repo(dir: &Path) -> bool {
+    let abs = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir().map(|c| c.join(dir)).unwrap_or_else(|_| dir.to_path_buf()) };
+    abs.ancestors().any(|a| a.join(".git").exists())
+}
+
+// ---------------------------------------------------------------------------
+// Tipos salvos
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// Idioma da interface: `pt-BR` ou `en`.
+    pub ui_language: String,
+    /// Idioma de saída do prompt: `auto` ou código (`en`, `pt`...).
+    pub output_language: String,
+    pub style: String,
+    pub structure_id: Option<String>,
+    pub agent: Option<String>,
+    pub context_level: String,
+    pub fallback_enabled: bool,
+    pub fallback_on: FallbackOn,
+    pub timeout_seconds: u64,
+    /// Opt-in: ler `OPENAI_API_KEY` etc. do ambiente quando não há chave salva.
+    pub allow_env_keys: bool,
+    pub preferred_profile_id: Option<String>,
+    pub selector_profile_id: Option<String>,
+    pub custom_instructions: String,
+    /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
+    pub sync_file_path: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            ui_language: "pt-BR".into(),
+            output_language: "auto".into(),
+            style: "balanced".into(),
+            structure_id: None,
+            agent: None,
+            context_level: "standard".into(),
+            fallback_enabled: true,
+            fallback_on: FallbackOn::Transient,
+            timeout_seconds: 60,
+            allow_env_keys: false,
+            preferred_profile_id: None,
+            selector_profile_id: None,
+            custom_instructions: String::new(),
+            sync_file_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct ProfilesFile {
+    profiles: Vec<Profile>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct RulesFile {
+    rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct StructuresFile {
+    structures: Vec<Structure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    /// Chave canônica (`canonical_project_key`).
+    pub key: String,
+    /// Nome para exibir (último componente do caminho).
+    pub name: String,
+    /// Caminho como o usuário o conhece (canônico, sem `\\?\`).
+    pub path: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub last_used_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ProjectsFile {
+    projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogEntry {
+    pub fetched_ms: i64,
+    pub models: Vec<ModelInfo>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct CatalogFile {
+    catalogs: BTreeMap<String, CatalogEntry>,
+}
+
+// ---------------------------------------------------------------------------
+// Storage
+// ---------------------------------------------------------------------------
+
+pub struct Storage {
+    dir: PathBuf,
+}
+
+impl Storage {
+    /// `%APPDATA%\PromptLens` (ou `~/.config/PromptLens` fora do Windows). Não cria nada.
+    pub fn default_dir() -> PathBuf {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("PromptLens");
+        }
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+        home.join(".config").join("PromptLens")
+    }
+
+    /// Abre (e cria) o diretório de dados. Recusa pastas dentro de repositórios Git.
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
+        let dir = dir.into();
+        if inside_git_repo(&dir) {
+            return Err(StorageError::InsideRepository(dir));
+        }
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn attachments_dir(&self) -> PathBuf {
+        self.dir.join("attachments")
+    }
+
+    pub fn history_path(&self) -> PathBuf {
+        self.dir.join("history.sqlite")
+    }
+
+    /// Abre o histórico em SQLite (cria o esquema na primeira vez).
+    pub fn history(&self) -> Result<history::History> {
+        history::History::open(&self.history_path())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    fn load_json<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+        match std::fs::read_to_string(self.path(name)) {
+            Ok(text) if text.trim().is_empty() => Ok(T::default()),
+            Ok(text) => Ok(serde_json::from_str(&text)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Grava atomicamente (`.tmp` + rename). Com `guard_secrets`, recusa conteúdo com cara de segredo.
+    fn save_json<T: Serialize>(&self, name: &'static str, value: &T, guard_secrets: bool) -> Result<()> {
+        let text = serde_json::to_string_pretty(value)?;
+        if guard_secrets && redact_secrets_counted(&text).1 > 0 {
+            return Err(StorageError::SecretDetected(name));
+        }
+        let target = self.path(name);
+        let tmp = self.path(&format!("{name}.tmp"));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &target)?;
+        Ok(())
+    }
+
+    // --- configurações ---------------------------------------------------------------------
+
+    pub fn settings(&self) -> Result<Settings> {
+        self.load_json("settings.json")
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        self.save_json("settings.json", settings, true)
+    }
+
+    // --- perfis (sem chaves!) --------------------------------------------------------------
+
+    pub fn profiles(&self) -> Result<Vec<Profile>> {
+        Ok(self.load_json::<ProfilesFile>("profiles.json")?.profiles)
+    }
+
+    pub fn save_profiles(&self, profiles: Vec<Profile>) -> Result<()> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut clean = Vec::new();
+        for p in profiles {
+            let id = p.id.clone();
+            let p = normalize_profile(p).map_err(|_| StorageError::InvalidProfile(id.clone()))?;
+            if !seen.contains(&p.id) {
+                seen.push(p.id.clone());
+                clean.push(p);
+            }
+        }
+        self.save_json("profiles.json", &ProfilesFile { profiles: clean }, true)
+    }
+
+    // --- regras ----------------------------------------------------------------------------
+
+    pub fn rules(&self) -> Result<Vec<Rule>> {
+        Ok(self.load_json::<RulesFile>("rules.json")?.rules)
+    }
+
+    pub fn save_rules(&self, rules: Vec<Rule>) -> Result<()> {
+        self.save_json("rules.json", &RulesFile { rules: sanitize_rules(rules) }, false)
+    }
+
+    /// Cadastra uma regra. `project = None` = global; `Some(pasta)` = só nesse projeto
+    /// (indexada pelo caminho canônico).
+    pub fn add_rule(&self, text: &str, project: Option<&Path>) -> Result<Rule> {
+        let rule = Rule {
+            id: new_id(),
+            text: text.to_string(),
+            scope: project.map(|p| project_scope(&canonical_project_key(p))).unwrap_or_default(),
+            enabled: true,
+        };
+        let mut all = self.rules()?;
+        all.push(rule.clone());
+        self.save_rules(all)?;
+        Ok(rule)
+    }
+
+    pub fn remove_rule(&self, id: &str) -> Result<bool> {
+        let mut all = self.rules()?;
+        let before = all.len();
+        all.retain(|r| r.id != id);
+        let removed = all.len() != before;
+        self.save_rules(all)?;
+        Ok(removed)
+    }
+
+    /// Textos das regras habilitadas que valem para `project` (globais + as dele).
+    pub fn rules_for(&self, workspace: &str, project: Option<&Path>) -> Result<Vec<String>> {
+        let key = project.map(canonical_project_key);
+        Ok(applicable_rules(&self.rules()?, workspace, key.as_deref()))
+    }
+
+    // --- estruturas personalizadas ---------------------------------------------------------
+
+    pub fn structures(&self) -> Result<Vec<Structure>> {
+        Ok(self.load_json::<StructuresFile>("structures.json")?.structures)
+    }
+
+    pub fn save_structures(&self, list: Vec<Structure>) -> Result<()> {
+        self.save_json("structures.json", &StructuresFile { structures: sanitize_structures(list) }, false)
+    }
+
+    // --- Quick Prompts e pastas (P5.1) -----------------------------------------------------
+
+    pub fn quick(&self) -> Result<QuickLibrary> {
+        self.load_json("quick.json")
+    }
+
+    /// Grava a biblioteca já sanitizada (limites, slots `1..=8` únicos por escopo). Sem guarda de
+    /// segredos aqui (como nas regras): o Sync é quem nunca deixa um segredo sair da máquina.
+    pub fn save_quick(&self, lib: QuickLibrary) -> Result<()> {
+        self.save_json("quick.json", &sanitize_library(lib), false)
+    }
+
+    pub fn quick_prompts(&self) -> Result<Vec<QuickPrompt>> {
+        Ok(self.quick()?.prompts)
+    }
+
+    pub fn quick_folders(&self) -> Result<Vec<QuickFolder>> {
+        Ok(self.quick()?.folders)
+    }
+
+    /// Cria ou substitui (pelo `id`) um snippet. Se ele pedir um slot já ocupado no mesmo
+    /// escopo, o ocupante anterior é desafixado (nenhum outro slot muda).
+    pub fn upsert_quick_prompt(&self, prompt: QuickPrompt) -> Result<()> {
+        let mut lib = self.quick()?;
+        let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
+        match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
+            Some(existing) => *existing = prompt,
+            None => lib.prompts.push(prompt),
+        }
+        crate::quick::assign_slot(&mut lib.prompts, &id, slot, now_ms());
+        self.save_quick(lib)
+    }
+
+    pub fn delete_quick_prompt(&self, id: &str) -> Result<bool> {
+        let mut lib = self.quick()?;
+        let before = lib.prompts.len();
+        lib.prompts.retain(|p| p.id != id);
+        let removed = lib.prompts.len() != before;
+        self.save_quick(lib)?;
+        Ok(removed)
+    }
+
+    pub fn upsert_quick_folder(&self, folder: QuickFolder) -> Result<()> {
+        let mut lib = self.quick()?;
+        match lib.folders.iter_mut().find(|f| f.id == folder.id) {
+            Some(existing) => *existing = folder,
+            None => lib.folders.push(folder),
+        }
+        self.save_quick(lib)
+    }
+
+    /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
+    pub fn delete_quick_folder(&self, id: &str) -> Result<bool> {
+        let mut lib = self.quick()?;
+        let before = lib.folders.len();
+        lib.folders.retain(|f| f.id != id);
+        let removed = lib.folders.len() != before;
+        let now = now_ms();
+        for p in lib.prompts.iter_mut().filter(|p| p.folder_id.as_deref() == Some(id)) {
+            p.folder_id = None;
+            p.updated_at = now;
+        }
+        self.save_quick(lib)?;
+        Ok(removed)
+    }
+
+    // --- projetos recentes e fixados -------------------------------------------------------
+
+    /// Fixados primeiro, depois do mais recente para o mais antigo.
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
+        list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_used_ms.cmp(&a.last_used_ms)));
+        Ok(list)
+    }
+
+    fn save_projects(&self, mut list: Vec<Project>) -> Result<()> {
+        list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_used_ms.cmp(&a.last_used_ms)));
+        let mut recents = 0;
+        list.retain(|p| {
+            if p.pinned {
+                return true;
+            }
+            recents += 1;
+            recents <= MAX_RECENT_PROJECTS
+        });
+        self.save_json("projects.json", &ProjectsFile { projects: list }, false)
+    }
+
+    /// Registra o uso de um projeto (cria ou atualiza). Mantém o estado de fixado.
+    pub fn touch_project(&self, path: &Path) -> Result<Project> {
+        self.touch_project_at(path, now_ms())
+    }
+
+    pub fn touch_project_at(&self, path: &Path, at_ms: i64) -> Result<Project> {
+        let key = canonical_project_key(path);
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let display = real.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let name = real.file_name().map_or_else(|| display.clone(), |n| n.to_string_lossy().into_owned());
+        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
+        let project = match list.iter_mut().find(|p| p.key == key) {
+            Some(existing) => {
+                existing.last_used_ms = at_ms;
+                existing.clone()
+            }
+            None => {
+                let p = Project { key, name, path: display, pinned: false, last_used_ms: at_ms };
+                list.push(p.clone());
+                p
+            }
+        };
+        self.save_projects(list)?;
+        Ok(project)
+    }
+
+    pub fn set_project_pinned(&self, path: &Path, pinned: bool) -> Result<()> {
+        let key = canonical_project_key(path);
+        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
+        list.iter_mut().find(|p| p.key == key).ok_or(StorageError::NotFound)?.pinned = pinned;
+        self.save_projects(list)
+    }
+
+    pub fn forget_project(&self, path: &Path) -> Result<()> {
+        let key = canonical_project_key(path);
+        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
+        list.retain(|p| p.key != key);
+        self.save_projects(list)
+    }
+
+    // --- telemetria e catálogo de modelos --------------------------------------------------
+
+    pub fn telemetry(&self) -> Result<Telemetry> {
+        self.load_json("telemetry.json")
+    }
+
+    pub fn save_telemetry(&self, t: &Telemetry) -> Result<()> {
+        self.save_json("telemetry.json", t, false)
+    }
+
+    pub fn catalog(&self, profile_id: &str) -> Result<Option<CatalogEntry>> {
+        Ok(self.load_json::<CatalogFile>("catalog.json")?.catalogs.get(profile_id).cloned())
+    }
+
+    pub fn save_catalog(&self, profile_id: &str, models: Vec<ModelInfo>) -> Result<()> {
+        let mut file = self.load_json::<CatalogFile>("catalog.json")?;
+        file.catalogs.insert(profile_id.to_string(), CatalogEntry { fetched_ms: now_ms(), models });
+        self.save_json("catalog.json", &file, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::Profile;
+    use crate::rules::Structure;
+
+    fn store() -> (tempfile::TempDir, Storage) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::open(dir.path().join("PromptLens")).unwrap();
+        (dir, s)
+    }
+
+    fn project(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+        let p = dir.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn default_dir_is_under_appdata() {
+        let d = Storage::default_dir();
+        assert!(d.ends_with("PromptLens"));
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            assert_eq!(d, PathBuf::from(appdata).join("PromptLens"));
+        }
+    }
+
+    #[test]
+    fn open_creates_the_directory_but_refuses_git_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a").join("b");
+        let s = Storage::open(&target).unwrap();
+        assert!(s.dir().is_dir());
+
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let inside = repo.join("config");
+        match Storage::open(&inside) {
+            Err(StorageError::InsideRepository(_)) => {}
+            Err(other) => panic!("erro inesperado: {other}"),
+            Ok(_) => panic!("não deveria abrir dentro de um repositório"),
+        }
+        assert!(!inside.exists(), "nada pode ser criado dentro do repositório");
+    }
+
+    #[test]
+    fn settings_roundtrip_and_defaults() {
+        let (_d, s) = store();
+        let defaults = s.settings().unwrap();
+        assert_eq!(defaults.ui_language, "pt-BR");
+        assert!(!defaults.allow_env_keys, "fallback de ambiente é opt-in");
+        assert!(defaults.fallback_enabled);
+        let changed = Settings { ui_language: "en".into(), allow_env_keys: true, timeout_seconds: 30, ..defaults };
+        s.save_settings(&changed).unwrap();
+        assert_eq!(s.settings().unwrap(), changed);
+        // arquivo parcial usa os padrões
+        std::fs::write(s.dir().join("settings.json"), r#"{"style":"bugfix"}"#).unwrap();
+        let partial = s.settings().unwrap();
+        assert_eq!((partial.style.as_str(), partial.ui_language.as_str()), ("bugfix", "pt-BR"));
+    }
+
+    #[test]
+    fn profiles_are_normalized_deduplicated_and_never_carry_keys() {
+        let (_d, s) = store();
+        let mut a = Profile::from_preset("openai-1", "openai");
+        a.max_tokens = 5;
+        let dup = Profile::from_preset("openai-1", "openai");
+        s.save_profiles(vec![a, dup, Profile::from_preset("cc", "claude-code")]).unwrap();
+        let back = s.profiles().unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].max_tokens, crate::presets::MIN_MAX_TOKENS);
+        let raw = std::fs::read_to_string(s.dir().join("profiles.json")).unwrap();
+        assert!(!raw.to_lowercase().contains("apikey"));
+        let bad = Profile::from_preset("Bad Id!", "openai");
+        assert!(matches!(s.save_profiles(vec![bad]), Err(StorageError::InvalidProfile(_))));
+    }
+
+    #[test]
+    fn save_json_refuses_anything_that_looks_like_a_secret() {
+        let (_d, s) = store();
+        let mut p = Profile::from_preset("leak", "custom");
+        p.custom_args = "--token sk-abcdefghijklmnopqrstuvwxyz123456".into();
+        let before = s.dir().join("profiles.json").exists();
+        assert!(matches!(s.save_profiles(vec![p]), Err(StorageError::SecretDetected("profiles.json"))));
+        assert_eq!(s.dir().join("profiles.json").exists(), before);
+        let settings = Settings { custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(), ..Settings::default() };
+        assert!(matches!(s.save_settings(&settings), Err(StorageError::SecretDetected("settings.json"))));
+    }
+
+    #[test]
+    fn writes_are_atomic_and_leave_no_tmp_files() {
+        let (_d, s) = store();
+        s.save_settings(&Settings::default()).unwrap();
+        s.save_settings(&Settings { style: "plan".into(), ..Settings::default() }).unwrap();
+        let names: Vec<String> = std::fs::read_dir(s.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn rules_are_global_or_scoped_to_the_canonical_project_path() {
+        let (d, s) = store();
+        let app = project(&d, "app");
+        let other = project(&d, "other");
+        s.add_rule("use pnpm", None).unwrap();
+        s.add_rule("only app", Some(&app)).unwrap();
+        s.add_rule("only other", Some(&other)).unwrap();
+        assert_eq!(s.rules_for("ws", Some(&app)).unwrap(), ["use pnpm", "only app"]);
+        assert_eq!(s.rules_for("ws", Some(&other)).unwrap(), ["use pnpm", "only other"]);
+        assert_eq!(s.rules_for("ws", None).unwrap(), ["use pnpm"]);
+        // o mesmo projeto por um caminho equivalente (com `..`) acha as mesmas regras
+        let alias = app.join("..").join("app");
+        assert_eq!(s.rules_for("ws", Some(&alias)).unwrap(), ["use pnpm", "only app"]);
+        // remover
+        let id = s.rules().unwrap()[0].id.clone();
+        assert!(s.remove_rule(&id).unwrap());
+        assert!(!s.remove_rule(&id).unwrap());
+        assert_eq!(s.rules_for("ws", Some(&app)).unwrap(), ["only app"]);
+    }
+
+    #[test]
+    fn disabled_rules_do_not_apply() {
+        let (_d, s) = store();
+        let mut r = s.add_rule("off", None).unwrap();
+        r.enabled = false;
+        s.save_rules(vec![r]).unwrap();
+        assert!(s.rules_for("ws", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn custom_structures_roundtrip_and_cannot_shadow_built_ins() {
+        let (_d, s) = store();
+        let mine = Structure { id: "mine".into(), label: "Mine".into(), sections: vec!["A".into(), "B".into()] };
+        let clash = Structure { id: "brief".into(), label: "x".into(), sections: vec!["A".into()] };
+        s.save_structures(vec![mine.clone(), clash]).unwrap();
+        assert_eq!(s.structures().unwrap(), vec![mine]);
+    }
+
+    #[test]
+    fn recent_and_pinned_projects() {
+        let (d, s) = store();
+        let a = project(&d, "alpha");
+        let b = project(&d, "beta");
+        let c = project(&d, "gamma");
+        s.touch_project_at(&a, 100).unwrap();
+        s.touch_project_at(&b, 200).unwrap();
+        s.touch_project_at(&c, 300).unwrap();
+        let names = |s: &Storage| s.projects().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["gamma", "beta", "alpha"]);
+        s.set_project_pinned(&a, true).unwrap();
+        assert_eq!(names(&s), ["alpha", "gamma", "beta"]);
+        s.touch_project_at(&b, 400).unwrap();
+        assert_eq!(names(&s), ["alpha", "beta", "gamma"]);
+        // tocar de novo não desafixa nem duplica
+        s.touch_project_at(&a, 500).unwrap();
+        assert_eq!(s.projects().unwrap().len(), 3);
+        assert!(s.projects().unwrap()[0].pinned);
+        s.forget_project(&c).unwrap();
+        assert_eq!(names(&s), ["alpha", "beta"]);
+        assert!(matches!(s.set_project_pinned(&c, true), Err(StorageError::NotFound)));
+    }
+
+    #[test]
+    fn recent_projects_are_capped_but_pinned_are_kept() {
+        let (d, s) = store();
+        let pinned = project(&d, "pinned");
+        s.touch_project_at(&pinned, 1).unwrap();
+        s.set_project_pinned(&pinned, true).unwrap();
+        for i in 0..(MAX_RECENT_PROJECTS + 5) {
+            let p = project(&d, &format!("p{i}"));
+            s.touch_project_at(&p, 10 + i as i64).unwrap();
+        }
+        let list = s.projects().unwrap();
+        assert_eq!(list.len(), MAX_RECENT_PROJECTS + 1);
+        assert_eq!(list[0].name, "pinned");
+        assert!(list.iter().all(|p| p.name != "p0"), "o mais antigo saiu");
+    }
+
+    #[test]
+    fn canonical_key_is_stable_across_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Proj");
+        std::fs::create_dir_all(&p).unwrap();
+        let k1 = canonical_project_key(&p);
+        let k2 = canonical_project_key(&p.join(".").join("..").join("Proj"));
+        assert_eq!(k1, k2);
+        assert!(!k1.contains('\\') && !k1.starts_with("//?/"));
+        // caminho inexistente não quebra
+        assert!(!canonical_project_key(Path::new("C:/not/here/")).ends_with('/'));
+    }
+
+    #[test]
+    fn telemetry_and_catalog_persist() {
+        let (_d, s) = store();
+        let mut t = Telemetry::default();
+        t.record("a", 120, None);
+        s.save_telemetry(&t).unwrap();
+        assert_eq!(s.telemetry().unwrap(), t);
+        assert!(s.catalog("a").unwrap().is_none());
+        s.save_catalog("a", vec![ModelInfo { id: "m1".into(), name: "m1".into() }]).unwrap();
+        let c = s.catalog("a").unwrap().unwrap();
+        assert_eq!(c.models[0].id, "m1");
+        assert!(c.fetched_ms > 0);
+    }
+
+    #[test]
+    fn quick_library_roundtrips_and_keeps_slots_positional() {
+        use crate::quick::{DeliveryMode, QuickFolder, QuickPrompt, QuickScope, resolve_slots};
+        let (_d, s) = store();
+        assert!(s.quick().unwrap().prompts.is_empty());
+        s.upsert_quick_folder(QuickFolder::new("f", "Git", 1)).unwrap();
+        for (id, slot) in [("a", 4u8), ("b", 5)] {
+            let mut p = QuickPrompt::new(id, id, format!("texto {id}"), 1);
+            p.pin_slot = Some(slot);
+            p.folder_id = Some("f".into());
+            p.scope = QuickScope::project("c:/app");
+            p.delivery_mode = DeliveryMode::Send;
+            s.upsert_quick_prompt(p).unwrap();
+        }
+        // um novo snippet no slot 4 desafixa só o ocupante anterior
+        let mut c = QuickPrompt::new("c", "c", "x", 1);
+        c.pin_slot = Some(4);
+        c.scope = QuickScope::project("c:/app");
+        s.upsert_quick_prompt(c).unwrap();
+        let prompts = s.quick_prompts().unwrap();
+        let slots = resolve_slots(&prompts, Some("c:/app"));
+        assert_eq!(slots[3].unwrap().id, "c");
+        assert_eq!(slots[4].unwrap().id, "b");
+        assert!(prompts.iter().find(|p| p.id == "a").unwrap().pin_slot.is_none());
+        // excluir a pasta preserva os snippets
+        assert!(s.delete_quick_folder("f").unwrap());
+        assert_eq!(s.quick_prompts().unwrap().len(), 3);
+        assert!(s.quick_prompts().unwrap().iter().all(|p| p.folder_id.is_none()));
+        assert!(s.delete_quick_prompt("c").unwrap() && !s.delete_quick_prompt("c").unwrap());
+    }
+
+    #[test]
+    fn ids_are_unique() {
+        let ids: std::collections::HashSet<String> = (0..500).map(|_| new_id()).collect();
+        assert_eq!(ids.len(), 500);
+    }
+}

@@ -1,0 +1,1035 @@
+//! Testes determinísticos do motor de contexto.
+//!
+//! As suítes de paridade leem `docs/fork-reference/fixtures-eval.json`
+//! (extraído do plugin original) em vez de duplicar os casos aqui.
+
+use super::*;
+use serde_json::Value;
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+// ---------------------------------------------------------------------------
+// Utilidades
+// ---------------------------------------------------------------------------
+
+fn fixtures() -> Value {
+    serde_json::from_str(include_str!("../../../../docs/fork-reference/fixtures-eval.json"))
+        .expect("fixtures-eval.json válido")
+}
+
+fn fixture(id: &str) -> Value {
+    fixtures()["deterministicFixtures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("fixture {id} ausente"))
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+}
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Repositório temporário (fora do repositório alvo); removido ao sair de escopo.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("promptlens-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let p = self.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const FAKE_OPENAI: &str = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+const SESSION_TS: &str = "import { db } from '../db';\n\n// Valida a sessão do usuário\nexport function validateSession(token: string) {\n  const apiKey = \"a1b2c3d4e5f6g7h8i9j0\";\n  if (!token) {\n    throw new Error('empty token');\n  }\n  return db.sessions.find(token, apiKey);\n}\n";
+
+fn sample_project() -> TempDir {
+    let d = TempDir::new("sample");
+    d.write("AGENTS.md", "# Rules\nAlways run cargo test before finishing.\n");
+    d.write("README.md", "# Demo\n\nA demo project.\n\n## Usage\nrun the thing\n\n## License\nMIT\n");
+    d.write(
+        "package.json",
+        r#"{"name":"demo","scripts":{"test":"vitest"},"dependencies":{"react":"1.0.0"}}"#,
+    );
+    d.write("src/auth/session.ts", SESSION_TS);
+    d.write("src/ui/button.tsx", "export const Button = () => null;\n");
+    d.write(".env", &format!("OPENAI_API_KEY={FAKE_OPENAI}\n"));
+    d.write(".claude/skills/tdd/SKILL.md", "---\nname: tdd\ndescription: Test-driven development loop\n---\nWrite the failing test first.\n");
+    d.write(".mcp.json", r#"{"mcpServers":{"github":{"command":"x","env":{"TOKEN":"supersecret123"}}}}"#);
+    d.write("CLAUDE.local.md", "private notes sk-zzzzzzzzzzzzzzzzzzzzzz1\n");
+    d.write("dist/bundle.js", "var validateSession = 1;\n");
+    d.write(".gitignore", "node_modules/\n*.log\n");
+    d.write("debug.log", "validateSession noise\n");
+    d
+}
+
+fn request(root: &Path, prompt: &str, level: Level) -> Request {
+    let mut r = Request::new(prompt, level);
+    r.root = Some(root.to_path_buf());
+    r.agent = Some("claude".into());
+    r
+}
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    struct ThreadWaker(std::thread::Thread);
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = Box::pin(f);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+// ---------------------------------------------------------------------------
+// Níveis, orçamentos e prioridades
+// ---------------------------------------------------------------------------
+
+#[test]
+fn levels_match_the_spec_table() {
+    let table = [
+        (Level::Off, 0, 0, 0),
+        (Level::Basic, 1, 1_000, 0),
+        (Level::Standard, 2, 12_000, 0),
+        (Level::Deep, 3, 28_000, 6),
+        (Level::Max, 4, 45_000, 10),
+    ];
+    for (level, rank, budget, files) in table {
+        assert_eq!(level.rank(), rank);
+        assert_eq!(level.budget(), budget);
+        assert_eq!(level.relevant_files(), files);
+    }
+    assert!(Level::Deep.at_least(Level::Standard));
+    assert!(!Level::Basic.at_least(Level::Standard));
+}
+
+#[test]
+fn fit_budget_fixture_priority_order_and_tree_trim() {
+    let fx = fixture("ctx-budget-and-xml-injection");
+    let case = &fx["fitBudgetCases"][0];
+    let items: Vec<Item> = case["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let id = i["id"].as_str().unwrap();
+            Item::new(id, i["kind"].as_str().unwrap(), id, "x".repeat(i["chars"].as_u64().unwrap() as usize))
+        })
+        .collect();
+    let fitted = fit_budget(items, case["budget"].as_u64().unwrap() as usize);
+    let order: Vec<&str> = fitted.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(order, strs(&case["expectedOrder"]).iter().map(String::as_str).collect::<Vec<_>>());
+    let trimmed: Vec<&str> =
+        fitted.iter().filter(|i| i.note.as_deref() == Some("trimmed")).map(|i| i.id.as_str()).collect();
+    assert_eq!(trimmed, vec![case["expectedTrimmedId"].as_str().unwrap()]);
+    assert!(fitted.last().unwrap().content.ends_with("\n…(trimmed to fit)"));
+}
+
+#[test]
+fn fit_budget_fixture_terminal_keeps_newest_lines() {
+    let fx = fixture("ctx-budget-and-xml-injection");
+    let case = &fx["fitBudgetCases"][1];
+    let last = case["terminalLastLine"].as_str().unwrap();
+    let mut lines: Vec<String> = (0..case["terminalLines"].as_u64().unwrap() - 1)
+        .map(|n| format!("line {n}: {}", "·".repeat(60)))
+        .collect();
+    lines.push(last.to_string());
+    let items = vec![
+        Item::new("rules", "rules", "rules", "r".repeat(case["rulesChars"].as_u64().unwrap() as usize)),
+        Item::new("terminal", "terminal", "Recent output", lines.join("\n")),
+    ];
+    let fitted = fit_budget(items, case["budget"].as_u64().unwrap() as usize);
+    let term = fitted.iter().find(|i| i.kind == "terminal").expect("terminal mantido");
+    assert!(term.content.starts_with(case["expectedPrefix"].as_str().unwrap()));
+    assert!(term.content.ends_with(last), "o terminal deve terminar na linha mais nova");
+    assert_eq!(term.note.as_deref(), Some("trimmed"));
+}
+
+#[test]
+fn fit_budget_drops_items_when_little_room_is_left() {
+    let items = vec![
+        Item::new("rules", "rules", "rules", "r".repeat(900)),
+        Item::new("tree", "tree", "tree", "t".repeat(500)),
+    ];
+    // Sobram 100 (<= 400): o item é descartado, não aparado.
+    let fitted = fit_budget(items, 1000);
+    assert_eq!(fitted.len(), 1);
+    assert_eq!(fitted[0].id, "rules");
+}
+
+#[test]
+fn xml_fixture_blocks_prompt_injection_in_content() {
+    let fx = fixture("ctx-budget-and-xml-injection");
+    let case = &fx["xmlInjectionCase"];
+    let item = &case["item"];
+    let items = vec![Item::new(
+        "terminal",
+        item["kind"].as_str().unwrap(),
+        item["label"].as_str().unwrap(),
+        item["content"].as_str().unwrap().to_string(),
+    )];
+    let msg = build_user_message(&items, case["prompt"].as_str().unwrap(), &[], &[]);
+    for (tag, n) in case["expectedTagCounts"].as_object().unwrap() {
+        assert_eq!(msg.matches(tag.as_str()).count() as u64, n.as_u64().unwrap(), "tag {tag}");
+    }
+    assert!(msg.contains(case["mustContain"].as_str().unwrap()));
+}
+
+#[test]
+fn xml_wire_format_is_exact() {
+    let items = vec![
+        Item::new("a", "rules", "AGENTS.md", "Do <T> things".into()).with_note("why \"x\""),
+        Item::new("b", "file", "a&b<c>.rs", "body".into()),
+    ];
+    let msg = build_user_message(
+        &items,
+        "  fix it  ",
+        &[AttachedImage { path: "/tmp/a.png".into(), name: "a.png".into(), bytes: 1_048_576 }],
+        &["/tmp/notes.txt".to_string()],
+    );
+    let expected = "<project_context>\n<item kind=\"rules\" label=\"AGENTS.md\" note=\"why &quot;x&quot;\">\nDo <T> things\n</item>\n\n<item kind=\"file\" label=\"a&amp;b&lt;c&gt;.rs\">\nbody\n</item>\n</project_context>\n\n<request>\nfix it\n</request>\n\nRewrite the request above into the final prompt.\n\n<attached_images>\n1. /tmp/a.png (a.png, 1.0 MB)\n</attached_images>\n\n<attached_files>\n1. /tmp/notes.txt\n</attached_files>";
+    assert_eq!(msg, expected);
+    // Sem contexto, sem imagens e sem arquivos: só o pedido.
+    assert_eq!(
+        build_user_message(&[], "hi", &[], &[]),
+        "<request>\nhi\n</request>\n\nRewrite the request above into the final prompt."
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Relevância
+// ---------------------------------------------------------------------------
+
+#[test]
+fn keywords_fixture_en_vi_zh() {
+    let fx = fixture("ctx-keywords-en-vi-zh");
+    for case in fx["cases"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let words: Vec<String> =
+            relevance::weighted_keywords(input, 12).into_iter().map(|w| w.word).collect();
+        for w in case.get("mustInclude").map(strs).unwrap_or_default() {
+            assert!(words.contains(&w), "`{input}`: falta `{w}` em {words:?}");
+        }
+        for w in case.get("mustExclude").map(strs).unwrap_or_default() {
+            assert!(!words.contains(&w), "`{input}`: `{w}` não deveria estar em {words:?}");
+        }
+        for key in ["expectedExact", "expectedSorted"] {
+            if let Some(expected) = case.get(key) {
+                let mut got = words.clone();
+                got.sort();
+                let mut want = strs(expected);
+                want.sort();
+                assert_eq!(got, want, "`{input}`");
+            }
+        }
+    }
+}
+
+#[test]
+fn score_files_fixture_ranking() {
+    let fx = fixture("ctx-score-files-ranking");
+    let input = &fx["input"];
+    let files = strs(&input["files"]);
+    let keywords: Vec<relevance::Weighted> =
+        strs(&input["keywords"]).iter().map(|w| relevance::Weighted::new(w, 5)).collect();
+    let content: HashMap<String, f64> = input["contentScores"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_f64().unwrap()))
+        .collect();
+    let changed: HashSet<String> = strs(&input["changed"]).into_iter().collect();
+    let scored = relevance::score_files(
+        &files,
+        &keywords,
+        &content,
+        &changed,
+        input["promptMentionsTests"].as_bool().unwrap(),
+    );
+    let order: Vec<&str> = scored.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(order[0], fx["expectedFirst"].as_str().unwrap(), "{scored:?}");
+    for c in fx["expectedOrderConstraints"].as_array().unwrap() {
+        if let (Some(before), Some(after)) = (c["before"].as_str(), c["after"].as_str()) {
+            let b = order.iter().position(|p| *p == before).expect("before presente");
+            let a = order.iter().position(|p| *p == after).expect("after presente");
+            assert!(b < a, "{before} deve vir antes de {after}: {order:?}");
+        }
+        if let Some(path) = c["mustContain"].as_str() {
+            assert!(order.contains(&path), "{path} deve pontuar: {order:?}");
+        }
+    }
+    // Multiplicadores: fixture 0,4x e teste 0,6x.
+    let by = |p: &str| scored.iter().find(|s| s.path == p).unwrap().score;
+    assert!((by("test-fixtures/session.ts") - 8.0 * 0.4).abs() < 1e-9);
+    assert!((by("src/auth/session.test.ts") - 4.0 * 0.6).abs() < 1e-9);
+    assert!((by("docs/session-notes.md") - 8.0).abs() < 1e-9, "stem 4 + changed 4");
+}
+
+#[test]
+fn content_scores_ignore_common_words_and_use_idf() {
+    let weighted = relevance::Weighted::new("session", 5);
+    let mut rare = HashMap::new();
+    rare.insert("a.rs".to_string(), 1usize);
+    let mut common = HashMap::new();
+    for i in 0..30 {
+        common.insert(format!("f{i}.rs"), 1usize);
+    }
+    // 30 arquivos de 100 (> max(20, 5%)): palavra descartada.
+    let scores = relevance::content_scores(&[(weighted.clone(), common)], 100);
+    assert!(scores.is_empty());
+    let scores = relevance::content_scores(&[(weighted, rare)], 100);
+    let expected = (101f64 / 2.0).ln();
+    assert!((scores["a.rs"] - expected).abs() < 1e-9);
+}
+
+#[test]
+fn picker_helpers_validate_model_choices() {
+    let files: Vec<String> = ["a.rs", "b.rs", "c.rs"].iter().map(|s| s.to_string()).collect();
+    let picks: Vec<String> = ["b.rs", "ghost.rs", "a.rs", "b.rs"].iter().map(|s| s.to_string()).collect();
+    let got = relevance::apply_picks(&picks, &files, &["a.rs".to_string()]);
+    assert_eq!(got, vec!["b.rs".to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// Segredos
+// ---------------------------------------------------------------------------
+
+fn apply(func: &str, text: &str) -> String {
+    match func {
+        "redactSecrets" => secrets::redact_secrets(text),
+        "redactCode" => secrets::redact_code(text),
+        other => panic!("função desconhecida {other}"),
+    }
+}
+
+#[test]
+fn secrets_fixture_parity() {
+    let fx = fixture("ctx-secrets-redaction");
+    for case in fx["cases"].as_array().unwrap() {
+        let func = case["fn"].as_str().unwrap();
+        if func == "redactFile" {
+            let input = case["input"].as_str().unwrap();
+            assert_eq!(
+                secrets::redact_file(case["configPath"].as_str().unwrap(), input),
+                case["configExpected"].as_str().unwrap()
+            );
+            assert_eq!(
+                secrets::redact_file(case["codePath"].as_str().unwrap(), input),
+                case["codeExpected"].as_str().unwrap()
+            );
+            continue;
+        }
+        if let Some(input) = case.get("input").and_then(Value::as_str) {
+            let out = apply(func, input);
+            for s in case.get("mustNotContain").map(strs).unwrap_or_default() {
+                assert!(!out.contains(&s), "{func}: vazou `{s}` em {out:?}");
+            }
+            for s in case.get("mustContain").map(strs).unwrap_or_default() {
+                assert!(out.contains(&s), "{func}: faltou `{s}` em {out:?}");
+            }
+        }
+        for s in case.get("preserveExact").map(strs).unwrap_or_default() {
+            assert_eq!(apply(func, &s), s, "{func} não pode alterar `{s}`");
+        }
+        for rc in case.get("redactCases").and_then(Value::as_array).into_iter().flatten() {
+            let input = rc["input"].as_str().unwrap();
+            let out = apply(func, input);
+            if let Some(expected) = rc.get("expected").and_then(Value::as_str) {
+                assert_eq!(out, expected);
+            }
+            for s in rc.get("mustNotContain").map(strs).unwrap_or_default() {
+                assert!(!out.contains(&s), "vazou `{s}` em {out:?}");
+            }
+            if let Some(n) = rc.get("expectedLineCount").and_then(Value::as_u64) {
+                assert_eq!(out.split('\n').count() as u64, n, "{out:?}");
+            }
+            if let Some(last) = rc.get("expectedLastLine").and_then(Value::as_str) {
+                assert_eq!(out.split('\n').next_back().unwrap(), last);
+            }
+        }
+    }
+}
+
+#[test]
+fn secrets_zero_leaks_for_common_credentials() {
+    let samples = [
+        ("openai", format!("OPENAI_API_KEY={FAKE_OPENAI}"), FAKE_OPENAI.to_string()),
+        (
+            "anthropic",
+            "export ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGH".to_string(),
+            "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGH".to_string(),
+        ),
+        ("aws", "aws_access_key_id = AKIAIOSFODNN7EXAMPLE".to_string(), "AKIAIOSFODNN7EXAMPLE".to_string()),
+        (
+            "bearer-header",
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
+            "abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
+        ),
+        (
+            "bearer-curl",
+            "curl -H 'Bearer abcdefghijklmnopqrstuvwxyz0123456789' https://x".to_string(),
+            "abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
+        ),
+        (
+            "github",
+            "token: ghp_abcdefghijklmnopqrstuvwxyz0123".to_string(),
+            "ghp_abcdefghijklmnopqrstuvwxyz0123".to_string(),
+        ),
+        (
+            "jwt",
+            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop".to_string(),
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop".to_string(),
+        ),
+        (
+            "url-password",
+            "DATABASE_URL=postgres://admin:hunter2hunter2@db.internal/app".to_string(),
+            "hunter2hunter2".to_string(),
+        ),
+    ];
+    for (name, text, secret) in &samples {
+        let out = secrets::redact_secrets(text);
+        assert!(!out.contains(secret.as_str()), "{name}: vazou em {out:?}");
+        assert!(out.contains("[redacted]"), "{name}: nada mascarado em {out:?}");
+        // Como arquivo `.env` (sensível, mas mascarado mesmo assim por defesa em profundidade).
+        let env = secrets::redact_file(".env", text);
+        assert!(!env.contains(secret.as_str()), "{name} (.env): vazou em {env:?}");
+    }
+    let dotenv = "OPENAI_API_KEY=sk-abc123def456ghi789jkl012\nDB_PASSWORD=hunter2hunter2\nSECRET_TOKEN=abc123xyz789\nPORT=8080\n";
+    let out = secrets::redact_file(".env", dotenv);
+    for leak in ["sk-abc123", "hunter2hunter2", "abc123xyz789"] {
+        assert!(!out.contains(leak), "vazou {leak}: {out}");
+    }
+    assert!(out.contains("PORT=8080"));
+}
+
+#[test]
+fn secrets_are_counted_exactly() {
+    let (out, n) = secrets::redact_secrets_counted(
+        "export OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456\nAKIAABCDEFGHIJKLMNOP in the log\nran 12 tests",
+    );
+    assert_eq!(n, 2, "{out}");
+    let (_, n) = secrets::redact_secrets_counted("npx tool --max-tokens 4096 --verbose");
+    assert_eq!(n, 0);
+    let (out, n) = secrets::redact_code_counted("const apiKey = \"a1b2c3d4e5f6g7h8\";");
+    assert_eq!((out.as_str(), n), ("const apiKey = \"[redacted]\";", 1));
+    let (_, n) = secrets::redact_file_counted(
+        "src/key.pem.rs",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+    );
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn secrets_preserve_line_numbers() {
+    let text = "a\n-----BEGIN PRIVATE KEY-----\nAAAA\nBBBB\n-----END PRIVATE KEY-----\nz";
+    let out = secrets::redact_secrets(text);
+    assert_eq!(out.matches('\n').count(), text.matches('\n').count());
+    assert!(!out.contains("AAAA"));
+    assert!(out.ends_with("\nz"));
+}
+
+// ---------------------------------------------------------------------------
+// Arquivos sensíveis e .gitignore
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sensitive_agent_config_and_personal_notes_fixture() {
+    let fx = fixture("ctx-sensitive-and-gitignore");
+    for p in strs(&fx["sensitivePaths"]) {
+        assert!(files::is_sensitive(&p), "{p} deveria ser sensível");
+    }
+    for p in strs(&fx["nonSensitivePaths"]) {
+        assert!(!files::is_sensitive(&p), "{p} não deveria ser sensível");
+    }
+    for p in strs(&fx["agentConfigPaths"]) {
+        assert!(files::is_agent_config(&p), "{p} deveria ser config de agente");
+    }
+    for p in strs(&fx["personalNotesPaths"]) {
+        assert!(files::is_personal_notes(&p), "{p} deveria ser nota pessoal");
+    }
+    assert!(files::is_binary_path("assets/logo.PNG"));
+    assert!(!files::is_binary_path("src/main.rs"));
+}
+
+/// Resolve como o git: `.gitignore` mais profundo vence; nada dentro de pasta
+/// ignorada pode ser reincluído.
+fn layered_ignored(
+    layers: &[(String, ignore::gitignore::Gitignore)],
+    path: &str,
+    is_dir: bool,
+) -> bool {
+    let comps: Vec<&str> = path.split('/').collect();
+    // Pasta-pai ignorada em qualquer camada: nada dentro dela volta com `!`.
+    for i in 1..comps.len() {
+        let parent = comps[..i].join("/");
+        for (base, g) in layers {
+            let under = base.is_empty() || (parent.starts_with(base.as_str()) && parent.len() > base.len());
+            if under && g.matched(&parent, true).is_ignore() {
+                return true;
+            }
+        }
+    }
+    for (base, g) in layers {
+        if !base.is_empty() && !path.starts_with(base.as_str()) {
+            continue;
+        }
+        let m = g.matched(path, is_dir);
+        if m.is_ignore() {
+            return true;
+        }
+        if m.is_whitelist() {
+            return false;
+        }
+    }
+    false
+}
+
+#[test]
+fn gitignore_fixture_semantics() {
+    use ignore::gitignore::GitignoreBuilder;
+    let fx = fixture("ctx-sensitive-and-gitignore");
+    let g = &fx["gitignoreTest"];
+    let mut root = GitignoreBuilder::new(".");
+    for line in g["rootIgnore"].as_str().unwrap().lines() {
+        root.add_line(None, line).unwrap();
+    }
+    let base = g["nested"]["base"].as_str().unwrap().trim_end_matches('/').to_string();
+    let mut nested = GitignoreBuilder::new(&base);
+    for line in g["nested"]["content"].as_str().unwrap().lines() {
+        nested.add_line(None, line).unwrap();
+    }
+    let layers = vec![(base, nested.build().unwrap()), (String::new(), root.build().unwrap())];
+    for a in g["assertions"].as_array().unwrap() {
+        let path = a["path"].as_str().unwrap();
+        let folder = a["folder"].as_bool().unwrap();
+        assert_eq!(
+            layered_ignored(&layers, path, folder),
+            a["ignored"].as_bool().unwrap(),
+            "{path} (folder={folder})"
+        );
+    }
+}
+
+#[test]
+fn walk_honours_nested_gitignore_and_skip_lists() {
+    let d = TempDir::new("walk");
+    d.write(".gitignore", "*.log\n!keep.log\nexports/\n/TODO\nprivate/\n!private/open.txt\n");
+    d.write("debug.log", "x");
+    d.write("keep.log", "x");
+    d.write("exports/billing.ts", "x");
+    d.write("TODO", "x");
+    d.write("docs/TODO", "x");
+    d.write("private/open.txt", "x");
+    d.write("packages/app/.gitignore", "*.tmp\n/local.json\n!debug.log\n");
+    d.write("packages/app/debug.log", "x");
+    d.write("packages/app/local.json", "x");
+    d.write("packages/app/src/local.json", "x");
+    d.write("packages/app/a.tmp", "x");
+    d.write("node_modules/dep/index.js", "x");
+    d.write(".hidden/secret.txt", "x");
+    d.write(".claude/worktrees/w1/file.md", "x");
+    d.write(".claude/skills/a/SKILL.md", "x");
+    let listed =
+        files::walk_files(&d.0, files::MAX_WALK_FILES, files::MAX_WALK_DEPTH, &CancellationToken::new())
+            .unwrap();
+    let has = |p: &str| listed.iter().any(|f| f == p);
+    assert!(!has("debug.log") && has("keep.log") && !has("exports/billing.ts"));
+    assert!(!has("TODO") && has("docs/TODO"));
+    assert!(!has("private/open.txt"), "nada dentro de pasta ignorada volta com `!`");
+    assert!(has("packages/app/debug.log"), "o !debug.log do filho vence: {listed:?}");
+    assert!(!has("packages/app/local.json") && has("packages/app/src/local.json"));
+    assert!(!has("packages/app/a.tmp"));
+    assert!(!listed.iter().any(|f| f.starts_with("node_modules/") || f.starts_with(".hidden/")));
+    assert!(!listed.iter().any(|f| f.contains("worktrees")), "{listed:?}");
+    assert!(has(".claude/skills/a/SKILL.md"));
+}
+
+#[test]
+fn exclude_patterns_keep_agent_dirs_even_for_output_folders() {
+    let ex = files::Excludes::compile(&DEFAULT_EXCLUDES.lines().collect::<Vec<_>>());
+    assert!(ex.is_excluded("dist/app.js") && ex.is_excluded("packages/a/build/x.js"));
+    assert!(ex.is_excluded("Cargo.lock") && ex.is_excluded("web/app.min.js") && ex.is_excluded("a/b.map"));
+    assert!(!ex.is_excluded(".claude/skills/build/SKILL.md"));
+    assert!(!ex.is_excluded("src/main.rs"));
+}
+
+#[test]
+fn read_text_is_confined_and_refuses_sensitive_targets() {
+    let d = TempDir::new("read");
+    d.write("ok.txt", "hello");
+    d.write(".env", "A=1");
+    d.write("bin.dat", "x");
+    d.write("nul.txt", "a\0b");
+    d.write("CLAUDE.local.md", "private");
+    let (r, c) = (d.0.as_path(), 1000);
+    assert_eq!(files::read_text(r, "ok.txt", c).as_deref(), Some("hello"));
+    assert!(files::read_text(r, ".env", c).is_none());
+    assert!(files::read_text(r, "bin.dat", c).is_none());
+    assert!(files::read_text(r, "nul.txt", c).is_none());
+    assert!(files::read_text(r, "CLAUDE.local.md", c).is_none());
+    assert!(files::read_text(r, "../x", c).is_none());
+    assert_eq!(files::read_text(r, "ok.txt", 2).as_deref(), Some("he"));
+    // Link README -> .env (quando o sistema permite criar symlinks).
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(d.0.join(".env"), d.0.join("README.md")).unwrap();
+        assert!(files::read_text(r, "README.md", c).is_none());
+    }
+}
+
+#[test]
+fn tree_summary_and_snippet_follow_the_spec() {
+    let mut list: Vec<String> = (0..8).map(|i| format!("src/panel/p{i}.ts")).collect();
+    list.extend((0..7).map(|i| format!("src/context/c{i}.ts")));
+    list.push("src/worker.ts".into());
+    list.extend((0..9).map(|i| format!("scripts/s{i}.mjs")));
+    list.push("README.md".into());
+    list.push("AGENTS.md".into());
+    let tree = files::tree_summary(&list, 70);
+    assert_eq!(
+        tree,
+        "scripts/ (9)\nsrc/\n  src/context/ (7)\n  src/panel/ (8)\nsrc/worker.ts\nAGENTS.md\nREADME.md"
+    );
+    let many: Vec<String> = (0..100).map(|i| format!("f{i:03}.txt")).collect();
+    let t = files::tree_summary(&many, 70);
+    assert!(t.ends_with("\n…(30 more)"), "{}", &t[t.len() - 20..]);
+
+    let text: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+    let s = files::snippet(&text, &[], 10_000);
+    assert_eq!(s.lines().count(), 40);
+    assert!(s.starts_with("1: line 1"));
+    let s = files::snippet(&text, &[10, 50], 10_000);
+    // Cada acerto (1-based) mantém 4 linhas acima, a própria linha e 2 abaixo.
+    assert_eq!(s, "6: line 6\n7: line 7\n8: line 8\n9: line 9\n10: line 10\n11: line 11\n12: line 12\n…\n46: line 46\n47: line 47\n48: line 48\n49: line 49\n50: line 50\n51: line 51\n52: line 52");
+    let s = files::snippet(&text, &[], 30);
+    assert!(s.ends_with('…'));
+}
+
+// ---------------------------------------------------------------------------
+// Coleta ponta a ponta
+// ---------------------------------------------------------------------------
+
+#[test]
+fn off_gathers_nothing() {
+    let d = sample_project();
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, "validateSession", Level::Off), &CancellationToken::new())
+        .unwrap();
+    assert!(b.items.is_empty() && b.notes.is_empty() && b.root.is_none() && b.capabilities.is_empty());
+    assert!(b.invoked_capability.is_none());
+    assert_eq!(b.to_xml(), "");
+}
+
+#[test]
+fn basic_only_has_workspace_and_agent() {
+    let d = sample_project();
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Basic), &CancellationToken::new())
+        .unwrap();
+    let kinds: Vec<&str> = b.items.iter().map(|i| i.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["workspace", "agent"]);
+    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Basic.budget());
+}
+
+#[test]
+fn standard_adds_rules_stack_tree_and_catalog_without_files() {
+    let d = sample_project();
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Standard), &CancellationToken::new())
+        .unwrap();
+    let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
+    for want in ["workspace", "agent", "rules:AGENTS.md", "stack", "tree", "skills", "readme"] {
+        assert!(ids.contains(&want), "falta {want} em {ids:?}");
+    }
+    assert!(!ids.iter().any(|i| i.starts_with("file:") || i.starts_with("git:")), "{ids:?}");
+    let stack = b.items.iter().find(|i| i.id == "stack").unwrap();
+    assert!(stack.content.contains("Node.js project demo"), "{}", stack.content);
+    assert!(stack.content.contains("MCP servers configured: github"), "{}", stack.content);
+    let tree = b.items.iter().find(|i| i.id == "tree").unwrap();
+    assert!(tree.content.contains("src/"), "{}", tree.content);
+    assert!(!tree.content.contains("dist") && !tree.content.contains(".env"), "{}", tree.content);
+    assert!(!tree.content.contains("debug.log") && !tree.content.contains("CLAUDE.local.md"));
+    assert!(b.capabilities.iter().any(|c| c.trigger == "/tdd" && c.description.contains("Test-driven")));
+    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Standard.budget());
+}
+
+#[test]
+fn deep_selects_relevant_files_and_never_leaks_secrets() {
+    let d = sample_project();
+    let prompt = "fix validateSession in `src/auth/session.ts` when the token is empty";
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, prompt, Level::Deep), &CancellationToken::new())
+        .unwrap();
+    let file = b
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/auth/session.ts")
+        .unwrap_or_else(|| panic!("session.ts deveria ser selecionado: {:?}", b.selectable()));
+    assert_eq!(file.kind, "file");
+    assert!(file.content.contains("validateSession"));
+    assert!(file.content.contains("[redacted]"), "{}", file.content);
+    assert!(b.secrets_masked >= 1);
+    let xml = b.to_xml();
+    for leak in ["a1b2c3d4e5f6g7h8i9j0", "sk-proj-abcdef", "supersecret123", "private notes", "sk-zzzz"] {
+        assert!(!xml.contains(leak), "vazou {leak}");
+    }
+    assert!(!b.items.iter().any(|i| i.label.contains(".env") || i.label.contains("dist/")));
+    assert!(!b.items.iter().any(|i| i.id == "file:debug.log" || i.id == "file:dist/bundle.js"));
+    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Deep.budget());
+    let n_files = b.items.iter().filter(|i| i.id.starts_with("file:")).count();
+    assert!(n_files <= Level::Deep.relevant_files());
+}
+
+#[test]
+fn selectable_items_can_be_toggled_off() {
+    let d = sample_project();
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
+    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let sel = before.selectable();
+    assert!(sel.iter().any(|s| s.id == "tree") && sel.iter().any(|s| s.id == "file:src/auth/session.ts"));
+    req.options.exclude_ids.insert("tree".into());
+    req.options.exclude_ids.insert("file:src/auth/session.ts".into());
+    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(!after.items.iter().any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts"));
+    assert!(after.items.iter().any(|i| i.id == "workspace"));
+}
+
+#[test]
+fn invoked_capability_is_expanded_with_progressive_disclosure() {
+    let d = sample_project();
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, "/tdd fix the login", Level::Standard), &CancellationToken::new())
+        .unwrap();
+    let item = b.items.iter().find(|i| i.kind == "skill").expect("skill invocada");
+    assert_eq!(item.note.as_deref(), Some("active command/skill"));
+    assert!(item.content.contains("Write the failing test first."));
+    assert_eq!(b.invoked_capability.as_deref(), Some(".claude/skills/tdd/SKILL.md"));
+    let other = ContextEngine::new()
+        .gather(&request(&d.0, "fix the login", Level::Standard), &CancellationToken::new())
+        .unwrap();
+    assert!(other.items.iter().all(|i| i.kind != "skill") && other.invoked_capability.is_none());
+}
+
+#[test]
+fn no_project_mode_gathers_only_workspace_and_agent() {
+    let mut req = Request::new("explain closures in rust", Level::Max);
+    req.agent = Some("codex".into());
+    let b = ContextEngine::new().gather(&req, &CancellationToken::new()).unwrap();
+    assert!(b.root.is_none());
+    assert!(b.notes.contains(&"note.no_project".to_string()));
+    let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec!["workspace", "agent"]);
+    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Max.budget());
+}
+
+#[test]
+fn project_files_off_downgrades_to_basic_with_a_note() {
+    let d = sample_project();
+    let mut req = request(&d.0, "fix validateSession", Level::Deep);
+    req.options.allow_project_files = false;
+    let b = ContextEngine::new().gather(&req, &CancellationToken::new()).unwrap();
+    assert_eq!(b.level, Some(Level::Basic));
+    assert!(b.notes.contains(&"note.project_files_off".to_string()));
+    assert!(b.items.iter().all(|i| i.kind == "workspace" || i.kind == "agent"));
+}
+
+#[test]
+fn max_adds_terminal_and_other_agents_with_masking_before_slicing() {
+    let d = sample_project();
+    let mut req = request(&d.0, "fix validateSession", Level::Max);
+    req.options.now_ms = 600_000;
+    req.options.terminal = Some(TerminalInput {
+        title: "claude".into(),
+        output: format!("$ cargo test\nTOKEN={FAKE_OPENAI}\nFAIL x\n"),
+        lines: 0,
+    });
+    req.options.other_agents = Some(vec![
+        AgentSession {
+            terminal_id: "t2".into(),
+            title: Some("codex".into()),
+            agent: Some("codex".into()),
+            state: AgentState::Working,
+            state_started_at_ms: 540_000,
+            output: format!("Authorization: Bearer {FAKE_OPENAI}\nrunning\n"),
+        },
+        AgentSession {
+            terminal_id: "t3".into(),
+            title: None,
+            agent: None,
+            state: AgentState::Done,
+            state_started_at_ms: 0,
+            output: "done\n".into(),
+        },
+    ]);
+    let b = ContextEngine::new().gather(&req, &CancellationToken::new()).unwrap();
+    let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
+    for want in ["terminal", "agents", "session:t2", "session:t3"] {
+        assert!(ids.contains(&want), "falta {want}: {ids:?}");
+    }
+    let agents = b.items.iter().find(|i| i.id == "agents").unwrap();
+    assert!(agents.content.starts_with("- codex · codex · working for 1m"), "{}", agents.content);
+    assert!(!b.to_xml().contains("sk-proj-abcdef"));
+    assert!(b.secrets_masked >= 2);
+}
+
+#[test]
+fn xml_output_of_a_real_gather_is_wellformed() {
+    let d = sample_project();
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Deep), &CancellationToken::new())
+        .unwrap();
+    let xml = b.to_xml();
+    assert!(xml.starts_with("<project_context>\n<item kind=\"workspace\" label=\"Workspace\">"));
+    assert!(xml.ends_with("</item>\n</project_context>"));
+    assert_eq!(xml.matches("<item ").count(), xml.matches("</item>").count());
+}
+
+#[test]
+fn engine_never_writes_inside_the_target_repo() {
+    fn snapshot(root: &Path) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    let meta = e.metadata().unwrap();
+                    out.push((p.display().to_string(), meta.len()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+    let d = sample_project();
+    let before = snapshot(&d.0);
+    ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Max), &CancellationToken::new())
+        .unwrap();
+    assert_eq!(before, snapshot(&d.0));
+}
+
+#[test]
+fn static_parts_are_cached_between_gathers() {
+    let d = sample_project();
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "x", Level::Standard);
+    let a = engine.gather(&req, &CancellationToken::new()).unwrap();
+    d.write("AGENTS.md", "# changed\n");
+    let b = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let rules = |blk: &ContextBlock| blk.items.iter().find(|i| i.id == "rules:AGENTS.md").unwrap().content.clone();
+    assert_eq!(rules(&a), rules(&b), "dentro do TTL o resultado vem do cache");
+    engine.clear_cache();
+    let c = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(rules(&c).contains("changed"));
+}
+
+// ---------------------------------------------------------------------------
+// Cancelamento e async
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cancellation_is_respected_everywhere() {
+    let d = sample_project();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let clone = cancelled.clone();
+    assert!(clone.is_cancelled(), "clones compartilham o estado");
+
+    for level in [Level::Basic, Level::Standard, Level::Deep, Level::Max] {
+        let r = ContextEngine::new().gather(&request(&d.0, "validateSession", level), &cancelled);
+        assert_eq!(r.unwrap_err(), Cancelled, "{level:?}");
+    }
+    assert!(files::walk_files(&d.0, 8000, 6, &cancelled).is_err());
+    assert!(files::walk_agent_dirs(&d.0, &cancelled).is_err());
+    assert!(git::is_git_repo(&d.0, &cancelled).is_err());
+    assert!(git::git_files(&d.0, &cancelled).is_err());
+    assert!(git::git_log(&d.0, &cancelled).is_err());
+    assert!(
+        ecosystem::discover_capabilities(&d.0, &[".claude/skills/tdd/SKILL.md".into()], false, &cancelled)
+            .is_err()
+    );
+}
+
+#[test]
+fn cancelling_midway_from_another_thread_stops_the_gather() {
+    let d = TempDir::new("midway");
+    for i in 0..3000 {
+        d.write(&format!("src/m{}/f{i}.ts", i % 50), &format!("export const v{i} = {i};\n"));
+    }
+    let token = CancellationToken::new();
+    let t = token.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(5));
+        t.cancel();
+    });
+    let started = Instant::now();
+    let r = ContextEngine::new().gather(&request(&d.0, "refactor v1 v2 v3 constants", Level::Deep), &token);
+    handle.join().unwrap();
+    // Ou terminou antes do cancelamento (máquina rápida) ou foi interrompido; nunca trava.
+    assert!(r.is_ok() || r.unwrap_err() == Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn gather_async_resolves_without_a_runtime() {
+    let d = sample_project();
+    let engine = Arc::new(ContextEngine::new());
+    let fut = engine.gather_async(request(&d.0, "fix validateSession", Level::Deep), CancellationToken::new());
+    let block = block_on(fut).unwrap();
+    assert!(block.items.iter().any(|i| i.id == "file:src/auth/session.ts"));
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let fut = engine.gather_async(request(&d.0, "x", Level::Deep), token);
+    assert_eq!(block_on(fut).unwrap_err(), Cancelled);
+}
+
+// ---------------------------------------------------------------------------
+// Git
+// ---------------------------------------------------------------------------
+
+#[test]
+fn git_status_log_and_diff_are_collected_and_masked() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "feature/login"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+    // Mudança rastreada com segredo + sensível que nunca pode aparecer.
+    d.write(
+        "src/auth/session.ts",
+        &format!("{SESSION_TS}\nconst backup = \"zz9Yx8Wv7Ut6Sr5Qp4On\"; // apiKey fallback\nconst key = '{FAKE_OPENAI}';\n"),
+    );
+    d.write(".env", "OPENAI_API_KEY=changed-secret-value-123\n");
+    d.write("src/new_file.ts", "export const fresh = 1;\n");
+
+    let b = ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Deep), &CancellationToken::new())
+        .unwrap();
+    let get = |id: &str| b.items.iter().find(|i| i.id == id).map(|i| i.content.clone());
+    let status = get("git:status").expect("git:status");
+    assert!(status.starts_with("## feature/login"), "{status}");
+    assert!(status.contains("src/auth/session.ts") && status.contains("src/new_file.ts"));
+    assert!(!status.contains(".env") && !status.contains("CLAUDE.local.md"));
+    assert!(get("git:log").expect("git:log").contains("initial"));
+    let diff = get("git:diff").expect("git:diff");
+    assert!(diff.contains("session.ts"));
+    assert!(!diff.contains("sk-proj-abcdef") && !diff.contains("changed-secret-value"), "{diff}");
+    assert!(b.items.iter().any(|i| i.id == "workspace" && i.content.contains("branch feature/login")));
+    // Arquivo alterado ganha o boost de `changed` e entra nos relevantes.
+    assert!(b.items.iter().any(|i| i.id == "file:src/new_file.ts" || i.id == "file:src/auth/session.ts"));
+    // git ls-files respeita o .gitignore.
+    assert!(!b.items.iter().any(|i| i.id == "file:debug.log"));
+}
+
+// ---------------------------------------------------------------------------
+// Desempenho (CP1): Deep em ~500 arquivos < 500 ms
+// ---------------------------------------------------------------------------
+
+#[test]
+fn deep_level_on_500_files_takes_under_500ms() {
+    let d = TempDir::new("perf");
+    d.write("AGENTS.md", "# Rules\nBe nice.\n");
+    d.write("README.md", "# Perf\n\n## Usage\nrun\n");
+    d.write("package.json", r#"{"name":"perf","scripts":{"test":"vitest"}}"#);
+    for i in 0..500 {
+        let body: String = (0..40)
+            .map(|l| format!("export const value_{i}_{l} = compute({i}, {l}); // session handling {l}\n"))
+            .collect();
+        d.write(&format!("src/mod{}/file{i}.ts", i % 25), &body);
+    }
+    d.write("src/auth/session.ts", SESSION_TS);
+    let req = request(&d.0, "fix validateSession in `src/auth/session.ts` when token is empty", Level::Deep);
+    let engine = ContextEngine::new();
+    let started = Instant::now();
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!("PERF deep/500 arquivos: {} ms", elapsed.as_millis());
+    assert!(block.items.iter().any(|i| i.id == "file:src/auth/session.ts"));
+    assert!(elapsed < Duration::from_millis(500), "Deep levou {elapsed:?}");
+}
+
+
+#[test]
+fn sensitive_name_matcher_edge_cases() {
+    for p in [
+        "a/.env.production", "x/prod.env", "k/server.KEY", "terraform.tfstate.backup", "tf/a.tfstate",
+        "my-secrets.txt", "secret", "credentials", "aws_credentials", "src/credentials.json",
+        "id_ed25519.pub", "Password-list.TXT", "src/passwordless.txt" /* `password*.txt` da spec */, "gcp-service-account-prod.json", "a/b/.pgpass",
+    ] {
+        assert!(files::is_sensitive(p), "{p} deveria ser sensível");
+    }
+    for p in [
+        "src/secretary.ts", "docs/notsecret.md", "src/credentialed.rs", "src/environment.ts",
+        "keys.md", "password.rs", "src/service-account.ts", "src/monkey.ts",
+    ] {
+        assert!(!files::is_sensitive(p), "{p} não deveria ser sensível");
+    }
+    // Pastas sensíveis valem só como pasta-pai, e sem diferenciar maiúsculas.
+    assert!(files::is_sensitive("deploy/Secrets/prod.yaml") && files::is_sensitive("home/.SSH/known_hosts"));
+
+    assert!(files::is_agent_config("mcp-servers.json") && files::is_agent_config("a/.mcp.json"));
+    assert!(files::is_agent_config(".CLAUDE/settings.json") && files::is_agent_config("x/.cursor/config.toml"));
+    assert!(!files::is_agent_config("src/mcp.ts") && !files::is_agent_config("settings.json"));
+}
+
+#[test]
+fn exclude_rules_cover_globs_anchors_and_folders() {
+    let ex = files::Excludes::compile(&["# c", "", "/rootonly.txt", "docs/**/*.tmp", "gen/", "*.snap", "a?.txt"]);
+    assert!(ex.is_excluded("rootonly.txt") && !ex.is_excluded("sub/rootonly.txt"));
+    assert!(ex.is_excluded("docs/a/b/x.tmp") && !ex.is_excluded("other/x.tmp"));
+    assert!(ex.is_excluded("gen/a.rs") && ex.is_excluded("pkg/gen/a.rs") && !ex.is_excluded("generator.rs"));
+    assert!(ex.is_excluded("t/__X__.SNAP") && ex.is_excluded("ab.txt") && !ex.is_excluded("abc.txt"));
+}

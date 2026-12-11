@@ -1,0 +1,281 @@
+//! Aba **Melhorar** do Workbench (T3 Dark / T8 Light): composer, opções e checklist de contexto à
+//! esquerda; resultado, progresso, desfazer e entrega à direita.
+
+use crate::app::{Pop, PromptLens};
+use crate::state::{AppState, Phase};
+use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::views::shared::{
+    composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view, quick_pills, result_badge,
+    result_card, secrets_banner, structure_label, style_key,
+};
+use crate::widgets::Ui;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use promptlens_core::prompts::Style;
+use promptlens_core::rules::find_structure;
+
+fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, pop: Pop, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(ui.micro(ui.l.t(label)).text_color(p.muted()))
+        .child(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.card())
+                .cursor_pointer()
+                .hover(|d| d.bg(p.hover()))
+                .child(ui.label(value).text_color(p.text()).truncate())
+                .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx))),
+        )
+}
+
+fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
+    let output = match s.settings.output_language.as_str() {
+        "en" => ui.l.t("ui.output_en"),
+        "pt" => ui.l.t("ui.output_pt"),
+        _ => ui.l.t("ui.output_auto"),
+    };
+    let structure = s
+        .settings
+        .structure_id
+        .as_deref()
+        .and_then(|id| find_structure(id, &s.structures))
+        .map_or_else(|| ui.l.t("ui.structure_none").to_string(), |st| structure_label(ui.l.lang(), &st.id, &st.label));
+    div()
+        .grid()
+        .grid_cols(4)
+        .gap(px(10.))
+        .child(select_button(ui, "opt-style", "ui.style", ui.l.t(style_key(style)).to_string(), Pop::Style, cx))
+        .child(select_button(ui, "opt-context", "ui.context", level_summary(ui, s.level), Pop::Level, cx))
+        .child(select_button(ui, "opt-output", "ui.output", output.to_string(), Pop::Output, cx))
+        .child(select_button(ui, "opt-structure", "ui.structure", structure, Pop::Structure, cx))
+}
+
+fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    let secrets = s.secrets_total();
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(14.))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(p.border())
+                .child(ui.title_md(ui.l.t("ui.project_context")))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(9999.))
+                        .bg(if secrets > 0 { p.warning_tint() } else { p.hover() })
+                        .child(
+                            ui.micro(ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())]))
+                                .text_color(if secrets > 0 { p.warning() } else { p.text2() }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .id("context-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .when(s.context.is_empty(), |d| {
+                    let text = if s.context_busy { ui.l.t("ui.ctx_gathering") } else { ui.l.t("ui.ctx_empty") };
+                    d.child(div().p(px(10.)).child(ui.body_sm(text)))
+                })
+                .children(s.context.iter().enumerate().map(|(i, c)| {
+                    let checked = !s.excluded.contains(&c.id);
+                    let id = c.id.clone();
+                    let openable = matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
+                    let open_label = c.label.clone();
+                    let note = c.note.clone().unwrap_or_else(|| format!("{} chars", c.chars));
+                    ui.menu_row(("ctx-row", i), false)
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .min_w_0()
+                                .child(ui.checkbox_mark(checked))
+                                .child(
+                                    ui.mono(c.label.clone(), TEXT_SMALL)
+                                        .text_color(if checked { p.text() } else { p.muted() })
+                                        .truncate(),
+                                )
+                                .when(c.masked, |d| d.child(ui.micro("●").text_color(p.warning()))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(openable, |d| {
+                                    d.child(
+                                        ui.btn_ghost(("ctx-open", i), "↗").on_click(cx.listener(move |this, _, _w, cx| {
+                                            cx.stop_propagation();
+                                            let label = open_label.clone();
+                                            this.st.update(cx, |s, cx| s.open_context_file(label, cx));
+                                        })),
+                                    )
+                                })
+                                .child(ui.mono(note, TEXT_MICRO).text_color(p.muted())),
+                        )
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let id = id.clone();
+                            this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                        }))
+                })),
+        )
+        .when(s.context.len() > 9, |d| {
+            d.child(div().px(px(14.)).py(px(6.)).border_t_1().border_color(p.border()).child(ui.scroll_hint()))
+        })
+}
+
+fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let busy = s.phase.busy();
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap(px(12.))
+        .p(px(20.))
+        .child(ui.headline_md(ui.l.t("ui.original_idea")))
+        .child(composer_card(this, ui, s, cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(quick_pills(this, ui, s, cx))
+                .child(if busy {
+                    ui.btn_secondary("improve-cancel", ui.l.t("improve.cancel"))
+                        .on_click(cx.listener(|this, _, _window, cx| this.st.update(cx, |s, cx| s.cancel_enhance(cx))))
+                        .into_any_element()
+                } else {
+                    ui.btn_primary("improve", ui.l.t("ui.improve"), Some("Enter"))
+                        .on_click(cx.listener(|this, _, _window, cx| this.enhance(cx)))
+                        .into_any_element()
+                }),
+        )
+        .child(options_row(ui, s, cx))
+        .child(context_checklist(ui, s, cx))
+}
+
+fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let body: AnyElement = if s.phase.busy() {
+        progress_view(ui, s, cx)
+    } else if has_result {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .children(secrets_banner(this, ui, s, cx))
+            .children(fallback_log(ui, s))
+            .child(result_card(this, ui, s, cx))
+            .into_any_element()
+    } else if let Phase::Failed(message) = &s.phase {
+        div().flex().flex_col().flex_1().child(failure_view(ui, message, cx)).into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.border())
+            .child(ui.text(ui.l.t("ui.result_empty")).text_color(p.text2()))
+            .child(ui.body_sm(ui.l.t("ui.result_hint")).text_color(p.muted()))
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap(px(12.))
+        .p(px(20.))
+        .border_l_1()
+        .border_color(p.border())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(ui.headline_md(ui.l.t("ui.result")))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(if has_result { result_badge(ui, s) } else { None })
+                        .when(has_result, |d| {
+                            d.child(
+                                ui.btn_ghost("regenerate", format!("↻ {}", ui.l.t("ui.regenerate")))
+                                    .on_click(cx.listener(|this, _, _window, cx| this.regenerate(cx))),
+                            )
+                        }),
+                ),
+        )
+        .child(body)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(p.border())
+                .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted()))
+                .child(delivery_bar(ui, cx)),
+        )
+}
+
+pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    div()
+        .flex()
+        .flex_1()
+        .min_h_0()
+        .child(left_column(this, ui, s, cx))
+        .child(right_column(this, ui, s, cx))
+        .into_any_element()
+}

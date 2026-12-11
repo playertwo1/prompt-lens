@@ -1,0 +1,627 @@
+//! Clientes HTTP (`src/llm.ts` + `src/models.ts` do fork): OpenAI-compatível e Anthropic.
+//!
+//! Regras fixas do fork:
+//! - nenhum parâmetro de amostragem (`temperature`, `top_p`, `top_k`) é enviado;
+//! - `https` obrigatório, salvo `localhost`/`127.0.0.1`/`::1`;
+//! - chave nunca na URL; `max_completion_tokens` só para `api.openai.com`.
+
+use crate::error::{ErrorCode, LlmError};
+use crate::presets::{ProviderKind, effective_base_url, effective_model, preset_or_custom};
+use crate::presets::Profile;
+use crate::prompts::strip_think;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// `localhost`, `127.0.0.1`, `::1` e `[::1]`. URL inválida = não local.
+pub fn is_local_url(url: &str) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+}
+
+/// `endpointUrl(base, path)`: valida o esquema e as credenciais e anexa `path` (`/chat/completions`,
+/// `/v1/messages`, `/models`).
+pub fn endpoint_url(base: &str, path: &str) -> Result<String, LlmError> {
+    let mut url = Url::parse(base.trim())
+        .map_err(|e| LlmError::new(ErrorCode::InvalidParams, "error.invalid_url").with_detail(e.to_string()))?;
+    let secure = url.scheme() == "https" || (url.scheme() == "http" && is_local_url(base));
+    if !secure {
+        return Err(LlmError::new(ErrorCode::InvalidParams, "error.https_only"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(LlmError::new(ErrorCode::InvalidParams, "error.key_in_url"));
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    let trimmed = url.path().trim_end_matches('/').to_string();
+    url.set_path(&format!("{trimmed}{path}"));
+    Ok(url.to_string())
+}
+
+/// `tokenLimitField(baseUrl)`.
+pub fn token_limit_field(base_url: &str) -> &'static str {
+    match Url::parse(base_url).ok().and_then(|u| u.host_str().map(str::to_string)) {
+        Some(host) if host == "api.openai.com" => "max_completion_tokens",
+        _ => "max_tokens",
+    }
+}
+
+/// Configuração de uma chamada de API.
+#[derive(Debug, Clone)]
+pub struct ApiConfig {
+    pub provider: ProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub max_tokens: u32,
+}
+
+impl ApiConfig {
+    /// Resolve URL e modelo efetivos de um perfil (a chave vem do `SecretStore`).
+    pub fn from_profile(profile: &Profile, api_key: Option<String>) -> Self {
+        Self {
+            provider: profile.provider,
+            base_url: effective_base_url(profile),
+            model: effective_model(profile),
+            api_key: api_key.filter(|k| !k.is_empty()),
+            max_tokens: profile.max_tokens,
+        }
+    }
+}
+
+/// Imagem embutida (base64) para provedores que aceitam dados.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageData {
+    pub media_type: String,
+    pub base64: String,
+}
+
+/// Requisição pronta para enviar (separada da rede para ser testável).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+}
+
+fn check_key(cfg: &ApiConfig) -> Result<(), LlmError> {
+    let local_openai = cfg.provider == ProviderKind::OpenAi && is_local_url(&cfg.base_url);
+    if cfg.api_key.is_none() && !local_openai {
+        return Err(LlmError::new(ErrorCode::InvalidParams, "error.no_key"));
+    }
+    Ok(())
+}
+
+/// Monta URL, cabeçalhos e corpo da chamada de completar (sem rede).
+pub fn build_request(cfg: &ApiConfig, system: &str, user: &str, images: &[ImageData]) -> Result<HttpRequest, LlmError> {
+    check_key(cfg)?;
+    let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+    match cfg.provider {
+        ProviderKind::Anthropic => {
+            let url = endpoint_url(&cfg.base_url, "/v1/messages")?;
+            headers.push(("x-api-key".into(), cfg.api_key.clone().unwrap_or_default()));
+            headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.into()));
+            let content = if images.is_empty() {
+                json!(user)
+            } else {
+                let mut parts: Vec<Value> = images
+                    .iter()
+                    .map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.base64}}))
+                    .collect();
+                parts.push(json!({"type": "text", "text": user}));
+                Value::Array(parts)
+            };
+            let body = json!({
+                "model": cfg.model,
+                "max_tokens": cfg.max_tokens,
+                "system": system,
+                "messages": [{"role": "user", "content": content}],
+            });
+            Ok(HttpRequest { url, headers, body })
+        }
+        ProviderKind::OpenAi => {
+            let url = endpoint_url(&cfg.base_url, "/chat/completions")?;
+            if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
+                headers.push(("authorization".into(), format!("Bearer {key}")));
+            }
+            let content = if images.is_empty() {
+                json!(user)
+            } else {
+                let mut parts = vec![json!({"type": "text", "text": user})];
+                parts.extend(images.iter().map(|i| {
+                    json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", i.media_type, i.base64)}})
+                }));
+                Value::Array(parts)
+            };
+            let mut body = json!({
+                "model": cfg.model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": content},
+                ],
+            });
+            body[token_limit_field(&cfg.base_url)] = json!(cfg.max_tokens);
+            Ok(HttpRequest { url, headers, body })
+        }
+        ProviderKind::Cli => Err(LlmError::new(ErrorCode::InvalidParams, "error.not_api_profile")),
+    }
+}
+
+fn http_error_message(body: &str, status_text: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        let msg = v
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("error").and_then(Value::as_str))
+            .or_else(|| v.get("message").and_then(Value::as_str));
+        if let Some(m) = msg.filter(|m| !m.is_empty()) {
+            return m.to_string();
+        }
+    }
+    let cut: String = body.chars().take(300).collect();
+    if cut.trim().is_empty() { status_text.to_string() } else { cut }
+}
+
+fn openai_text(v: &Value) -> String {
+    match v.pointer("/choices/0/message/content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+fn anthropic_text(v: &Value) -> String {
+    v.get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
+/// Interpreta a resposta HTTP: erros, recusa, corte por limite de tokens e extração do texto.
+pub fn parse_response(provider: ProviderKind, status: u16, status_text: &str, body: &str) -> Result<String, LlmError> {
+    if !(200..300).contains(&status) {
+        let code = if status == 429 { ErrorCode::RateLimited } else { ErrorCode::ActionFailed };
+        return Err(LlmError::new(code, "error.http").with_status(status).with_detail(http_error_message(body, status_text)));
+    }
+    let v: Value = serde_json::from_str(body)
+        .map_err(|_| LlmError::new(ErrorCode::Unavailable, "error.bad_response").with_status(status))?;
+    let anthropic = provider == ProviderKind::Anthropic;
+    if anthropic && v.get("stop_reason").and_then(Value::as_str) == Some("refusal") {
+        return Err(LlmError::new(ErrorCode::ActionFailed, "error.refused"));
+    }
+    let cut_off = if anthropic {
+        v.get("stop_reason").and_then(Value::as_str) == Some("max_tokens")
+    } else {
+        v.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length")
+    };
+    if cut_off {
+        return Err(LlmError::new(ErrorCode::ActionFailed, "error.cut_off"));
+    }
+    let text = strip_think(&if anthropic { anthropic_text(&v) } else { openai_text(&v) });
+    if text.is_empty() {
+        return Err(LlmError::new(ErrorCode::ActionFailed, "error.empty_answer"));
+    }
+    Ok(text)
+}
+
+fn map_transport_error(e: reqwest::Error) -> LlmError {
+    if e.is_timeout() {
+        LlmError::new(ErrorCode::Timeout, "error.model_timeout")
+    } else {
+        LlmError::new(ErrorCode::Unavailable, "error.network").with_detail(e.without_url().to_string())
+    }
+}
+
+/// Cliente `reqwest` com `rustls` (sem proxy do sistema por padrão do build; sem redirecionamentos
+/// para outros hosts, pois a chave iria junto no cabeçalho).
+pub fn build_client() -> Result<reqwest::Client, LlmError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("PromptLens")
+        .build()
+        .map_err(|e| LlmError::new(ErrorCode::Unavailable, "error.network").with_detail(e.to_string()))
+}
+
+async fn send(client: &reqwest::Client, method: reqwest::Method, req: &HttpRequest, timeout: Duration, body: bool) -> Result<(u16, String, String), LlmError> {
+    let mut rb = client.request(method, &req.url).timeout(timeout);
+    for (k, v) in &req.headers {
+        rb = rb.header(k, v);
+    }
+    if body {
+        rb = rb.body(req.body.to_string());
+    }
+    let resp = rb.send().await.map_err(map_transport_error)?;
+    let status = resp.status();
+    let reason = status.canonical_reason().unwrap_or("").to_string();
+    let text = resp.text().await.map_err(map_transport_error)?;
+    Ok((status.as_u16(), reason, text))
+}
+
+/// Completa um prompt em um provedor de API.
+pub async fn complete(
+    client: &reqwest::Client,
+    cfg: &ApiConfig,
+    system: &str,
+    user: &str,
+    images: &[ImageData],
+    timeout: Duration,
+) -> Result<String, LlmError> {
+    let req = build_request(cfg, system, user, images)?;
+    let (status, reason, body) = send(client, reqwest::Method::POST, &req, timeout, true).await?;
+    parse_response(cfg.provider, status, &reason, &body)
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo de modelos
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Lê `{ "data": [{ "id": ... }] }` (OpenAI, OpenRouter, Groq, Ollama...) ou o formato da
+/// Anthropic (`display_name`). Ids do Gemini vêm como `models/gemini-...`. Ordenado e sem repetidos.
+pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, LlmError> {
+    let v: Value = serde_json::from_str(body).map_err(|_| LlmError::new(ErrorCode::Unavailable, "error.bad_response"))?;
+    let list = v.get("data").or_else(|| v.get("models")).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut out: Vec<ModelInfo> = list
+        .iter()
+        .filter_map(|m| {
+            let raw = m.get("id").or_else(|| m.get("name")).and_then(Value::as_str)?;
+            let id = raw.strip_prefix("models/").unwrap_or(raw).to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let name = m.get("display_name").and_then(Value::as_str).unwrap_or(&id).to_string();
+            Some(ModelInfo { id, name })
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    Ok(out)
+}
+
+/// Busca `/models` do provedor (ou `/v1/models` na Anthropic).
+pub async fn fetch_models(client: &reqwest::Client, cfg: &ApiConfig, timeout: Duration) -> Result<Vec<ModelInfo>, LlmError> {
+    check_key(cfg)?;
+    let mut headers = Vec::new();
+    let url = match cfg.provider {
+        ProviderKind::Anthropic => {
+            headers.push(("x-api-key".to_string(), cfg.api_key.clone().unwrap_or_default()));
+            headers.push(("anthropic-version".to_string(), ANTHROPIC_VERSION.to_string()));
+            endpoint_url(&cfg.base_url, "/v1/models")?
+        }
+        _ => {
+            if let Some(key) = cfg.api_key.as_deref() {
+                headers.push(("authorization".to_string(), format!("Bearer {key}")));
+            }
+            endpoint_url(&cfg.base_url, "/models")?
+        }
+    };
+    let req = HttpRequest { url, headers, body: Value::Null };
+    let (status, reason, body) = send(client, reqwest::Method::GET, &req, timeout, false).await?;
+    if !(200..300).contains(&status) {
+        return Err(parse_response(cfg.provider, status, &reason, &body).unwrap_err());
+    }
+    parse_models(&body)
+}
+
+/// Os presets só entram na lista de "adicionar provedor" quando o perfil é de API.
+pub fn is_api_preset(preset_id: &str) -> bool {
+    preset_or_custom(preset_id).provider != ProviderKind::Cli
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! Servidor HTTP mínimo em `std::net` para testes (sem dependências extras).
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    pub struct Canned {
+        pub status: u16,
+        pub body: String,
+        /// Espera antes de responder (simula um modelo lento).
+        pub delay: Duration,
+    }
+
+    impl Canned {
+        pub fn ok(body: &str) -> Self {
+            Self { status: 200, body: body.to_string(), delay: Duration::ZERO }
+        }
+        pub fn status(status: u16, body: &str) -> Self {
+            Self { status, body: body.to_string(), delay: Duration::ZERO }
+        }
+        pub fn slow(delay: Duration) -> Self {
+            Self { status: 200, body: "{}".to_string(), delay }
+        }
+    }
+
+    pub struct MockServer {
+        pub base: String,
+        pub requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn handle(mut stream: TcpStream, canned: &Canned, log: &Mutex<Vec<String>>) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break None,
+                Ok(n) => {
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(p) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(p + 4);
+                    }
+                }
+            }
+        };
+        if let Some(end) = header_end {
+            let head = String::from_utf8_lossy(&data[..end]).to_string();
+            let len = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                .unwrap_or(0);
+            while data.len() < end + len {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => data.extend_from_slice(&buf[..n]),
+                }
+            }
+            log.lock().unwrap().push(String::from_utf8_lossy(&data).to_string());
+        }
+        thread::sleep(canned.delay);
+        let reason = if canned.status == 200 { "OK" } else { "Error" };
+        let resp = format!(
+            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            canned.status,
+            reason,
+            canned.body.len(),
+            canned.body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    }
+
+    /// Sobe um servidor em `127.0.0.1:<porta livre>`; cada conexão recebe a próxima resposta da
+    /// lista (a última se repete). `base` é `http://127.0.0.1:<porta>`.
+    pub fn serve(responses: Vec<Canned>) -> MockServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        thread::spawn(move || {
+            for (i, stream) in listener.incoming().enumerate() {
+                let Ok(stream) = stream else { break };
+                let canned = responses[i.min(responses.len() - 1)].clone();
+                let log = log.clone();
+                thread::spawn(move || handle(stream, &canned, &log));
+            }
+        });
+        MockServer { base, requests }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+
+    fn cfg(provider: ProviderKind, base: &str) -> ApiConfig {
+        ApiConfig { provider, base_url: base.into(), model: "m1".into(), api_key: Some("k-123".into()), max_tokens: 8000 }
+    }
+
+    #[test]
+    fn token_limit_field_fixture_cases() {
+        assert_eq!(token_limit_field("https://api.openai.com/v1"), "max_completion_tokens");
+        assert_eq!(token_limit_field("https://openrouter.ai/api/v1"), "max_tokens");
+        assert_eq!(token_limit_field("http://localhost:11434/v1"), "max_tokens");
+        assert_eq!(token_limit_field("not a url"), "max_tokens");
+    }
+
+    #[test]
+    fn endpoint_url_fixture_cases() {
+        assert_eq!(endpoint_url("https://api.openai.com/v1/", "/chat/completions").unwrap(), "https://api.openai.com/v1/chat/completions");
+        assert_eq!(endpoint_url("http://localhost:11434/v1", "/chat/completions").unwrap(), "http://localhost:11434/v1/chat/completions");
+        let http = endpoint_url("http://example.com/v1", "/chat/completions").unwrap_err();
+        assert_eq!((http.code, http.message.as_str()), (ErrorCode::InvalidParams, "error.https_only"));
+        let creds = endpoint_url("https://user:pass@api.openai.com/v1", "/chat/completions").unwrap_err();
+        assert_eq!((creds.code, creds.message.as_str()), (ErrorCode::InvalidParams, "error.key_in_url"));
+        assert_eq!(endpoint_url("https://api.openai.com/v1?x=1#h", "/models").unwrap(), "https://api.openai.com/v1/models");
+        assert_eq!(endpoint_url("https://api.anthropic.com", "/v1/messages").unwrap(), "https://api.anthropic.com/v1/messages");
+        assert_eq!(endpoint_url("not a url", "/x").unwrap_err().code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn local_url_detection() {
+        for u in ["http://localhost:1234/v1", "http://127.0.0.1:8080", "http://[::1]:11434/v1"] {
+            assert!(is_local_url(u), "{u}");
+        }
+        for u in ["https://api.openai.com", "http://192.168.0.2:1234", "garbage"] {
+            assert!(!is_local_url(u), "{u}");
+        }
+    }
+
+    #[test]
+    fn openai_request_has_no_sampling_params_and_uses_the_right_limit_field() {
+        let r = build_request(&cfg(ProviderKind::OpenAi, "https://api.openai.com/v1"), "SYS", "USR", &[]).unwrap();
+        assert_eq!(r.url, "https://api.openai.com/v1/chat/completions");
+        assert!(r.headers.contains(&("authorization".into(), "Bearer k-123".into())));
+        assert_eq!(r.body["max_completion_tokens"], 8000);
+        assert!(r.body.get("max_tokens").is_none());
+        assert_eq!(r.body["messages"][0], json!({"role": "system", "content": "SYS"}));
+        assert_eq!(r.body["messages"][1], json!({"role": "user", "content": "USR"}));
+        for forbidden in ["temperature", "top_p", "top_k"] {
+            assert!(r.body.get(forbidden).is_none(), "{forbidden}");
+        }
+
+        let r = build_request(&cfg(ProviderKind::OpenAi, "https://openrouter.ai/api/v1"), "S", "U", &[]).unwrap();
+        assert_eq!(r.body["max_tokens"], 8000);
+        assert!(r.body.get("max_completion_tokens").is_none());
+    }
+
+    #[test]
+    fn openai_images_follow_text_then_image_url() {
+        let img = ImageData { media_type: "image/png".into(), base64: "QUJD".into() };
+        let r = build_request(&cfg(ProviderKind::OpenAi, "https://openrouter.ai/api/v1"), "S", "U", &[img]).unwrap();
+        let content = &r.body["messages"][1]["content"];
+        assert_eq!(content[0], json!({"type": "text", "text": "U"}));
+        assert_eq!(content[1], json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}));
+    }
+
+    #[test]
+    fn anthropic_request_shape() {
+        let img = ImageData { media_type: "image/jpeg".into(), base64: "QUJD".into() };
+        let r = build_request(&cfg(ProviderKind::Anthropic, "https://api.anthropic.com"), "SYS", "USR", &[img]).unwrap();
+        assert_eq!(r.url, "https://api.anthropic.com/v1/messages");
+        assert!(r.headers.contains(&("x-api-key".into(), "k-123".into())));
+        assert!(r.headers.contains(&("anthropic-version".into(), "2023-06-01".into())));
+        assert_eq!(r.body["system"], "SYS");
+        assert_eq!(r.body["max_tokens"], 8000);
+        let content = &r.body["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["source"], json!({"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}));
+        assert_eq!(content[1], json!({"type": "text", "text": "USR"}));
+        assert!(r.body.get("temperature").is_none());
+        let plain = build_request(&cfg(ProviderKind::Anthropic, "https://api.anthropic.com"), "S", "U", &[]).unwrap();
+        assert_eq!(plain.body["messages"][0]["content"], "U");
+    }
+
+    #[test]
+    fn missing_key_is_invalid_params_except_for_local_openai() {
+        let mut c = cfg(ProviderKind::OpenAi, "https://api.openai.com/v1");
+        c.api_key = None;
+        assert_eq!(build_request(&c, "S", "U", &[]).unwrap_err().message, "error.no_key");
+        c.base_url = "http://localhost:11434/v1".into();
+        let r = build_request(&c, "S", "U", &[]).unwrap();
+        assert!(!r.headers.iter().any(|(k, _)| k == "authorization"));
+        let mut a = cfg(ProviderKind::Anthropic, "http://localhost:9");
+        a.api_key = None;
+        assert_eq!(build_request(&a, "S", "U", &[]).unwrap_err().code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn parse_response_extracts_text_and_strips_think() {
+        let openai = r#"{"choices":[{"message":{"content":"<think>x</think> Do it. "},"finish_reason":"stop"}]}"#;
+        assert_eq!(parse_response(ProviderKind::OpenAi, 200, "OK", openai).unwrap(), "Do it.");
+        let parts = r#"{"choices":[{"message":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}"#;
+        assert_eq!(parse_response(ProviderKind::OpenAi, 200, "OK", parts).unwrap(), "AB");
+        let anthropic = r#"{"content":[{"type":"text","text":"Hello "},{"type":"tool_use"},{"type":"text","text":"world"}],"stop_reason":"end_turn"}"#;
+        assert_eq!(parse_response(ProviderKind::Anthropic, 200, "OK", anthropic).unwrap(), "Hello world");
+    }
+
+    #[test]
+    fn parse_response_error_classification() {
+        let e = parse_response(ProviderKind::OpenAi, 429, "Too Many", r#"{"error":{"message":"slow down"}}"#).unwrap_err();
+        assert_eq!((e.code, e.status, e.detail.as_deref()), (ErrorCode::RateLimited, Some(429), Some("slow down")));
+        assert!(e.is_transient());
+        let e = parse_response(ProviderKind::OpenAi, 500, "ISE", "boom").unwrap_err();
+        assert_eq!((e.code, e.status, e.detail.as_deref()), (ErrorCode::ActionFailed, Some(500), Some("boom")));
+        assert!(e.is_transient());
+        let e = parse_response(ProviderKind::OpenAi, 401, "Unauthorized", r#"{"error":"bad key"}"#).unwrap_err();
+        assert_eq!(e.detail.as_deref(), Some("bad key"));
+        assert!(!e.is_transient());
+        let e = parse_response(ProviderKind::OpenAi, 503, "Unavailable", "").unwrap_err();
+        assert_eq!(e.detail.as_deref(), Some("Unavailable"));
+        let e = parse_response(ProviderKind::OpenAi, 200, "OK", "<html>captive portal</html>").unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert!(e.is_transient());
+    }
+
+    #[test]
+    fn refusal_cut_off_and_empty_answers() {
+        let refusal = r#"{"content":[],"stop_reason":"refusal"}"#;
+        assert_eq!(parse_response(ProviderKind::Anthropic, 200, "OK", refusal).unwrap_err().message, "error.refused");
+        let cut = r#"{"content":[{"type":"text","text":"half"}],"stop_reason":"max_tokens"}"#;
+        assert_eq!(parse_response(ProviderKind::Anthropic, 200, "OK", cut).unwrap_err().message, "error.cut_off");
+        let cut = r#"{"choices":[{"message":{"content":"half"},"finish_reason":"length"}]}"#;
+        assert_eq!(parse_response(ProviderKind::OpenAi, 200, "OK", cut).unwrap_err().message, "error.cut_off");
+        let empty = r#"{"choices":[{"message":{"content":"<think>only</think>"},"finish_reason":"stop"}]}"#;
+        assert_eq!(parse_response(ProviderKind::OpenAi, 200, "OK", empty).unwrap_err().message, "error.empty_answer");
+        assert!(!parse_response(ProviderKind::OpenAi, 200, "OK", empty).unwrap_err().is_transient());
+    }
+
+    #[test]
+    fn models_parsing_handles_all_shapes() {
+        let openai = r#"{"data":[{"id":"gpt-b"},{"id":"gpt-a"},{"id":"gpt-a"}]}"#;
+        let ids: Vec<_> = parse_models(openai).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["gpt-a", "gpt-b"]);
+        let gemini = r#"{"data":[{"id":"models/gemini-2.5-flash"}]}"#;
+        assert_eq!(parse_models(gemini).unwrap()[0].id, "gemini-2.5-flash");
+        let anthropic = r#"{"data":[{"id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5"}]}"#;
+        assert_eq!(parse_models(anthropic).unwrap()[0].name, "Claude Haiku 4.5");
+        assert!(parse_models("nope").is_err());
+        assert!(parse_models("{}").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn complete_talks_to_a_mock_openai_server() {
+        let server = serve(vec![Canned::ok(r#"{"choices":[{"message":{"content":"Improved."},"finish_reason":"stop"}]}"#)]);
+        let c = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", server.base),
+            model: "local-model".into(),
+            api_key: None,
+            max_tokens: 1024,
+        };
+        let client = build_client().unwrap();
+        let out = complete(&client, &c, "SYS", "USR", &[], Duration::from_secs(5)).await.unwrap();
+        assert_eq!(out, "Improved.");
+        let seen = server.requests.lock().unwrap().join("\n");
+        assert!(seen.starts_with("POST /v1/chat/completions"), "{seen}");
+        assert!(seen.contains(r#""max_tokens":1024"#));
+        assert!(!seen.to_lowercase().contains("temperature"));
+    }
+
+    #[tokio::test]
+    async fn complete_maps_http_errors_and_timeouts() {
+        let server = serve(vec![Canned::status(429, r#"{"error":{"message":"quota"}}"#)]);
+        let c = ApiConfig { provider: ProviderKind::OpenAi, base_url: format!("{}/v1", server.base), model: "m".into(), api_key: None, max_tokens: 100 };
+        let client = build_client().unwrap();
+        let e = complete(&client, &c, "S", "U", &[], Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::RateLimited);
+
+        let slow = serve(vec![Canned::slow(Duration::from_secs(3))]);
+        let c = ApiConfig { base_url: format!("{}/v1", slow.base), ..c };
+        let e = complete(&client, &c, "S", "U", &[], Duration::from_millis(200)).await.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::Timeout, "error.model_timeout"));
+    }
+
+    #[tokio::test]
+    async fn fetch_models_from_a_mock_server() {
+        let server = serve(vec![Canned::ok(r#"{"data":[{"id":"qwen2.5-coder"},{"id":"llama3"}]}"#)]);
+        let c = ApiConfig { provider: ProviderKind::OpenAi, base_url: format!("{}/v1", server.base), model: String::new(), api_key: None, max_tokens: 100 };
+        let models = fetch_models(&build_client().unwrap(), &c, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["llama3", "qwen2.5-coder"]);
+        assert!(server.requests.lock().unwrap()[0].starts_with("GET /v1/models"));
+    }
+
+    #[test]
+    fn api_presets_exclude_clis() {
+        assert!(is_api_preset("openai"));
+        assert!(!is_api_preset("codex"));
+    }
+}

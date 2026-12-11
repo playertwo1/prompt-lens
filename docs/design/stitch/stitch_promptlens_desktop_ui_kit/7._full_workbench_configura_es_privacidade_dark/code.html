@@ -1,0 +1,350 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PromptLens — Workbench: Configurações &amp; Privacidade</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#34D399',
+        'on-success': '#0B0B0D',
+        'warning': '#FBBF24',
+        'on-warning': '#0B0B0D',
+        'danger': '#F87171',
+        'on-danger': '#0B0B0D',
+        'light-primary': '#C2410C',
+        'light-on-primary': '#FFFFFF',
+        'light-surface': '#FAFAFA',
+        'light-on-surface': '#18181B',
+        'light-sidebar': '#F4F4F5',
+        'light-on-sidebar': '#18181B',
+        'light-card': '#FFFFFF',
+        'light-on-card': '#18181B',
+        'light-hover': '#E4E4E7',
+        'light-border': '#E4E4E7',
+        'light-text-secondary': '#52525B',
+        'light-text-muted': '#A1A1AA',
+        'dark-primary': '#FB923C',
+        'dark-on-primary': '#0B0B0D',
+        'dark-surface': '#0B0B0D',
+        'dark-on-surface': '#F4F4F5',
+        'dark-sidebar': '#111114',
+        'dark-on-sidebar': '#F4F4F5',
+        'dark-card': '#17171C',
+        'dark-on-card': '#F4F4F5',
+        'dark-hover': '#202027',
+        'dark-border': '#27272F',
+        'dark-text-secondary': '#A1A1AA',
+        'dark-text-muted': '#71717A',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '10px',
+        'lg': '14px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'sidebar': '200px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['13px', { lineHeight: '18px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '80ms',
+        'surface-enter': '140ms',
+        'surface-exit': '100ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.16, 1, 0.3, 1)',
+        'surface-exit': 'ease-in',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- Minimal Native Windows Custom Titlebar (40px) -->
+  <header class="h-10 shrink-0 flex items-center justify-between px-gutter-md bg-dark-sidebar border-b border-dark-border select-none">
+    <div class="flex items-center gap-gutter-md">
+      <div class="flex items-center gap-gutter-sm">
+        <svg class="w-4 h-4 text-dark-primary shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <circle cx="12" cy="12" r="3.5"></circle>
+          <path d="M12 3v3.5M18.36 5.64l-2.47 2.47M21 12h-3.5M18.36 18.36l-2.47-2.47"></path>
+        </svg>
+        <span data-design-text-token="title-md" class="font-title text-title-md text-dark-on-surface">PromptLens</span>
+      </div>
+
+      <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-0.5 rounded-full border border-dark-border bg-dark-card text-dark-on-surface hover:bg-dark-hover font-label text-label-md transition-colors duration-state-change">
+        <span class="material-symbols-outlined text-[14px] text-dark-primary" aria-hidden="true">folder</span>
+        <span data-design-text-token="label-md">prompt-lens (main)</span>
+        <span class="material-symbols-outlined text-[14px] text-dark-text-secondary" aria-hidden="true">expand_more</span>
+      </button>
+    </div>
+
+    <div class="flex items-center gap-gutter-sm">
+      <button type="button" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-1 rounded-sm border border-dark-border bg-dark-card text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+        <span class="material-symbols-outlined text-[14px]" aria-hidden="true">picture_in_picture_alt</span>
+        <span data-design-text-token="label-md">Modo Flutuante</span>
+      </button>
+
+      <button type="button" aria-label="Alternar tema claro/escuro" class="inline-flex items-center justify-center w-7 h-7 rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface transition-colors duration-state-change">
+        <span class="material-symbols-outlined text-[16px]" aria-hidden="true">light_mode</span>
+      </button>
+
+      <div class="flex items-center ml-gutter-sm border-l border-dark-border pl-gutter-sm gap-gutter-xs">
+        <button type="button" aria-label="Minimizar" class="w-7 h-7 inline-flex items-center justify-center rounded-sm text-dark-text-secondary hover:bg-dark-hover">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">remove</span>
+        </button>
+        <button type="button" aria-label="Maximizar" class="w-7 h-7 inline-flex items-center justify-center rounded-sm text-dark-text-secondary hover:bg-dark-hover">
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">crop_square</span>
+        </button>
+        <button type="button" aria-label="Fechar" class="w-7 h-7 inline-flex items-center justify-center rounded-sm text-dark-text-secondary hover:bg-danger/20 hover:text-danger">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="flex-1 flex min-h-0">
+
+    <!-- Left Compact Sidebar (200px) - Configurações active -->
+    <aside class="w-sidebar shrink-0 bg-dark-sidebar border-r border-dark-border flex flex-col justify-between p-gutter-sm">
+      <nav aria-label="Navegação principal" class="flex flex-col gap-1">
+        <a href="#" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">auto_fix_high</span>
+          <span data-design-text-token="label-md">Melhorar</span>
+        </a>
+        <a href="#" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">hub</span>
+          <span data-design-text-token="label-md">Modelos</span>
+        </a>
+        <a href="#" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">rule</span>
+          <span data-design-text-token="label-md">Regras &amp; Estruturas</span>
+        </a>
+        <a href="#" class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">history</span>
+          <span data-design-text-token="label-md">Histórico</span>
+        </a>
+        <a href="#" class="relative flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm bg-dark-primary/12 text-dark-on-surface font-label text-label-md">
+          <span class="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-dark-primary"></span>
+          <span class="material-symbols-outlined text-[16px] text-dark-primary" aria-hidden="true">settings</span>
+          <span data-design-text-token="label-md">Configurações</span>
+        </a>
+      </nav>
+
+      <div class="flex flex-col gap-1 pt-gutter-md border-t border-dark-border">
+        <span data-design-text-token="label-sm" class="px-gutter-md py-1 font-label text-label-sm text-dark-text-secondary uppercase tracking-wider">PROJETOS</span>
+        <button type="button" class="flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-sm bg-dark-card text-dark-on-surface font-label text-label-md text-left">
+          <span class="material-symbols-outlined text-[14px] text-dark-primary" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+          <span data-design-text-token="label-md">prompt-lens</span>
+        </button>
+        <button type="button" class="flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md text-left transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[14px] text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+          <span data-design-text-token="label-md">orca-enhance-prompt</span>
+        </button>
+        <button type="button" class="flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-sm text-dark-text-secondary hover:bg-dark-hover hover:text-dark-on-surface font-label text-label-md text-left transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">radio_button_unchecked</span>
+          <span data-design-text-token="label-md">Sem projeto</span>
+        </button>
+        <button type="button" class="flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-sm text-dark-primary hover:bg-dark-hover font-label text-label-md text-left transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">create_new_folder</span>
+          <span data-design-text-token="label-md">Adicionar pasta</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content: Single-Column Settings (max-width 780px) -->
+    <main class="flex-1 bg-dark-surface p-gutter-xl overflow-y-auto">
+      <div class="max-w-[780px] mx-auto flex flex-col gap-gutter-xl">
+
+        <header class="flex flex-col gap-gutter-xs">
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-dark-on-surface">Configurações &amp; Privacidade</h1>
+          <p data-design-text-token="body-md" class="font-body text-body-md text-dark-text-secondary">
+            Ajuste atalhos globais do Windows, comportamento de Paste-back e proteções locais de dados.
+          </p>
+        </header>
+
+        <!-- Card 1: Windows & Entrega -->
+        <section class="rounded-md bg-dark-card border border-dark-border overflow-hidden">
+          <header class="px-gutter-lg py-gutter-md bg-dark-sidebar border-b border-dark-border">
+            <h2 data-design-text-token="title-md" class="font-title text-title-md text-dark-on-surface">Windows &amp; Entrega</h2>
+          </header>
+
+          <div class="divide-y divide-dark-border px-gutter-lg">
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Atalho global</span>
+              <button type="button" class="px-gutter-md py-1 rounded-sm bg-dark-surface border border-dark-primary/50 text-dark-primary font-mono text-mono-md">
+                <span data-design-text-token="mono-md">Ctrl+Shift+Space</span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Atalho de Paste-back</span>
+              <div class="inline-flex p-0.5 rounded-sm bg-dark-surface border border-dark-border">
+                <button type="button" class="px-gutter-md py-1 rounded-sm bg-dark-card text-dark-on-surface font-mono text-mono-sm">
+                  <span data-design-text-token="mono-sm">Ctrl+V</span>
+                </button>
+                <button type="button" class="px-gutter-md py-1 rounded-sm bg-dark-primary/15 text-dark-primary font-mono text-mono-sm">
+                  <span data-design-text-token="mono-sm">Ctrl+Shift+V</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Capturar texto selecionado ao abrir</span>
+              <button type="button" role="switch" aria-checked="false" aria-label="Capturar texto selecionado" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-dark-border bg-dark-surface">
+                <span class="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-dark-text-secondary"></span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Modo Auto-enhance</span>
+              <button type="button" role="switch" aria-checked="false" aria-label="Modo Auto-enhance" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-dark-border bg-dark-surface">
+                <span class="inline-block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-dark-text-secondary"></span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Terminal externo</span>
+              <span data-design-text-token="label-md" class="px-gutter-md py-1 rounded-sm bg-dark-surface border border-dark-border text-dark-on-surface font-label text-label-md">Windows Terminal</span>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Editor ao abrir arquivo</span>
+              <span data-design-text-token="label-md" class="px-gutter-md py-1 rounded-sm bg-dark-surface border border-dark-border text-dark-on-surface font-label text-label-md">VS Code</span>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Iniciar com o Windows</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Iniciar com o Windows" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-dark-primary">
+                <span class="inline-block h-3.5 w-3.5 translate-x-4 rounded-full bg-dark-on-primary"></span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Card 2: Privacidade & Segurança -->
+        <section class="rounded-md bg-dark-card border border-dark-border overflow-hidden">
+          <header class="px-gutter-lg py-gutter-md bg-dark-sidebar border-b border-dark-border">
+            <h2 data-design-text-token="title-md" class="font-title text-title-md text-dark-on-surface">Privacidade &amp; Segurança</h2>
+          </header>
+
+          <div class="divide-y divide-dark-border px-gutter-lg">
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Mascarar segredos antes de enviar</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Mascarar segredos" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-dark-primary">
+                <span class="inline-block h-3.5 w-3.5 translate-x-4 rounded-full bg-dark-on-primary"></span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Salvar histórico local em SQLite</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Salvar histórico local" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-dark-primary">
+                <span class="inline-block h-3.5 w-3.5 translate-x-4 rounded-full bg-dark-on-primary"></span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Usar variáveis de ambiente quando sem chave salva</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Usar variáveis de ambiente" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-dark-primary">
+                <span class="inline-block h-3.5 w-3.5 translate-x-4 rounded-full bg-dark-on-primary"></span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Buscar listas de modelos online</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Buscar listas de modelos online" class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-dark-primary">
+                <span class="inline-block h-3.5 w-3.5 translate-x-4 rounded-full bg-dark-on-primary"></span>
+              </button>
+            </div>
+          </div>
+
+          <footer class="px-gutter-lg py-gutter-sm bg-dark-sidebar border-t border-dark-border flex items-center gap-gutter-sm text-success">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">verified_user</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums">100% local · Chaves no Windows Credential Manager · RAM em idle: 22 MB</span>
+          </footer>
+        </section>
+
+        <!-- Card 3: Aparência & Idioma -->
+        <section class="rounded-md bg-dark-card border border-dark-border overflow-hidden">
+          <header class="px-gutter-lg py-gutter-md bg-dark-sidebar border-b border-dark-border">
+            <h2 data-design-text-token="title-md" class="font-title text-title-md text-dark-on-surface">Aparência &amp; Idioma</h2>
+          </header>
+
+          <div class="divide-y divide-dark-border px-gutter-lg">
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Tema</span>
+              <div class="inline-flex p-0.5 rounded-sm bg-dark-surface border border-dark-border">
+                <button type="button" class="px-gutter-md py-1 rounded-sm bg-dark-primary/15 text-dark-primary font-label text-label-md">
+                  <span data-design-text-token="label-md">Escuro</span>
+                </button>
+                <button type="button" class="px-gutter-md py-1 rounded-sm text-dark-text-secondary font-label text-label-md">
+                  <span data-design-text-token="label-md">Claro</span>
+                </button>
+                <button type="button" class="px-gutter-md py-1 rounded-sm text-dark-text-secondary font-label text-label-md">
+                  <span data-design-text-token="label-md">Sistema</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between py-gutter-md">
+              <span data-design-text-token="body-md" class="font-body text-body-md text-dark-on-surface">Idioma da interface</span>
+              <div class="inline-flex p-0.5 rounded-sm bg-dark-surface border border-dark-border">
+                <button type="button" class="px-gutter-md py-1 rounded-sm bg-dark-primary/15 text-dark-primary font-label text-label-md">
+                  <span data-design-text-token="label-md">Português (BR)</span>
+                </button>
+                <button type="button" class="px-gutter-md py-1 rounded-sm text-dark-text-secondary font-label text-label-md">
+                  <span data-design-text-token="label-md">English</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+
+
+</body></html>
