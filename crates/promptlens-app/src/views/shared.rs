@@ -7,8 +7,8 @@ use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::Ui;
 use gpui::{
-    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, div,
-    prelude::*, px,
+    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled,
+    WindowControlArea, div, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -128,6 +128,45 @@ pub fn expand_button(ui: &Ui, mode: Mode, cx: &Context<PromptLens>) -> impl Into
 pub fn settings_button(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
     ui.btn_secondary("open-settings", format!("⚙  {}", ui.l.t("ui.nav_settings")))
         .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Settings, window, cx)))
+}
+
+/// Área vazia do cabeçalho que arrasta a janela (`Drag`). Fica entre os grupos da esquerda e da
+/// direita, sem sobrepor botões, porque o Windows resolve o hit-test por área.
+pub fn drag_region() -> impl IntoElement {
+    div().flex_1().min_w(px(24.)).self_stretch().window_control_area(WindowControlArea::Drag)
+}
+
+/// Um botão de janela (`─`, `□`/`❐`, `×`). A área nativa faz o Windows tratar clique, snap layout e
+/// hover; `×` passa pelo `on_window_should_close`, então fecha para a bandeja como o `Esc`.
+fn window_button(ui: &Ui, glyph: &'static str, area: WindowControlArea) -> impl IntoElement {
+    let p = ui.p;
+    let close = area == WindowControlArea::Close;
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(42.))
+        .h_full()
+        .flex_none()
+        .text_size(px(TEXT_SMALL))
+        .text_color(if close { p.danger() } else { p.text2() })
+        .hover(move |s| s.bg(if close { p.danger_tint() } else { p.hover() }).text_color(if close { p.danger() } else { p.text() }))
+        .window_control_area(area)
+        .child(glyph)
+}
+
+/// Controles nativos de janela no canto direito do cabeçalho: `─`, `□` (só no Workbench, com
+/// `Some(is_maximized)`) e `×`. Cabem na altura do cabeçalho e não entram no arrasto.
+pub fn window_controls(ui: &Ui, maximized: Option<bool>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .self_stretch()
+        .ml(px(4.))
+        .child(window_button(ui, "─", WindowControlArea::Min))
+        .children(maximized.map(|max| window_button(ui, if max { "❐" } else { "□" }, WindowControlArea::Max)))
+        .child(window_button(ui, "×", WindowControlArea::Close))
 }
 
 // ------------------------------------------------------------------------------------------
@@ -563,24 +602,29 @@ pub fn failure_view(ui: &Ui, message: &str, cx: &Context<PromptLens>) -> AnyElem
         .into_any_element()
 }
 
-/// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar na janela anterior  Ctrl+Enter`.
+/// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar de volta  Ctrl+Enter`.
 pub fn delivery_bar(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    // Botões `flex_none` para nunca encolher o texto; `flex_wrap` quebra linha em vez de cortar.
     div()
         .flex()
+        .flex_wrap()
+        .justify_end()
         .items_center()
         .gap(px(8.))
         .child(
             ui.btn_secondary("fire-cli", format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")))
+                .flex_none()
                 .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx))),
         )
-        .child(ui.btn_secondary("copy", format!("⧉ {}", ui.l.t("ui.copy"))).on_click(cx.listener(
+        .child(ui.btn_secondary("copy", format!("⧉ {}", ui.l.t("ui.copy"))).flex_none().on_click(cx.listener(
             |this, _, _window, cx| {
                 let text = this.delivery_text(cx);
                 this.copy_text(text, cx);
             },
         )))
         .child(
-            ui.btn_primary("paste-back", ui.l.t("ui.paste_prev"), Some("Ctrl+Enter"))
+            ui.btn_primary("paste-back", ui.l.t("ui.paste_back"), Some("Ctrl+Enter"))
+                .flex_none()
                 .on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))),
         )
 }

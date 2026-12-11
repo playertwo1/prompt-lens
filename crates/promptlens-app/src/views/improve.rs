@@ -260,8 +260,9 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .items_end()
+                .gap(px(6.))
                 .pt(px(8.))
                 .border_t_1()
                 .border_color(p.border())

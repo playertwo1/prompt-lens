@@ -17,7 +17,7 @@ use app::{
     set_active_hotkey, trim_when_idle,
 };
 use async_channel::Sender;
-use gpui::{App, AsyncApp, Bounds, QuitMode, WindowBounds, WindowHandle, WindowOptions, prelude::*};
+use gpui::{App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, prelude::*};
 use gpui_component::Root;
 use promptlens_platform::{
     traits::HotkeySpec,
@@ -44,7 +44,17 @@ fn open_window(
     }
     let bounds = Bounds::centered(None, mode_size(mode), cx);
     cx.open_window(
-        WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Sem a barra nativa: o cabeçalho do PromptLens desenha título, arrasto e controles,
+            // e o Windows mantém resize, snap e sombra.
+            titlebar: Some(TitlebarOptions {
+                title: Some("PromptLens".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
         move |window, cx| {
             window.set_window_title("PromptLens");
             focus_editor(window, cx);

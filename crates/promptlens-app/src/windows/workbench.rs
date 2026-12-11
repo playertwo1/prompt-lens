@@ -4,12 +4,12 @@
 use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Tab};
 use crate::theme::{RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL, TITLEBAR_HEIGHT};
-use crate::views::shared::{expand_button, overlay};
+use crate::views::shared::{drag_region, expand_button, overlay, window_controls};
 use crate::views::{history, improve, models, quick, rules, settings};
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
-pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
     let s = this.st.read(cx);
     let p = ui.p;
 
@@ -18,8 +18,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .flex_none()
         .flex()
         .items_center()
-        .justify_between()
-        .px(px(14.))
+        .pl(px(14.))
         .border_b_1()
         .border_color(p.border())
         .bg(p.surface())
@@ -43,7 +42,9 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
                         })),
                 ),
         )
-        .child(expand_button(ui, Mode::Workbench, cx));
+        .child(drag_region())
+        .child(expand_button(ui, Mode::Workbench, cx))
+        .child(window_controls(ui, Some(window.is_maximized())));
 
     let content: AnyElement = match s.tab {
         Tab::Improve => improve::render(this, ui, s, cx),
