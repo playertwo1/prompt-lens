@@ -9,6 +9,11 @@
 <p align="center">Windows · Rust + GPUI · Português e inglês</p>
 
 <p align="center">
+  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.0/PromptLens-v0.1.0-windows-x64.exe"><img src="https://img.shields.io/badge/Baixar%20v0.1.0-Windows%20x64-FB923C?style=for-the-badge" alt="Baixar PromptLens v0.1.0 para Windows x64 (.exe)"></a>
+</p>
+
+
+<p align="center">
   <a href="#instalação-no-windows">Instalação</a> ·
   <a href="#primeiro-prompt">Primeiro prompt</a> ·
   <a href="#três-modos-de-uso">Modos de uso</a> ·
@@ -20,6 +25,17 @@
 O **PromptLens** é um aplicativo de bandeja para quem usa agentes de IA no terminal, no editor ou no navegador. Abra pelo atalho global, escreva o que quer fazer e escolha quanto contexto incluir. Você pode revisar o resultado e colá-lo de volta no aplicativo em que estava, sem enviar a mensagem automaticamente.
 
 ## Instalação no Windows
+
+Para instalar como programa do Windows, baixe o [ZIP com instalador](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.0/PromptLens-v0.1.0-windows-x64.zip), extraia todos os arquivos e execute na pasta extraída:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
+```
+
+Consulte as [notas da versão e os hashes SHA-256](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.0) se quiser verificar o download.
+
+### Compilar a partir do código-fonte
+
 
 Você precisa de **Git**, **Rust/Cargo** e das ferramentas de compilação **MSVC** com o **Windows SDK**. No PowerShell:
 
