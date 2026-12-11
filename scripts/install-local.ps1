@@ -20,7 +20,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $appName = 'PromptLens'
-$appVersion = '0.1.0'
+$appVersion = '0.1.1'
 $target = Join-Path $InstallDir 'promptlens.exe'
 $icoTarget = Join-Path $InstallDir 'promptlens.ico'
 $uninstaller = Join-Path $InstallDir 'uninstall.ps1'

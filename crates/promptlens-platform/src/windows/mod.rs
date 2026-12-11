@@ -45,9 +45,9 @@ use windows::{
             VK_V,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
+            GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
             HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+            SWP_NOSENDCHANGING, SWP_NOSIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
             SystemParametersInfoW,
         },
         Shell::ShellExecuteW,
@@ -564,7 +564,20 @@ pub fn work_area_rect() -> Result<(i32, i32, i32, i32), String> {
     Ok((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
 }
 
-/// Encaixa a janela `hwnd` no `corner` da área de trabalho com `width_px × height_px` físicos,
+/// Converte o tamanho da área desenhável em tamanho externo para SetWindowPos.
+fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), String> {
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut outer).and_then(|_| GetClientRect(hwnd, &mut client))
+    }
+    .map_err(|error| format!("não foi possível medir a janela: {error}"))?;
+    let insets_x = (outer.right - outer.left) - (client.right - client.left);
+    let insets_y = (outer.bottom - outer.top) - (client.bottom - client.top);
+    Ok((width + insets_x, height + insets_y))
+}
+
+/// Encaixa a janela `hwnd` no `corner` da área de trabalho com área interna de `width_px × height_px` físicos,
 /// `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`. Não rouba o foco.
 pub fn position_window_corner(
     hwnd: isize,
@@ -575,8 +588,9 @@ pub fn position_window_corner(
     topmost: bool,
 ) -> Result<(), String> {
     let (x, y, w, h) = work_area_rect()?;
-    let rect = corner_rect(Rect::new(x, y, w, h), corner, width_px, height_px, margin_px);
     let window = HWND(hwnd as *mut _);
+    let (width, height) = outer_window_size(window, width_px, height_px)?;
+    let rect = corner_rect(Rect::new(x, y, w, h), corner, width, height, margin_px);
     unsafe {
         SetWindowPos(
             window,
@@ -585,19 +599,23 @@ pub fn position_window_corner(
             rect.y,
             rect.width,
             rect.height,
-            SWP_NOACTIVATE,
+            // Mini usa um tamanho calculado. A validacao padrao de WM_WINDOWPOSCHANGING
+            // impõe a largura mínima da moldura e desloca a aba para fora do canto.
+            SWP_NOACTIVATE | SWP_NOSENDCHANGING,
         )
         .map_err(|e| format!("não foi possível posicionar a janela: {e}"))
     }
 }
 
-/// Centraliza a janela na área de trabalho com `width_px × height_px` e tira o "sempre por cima"
+/// Centraliza a janela com área interna de `width_px × height_px` e tira o "sempre por cima"
 /// (saída do Modo Mini para o Flutuante/Workbench).
 pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), String> {
     let (x, y, w, h) = work_area_rect()?;
-    let rect = centered_rect(Rect::new(x, y, w, h), width_px, height_px);
+    let window = HWND(hwnd as *mut _);
+    let (width, height) = outer_window_size(window, width_px, height_px)?;
+    let rect = centered_rect(Rect::new(x, y, w, h), width, height);
     unsafe {
-        SetWindowPos(HWND(hwnd as *mut _), Some(HWND_NOTOPMOST), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE)
+        SetWindowPos(window, Some(HWND_NOTOPMOST), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE)
             .map_err(|e| format!("não foi possível centralizar a janela: {e}"))
     }
 }

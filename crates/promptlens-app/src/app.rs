@@ -16,12 +16,12 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_platform::terminal::{CliAgent, LaunchRequest};
-use promptlens_platform::geometry::{Rect, corner_rect, point_in_rect};
+use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
     WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window, copy_to_clipboard, cursor_pos,
-    paste_keys_released, position_window_corner, trim_working_set, window_rect, work_area_rect,
+    paste_keys_released, position_window_corner, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::{Duration, Instant};
@@ -414,7 +414,9 @@ impl PromptLens {
         if mode == Mode::Mini {
             self.enter_mini(window, cx);
         } else if previous == Mode::Mini {
-            self.leave_mini(mode, window);
+            self.mini_task = None;
+            self.mini_outside_since = None;
+            self.apply_mode_geometry(mode, window, cx);
         } else {
             window.resize(mode_size(mode));
         }
@@ -440,7 +442,7 @@ impl PromptLens {
 
     fn enter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mini_outside_since = None;
-        self.apply_mini_geometry(window, cx);
+        self.apply_mode_geometry(Mode::Mini, window, cx);
         self.mini_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(80)).await;
@@ -455,39 +457,39 @@ impl PromptLens {
         }));
     }
 
-    fn leave_mini(&mut self, mode: Mode, window: &mut Window) {
-        self.mini_task = None;
-        self.mini_outside_since = None;
-        let scale = window.scale_factor();
-        let (w, h) = match mode {
-            Mode::Workbench => WORKBENCH_SIZE,
-            _ => FLOATING_SIZE,
-        };
-        match hwnd_of(window) {
-            Some(hwnd) => {
-                if let Err(error) = center_window(hwnd, (w * scale).round() as i32, (h * scale).round() as i32) {
-                    eprintln!("PromptLens: {error}");
-                    window.resize(mode_size(mode));
+    fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
+        let state = self.st.clone();
+        window.spawn(cx, async move |cx| {
+            let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
+                let state = state.read(cx);
+                if state.mode != mode {
+                    return None;
                 }
-            }
-            None => window.resize(mode_size(mode)),
-        }
-    }
+                let size = if mode == Mode::Mini && state.mini_collapsed {
+                    size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
+                } else {
+                    mode_size(mode)
+                };
+                let corner = (mode == Mode::Mini).then(|| state.prefs.mini_corner.platform());
+                Some((hwnd_of(window)?, window.scale_factor(), size, corner))
+            }) else {
+                return;
+            };
+            let width = (f32::from(size.width) * scale).round() as i32;
+            let height = (f32::from(size.height) * scale).round() as i32;
 
-    /// Encaixa a janela no canto escolhido, no tamanho expandido ou de aba, sempre por cima.
-    fn apply_mini_geometry(&self, window: &Window, cx: &App) {
-        let Some(hwnd) = hwnd_of(window) else { return };
-        let (collapsed, corner) = {
-            let s = self.st.read(cx);
-            (s.mini_collapsed, s.prefs.mini_corner)
-        };
-        let (w, h) = if collapsed { MINI_PEEK_SIZE } else { MINI_SIZE };
-        let scale = window.scale_factor();
-        let result =
-            position_window_corner(hwnd, corner.platform(), (w * scale).round() as i32, (h * scale).round() as i32, 0, true);
-        if let Err(error) = result {
-            eprintln!("PromptLens: {error}");
-        }
+            // SetWindowPos chama WM_SIZE/WM_MOVE de forma síncrona. Fora de cx.update, o
+            // callback do GPUI pode acessar a janela e atualizar o viewport antes de desenhar.
+            let result = if let Some(corner) = corner {
+                position_window_corner(hwnd, corner, width, height, 0, true)
+            } else {
+                center_window(hwnd, width, height)
+            };
+            if let Err(error) = result {
+                eprintln!("PromptLens: {error}");
+                let _ = cx.update(|window, _| window.resize(size));
+            }
+        }).detach();
     }
 
     pub fn mini_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -497,7 +499,7 @@ impl PromptLens {
                 cx.notify();
             });
             self.mini_outside_since = None;
-            self.apply_mini_geometry(window, cx);
+            self.apply_mode_geometry(Mode::Mini, window, cx);
             cx.notify();
         }
     }
@@ -509,7 +511,7 @@ impl PromptLens {
         });
         self.mini_outside_since = None;
         self.pop = None;
-        self.apply_mini_geometry(window, cx);
+        self.apply_mode_geometry(Mode::Mini, window, cx);
         cx.notify();
     }
 
@@ -517,30 +519,21 @@ impl PromptLens {
     /// Janela expandida: cursor fora por ~400 ms, sem melhoria em andamento e sem digitação nos
     /// últimos ~1,5 s, recolhe (o foco perdido com o mouse longe cai no mesmo caso).
     fn mini_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (mode, collapsed, auto_hide, busy, corner) = {
+        let (mode, collapsed, auto_hide, busy) = {
             let s = self.st.read(cx);
-            (s.mode, s.mini_collapsed, s.prefs.mini_auto_hide, s.phase.busy(), s.prefs.mini_corner)
+            (s.mode, s.mini_collapsed, s.prefs.mini_auto_hide, s.phase.busy())
         };
         if mode != Mode::Mini {
             return;
         }
         let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos()) else { return };
+        let inside = window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect));
         if collapsed {
-            let Ok((x, y, w, h)) = work_area_rect() else { return };
-            let scale = window.scale_factor();
-            let peek = corner_rect(
-                Rect::new(x, y, w, h),
-                corner.platform(),
-                (MINI_PEEK_SIZE.0 * scale).round() as i32,
-                (MINI_PEEK_SIZE.1 * scale).round() as i32,
-                0,
-            );
-            if point_in_rect(cx_px, cy_px, peek) || !auto_hide {
+            if inside || !auto_hide {
                 self.mini_expand(window, cx);
             }
             return;
         }
-        let inside = window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect));
         if inside || !auto_hide {
             self.mini_outside_since = None;
             return;
@@ -559,7 +552,7 @@ impl PromptLens {
             cx.notify();
         });
         if self.st.read(cx).mode == Mode::Mini {
-            self.apply_mini_geometry(window, cx);
+            self.apply_mode_geometry(Mode::Mini, window, cx);
         }
         cx.notify();
     }

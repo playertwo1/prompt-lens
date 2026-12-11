@@ -9,7 +9,7 @@
 <p align="center">Windows · Rust + GPUI · Português e inglês</p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.0/PromptLens-v0.1.0-windows-x64.exe"><img src="https://img.shields.io/badge/Baixar%20v0.1.0-Windows%20x64-FB923C?style=for-the-badge" alt="Baixar PromptLens v0.1.0 para Windows x64 (.exe)"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.exe"><img src="https://img.shields.io/badge/Baixar%20v0.1.1-Windows%20x64-FB923C?style=for-the-badge" alt="Baixar PromptLens v0.1.1 para Windows x64 (.exe)"></a>
 </p>
 
 
@@ -26,13 +26,13 @@ O **PromptLens** é um aplicativo de bandeja para quem usa agentes de IA no term
 
 ## Instalação no Windows
 
-Para instalar como programa do Windows, baixe o [ZIP com instalador](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.0/PromptLens-v0.1.0-windows-x64.zip), extraia todos os arquivos e execute na pasta extraída:
+Para instalar como programa do Windows, baixe o [ZIP com instalador](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.zip), extraia todos os arquivos e execute na pasta extraída:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
 ```
 
-Consulte as [notas da versão e os hashes SHA-256](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.0) se quiser verificar o download.
+Consulte as [notas da versão e os hashes SHA-256](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.1) se quiser verificar o download.
 
 ### Compilar a partir do código-fonte
 

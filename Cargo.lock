@@ -5092,7 +5092,7 @@ dependencies = [
 
 [[package]]
 name = "promptlens-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "gpui-component",
@@ -5109,7 +5109,7 @@ dependencies = [
 
 [[package]]
 name = "promptlens-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",
@@ -5128,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "promptlens-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "global-hotkey",
