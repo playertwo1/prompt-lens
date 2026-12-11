@@ -6,10 +6,10 @@ use crate::app::PromptLens;
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::{drag_region, model_indicator};
+use crate::views::shared::{drag_region, model_indicator, window_close};
 use crate::widgets::Ui;
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Styled, Window, WindowControlArea, div, prelude::*, px,
+    AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 
@@ -127,21 +127,7 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Floating, window, cx))),
         )
-        // `×` pela área nativa de fechar: passa por `on_window_should_close` e vai para a bandeja.
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(34.))
-                .h_full()
-                .flex_none()
-                .text_size(px(TEXT_SMALL))
-                .text_color(p.danger())
-                .hover(|h| h.bg(p.danger_tint()))
-                .window_control_area(WindowControlArea::Close)
-                .child("×"),
-        )
+        .child(window_close(ui))
 }
 
 fn body(

@@ -8,7 +8,7 @@ use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::Ui;
 use gpui::{
     AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled,
-    WindowControlArea, div, prelude::*, px,
+    PathBuilder, WindowControlArea, canvas, div, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -124,12 +124,14 @@ pub fn expand_button(ui: &Ui, mode: Mode, cx: &Context<PromptLens>) -> impl Into
         .on_click(cx.listener(|this, _, window, cx| this.toggle_mode(window, cx)))
 }
 
-/// Botão `Mini` do cabeçalho do Flutuante e do Workbench: encolhe para o Modo Mini no canto.
-/// `compact` (Flutuante, onde o cabeçalho é apertado) mostra só o ícone, com dica `Modo Mini`.
-pub fn mini_button(ui: &Ui, compact: bool, cx: &Context<PromptLens>) -> impl IntoElement {
-    let label = if compact { "◱".to_string() } else { format!("◱  {}", ui.l.t("ui.mini_button")) };
+fn mini_button(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
     let tip = ui.l.t("ui.mini_mode");
-    ui.btn_secondary("open-mini", label)
+    ui.btn_secondary("open-mini", ui.l.t("ui.mini_button"))
+        .h(px(30.))
+        .px(px(8.))
+        .py(px(0.))
+        .flex_none()
+        .text_color(ui.p.primary())
         .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx)))
 }
@@ -146,37 +148,65 @@ pub fn drag_region() -> impl IntoElement {
     div().flex_1().min_w(px(24.)).self_stretch().window_control_area(WindowControlArea::Drag)
 }
 
-/// Um botão de janela (`─`, `□`/`❐`, `×`). A área nativa faz o Windows tratar clique, snap layout e
-/// hover; `×` passa pelo `on_window_should_close`, então fecha para a bandeja como o `Esc`.
-fn window_button(ui: &Ui, glyph: &'static str, area: WindowControlArea) -> impl IntoElement {
+const MINIMIZE_ICON: &[&[(f32, f32)]] = &[&[(3., 7.), (11., 7.)]];
+const MAXIMIZE_ICON: &[&[(f32, f32)]] = &[&[(3., 3.), (11., 3.), (11., 11.), (3., 11.), (3., 3.)]];
+const RESTORE_ICON: &[&[(f32, f32)]] = &[
+    &[(2.5, 4.5), (9.5, 4.5), (9.5, 11.5), (2.5, 11.5), (2.5, 4.5)],
+    &[(4.5, 4.5), (4.5, 2.5), (11.5, 2.5), (11.5, 9.5), (9.5, 9.5)],
+];
+const CLOSE_ICON: &[&[(f32, f32)]] = &[&[(3.5, 3.5), (10.5, 10.5)], &[(10.5, 3.5), (3.5, 10.5)]];
+
+/// O Windows cuida dos cliques e dos Snap Layouts pelas áreas nativas.
+fn window_button(ui: &Ui, area: WindowControlArea, strokes: &'static [&[(f32, f32)]]) -> impl IntoElement {
     let p = ui.p;
     let close = area == WindowControlArea::Close;
     div()
         .flex()
         .items_center()
         .justify_center()
-        .w(px(42.))
-        .h_full()
+        .w(px(34.))
+        .h(px(30.))
         .flex_none()
-        .text_size(px(TEXT_SMALL))
-        .text_color(if close { p.danger() } else { p.text2() })
-        .hover(move |s| s.bg(if close { p.danger_tint() } else { p.hover() }).text_color(if close { p.danger() } else { p.text() }))
+        .rounded(px(RADIUS_SM))
+        .hover(move |s| s.bg(if close { p.danger_tint() } else { p.hover() }))
         .window_control_area(area)
-        .child(glyph)
+        .child(
+            canvas(|_, _, _| (), move |bounds, _, window, _| {
+                let mut path = PathBuilder::stroke(px(1.5));
+                for stroke in strokes {
+                    if let Some((&(x, y), rest)) = stroke.split_first() {
+                        path.move_to(bounds.origin + point(px(x), px(y)));
+                        for &(x, y) in rest {
+                            path.line_to(bounds.origin + point(px(x), px(y)));
+                        }
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, p.text2());
+                }
+            })
+            .size(px(14.)),
+        )
 }
 
-/// Controles nativos de janela no canto direito do cabeçalho: `─`, `□` (só no Workbench, com
-/// `Some(is_maximized)`) e `×`. Cabem na altura do cabeçalho e não entram no arrasto.
-pub fn window_controls(ui: &Ui, maximized: Option<bool>) -> impl IntoElement {
+pub fn window_close(ui: &Ui) -> impl IntoElement {
+    window_button(ui, WindowControlArea::Close, CLOSE_ICON)
+}
+
+pub fn window_controls(ui: &Ui, maximized: Option<bool>, cx: &Context<PromptLens>) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .flex_none()
-        .self_stretch()
-        .ml(px(4.))
-        .child(window_button(ui, "─", WindowControlArea::Min))
-        .children(maximized.map(|max| window_button(ui, if max { "❐" } else { "□" }, WindowControlArea::Max)))
-        .child(window_button(ui, "×", WindowControlArea::Close))
+        .gap(px(2.))
+        .ml(px(8.))
+        .pr(px(6.))
+        .child(mini_button(ui, cx))
+        .child(window_button(ui, WindowControlArea::Min, MINIMIZE_ICON))
+        .children(maximized.map(|max| {
+            window_button(ui, WindowControlArea::Max, if max { RESTORE_ICON } else { MAXIMIZE_ICON })
+        }))
+        .child(window_close(ui))
 }
 
 // ------------------------------------------------------------------------------------------

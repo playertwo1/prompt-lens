@@ -9,7 +9,7 @@ use crate::state::{AppState, Mode, Phase};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, expand_button, failure_view, fallback_log, level_pill,
-    mini_button, model_indicator, overlay, progress_view, project_pill, quick_pills, result_badge, result_card, secrets_banner,
+    model_indicator, overlay, progress_view, project_pill, quick_pills, result_badge, result_card, secrets_banner,
     settings_button, shortcut_hint, drag_region, window_controls,
 };
 use crate::widgets::Ui;
@@ -48,10 +48,9 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
                 .items_center()
                 .gap(px(8.))
                 .child(settings_button(ui, cx))
-                .child(mini_button(ui, true, cx))
                 .child(expand_button(ui, Mode::Floating, cx)),
         )
-        .child(window_controls(ui, None));
+        .child(window_controls(ui, None, cx));
 
     let (body, footer): (AnyElement, AnyElement) = if busy {
         (progress_view(ui, s, cx), footer_input(ui, s, cx).into_any_element())
