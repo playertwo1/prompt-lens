@@ -20,6 +20,9 @@ pub const RADIUS_FULL: f32 = 9999.0;
 
 pub const FLOATING_SIZE: (f32, f32) = (760.0, 460.0);
 pub const WORKBENCH_SIZE: (f32, f32) = (1280.0, 820.0);
+/// Modo Mini expandido / recolhido (aba), em pixels lógicos.
+pub const MINI_SIZE: (f32, f32) = (380.0, 320.0);
+pub const MINI_PEEK_SIZE: (f32, f32) = (44.0, 36.0);
 pub const SIDEBAR_WIDTH: f32 = 200.0;
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 

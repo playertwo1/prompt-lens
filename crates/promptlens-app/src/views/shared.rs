@@ -124,6 +124,16 @@ pub fn expand_button(ui: &Ui, mode: Mode, cx: &Context<PromptLens>) -> impl Into
         .on_click(cx.listener(|this, _, window, cx| this.toggle_mode(window, cx)))
 }
 
+/// Botão `Mini` do cabeçalho do Flutuante e do Workbench: encolhe para o Modo Mini no canto.
+/// `compact` (Flutuante, onde o cabeçalho é apertado) mostra só o ícone, com dica `Modo Mini`.
+pub fn mini_button(ui: &Ui, compact: bool, cx: &Context<PromptLens>) -> impl IntoElement {
+    let label = if compact { "◱".to_string() } else { format!("◱  {}", ui.l.t("ui.mini_button")) };
+    let tip = ui.l.t("ui.mini_mode");
+    ui.btn_secondary("open-mini", label)
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx)))
+}
+
 /// Botão compacto `⚙ Configurações` do Modo Flutuante: expande já na aba Configurações.
 pub fn settings_button(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
     ui.btn_secondary("open-settings", format!("⚙  {}", ui.l.t("ui.nav_settings")))
@@ -1183,6 +1193,7 @@ pub fn overlay(this: &PromptLens, ui: &Ui, s: &AppState, mode: Mode, cx: &Contex
         (Mode::Workbench, Pop::HistoryModel) => (Some(720.), Some(120.), None, None),
         (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
         (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
+        (Mode::Mini, _) => (Some(10.), Some(44.), None, None),
     };
     let anchored = div()
         .absolute()

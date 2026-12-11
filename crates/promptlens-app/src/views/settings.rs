@@ -1,7 +1,8 @@
 //! Aba **Configurações & Privacidade** (T7).
 
 use crate::app::{HotkeyStatus, PromptLens, framed_input};
-use crate::state::{AppState, SyncAction, Tab};
+use crate::prefs::MiniCorner;
+use crate::state::{AppState, Mode, SyncAction, Tab};
 use crate::theme::ThemePref;
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, div, prelude::*, px};
@@ -314,6 +315,47 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .into_any_element(),
     ];
 
+    let mini: Vec<AnyElement> = vec![
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(div().flex_1().min_w(px(240.)).child(ui.body_sm(ui.l.t("ui.mini_hint"))))
+            .child(
+                ui.btn_secondary("open-mini-settings", format!("◱  {}", ui.l.t("ui.mini_mode")))
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx))),
+            )
+            .into_any_element(),
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(ui.label(ui.l.t("ui.mini_corner_label")))
+            .child(div().flex().flex_wrap().gap(px(8.)).children(MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
+                ui.pill(
+                    ("mini-corner-pill", i),
+                    format!("{}  {}", corner.glyph(), ui.l.t(corner.label_key())),
+                    s.prefs.mini_corner == corner,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mini_corner(corner, window, cx)))
+            })))
+            .into_any_element(),
+        toggle_row(ui, "t-mini-auto", "ui.mini_auto_hide_label", s.prefs.mini_auto_hide, |this, window, cx| {
+            let on = !this.st.read(cx).prefs.mini_auto_hide;
+            this.set_mini_auto_hide(on, window, cx)
+        }, cx)
+        .into_any_element(),
+    ];
+
     let privacy: Vec<AnyElement> = vec![
         toggle_row(ui, "t-mask", "ui.mask_secrets", s.prefs.mask_secrets, |this, _w, cx| {
             this.st.update(cx, |s, cx| {
@@ -430,6 +472,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .child(ui.body_sm(ui.l.t("ui.settings_sub"))),
         )
         .child(section(ui, "ui.sec_windows").child(divided(ui, windows)))
+        .child(section(ui, "ui.sec_mini").child(divided(ui, mini)))
         .child(section(ui, "ui.sec_sync").child(divided(ui, sync_rows)))
         .child(section(ui, "ui.sec_privacy").child(divided(ui, privacy)))
         .child(section(ui, "ui.sec_appearance").child(divided(ui, appearance)))

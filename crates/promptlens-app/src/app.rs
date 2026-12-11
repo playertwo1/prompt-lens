@@ -5,21 +5,23 @@
 
 use crate::i18n::{L, trx};
 use crate::state::{AppState, Mode, QuickSel, StateEvent, Tab};
-use crate::theme::{self, FLOATING_SIZE, Fonts, Palette, WORKBENCH_SIZE};
+use crate::prefs::MiniCorner;
+use crate::theme::{self, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_SIZE};
 use crate::widgets::Ui;
-use crate::windows::{floating, workbench};
+use crate::windows::{floating, mini, workbench};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
-    Size, Styled, Subscription, Window, actions, div, prelude::*, px, size,
+    Size, Styled, Subscription, Task, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_platform::terminal::{CliAgent, LaunchRequest};
+use promptlens_platform::geometry::{Rect, corner_rect, point_in_rect};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
-    WindowsPasteBack, WindowsTerminalLauncher, activate_editor, copy_to_clipboard, paste_keys_released,
-    trim_working_set,
+    WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window, copy_to_clipboard, cursor_pos,
+    paste_keys_released, position_window_corner, trim_working_set, window_rect, work_area_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::{Duration, Instant};
@@ -36,6 +38,7 @@ pub fn mode_size(mode: Mode) -> Size<Pixels> {
     let (w, h) = match mode {
         Mode::Floating => FLOATING_SIZE,
         Mode::Workbench => WORKBENCH_SIZE,
+        Mode::Mini => MINI_SIZE,
     };
     size(px(w), px(h))
 }
@@ -225,6 +228,13 @@ pub struct PromptLens {
     pub hotkey_rec: Option<Subscription>,
     /// Ação de alto impacto "armada" pelo 1º clique (trava de 2 cliques, D13).
     pub armed: Option<String>,
+    /// Modo Mini: enquanto existe, consulta o cursor (~80 ms) para recolher/expandir a janela.
+    /// Some fora do Modo Mini, então não há polling em idle.
+    mini_task: Option<Task<()>>,
+    /// Modo Mini: desde quando o cursor está fora da janela expandida.
+    mini_outside_since: Option<Instant>,
+    /// Última digitação no composer (o auto-ocultar espera ~1,5 s de silêncio).
+    last_typed: Option<Instant>,
     pub fonts: Fonts,
     _subs: Vec<Subscription>,
 }
@@ -289,6 +299,7 @@ impl PromptLens {
         }));
         subs.push(cx.subscribe_in(&inp.composer, window, |this, _, event: &InputEvent, _window, cx| match event {
             InputEvent::Change => {
+                this.last_typed = Some(Instant::now());
                 let text = this.composer_text(cx);
                 this.st.update(cx, |s, cx| s.refresh_context(text, cx));
             }
@@ -311,7 +322,7 @@ impl PromptLens {
         }));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)));
 
-        let this = Self {
+        let mut this = Self {
             st: st.clone(),
             inp,
             previous,
@@ -328,6 +339,9 @@ impl PromptLens {
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
+            mini_task: None,
+            mini_outside_since: None,
+            last_typed: None,
             fonts,
             _subs: subs,
         };
@@ -336,6 +350,9 @@ impl PromptLens {
             st.update(cx, |s, cx| s.notify_user(warning, cx));
         }
         this.sync_theme(window, cx);
+        if mode == Mode::Mini {
+            this.enter_mini(window, cx);
+        }
         this
     }
 
@@ -371,39 +388,192 @@ impl PromptLens {
             let s = self.st.read(cx);
             (s.mode, s.tab)
         };
-        if mode == Mode::Floating || tab == Tab::Improve {
+        if mode != Mode::Workbench || tab == Tab::Improve {
             self.focus_composer(window, cx);
         } else {
             self.root_focus.focus(window, cx);
         }
     }
 
+    /// `Ctrl+Shift+E`: Flutuante ⇄ Workbench (do Modo Mini volta para o Flutuante).
     pub fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.st.update(cx, |s, cx| {
-            s.mode = if s.mode == Mode::Floating { Mode::Workbench } else { Mode::Floating };
+        let next = if self.st.read(cx).mode == Mode::Floating { Mode::Workbench } else { Mode::Floating };
+        self.set_mode(next, window, cx);
+    }
+
+    /// Troca o modo da janela. Entrar no Mini encaixa no canto e liga o "sempre por cima"; sair
+    /// dele desliga o polling do cursor e o "sempre por cima" e recentraliza a janela.
+    pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.st.read(cx).mode;
+        self.st.update(cx, |s, cx| {
+            s.mode = mode;
+            s.mini_collapsed = false;
             cx.notify();
-            s.mode
         });
         self.pop = None;
-        window.resize(mode_size(mode));
+        if mode == Mode::Mini {
+            self.enter_mini(window, cx);
+        } else if previous == Mode::Mini {
+            self.leave_mini(mode, window);
+        } else {
+            window.resize(mode_size(mode));
+        }
         self.refocus(window, cx);
         cx.notify();
     }
 
     /// Atalho do Modo Flutuante: expande para o Workbench já na aba `tab`.
     pub fn open_workbench_at(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.st.update(cx, |s, cx| {
-            s.mode = Mode::Workbench;
+        self.st.update(cx, |s, cx| {
             s.tab = tab;
             if tab == Tab::History {
                 s.search_history(cx);
             }
             cx.notify();
-            s.mode
         });
+        self.set_mode(Mode::Workbench, window, cx);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Modo Mini: canto, sempre por cima, recolher/expandir ao passar o mouse
+    // ---------------------------------------------------------------------------------------
+
+    fn enter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mini_outside_since = None;
+        self.apply_mini_geometry(window, cx);
+        self.mini_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                let keep = this.update_in(cx, |this, window, cx| {
+                    this.mini_tick(window, cx);
+                    this.st.read(cx).mode == Mode::Mini
+                });
+                if !keep.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn leave_mini(&mut self, mode: Mode, window: &mut Window) {
+        self.mini_task = None;
+        self.mini_outside_since = None;
+        let scale = window.scale_factor();
+        let (w, h) = match mode {
+            Mode::Workbench => WORKBENCH_SIZE,
+            _ => FLOATING_SIZE,
+        };
+        match hwnd_of(window) {
+            Some(hwnd) => {
+                if let Err(error) = center_window(hwnd, (w * scale).round() as i32, (h * scale).round() as i32) {
+                    eprintln!("PromptLens: {error}");
+                    window.resize(mode_size(mode));
+                }
+            }
+            None => window.resize(mode_size(mode)),
+        }
+    }
+
+    /// Encaixa a janela no canto escolhido, no tamanho expandido ou de aba, sempre por cima.
+    fn apply_mini_geometry(&self, window: &Window, cx: &App) {
+        let Some(hwnd) = hwnd_of(window) else { return };
+        let (collapsed, corner) = {
+            let s = self.st.read(cx);
+            (s.mini_collapsed, s.prefs.mini_corner)
+        };
+        let (w, h) = if collapsed { MINI_PEEK_SIZE } else { MINI_SIZE };
+        let scale = window.scale_factor();
+        let result =
+            position_window_corner(hwnd, corner.platform(), (w * scale).round() as i32, (h * scale).round() as i32, 0, true);
+        if let Err(error) = result {
+            eprintln!("PromptLens: {error}");
+        }
+    }
+
+    pub fn mini_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.st.read(cx).mini_collapsed {
+            self.st.update(cx, |s, cx| {
+                s.mini_collapsed = false;
+                cx.notify();
+            });
+            self.mini_outside_since = None;
+            self.apply_mini_geometry(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn mini_collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.mini_collapsed = true;
+            cx.notify();
+        });
+        self.mini_outside_since = None;
         self.pop = None;
-        window.resize(mode_size(mode));
-        self.refocus(window, cx);
+        self.apply_mini_geometry(window, cx);
+        cx.notify();
+    }
+
+    /// Chamado a cada ~80 ms só no Modo Mini. Aba recolhida: o cursor em cima dela expande na hora.
+    /// Janela expandida: cursor fora por ~400 ms, sem melhoria em andamento e sem digitação nos
+    /// últimos ~1,5 s, recolhe (o foco perdido com o mouse longe cai no mesmo caso).
+    fn mini_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mode, collapsed, auto_hide, busy, corner) = {
+            let s = self.st.read(cx);
+            (s.mode, s.mini_collapsed, s.prefs.mini_auto_hide, s.phase.busy(), s.prefs.mini_corner)
+        };
+        if mode != Mode::Mini {
+            return;
+        }
+        let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos()) else { return };
+        if collapsed {
+            let Ok((x, y, w, h)) = work_area_rect() else { return };
+            let scale = window.scale_factor();
+            let peek = corner_rect(
+                Rect::new(x, y, w, h),
+                corner.platform(),
+                (MINI_PEEK_SIZE.0 * scale).round() as i32,
+                (MINI_PEEK_SIZE.1 * scale).round() as i32,
+                0,
+            );
+            if point_in_rect(cx_px, cy_px, peek) || !auto_hide {
+                self.mini_expand(window, cx);
+            }
+            return;
+        }
+        let inside = window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect));
+        if inside || !auto_hide {
+            self.mini_outside_since = None;
+            return;
+        }
+        let since = *self.mini_outside_since.get_or_insert_with(Instant::now);
+        let typing = self.last_typed.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        if since.elapsed() >= Duration::from_millis(400) && !busy && !typing {
+            self.mini_collapse(window, cx);
+        }
+    }
+
+    pub fn set_mini_corner(&mut self, corner: MiniCorner, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.prefs.mini_corner = corner;
+            s.save_prefs(cx);
+            cx.notify();
+        });
+        if self.st.read(cx).mode == Mode::Mini {
+            self.apply_mini_geometry(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_mini_auto_hide(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.prefs.mini_auto_hide = on;
+            s.save_prefs(cx);
+            cx.notify();
+        });
+        self.mini_outside_since = None;
+        if !on {
+            self.mini_expand(window, cx);
+        }
         cx.notify();
     }
 
@@ -458,7 +628,7 @@ impl PromptLens {
         } else if self.editing_draft {
             self.editing_draft = false;
             cx.notify();
-        } else if mode == Mode::Floating {
+        } else if mode != Mode::Workbench {
             close_window(window, cx, self.previous, PasteKind::None);
         }
     }
@@ -724,6 +894,7 @@ impl Render for PromptLens {
         let body: AnyElement = match mode {
             Mode::Floating => floating::render(self, &ui, window, cx),
             Mode::Workbench => workbench::render(self, &ui, window, cx),
+            Mode::Mini => mini::render(self, &ui, window, cx),
         };
         div()
             .id("promptlens-root")
@@ -785,6 +956,14 @@ impl Render for PromptLens {
 // -------------------------------------------------------------------------------------------
 // Janela: foco, fechar e colar de volta (P0, preservado)
 // -------------------------------------------------------------------------------------------
+
+/// `HWND` da janela nativa (como número, para cruzar para as chamadas Win32 da plataforma).
+pub fn hwnd_of(window: &Window) -> Option<isize> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
 
 pub fn focus_editor(window: &Window, cx: &mut App) {
     if let Ok(handle) = HasWindowHandle::window_handle(window)

@@ -160,14 +160,15 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     }
 
     while let Ok(event) = events.recv().await {
-        let (target, toggle) = match event {
-            DesktopEvent::Open(target) => (target, false),
-            DesktopEvent::ToggleMode(target) => (target, true),
+        let (target, toggle, mini) = match event {
+            DesktopEvent::Open(target) => (target, false, false),
+            DesktopEvent::ToggleMode(target) => (target, true, false),
+            DesktopEvent::Mini(target) => (target, false, true),
             DesktopEvent::Exit => break,
         };
         // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
         // Precisa rodar antes de o PromptLens tomar o foco.
-        let selection = if !toggle && ui_prefs().capture_selection {
+        let selection = if !toggle && !mini && ui_prefs().capture_selection {
             cx.background_executor().spawn(async move { target.capture_selected_text() }).await
         } else {
             None
@@ -184,7 +185,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                         if let Some(text) = &selection {
                             view.set_composer(text, window, cx);
                         }
-                        if toggle {
+                        if mini {
+                            view.set_mode(Mode::Mini, window, cx);
+                        } else if toggle {
                             view.toggle_mode(window, cx);
                         } else {
                             view.focus_composer(window, cx);
@@ -195,7 +198,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         {
             continue;
         }
-        let mode = if toggle {
+        let mode = if mini {
+            Mode::Mini
+        } else if toggle {
             Mode::Workbench
         } else {
             Mode::Floating

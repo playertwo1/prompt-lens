@@ -6,6 +6,53 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Canto da área de trabalho onde o Modo Mini se encaixa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MiniCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl MiniCorner {
+    pub const ALL: [MiniCorner; 4] = [MiniCorner::TopLeft, MiniCorner::TopRight, MiniCorner::BottomLeft, MiniCorner::BottomRight];
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            MiniCorner::TopLeft => "↖",
+            MiniCorner::TopRight => "↗",
+            MiniCorner::BottomLeft => "↙",
+            MiniCorner::BottomRight => "↘",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            MiniCorner::TopLeft => "ui.corner_tl",
+            MiniCorner::TopRight => "ui.corner_tr",
+            MiniCorner::BottomLeft => "ui.corner_bl",
+            MiniCorner::BottomRight => "ui.corner_br",
+        }
+    }
+
+    pub fn platform(self) -> promptlens_platform::geometry::Corner {
+        use promptlens_platform::geometry::Corner;
+        match self {
+            MiniCorner::TopLeft => Corner::TopLeft,
+            MiniCorner::TopRight => Corner::TopRight,
+            MiniCorner::BottomLeft => Corner::BottomLeft,
+            MiniCorner::BottomRight => Corner::BottomRight,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Prefs {
@@ -32,6 +79,12 @@ pub struct Prefs {
     pub chain_auto_seeded: bool,
     /// O usuário removeu o último modelo da cadeia: o app não a semeia de novo sozinho.
     pub chain_user_emptied: bool,
+    /// Modo Mini: canto da área de trabalho onde a janela se encaixa.
+    #[serde(default)]
+    pub mini_corner: MiniCorner,
+    /// Modo Mini: recolhe numa aba quando o mouse sai e reaparece ao passar o mouse por cima.
+    #[serde(default = "default_true")]
+    pub mini_auto_hide: bool,
 }
 
 impl Default for Prefs {
@@ -52,6 +105,8 @@ impl Default for Prefs {
             last_project: None,
             chain_auto_seeded: false,
             chain_user_emptied: false,
+            mini_corner: MiniCorner::BottomRight,
+            mini_auto_hide: true,
         }
     }
 }
@@ -98,6 +153,20 @@ mod tests {
         let partial = Prefs::load(&dir);
         assert_eq!(partial.theme, "light");
         assert!(partial.mask_secrets);
+        assert_eq!(partial.mini_corner, MiniCorner::BottomRight);
+        assert!(partial.mini_auto_hide);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mini_prefs_round_trip_and_old_json_keeps_defaults() {
+        let old: Prefs = serde_json::from_str(r#"{"theme":"dark","hotkey":"Ctrl+Alt+P"}"#).unwrap();
+        assert_eq!(old.mini_corner, MiniCorner::BottomRight);
+        assert!(old.mini_auto_hide);
+        let custom: Prefs = serde_json::from_str(r#"{"miniCorner":"topLeft","miniAutoHide":false}"#).unwrap();
+        assert_eq!(custom.mini_corner, MiniCorner::TopLeft);
+        assert!(!custom.mini_auto_hide);
+        let text = serde_json::to_string(&custom).unwrap();
+        assert!(text.contains("\"miniCorner\":\"topLeft\""));
     }
 }

@@ -4,7 +4,7 @@
 use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Tab};
 use crate::theme::{RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL, TITLEBAR_HEIGHT};
-use crate::views::shared::{drag_region, expand_button, overlay, window_controls};
+use crate::views::shared::{drag_region, expand_button, mini_button, overlay, window_controls};
 use crate::views::{history, improve, models, quick, rules, settings};
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -43,7 +43,7 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
                 ),
         )
         .child(drag_region())
-        .child(expand_button(ui, Mode::Workbench, cx))
+        .child(div().flex().items_center().gap(px(8.)).child(mini_button(ui, false, cx)).child(expand_button(ui, Mode::Workbench, cx)))
         .child(window_controls(ui, Some(window.is_maximized())));
 
     let content: AnyElement = match s.tab {

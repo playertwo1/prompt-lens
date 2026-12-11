@@ -37,6 +37,8 @@ use std::time::Duration;
 pub enum Mode {
     Floating,
     Workbench,
+    /// Janela pequena, sempre por cima, encaixada num canto (recolhe numa aba com auto-ocultar).
+    Mini,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +179,8 @@ pub struct AppState {
     pub lang: Lang,
     pub theme: ThemePref,
     pub mode: Mode,
+    /// Modo Mini: a janela está recolhida na aba do canto (só em runtime).
+    pub mini_collapsed: bool,
     pub tab: Tab,
     pub rules_tab: RulesTab,
 
@@ -295,6 +299,7 @@ impl AppState {
             lang: Lang::PtBr,
             theme: ThemePref::Dark,
             mode: Mode::Floating,
+            mini_collapsed: false,
             tab: Tab::Improve,
             rules_tab: RulesTab::Rules,
             backend: None,

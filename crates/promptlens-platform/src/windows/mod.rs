@@ -1,4 +1,5 @@
 use crate::autostart::{RUN_KEY_PATH, RunKeyStore};
+use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
@@ -19,7 +20,7 @@ use tray_icon::{
 };
 use windows::{
     Win32::{
-    Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND},
+    Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, RECT},
     Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
     System::{
         DataExchange::{
@@ -44,8 +45,10 @@ use windows::{
             VK_V,
         },
         WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
-            SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
+            GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
+            HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+            SystemParametersInfoW,
         },
         Shell::ShellExecuteW,
     },
@@ -53,15 +56,20 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+pub use crate::geometry::{Corner as MiniCorner, point_in_rect};
+
 const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
 const TRAY_TOGGLE_ID: &str = "toggle-mode";
+const TRAY_MINI_ID: &str = "mini-mode";
 const TRAY_EXIT_ID: &str = "exit-promptlens";
 
 #[derive(Clone, Copy)]
 pub enum DesktopEvent {
     Open(WindowsPasteBack),
     ToggleMode(WindowsPasteBack),
+    /// Item "Modo Mini" da bandeja.
+    Mini(WindowsPasteBack),
     Exit,
 }
 
@@ -166,8 +174,9 @@ impl WindowsTray {
         let menu = Menu::new();
         let open = MenuItem::with_id(TRAY_OPEN_ID, "Abrir PromptLens", true, None);
         let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, "Alternar Modo", true, None);
+        let mini = MenuItem::with_id(TRAY_MINI_ID, "Modo Mini", true, None);
         let exit = MenuItem::with_id(TRAY_EXIT_ID, "Sair", true, None);
-        menu.append_items(&[&open, &toggle, &exit])
+        menu.append_items(&[&open, &toggle, &mini, &exit])
             .map_err(|e| e.to_string())?;
 
         // An opaque blue tile with a white prompt chevron and cursor.
@@ -225,6 +234,7 @@ impl WindowsTray {
             match event.id.as_ref() {
                 TRAY_OPEN_ID => emit(DesktopEvent::Open(target())),
                 TRAY_TOGGLE_ID => emit(DesktopEvent::ToggleMode(target())),
+                TRAY_MINI_ID => emit(DesktopEvent::Mini(target())),
                 TRAY_EXIT_ID => emit(DesktopEvent::Exit),
                 _ => {}
             }
@@ -542,6 +552,86 @@ pub fn paste_keys_released() -> bool {
     .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
 }
 
+/// Área de trabalho útil do monitor principal (sem a barra de tarefas), em pixels físicos.
+/// Devolve `(esquerda, topo, largura, altura)`; o app é DPI-aware, então é a mesma unidade de
+/// `GetCursorPos`/`GetWindowRect`.
+pub fn work_area_rect() -> Result<(i32, i32, i32, i32), String> {
+    let mut rect = RECT::default();
+    unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut rect as *mut RECT as *mut _), Default::default())
+            .map_err(|e| format!("área de trabalho indisponível: {e}"))?;
+    }
+    Ok((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+}
+
+/// Encaixa a janela `hwnd` no `corner` da área de trabalho com `width_px × height_px` físicos,
+/// `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`. Não rouba o foco.
+pub fn position_window_corner(
+    hwnd: isize,
+    corner: Corner,
+    width_px: i32,
+    height_px: i32,
+    margin_px: i32,
+    topmost: bool,
+) -> Result<(), String> {
+    let (x, y, w, h) = work_area_rect()?;
+    let rect = corner_rect(Rect::new(x, y, w, h), corner, width_px, height_px, margin_px);
+    let window = HWND(hwnd as *mut _);
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE,
+        )
+        .map_err(|e| format!("não foi possível posicionar a janela: {e}"))
+    }
+}
+
+/// Centraliza a janela na área de trabalho com `width_px × height_px` e tira o "sempre por cima"
+/// (saída do Modo Mini para o Flutuante/Workbench).
+pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), String> {
+    let (x, y, w, h) = work_area_rect()?;
+    let rect = centered_rect(Rect::new(x, y, w, h), width_px, height_px);
+    unsafe {
+        SetWindowPos(HWND(hwnd as *mut _), Some(HWND_NOTOPMOST), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE)
+            .map_err(|e| format!("não foi possível centralizar a janela: {e}"))
+    }
+}
+
+/// Liga/desliga "sempre por cima" sem mover nem redimensionar (volta ao Flutuante/Workbench).
+pub fn set_window_topmost(hwnd: isize, topmost: bool) -> Result<(), String> {
+    unsafe {
+        SetWindowPos(
+            HWND(hwnd as *mut _),
+            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .map_err(|e| format!("não foi possível alterar o z-order: {e}"))
+    }
+}
+
+/// Posição global do cursor em pixels físicos (funciona mesmo com a janela sem foco).
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point).ok()? };
+    Some((point.x, point.y))
+}
+
+/// Retângulo atual da janela em pixels físicos.
+pub fn window_rect(hwnd: isize) -> Option<Rect> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut rect).ok()? };
+    Some(Rect::new(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+}
+
 pub fn trim_working_set() {
     unsafe {
         if !K32EmptyWorkingSet(GetCurrentProcess()).as_bool() {
@@ -766,6 +856,15 @@ impl RunKeyStore for RegistryRunKey {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn work_area_and_cursor_are_readable() {
+        if let Ok((_, _, w, h)) = work_area_rect() {
+            assert!(w > 0 && h > 0);
+        }
+        // Sem sessão interativa o cursor pode faltar; quando existe, cai numa coordenada finita.
+        let _ = cursor_pos();
+    }
+
     use super::*;
 
     /// Registro real, mas numa subchave descartável (nunca na `Run` do usuário). Rode com
