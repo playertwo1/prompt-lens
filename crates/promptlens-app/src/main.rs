@@ -290,7 +290,7 @@ fn main() -> std::process::ExitCode {
                     eprintln!("PromptLens: {error}");
                     run_failed.set(true);
                 }
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });

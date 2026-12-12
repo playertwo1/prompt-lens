@@ -1661,7 +1661,7 @@ pub fn menu_popover(
                     ui.menu_row(("menu", i), this.pop_sel == i)
                         .justify_between()
                         .child(ui.label(label.clone()).text_color(
-                            if pop == Pop::Style && label == ui.l.t("style.custom").to_string() {
+                            if pop == Pop::Style && label == ui.l.t("style.custom") {
                                 p.warning()
                             } else if selected {
                                 p.primary()

@@ -6,6 +6,7 @@ use gpui::{App, Hsla, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
 /// Menor tamanho de texto funcional permitido pelo design (`label-sm`).
+#[cfg(test)]
 pub const MIN_TEXT_PX: f32 = 11.0;
 pub const TEXT_BODY: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
@@ -33,8 +34,6 @@ pub enum ThemePref {
 }
 
 impl ThemePref {
-    pub const ALL: [ThemePref; 3] = [ThemePref::Dark, ThemePref::Light, ThemePref::System];
-
     pub fn tag(self) -> &'static str {
         match self {
             ThemePref::Dark => "dark",
@@ -48,14 +47,6 @@ impl ThemePref {
             "light" => ThemePref::Light,
             "system" => ThemePref::System,
             _ => ThemePref::Dark,
-        }
-    }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            ThemePref::Dark => "ui.theme_dark",
-            ThemePref::Light => "ui.theme_light",
-            ThemePref::System => "ui.theme_system",
         }
     }
 
@@ -297,7 +288,9 @@ mod tests {
 
     #[test]
     fn text_floor_is_eleven_pixels() {
-        assert!(MIN_TEXT_PX >= 11.0);
+        const {
+            assert!(MIN_TEXT_PX >= 11.0);
+        }
         for size in [TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
             assert!(size >= MIN_TEXT_PX);
         }

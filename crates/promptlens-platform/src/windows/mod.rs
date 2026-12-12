@@ -376,7 +376,7 @@ impl WindowsPasteBack {
         if !self.is_foreground() {
             return None;
         }
-        let owner = self.previous as isize;
+        let owner = self.previous;
         let before = unsafe { GetClipboardSequenceNumber() };
         let previous_text = read_clipboard_text();
         let inputs = [
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_window_handle_before_touching_clipboard() {
-        let err = WindowsPasteBack::from_hwnd(HWND(1usize as *mut _))
+        let err = WindowsPasteBack::from_hwnd(HWND(std::ptr::dangling_mut()))
             .paste_text("test")
             .unwrap_err();
         assert!(err.contains("inválida"));
