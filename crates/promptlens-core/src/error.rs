@@ -37,7 +37,12 @@ pub struct LlmError {
 
 impl LlmError {
     pub fn new(code: ErrorCode, message: &str) -> Self {
-        Self { code, message: message.to_string(), detail: None, status: None }
+        Self {
+            code,
+            message: message.to_string(),
+            detail: None,
+            status: None,
+        }
     }
 
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
@@ -53,8 +58,10 @@ impl LlmError {
 
     /// Transitório = vale tentar o próximo modelo da cadeia (`isTransient` do fork).
     pub fn is_transient(&self) -> bool {
-        matches!(self.code, ErrorCode::Timeout | ErrorCode::Unavailable | ErrorCode::RateLimited)
-            || self.status.is_some_and(|s| s >= 500 || s == 408)
+        matches!(
+            self.code,
+            ErrorCode::Timeout | ErrorCode::Unavailable | ErrorCode::RateLimited
+        ) || self.status.is_some_and(|s| s >= 500 || s == 408)
     }
 }
 
@@ -75,14 +82,30 @@ mod tests {
 
     #[test]
     fn transient_classification_matches_fork() {
-        for code in [ErrorCode::Timeout, ErrorCode::Unavailable, ErrorCode::RateLimited] {
+        for code in [
+            ErrorCode::Timeout,
+            ErrorCode::Unavailable,
+            ErrorCode::RateLimited,
+        ] {
             assert!(LlmError::new(code, "x").is_transient(), "{code:?}");
         }
         assert!(!LlmError::new(ErrorCode::ActionFailed, "x").is_transient());
         assert!(!LlmError::new(ErrorCode::InvalidParams, "x").is_transient());
-        assert!(LlmError::new(ErrorCode::ActionFailed, "x").with_status(503).is_transient());
-        assert!(LlmError::new(ErrorCode::ActionFailed, "x").with_status(408).is_transient());
-        assert!(!LlmError::new(ErrorCode::ActionFailed, "x").with_status(401).is_transient());
+        assert!(
+            LlmError::new(ErrorCode::ActionFailed, "x")
+                .with_status(503)
+                .is_transient()
+        );
+        assert!(
+            LlmError::new(ErrorCode::ActionFailed, "x")
+                .with_status(408)
+                .is_transient()
+        );
+        assert!(
+            !LlmError::new(ErrorCode::ActionFailed, "x")
+                .with_status(401)
+                .is_transient()
+        );
     }
 
     #[test]

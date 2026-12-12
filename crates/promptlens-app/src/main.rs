@@ -13,11 +13,14 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, bind_keys, close_window, focus_editor, install_rebind_channel, mode_size, push_startup_warning,
-    set_active_hotkey, trim_when_idle,
+    PasteKind, PromptLens, bind_keys, close_window, focus_editor, install_rebind_channel,
+    mode_size, push_startup_warning, set_active_hotkey, trim_when_idle,
 };
 use async_channel::Sender;
-use gpui::{App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, prelude::*};
+use gpui::{
+    App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
+    prelude::*,
+};
 use gpui_component::Root;
 use promptlens_platform::{
     traits::HotkeySpec,
@@ -96,7 +99,10 @@ fn ui_prefs() -> prefs::Prefs {
 fn configured_hotkey() -> HotkeySpec {
     let text = ui_prefs().hotkey;
     HotkeySpec::parse(&text).unwrap_or_else(|error| {
-        push_startup_warning(format!("Atalho configurado inválido ({error}). Usando {}.", HotkeySpec::default_hotkey()));
+        push_startup_warning(format!(
+            "Atalho configurado inválido ({error}). Usando {}.",
+            HotkeySpec::default_hotkey()
+        ));
         HotkeySpec::default_hotkey()
     })
 }
@@ -145,7 +151,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     });
     if let Err(error) = &*hotkey {
         eprintln!("PromptLens: {error}");
-        push_startup_warning(format!("Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja."));
+        push_startup_warning(format!(
+            "Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja."
+        ));
     }
     if tray_only {
         trim_when_idle(cx).await;
@@ -153,9 +161,11 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     let mut handle = None::<WindowHandle<Root>>;
     if !tray_only {
         handle = Some(
-            cx.update(|cx| open_window(cx, Mode::Floating, WindowsPasteBack::capture(), None, None))
-                .await
-                .map_err(|e| e.to_string())?,
+            cx.update(|cx| {
+                open_window(cx, Mode::Floating, WindowsPasteBack::capture(), None, None)
+            })
+            .await
+            .map_err(|e| e.to_string())?,
         );
     }
 
@@ -169,7 +179,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
         // Precisa rodar antes de o PromptLens tomar o foco.
         let selection = if !toggle && !mini && ui_prefs().capture_selection {
-            cx.background_executor().spawn(async move { target.capture_selected_text() }).await
+            cx.background_executor()
+                .spawn(async move { target.capture_selected_text() })
+                .await
         } else {
             None
         };

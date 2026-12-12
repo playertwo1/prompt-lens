@@ -5,7 +5,9 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab};
 use crate::theme::ThemePref;
 use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, div, prelude::*, px,
+};
 use promptlens_core::i18n::Lang;
 use promptlens_platform::traits::{CaptureError, HotkeySpec, PRESET_HOTKEYS};
 
@@ -32,7 +34,10 @@ fn toggle_row(
         .px(px(14.))
         .py(px(10.))
         .child(ui.label(ui.l.t(label)))
-        .child(ui.toggle(id, on).on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx))))
+        .child(
+            ui.toggle(id, on)
+                .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx))),
+        )
 }
 
 fn text_row(
@@ -58,18 +63,25 @@ fn text_row(
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().child(framed_input(ui, input)))
-                .child(ui.btn_secondary(id, ui.l.t("ui.apply")).on_click(cx.listener(move |this, _, window, cx| {
-                    on_apply(this, window, cx)
-                }))),
+                .child(
+                    ui.btn_secondary(id, ui.l.t("ui.apply")).on_click(
+                        cx.listener(move |this, _, window, cx| on_apply(this, window, cx)),
+                    ),
+                ),
         )
         .children(note.map(|n| ui.micro(n).text_color(p.muted())))
 }
 
 fn divided(ui: &Ui, rows: Vec<AnyElement>) -> impl IntoElement {
     let p = ui.p;
-    ui.card().flex().flex_col().children(rows.into_iter().enumerate().map(move |(i, r)| {
-        div().when(i > 0, |d| d.border_t_1().border_color(p.border())).child(r)
-    }))
+    ui.card()
+        .flex()
+        .flex_col()
+        .children(rows.into_iter().enumerate().map(move |(i, r)| {
+            div()
+                .when(i > 0, |d| d.border_t_1().border_color(p.border()))
+                .child(r)
+        }))
 }
 
 impl PromptLens {
@@ -79,23 +91,36 @@ impl PromptLens {
     }
 
     fn export_sync(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("promptlens-sync.json"));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
-                let _ = this.update(cx, |this, cx| this.st.update(cx, |s, cx| s.run_sync(SyncAction::Export(path), true, cx)));
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.run_sync(SyncAction::Export(path), true, cx))
+                });
             }
         })
         .detach();
     }
 
     fn import_sync(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next()
             {
-                let _ = this.update(cx, |this, cx| this.st.update(cx, |s, cx| s.run_sync(SyncAction::Import(path), true, cx)));
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.run_sync(SyncAction::Import(path), true, cx))
+                });
             }
         })
         .detach();
@@ -111,7 +136,9 @@ impl PromptLens {
         self.hotkey_status = None;
         let this = cx.entity().downgrade();
         self.hotkey_rec = Some(cx.intercept_keystrokes(move |event, _window, cx| {
-            let handled = this.update(cx, |this, cx| this.on_record_key(&event.keystroke, cx)).unwrap_or(false);
+            let handled = this
+                .update(cx, |this, cx| this.on_record_key(&event.keystroke, cx))
+                .unwrap_or(false);
             if handled {
                 cx.stop_propagation();
             }
@@ -131,7 +158,18 @@ impl PromptLens {
             return false;
         }
         let key = keystroke.key.as_str();
-        if matches!(key, "shift" | "control" | "ctrl" | "alt" | "platform" | "function" | "win" | "super" | "cmd") {
+        if matches!(
+            key,
+            "shift"
+                | "control"
+                | "ctrl"
+                | "alt"
+                | "platform"
+                | "function"
+                | "win"
+                | "super"
+                | "cmd"
+        ) {
             return false; // só modificador: espera a tecla
         }
         if key == "escape" {
@@ -142,8 +180,12 @@ impl PromptLens {
         let m = &keystroke.modifiers;
         match HotkeySpec::from_capture(m.control, m.alt, m.shift, m.platform, key) {
             Ok(spec) => self.apply_hotkey(spec, cx),
-            Err(CaptureError::NeedsModifier) => self.hotkey_status = Some(HotkeyStatus::NeedsModifier),
-            Err(CaptureError::UnsupportedKey(key)) => self.hotkey_status = Some(HotkeyStatus::BadKey(key)),
+            Err(CaptureError::NeedsModifier) => {
+                self.hotkey_status = Some(HotkeyStatus::NeedsModifier)
+            }
+            Err(CaptureError::UnsupportedKey(key)) => {
+                self.hotkey_status = Some(HotkeyStatus::BadKey(key))
+            }
         }
         cx.notify();
         true
@@ -166,7 +208,12 @@ impl PromptLens {
         cx.notify();
     }
 
-    fn finish_hotkey(&mut self, wanted: String, result: Result<String, String>, cx: &mut Context<Self>) {
+    fn finish_hotkey(
+        &mut self,
+        wanted: String,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(active) => {
                 self.hotkey_status = Some(HotkeyStatus::Active(active.clone()));
@@ -193,28 +240,51 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
         (Some(HotkeyStatus::Taken { wanted, reason }), _) => (
             ui.l.f(
                 "ui.hotkey_taken",
-                &[("hotkey", wanted), ("error", reason), ("active", active.as_deref().unwrap_or("—"))],
+                &[
+                    ("hotkey", wanted),
+                    ("error", reason),
+                    ("active", active.as_deref().unwrap_or("—")),
+                ],
             ),
             p.warning(),
         ),
-        (Some(HotkeyStatus::NeedsModifier), _) => (ui.l.t("ui.hotkey_need_modifier").to_string(), p.warning()),
-        (Some(HotkeyStatus::BadKey(key)), _) => (ui.l.f("ui.hotkey_bad_key", &[("key", key)]), p.warning()),
-        (Some(HotkeyStatus::Failed(error)), _) => (ui.l.f("ui.hotkey_failed", &[("error", error)]), p.danger()),
+        (Some(HotkeyStatus::NeedsModifier), _) => {
+            (ui.l.t("ui.hotkey_need_modifier").to_string(), p.warning())
+        }
+        (Some(HotkeyStatus::BadKey(key)), _) => {
+            (ui.l.f("ui.hotkey_bad_key", &[("key", key)]), p.warning())
+        }
+        (Some(HotkeyStatus::Failed(error)), _) => {
+            (ui.l.f("ui.hotkey_failed", &[("error", error)]), p.danger())
+        }
         (None, None) => (ui.l.t("ui.hotkey_inactive").to_string(), p.muted()),
     };
-    let record_label = if recording { ui.l.t("ui.hotkey_recording") } else { ui.l.t("ui.hotkey_record") };
+    let record_label = if recording {
+        ui.l.t("ui.hotkey_recording")
+    } else {
+        ui.l.t("ui.hotkey_record")
+    };
     let record = ui
         .btn_secondary("hotkey-record", record_label)
-        .when(recording, |d| d.border_color(p.primary()).bg(p.primary_tint()).text_color(p.primary()))
+        .when(recording, |d| {
+            d.border_color(p.primary())
+                .bg(p.primary_tint())
+                .text_color(p.primary())
+        })
         .on_click(cx.listener(|this, _, _w, cx| this.toggle_recording(cx)));
     let chips = PRESET_HOTKEYS.into_iter().map(|preset| {
         let on = active.as_deref() == Some(preset);
-        ui.pill(gpui::SharedString::from(format!("hotkey-chip-{preset}")), preset, on).on_click(cx.listener(
-            move |this, _, _w, cx| match HotkeySpec::parse(preset) {
+        ui.pill(
+            gpui::SharedString::from(format!("hotkey-chip-{preset}")),
+            preset,
+            on,
+        )
+        .on_click(
+            cx.listener(move |this, _, _w, cx| match HotkeySpec::parse(preset) {
                 Ok(spec) => this.apply_hotkey(spec, cx),
                 Err(error) => this.hotkey_status = Some(HotkeyStatus::Failed(error)),
-            },
-        ))
+            }),
+        )
     });
     div()
         .flex()
@@ -256,62 +326,113 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(ui.pill("paste-v", "Ctrl+V", !ctrl_shift).on_click(cx.listener(|this, _, _w, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.prefs.paste_shortcut = "ctrl-v".into();
-                            s.save_prefs(cx);
-                        })
-                    })))
-                    .child(ui.pill("paste-sv", "Ctrl+Shift+V", ctrl_shift).on_click(cx.listener(|this, _, _w, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.prefs.paste_shortcut = "ctrl-shift-v".into();
-                            s.save_prefs(cx);
-                        })
-                    }))),
+                    .child(
+                        ui.pill("paste-v", "Ctrl+V", !ctrl_shift)
+                            .on_click(cx.listener(|this, _, _w, cx| {
+                                this.st.update(cx, |s, cx| {
+                                    s.prefs.paste_shortcut = "ctrl-v".into();
+                                    s.save_prefs(cx);
+                                })
+                            })),
+                    )
+                    .child(
+                        ui.pill("paste-sv", "Ctrl+Shift+V", ctrl_shift)
+                            .on_click(cx.listener(|this, _, _w, cx| {
+                                this.st.update(cx, |s, cx| {
+                                    s.prefs.paste_shortcut = "ctrl-shift-v".into();
+                                    s.save_prefs(cx);
+                                })
+                            })),
+                    ),
             )
             .into_any_element(),
-        toggle_row(ui, "t-capture", "ui.capture_selection", s.prefs.capture_selection, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.capture_selection = !s.prefs.capture_selection;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        toggle_row(
+            ui,
+            "t-capture",
+            "ui.capture_selection",
+            s.prefs.capture_selection,
+            |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.capture_selection = !s.prefs.capture_selection;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        toggle_row(ui, "t-auto", "ui.auto_enhance", s.prefs.auto_enhance, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.auto_enhance = !s.prefs.auto_enhance;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        toggle_row(
+            ui,
+            "t-auto",
+            "ui.auto_enhance",
+            s.prefs.auto_enhance,
+            |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.auto_enhance = !s.prefs.auto_enhance;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        text_row(ui, "apply-terminal", "ui.external_terminal", &this.inp.terminal, None, |this, _w, cx| {
-            let v = this.inp.terminal.read(cx).value().trim().to_string();
-            this.st.update(cx, |s, cx| {
-                s.prefs.external_terminal = v;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        text_row(
+            ui,
+            "apply-terminal",
+            "ui.external_terminal",
+            &this.inp.terminal,
+            None,
+            |this, _w, cx| {
+                let v = this.inp.terminal.read(cx).value().trim().to_string();
+                this.st.update(cx, |s, cx| {
+                    s.prefs.external_terminal = v;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        text_row(ui, "apply-editor", "ui.editor", &this.inp.editor, None, |this, _w, cx| {
-            let v = this.inp.editor.read(cx).value().trim().to_string();
-            this.st.update(cx, |s, cx| {
-                s.prefs.editor = v;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        text_row(
+            ui,
+            "apply-editor",
+            "ui.editor",
+            &this.inp.editor,
+            None,
+            |this, _w, cx| {
+                let v = this.inp.editor.read(cx).value().trim().to_string();
+                this.st.update(cx, |s, cx| {
+                    s.prefs.editor = v;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        text_row(ui, "apply-cli-template", "ui.cli_template", &this.inp.cli_template, Some(ui.l.t("ui.cli_template_note").to_string()), |this, _w, cx| {
-            let v = this.inp.cli_template.read(cx).value().trim().to_string();
-            this.st.update(cx, |s, cx| {
-                s.prefs.cli_template = v;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        text_row(
+            ui,
+            "apply-cli-template",
+            "ui.cli_template",
+            &this.inp.cli_template,
+            Some(ui.l.t("ui.cli_template_note").to_string()),
+            |this, _w, cx| {
+                let v = this.inp.cli_template.read(cx).value().trim().to_string();
+                this.st.update(cx, |s, cx| {
+                    s.prefs.cli_template = v;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        toggle_row(ui, "t-start", "ui.start_windows", s.prefs.start_with_windows, |this, _w, cx| {
-            let on = !this.st.read(cx).prefs.start_with_windows;
-            this.st.update(cx, |s, cx| s.set_start_with_windows(on, cx))
-        }, cx)
+        toggle_row(
+            ui,
+            "t-start",
+            "ui.start_windows",
+            s.prefs.start_with_windows,
+            |this, _w, cx| {
+                let on = !this.st.read(cx).prefs.start_with_windows;
+                this.st.update(cx, |s, cx| s.set_start_with_windows(on, cx))
+            },
+            cx,
+        )
         .into_any_element(),
     ];
 
@@ -324,11 +445,19 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .gap(px(10.))
             .px(px(14.))
             .py(px(10.))
-            .child(div().flex_1().min_w(px(240.)).child(ui.body_sm(ui.l.t("ui.mini_hint"))))
             .child(
-                ui.btn_secondary("open-mini-settings", format!("◱  {}", ui.l.t("ui.mini_mode")))
-                    .flex_none()
-                    .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx))),
+                div()
+                    .flex_1()
+                    .min_w(px(240.))
+                    .child(ui.body_sm(ui.l.t("ui.mini_hint"))),
+            )
+            .child(
+                ui.btn_secondary(
+                    "open-mini-settings",
+                    format!("◱  {}", ui.l.t("ui.mini_mode")),
+                )
+                .flex_none()
+                .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx))),
             )
             .into_any_element(),
         div()
@@ -340,48 +469,87 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .px(px(14.))
             .py(px(10.))
             .child(ui.label(ui.l.t("ui.mini_corner_label")))
-            .child(div().flex().flex_wrap().gap(px(8.)).children(MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
-                ui.pill(
-                    ("mini-corner-pill", i),
-                    format!("{}  {}", corner.glyph(), ui.l.t(corner.label_key())),
-                    s.prefs.mini_corner == corner,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.set_mini_corner(corner, window, cx)))
-            })))
+            .child(div().flex().flex_wrap().gap(px(8.)).children(
+                MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
+                    ui.pill(
+                        ("mini-corner-pill", i),
+                        format!("{}  {}", corner.glyph(), ui.l.t(corner.label_key())),
+                        s.prefs.mini_corner == corner,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_mini_corner(corner, window, cx)
+                    }))
+                }),
+            ))
             .into_any_element(),
-        toggle_row(ui, "t-mini-auto", "ui.mini_auto_hide_label", s.prefs.mini_auto_hide, |this, window, cx| {
-            let on = !this.st.read(cx).prefs.mini_auto_hide;
-            this.set_mini_auto_hide(on, window, cx)
-        }, cx)
+        toggle_row(
+            ui,
+            "t-mini-auto",
+            "ui.mini_auto_hide_label",
+            s.prefs.mini_auto_hide,
+            |this, window, cx| {
+                let on = !this.st.read(cx).prefs.mini_auto_hide;
+                this.set_mini_auto_hide(on, window, cx)
+            },
+            cx,
+        )
         .into_any_element(),
     ];
 
     let privacy: Vec<AnyElement> = vec![
-        toggle_row(ui, "t-mask", "ui.mask_secrets", s.prefs.mask_secrets, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.mask_secrets = !s.prefs.mask_secrets;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        toggle_row(
+            ui,
+            "t-mask",
+            "ui.mask_secrets",
+            s.prefs.mask_secrets,
+            |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.mask_secrets = !s.prefs.mask_secrets;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        toggle_row(ui, "t-history", "ui.save_history", s.prefs.save_history, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.save_history = !s.prefs.save_history;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        toggle_row(
+            ui,
+            "t-history",
+            "ui.save_history",
+            s.prefs.save_history,
+            |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.save_history = !s.prefs.save_history;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
-        toggle_row(ui, "t-env", "ui.use_env", s.settings.allow_env_keys, |this, _w, cx| {
-            let on = !this.st.read(cx).settings.allow_env_keys;
-            this.st.update(cx, |s, cx| s.set_allow_env_keys(on, cx))
-        }, cx)
+        toggle_row(
+            ui,
+            "t-env",
+            "ui.use_env",
+            s.settings.allow_env_keys,
+            |this, _w, cx| {
+                let on = !this.st.read(cx).settings.allow_env_keys;
+                this.st.update(cx, |s, cx| s.set_allow_env_keys(on, cx))
+            },
+            cx,
+        )
         .into_any_element(),
-        toggle_row(ui, "t-online", "ui.online_models", s.prefs.online_models, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.online_models = !s.prefs.online_models;
-                s.save_prefs(cx);
-            })
-        }, cx)
+        toggle_row(
+            ui,
+            "t-online",
+            "ui.online_models",
+            s.prefs.online_models,
+            |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.online_models = !s.prefs.online_models;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
         .into_any_element(),
     ];
 
@@ -403,7 +571,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .into_iter()
                     .map(|(pref, id, key)| {
                         ui.pill(id, ui.l.t(key), theme == pref)
-                            .on_click(cx.listener(move |this, _, _w, cx| this.st.update(cx, |s, cx| s.set_theme(pref, cx))))
+                            .on_click(cx.listener(move |this, _, _w, cx| {
+                                this.st.update(cx, |s, cx| s.set_theme(pref, cx))
+                            }))
                     }),
                 ),
             )
@@ -417,22 +587,34 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .child(ui.label(ui.l.t("ui.language")))
             .child(
                 div().flex().gap(px(8.)).children(
-                    [(Lang::PtBr, "lang-pt", "ui.lang_pt"), (Lang::En, "lang-en", "ui.lang_en")].into_iter().map(
-                        |(l, id, key)| {
-                            ui.pill(id, ui.l.t(key), lang == l)
-                                .on_click(cx.listener(move |this, _, _w, cx| this.st.update(cx, |s, cx| s.set_lang(l, cx))))
-                        },
-                    ),
+                    [
+                        (Lang::PtBr, "lang-pt", "ui.lang_pt"),
+                        (Lang::En, "lang-en", "ui.lang_en"),
+                    ]
+                    .into_iter()
+                    .map(|(l, id, key)| {
+                        ui.pill(id, ui.l.t(key), lang == l).on_click(cx.listener(
+                            move |this, _, _w, cx| this.st.update(cx, |s, cx| s.set_lang(l, cx)),
+                        ))
+                    }),
                 ),
             )
             .into_any_element(),
     ];
 
     let sync_rows: Vec<AnyElement> = vec![
-        text_row(ui, "apply-sync", "ui.sync_file", &this.inp.sync_path, Some(ui.l.t("ui.sync_note").to_string()), |this, _w, cx| {
-            let v = this.inp.sync_path.read(cx).value().trim().to_string();
-            this.st.update(cx, |s, cx| s.set_sync_path(Some(v), cx));
-        }, cx)
+        text_row(
+            ui,
+            "apply-sync",
+            "ui.sync_file",
+            &this.inp.sync_path,
+            Some(ui.l.t("ui.sync_note").to_string()),
+            |this, _w, cx| {
+                let v = this.inp.sync_path.read(cx).value().trim().to_string();
+                this.st.update(cx, |s, cx| s.set_sync_path(Some(v), cx));
+            },
+            cx,
+        )
         .into_any_element(),
         div()
             .flex()
@@ -440,19 +622,27 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .gap(px(8.))
             .px(px(14.))
             .py(px(10.))
-            .child(ui.btn_primary("sync-now", ui.l.t("ui.sync_now"), None).on_click(cx.listener(|this, _, _w, cx| {
-                this.st.update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx))
-            })))
-            .child(ui.btn_secondary("sync-export", ui.l.t("ui.sync_export")).on_click(cx.listener(|this, _, _w, cx| {
-                this.export_sync(cx)
-            })))
-            .child(ui.btn_secondary("sync-import", ui.l.t("ui.sync_import")).on_click(cx.listener(|this, _, _w, cx| {
-                this.import_sync(cx)
-            })))
+            .child(
+                ui.btn_primary("sync-now", ui.l.t("ui.sync_now"), None)
+                    .on_click(cx.listener(|this, _, _w, cx| {
+                        this.st
+                            .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx))
+                    })),
+            )
+            .child(
+                ui.btn_secondary("sync-export", ui.l.t("ui.sync_export"))
+                    .on_click(cx.listener(|this, _, _w, cx| this.export_sync(cx))),
+            )
+            .child(
+                ui.btn_secondary("sync-import", ui.l.t("ui.sync_import"))
+                    .on_click(cx.listener(|this, _, _w, cx| this.import_sync(cx))),
+            )
             .into_any_element(),
     ];
 
-    let data_dir = promptlens_core::storage::Storage::default_dir().to_string_lossy().into_owned();
+    let data_dir = promptlens_core::storage::Storage::default_dir()
+        .to_string_lossy()
+        .into_owned();
 
     div()
         .id("settings-scroll")
@@ -483,7 +673,10 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .gap(px(4.))
                 .child(ui.field_label(ui.l.t("ui.data_folder")))
                 .child(ui.mono(data_dir, 12.).text_color(p.text2()))
-                .child(ui.micro(ui.l.t("ui.privacy_footer")).text_color(p.success())),
+                .child(
+                    ui.micro(ui.l.t("ui.privacy_footer"))
+                        .text_color(p.success()),
+                ),
         )
         .into_any_element()
 }

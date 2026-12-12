@@ -13,9 +13,9 @@ use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::{Project, Settings, Storage};
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::EnvKeyFallback;
-use promptlens_platform::windows::RegistryRunKey;
-use promptlens_platform::traits::SecretStore;
 use promptlens_platform::secrets::WindowsSecretStore;
+use promptlens_platform::traits::SecretStore;
+use promptlens_platform::windows::RegistryRunKey;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,8 +59,15 @@ impl Backend {
     /// Sync silencioso com o arquivo configurado (se houver). Erros viram `None`: o aviso fica por
     /// conta do botão "Sincronizar agora".
     pub fn auto_sync(&self) -> Option<promptlens_core::storage::sync::SyncReport> {
-        let path = self.storage.settings().ok()?.sync_file_path.filter(|p| !p.trim().is_empty())?;
-        self.storage.sync_with_file(std::path::Path::new(&path)).ok()
+        let path = self
+            .storage
+            .settings()
+            .ok()?
+            .sync_file_path
+            .filter(|p| !p.trim().is_empty())?;
+        self.storage
+            .sync_with_file(std::path::Path::new(&path))
+            .ok()
     }
 
     /// Relê tudo. Um arquivo corrompido vira aviso e valor padrão: a UI nunca falha por isso.
@@ -109,7 +116,12 @@ impl Backend {
         profiles
             .iter()
             .map(|p| {
-                let resolved = resolve_key(p, |k| self.secrets.get(k).ok().flatten(), |v| env.get(v), allow_env);
+                let resolved = resolve_key(
+                    p,
+                    |k| self.secrets.get(k).ok().flatten(),
+                    |v| env.get(v),
+                    allow_env,
+                );
                 (p.id.clone(), resolved.source)
             })
             .collect()
@@ -126,7 +138,13 @@ pub fn level_from_str(s: &str) -> Level {
     }
 }
 
-pub const LEVELS: [Level; 5] = [Level::Off, Level::Basic, Level::Standard, Level::Deep, Level::Max];
+pub const LEVELS: [Level; 5] = [
+    Level::Off,
+    Level::Basic,
+    Level::Standard,
+    Level::Deep,
+    Level::Max,
+];
 
 /// Perfis sintéticos (em memória) para as CLIs detectadas, usados quando nada foi salvo ainda.
 pub fn profiles_from_clis(clis: &[DetectedCli]) -> Vec<Profile> {
@@ -153,10 +171,21 @@ mod tests {
     #[test]
     fn synthetic_profiles_follow_the_cli_order() {
         let clis = vec![
-            DetectedCli { kind: CliKind::AgyCli, binary: "agy".into(), path: "a".into() },
-            DetectedCli { kind: CliKind::ClaudeCode, binary: "claude".into(), path: "c".into() },
+            DetectedCli {
+                kind: CliKind::AgyCli,
+                binary: "agy".into(),
+                path: "a".into(),
+            },
+            DetectedCli {
+                kind: CliKind::ClaudeCode,
+                binary: "claude".into(),
+                path: "c".into(),
+            },
         ];
-        let ids: Vec<_> = profiles_from_clis(&clis).into_iter().map(|p| p.id).collect();
+        let ids: Vec<_> = profiles_from_clis(&clis)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
         assert_eq!(ids, ["auto-claude-code", "auto-agy-cli"]);
     }
 }

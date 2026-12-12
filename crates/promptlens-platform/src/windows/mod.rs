@@ -3,8 +3,8 @@ use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
-    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteBack, PasteMode, SystemTray, TerminalLauncher,
-    register_with_fallback, swap_registration, uipi_blocks,
+    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteBack, PasteMode, SystemTray,
+    TerminalLauncher, register_with_fallback, swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -20,38 +20,40 @@ use tray_icon::{
 };
 use windows::{
     Win32::{
-    Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, RECT},
-    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
-    System::{
-        DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
-            OpenClipboard, SetClipboardData,
+        Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, RECT},
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::{
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+                IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+            },
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            ProcessStatus::K32EmptyWorkingSet,
+            Registry::{
+                HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+                REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
+                RegQueryValueExW, RegSetValueExW,
+            },
+            Threading::{
+                AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+                OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
-        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-        ProcessStatus::K32EmptyWorkingSet,
-        Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-            RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+        UI::{
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+                SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+                VK_SHIFT, VK_V,
+            },
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{
+                GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
+                GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic,
+                IsWindow, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSENDCHANGING, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+                SystemParametersInfoW,
+            },
         },
-        Threading::{
-            AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
-            OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-        },
-    },
-    UI::{
-        Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-            SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
-            VK_V,
-        },
-        WindowsAndMessaging::{
-            GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
-            HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSENDCHANGING, SWP_NOSIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-            SystemParametersInfoW,
-        },
-        Shell::ShellExecuteW,
-    },
     },
     core::{PCWSTR, w},
 };
@@ -110,7 +112,11 @@ impl WindowsHotkey {
     pub fn new() -> Result<Self, String> {
         let manager = GlobalHotKeyManager::new()
             .map_err(|e| format!("could not initialize global hotkey manager: {e}"))?;
-        Ok(Self { manager, active_id: Arc::new(AtomicU32::new(0)), registered: Mutex::new(None) })
+        Ok(Self {
+            manager,
+            active_id: Arc::new(AtomicU32::new(0)),
+            registered: Mutex::new(None),
+        })
     }
 
     pub fn on_open(&self, emit: impl Fn(DesktopEvent) + Send + Sync + 'static) {
@@ -309,7 +315,11 @@ impl WindowsPasteBack {
     /// A janela de destino roda como administrador e o PromptLens não: o Windows (UIPI) descarta
     /// a entrada simulada. Nesse caso só dá para deixar o texto na área de transferência.
     pub fn is_target_elevated(&self) -> bool {
-        self.previous != 0 && uipi_blocks(is_window_elevated(self.previous()), is_current_process_elevated())
+        self.previous != 0
+            && uipi_blocks(
+                is_window_elevated(self.previous()),
+                is_current_process_elevated(),
+            )
     }
 
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
@@ -339,7 +349,10 @@ impl WindowsPasteBack {
                 ],
             };
             if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
-                return Err(format!("o Windows não enviou todo o atalho {}", mode.label()));
+                return Err(format!(
+                    "o Windows não enviou todo o atalho {}",
+                    mode.label()
+                ));
             }
         }
         Ok(())
@@ -366,8 +379,14 @@ impl WindowsPasteBack {
         let owner = self.previous as isize;
         let before = unsafe { GetClipboardSequenceNumber() };
         let previous_text = read_clipboard_text();
-        let inputs = [key(VK_CONTROL, false), key(VK_C, false), key(VK_C, true), key(VK_CONTROL, true)];
-        if unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } != inputs.len() as u32 {
+        let inputs = [
+            key(VK_CONTROL, false),
+            key(VK_C, false),
+            key(VK_C, true),
+            key(VK_CONTROL, true),
+        ];
+        if unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } != inputs.len() as u32
+        {
             return None;
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
@@ -558,20 +577,28 @@ pub fn paste_keys_released() -> bool {
 pub fn work_area_rect() -> Result<(i32, i32, i32, i32), String> {
     let mut rect = RECT::default();
     unsafe {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut rect as *mut RECT as *mut _), Default::default())
-            .map_err(|e| format!("área de trabalho indisponível: {e}"))?;
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut rect as *mut RECT as *mut _),
+            Default::default(),
+        )
+        .map_err(|e| format!("área de trabalho indisponível: {e}"))?;
     }
-    Ok((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+    Ok((
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
 }
 
 /// Converte o tamanho da área desenhável em tamanho externo para SetWindowPos.
 fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), String> {
     let mut outer = RECT::default();
     let mut client = RECT::default();
-    unsafe {
-        GetWindowRect(hwnd, &mut outer).and_then(|_| GetClientRect(hwnd, &mut client))
-    }
-    .map_err(|error| format!("não foi possível medir a janela: {error}"))?;
+    unsafe { GetWindowRect(hwnd, &mut outer).and_then(|_| GetClientRect(hwnd, &mut client)) }
+        .map_err(|error| format!("não foi possível medir a janela: {error}"))?;
     let insets_x = (outer.right - outer.left) - (client.right - client.left);
     let insets_y = (outer.bottom - outer.top) - (client.bottom - client.top);
     Ok((width + insets_x, height + insets_y))
@@ -594,7 +621,11 @@ pub fn position_window_corner(
     unsafe {
         SetWindowPos(
             window,
-            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            Some(if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            }),
             rect.x,
             rect.y,
             rect.width,
@@ -615,8 +646,16 @@ pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), S
     let (width, height) = outer_window_size(window, width_px, height_px)?;
     let rect = centered_rect(Rect::new(x, y, w, h), width, height);
     unsafe {
-        SetWindowPos(window, Some(HWND_NOTOPMOST), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE)
-            .map_err(|e| format!("não foi possível centralizar a janela: {e}"))
+        SetWindowPos(
+            window,
+            Some(HWND_NOTOPMOST),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE,
+        )
+        .map_err(|e| format!("não foi possível centralizar a janela: {e}"))
     }
 }
 
@@ -625,7 +664,11 @@ pub fn set_window_topmost(hwnd: isize, topmost: bool) -> Result<(), String> {
     unsafe {
         SetWindowPos(
             HWND(hwnd as *mut _),
-            Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            Some(if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            }),
             0,
             0,
             0,
@@ -647,7 +690,12 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 pub fn window_rect(hwnd: isize) -> Option<Rect> {
     let mut rect = RECT::default();
     unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut rect).ok()? };
-    Some(Rect::new(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+    Some(Rect::new(
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
 }
 
 pub fn trim_working_set() {
@@ -686,7 +734,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).exists()))
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).exists()))
 }
 
 /// Abre o Windows Terminal (`wt.exe -d <pasta>`), com reserva para `pwsh.exe`/`powershell.exe`.
@@ -698,7 +747,10 @@ impl TerminalLauncher for WindowsTerminalLauncher {
         if let Some(dir) = &request.dir
             && !dir.is_dir()
         {
-            return Err(format!("pasta do projeto não encontrada: {}", dir.display()));
+            return Err(format!(
+                "pasta do projeto não encontrada: {}",
+                dir.display()
+            ));
         }
         let prompt_file = write_prompt_file(&request.prompt)?;
         let plans = plan_launch(request, &prompt_file, &on_path);
@@ -709,7 +761,11 @@ impl TerminalLauncher for WindowsTerminalLauncher {
             if let Some(cwd) = &plan.cwd {
                 cmd.current_dir(cwd);
             }
-            cmd.creation_flags(if plan.new_console { CREATE_NEW_CONSOLE } else { CREATE_NO_WINDOW });
+            cmd.creation_flags(if plan.new_console {
+                CREATE_NEW_CONSOLE
+            } else {
+                CREATE_NO_WINDOW
+            });
             match cmd.spawn() {
                 Ok(_) => return Ok(()),
                 Err(e) => last = format!("{}: {e}", plan.program),
@@ -728,13 +784,19 @@ fn write_prompt_file(prompt: &str) -> Result<PathBuf, String> {
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let stale = std::time::Duration::from_secs(3600);
         for entry in entries.flatten() {
-            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok());
             if old.is_some_and(|age| age > stale) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
     }
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let path = dir.join(format!("prompt-{}-{nanos}.txt", std::process::id()));
     std::fs::write(&path, prompt).map_err(|e| format!("prompt temporário: {e}"))?;
     Ok(path)
@@ -747,7 +809,10 @@ impl FileOpener for WindowsFileOpener {
     fn open(&self, request: &OpenRequest) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         if !request.path.exists() {
-            return Err(format!("arquivo não encontrado: {}", request.path.display()));
+            return Err(format!(
+                "arquivo não encontrado: {}",
+                request.path.display()
+            ));
         }
         let mut last = String::new();
         for plan in plan_open(request) {
@@ -761,9 +826,21 @@ impl FileOpener for WindowsFileOpener {
                     }
                 }
                 OpenPlan::SystemDefault(path) => {
-                    let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+                    let wide: Vec<u16> = path
+                        .as_os_str()
+                        .to_string_lossy()
+                        .encode_utf16()
+                        .chain(Some(0))
+                        .collect();
                     let result = unsafe {
-                        ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+                        ShellExecuteW(
+                            None,
+                            w!("open"),
+                            PCWSTR(wide.as_ptr()),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            SW_SHOWNORMAL,
+                        )
                     };
                     // ShellExecute devolve um valor > 32 quando funciona.
                     if result.0 as usize > 32 {
@@ -791,10 +868,16 @@ impl Default for RegistryRunKey {
 impl RegistryRunKey {
     /// Outra subchave de `HKCU` (testes manuais usam uma descartável).
     pub fn at(subkey: &str) -> Self {
-        Self { subkey: subkey.encode_utf16().chain(Some(0)).collect() }
+        Self {
+            subkey: subkey.encode_utf16().chain(Some(0)).collect(),
+        }
     }
 
-    fn open(&self, access: windows::Win32::System::Registry::REG_SAM_FLAGS, create: bool) -> Result<Option<HKEY>, String> {
+    fn open(
+        &self,
+        access: windows::Win32::System::Registry::REG_SAM_FLAGS,
+        create: bool,
+    ) -> Result<Option<HKEY>, String> {
         let mut key = HKEY::default();
         let status = unsafe {
             if create {
@@ -810,7 +893,13 @@ impl RegistryRunKey {
                     None,
                 )
             } else {
-                RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(self.subkey.as_ptr()), None, access, &mut key)
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(self.subkey.as_ptr()),
+                    None,
+                    access,
+                    &mut key,
+                )
             }
         };
         if status.0 == 2 {
@@ -823,22 +912,33 @@ impl RegistryRunKey {
 
 impl RunKeyStore for RegistryRunKey {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else { return Ok(None) };
+        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else {
+            return Ok(None);
+        };
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let mut len = 0u32;
         let result = unsafe {
-            let probe = RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
+            let probe =
+                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
             if probe.0 == 2 {
                 let _ = RegCloseKey(key);
                 return Ok(None);
             }
             let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
             let mut bytes = (buf.len() * 2) as u32;
-            let status =
-                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes));
+            let status = RegQueryValueExW(
+                key,
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            );
             status.ok().map(|()| {
                 let units = (bytes as usize / 2).min(buf.len());
-                String::from_utf16_lossy(&buf[..units]).trim_end_matches('\0').to_string()
+                String::from_utf16_lossy(&buf[..units])
+                    .trim_end_matches('\0')
+                    .to_string()
             })
         };
         unsafe {
@@ -848,10 +948,17 @@ impl RunKeyStore for RegistryRunKey {
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        let key = self.open(KEY_SET_VALUE, true)?.ok_or("registro: chave indisponível")?;
+        let key = self
+            .open(KEY_SET_VALUE, true)?
+            .ok_or("registro: chave indisponível")?;
         let wide_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let data: Vec<u8> = value.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
-        let status = unsafe { RegSetValueExW(key, PCWSTR(wide_name.as_ptr()), None, REG_SZ, Some(&data)) };
+        let data: Vec<u8> = value
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let status =
+            unsafe { RegSetValueExW(key, PCWSTR(wide_name.as_ptr()), None, REG_SZ, Some(&data)) };
         unsafe {
             let _ = RegCloseKey(key);
         }
@@ -859,7 +966,9 @@ impl RunKeyStore for RegistryRunKey {
     }
 
     fn remove(&self, name: &str) -> Result<(), String> {
-        let Some(key) = self.open(KEY_SET_VALUE, false)? else { return Ok(()) };
+        let Some(key) = self.open(KEY_SET_VALUE, false)? else {
+            return Ok(());
+        };
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let status = unsafe { RegDeleteValueW(key, PCWSTR(wide.as_ptr())) };
         unsafe {
@@ -892,26 +1001,49 @@ mod tests {
     fn registry_run_key_round_trips_in_a_scratch_key() {
         let store = RegistryRunKey::at(&format!(r"Software\PromptLensTest\{}", std::process::id()));
         assert_eq!(store.get("PromptLens").unwrap(), None);
-        store.set("PromptLens", r#""C:\x y\promptlens.exe" --tray"#).unwrap();
-        assert_eq!(store.get("PromptLens").unwrap().as_deref(), Some(r#""C:\x y\promptlens.exe" --tray"#));
+        store
+            .set("PromptLens", r#""C:\x y\promptlens.exe" --tray"#)
+            .unwrap();
+        assert_eq!(
+            store.get("PromptLens").unwrap().as_deref(),
+            Some(r#""C:\x y\promptlens.exe" --tray"#)
+        );
         store.remove("PromptLens").unwrap();
         store.remove("PromptLens").unwrap();
         assert_eq!(store.get("PromptLens").unwrap(), None);
         // Limpa a subchave descartável.
         let _ = std::process::Command::new("reg")
-            .args(["delete", &format!(r"HKCU\Software\PromptLensTest\{}", std::process::id()), "/f"])
+            .args([
+                "delete",
+                &format!(r"HKCU\Software\PromptLensTest\{}", std::process::id()),
+                "/f",
+            ])
             .output();
     }
 
     #[test]
     fn hotkey_specs_map_to_global_hotkey_codes() {
-        for text in ["Ctrl+Shift+Space", "Ctrl+Alt+P", "Alt+Space", "Ctrl+Shift+P", "Win+Shift+K", "Ctrl+1", "Ctrl+F5", "Ctrl+Up", "Alt+Enter"] {
+        for text in [
+            "Ctrl+Shift+Space",
+            "Ctrl+Alt+P",
+            "Alt+Space",
+            "Ctrl+Shift+P",
+            "Win+Shift+K",
+            "Ctrl+1",
+            "Ctrl+F5",
+            "Ctrl+Up",
+            "Alt+Enter",
+        ] {
             let spec = HotkeySpec::parse(text).unwrap();
             assert!(to_hotkey(&spec).is_ok(), "{text}");
         }
         assert_ne!(
-            to_hotkey(&HotkeySpec::parse("Ctrl+Alt+P").unwrap()).unwrap().id(),
-            to_hotkey(&HotkeySpec::parse("Ctrl+Shift+P").unwrap()).unwrap().id()
+            to_hotkey(&HotkeySpec::parse("Ctrl+Alt+P").unwrap())
+                .unwrap()
+                .id(),
+            to_hotkey(&HotkeySpec::parse("Ctrl+Shift+P").unwrap())
+                .unwrap()
+                .id()
         );
     }
 
@@ -928,14 +1060,21 @@ mod tests {
             assert!(ids.insert(hotkey.id()), "id repetido para {key}");
         }
         for preset in crate::traits::PRESET_HOTKEYS {
-            assert!(to_hotkey(&HotkeySpec::parse(preset).unwrap()).is_ok(), "{preset}");
+            assert!(
+                to_hotkey(&HotkeySpec::parse(preset).unwrap()).is_ok(),
+                "{preset}"
+            );
         }
     }
 
     #[test]
     fn rebind_swaps_live_and_keeps_the_previous_when_the_new_one_is_taken() {
         let spec = |t: &str| HotkeySpec::parse(t).unwrap();
-        let (a, b, c) = (spec("Ctrl+Alt+Shift+F10"), spec("Ctrl+Alt+Shift+F11"), spec("Ctrl+Alt+Shift+F12"));
+        let (a, b, c) = (
+            spec("Ctrl+Alt+Shift+F10"),
+            spec("Ctrl+Alt+Shift+F11"),
+            spec("Ctrl+Alt+Shift+F12"),
+        );
         let first = WindowsHotkey::new().unwrap();
         let other = WindowsHotkey::new().unwrap();
         first.register(&a).unwrap();
@@ -944,12 +1083,21 @@ mod tests {
 
         // B está ocupado: erro, e A continua ativo.
         assert!(first.rebind(&b).is_err());
-        assert_eq!(first.active_id.load(Ordering::Relaxed), to_hotkey(&a).unwrap().id());
-        assert!(other.rebind(&b).is_ok(), "re-registrar o mesmo atalho funciona");
+        assert_eq!(
+            first.active_id.load(Ordering::Relaxed),
+            to_hotkey(&a).unwrap().id()
+        );
+        assert!(
+            other.rebind(&b).is_ok(),
+            "re-registrar o mesmo atalho funciona"
+        );
 
         // C está livre: A é liberado (outro gerenciador consegue pegá-lo) e C fica ativo.
         assert_eq!(first.rebind(&c).unwrap(), c);
-        assert_eq!(first.active_id.load(Ordering::Relaxed), to_hotkey(&c).unwrap().id());
+        assert_eq!(
+            first.active_id.load(Ordering::Relaxed),
+            to_hotkey(&c).unwrap().id()
+        );
         let probe = WindowsHotkey::new().unwrap();
         assert!(probe.rebind(&a).is_ok(), "A foi desregistrado");
         assert!(probe.rebind(&c).is_err(), "C está registrado por `first`");

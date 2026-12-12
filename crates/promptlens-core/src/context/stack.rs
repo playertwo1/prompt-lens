@@ -70,7 +70,11 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
                         .to_string()
                     });
                 let name = pkg.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let mono = if pkg.get("workspaces").is_some() { " (monorepo workspaces)" } else { "" };
+                let mono = if pkg.get("workspaces").is_some() {
+                    " (monorepo workspaces)"
+                } else {
+                    ""
+                };
                 lines.push(format!("Node.js project {name} [{manager}]{mono}").replace("  ", " "));
                 let mut deps: Vec<&String> = Vec::new();
                 for key in ["dependencies", "devDependencies"] {
@@ -111,9 +115,17 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
                 ""
             };
             lines.push(format!("Python project{tool} (pyproject.toml)"));
-            for section in ["project", "tool.poetry", "tool.pytest.ini_options", "project.scripts"] {
-                let body: Vec<String> =
-                    toml_section(&text, section).into_iter().take(15).map(|l| mask(l)).collect();
+            for section in [
+                "project",
+                "tool.poetry",
+                "tool.pytest.ini_options",
+                "project.scripts",
+            ] {
+                let body: Vec<String> = toml_section(&text, section)
+                    .into_iter()
+                    .take(15)
+                    .map(|l| mask(l))
+                    .collect();
                 if !body.is_empty() {
                     lines.push(format!("[{section}]\n{}", body.join("\n")));
                 }
@@ -125,11 +137,19 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
                 .lines()
                 .map(|l| mask(l.trim()))
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(|l| l.split(['=', '<', '>', '~', '!', ';', '[', ' ']).next().unwrap_or("").to_string())
+                .map(|l| {
+                    l.split(['=', '<', '>', '~', '!', ';', '[', ' '])
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                })
                 .filter(|l| !l.is_empty())
                 .take(25)
                 .collect();
-            lines.push(format!("Python project (requirements.txt): {}", names.join(", ")));
+            lines.push(format!(
+                "Python project (requirements.txt): {}",
+                names.join(", ")
+            ));
         }
     }
     if has("go.mod") {
@@ -142,8 +162,11 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
         if let Some(text) = read_text(root, "Cargo.toml", 300_000) {
             lines.push("Rust (cargo build / cargo test)".to_string());
             for (section, max) in [("package", 6), ("dependencies", 20)] {
-                let body: Vec<String> =
-                    toml_section(&text, section).into_iter().take(max).map(|l| mask(l)).collect();
+                let body: Vec<String> = toml_section(&text, section)
+                    .into_iter()
+                    .take(max)
+                    .map(|l| mask(l))
+                    .collect();
                 if !body.is_empty() {
                     lines.push(format!("[{section}]\n{}", body.join("\n")));
                 }
@@ -163,7 +186,10 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
     if has("build.gradle") || has("build.gradle.kts") {
         lines.push("Gradle (./gradlew test)".to_string());
     }
-    if root_files.iter().any(|f| f.ends_with(".csproj") || f.ends_with(".sln")) {
+    if root_files
+        .iter()
+        .any(|f| f.ends_with(".csproj") || f.ends_with(".sln"))
+    {
         lines.push(".NET (dotnet build / dotnet test)".to_string());
     }
     if has("Dockerfile") || has("docker-compose.yml") || has("compose.yaml") {
@@ -199,5 +225,8 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
     if !mcp.is_empty() {
         lines.push(format!("MCP servers configured: {}", mcp.join(", ")));
     }
-    Stack { text: (!lines.is_empty()).then(|| lines.join("\n")), masked }
+    Stack {
+        text: (!lines.is_empty()).then(|| lines.join("\n")),
+        masked,
+    }
 }

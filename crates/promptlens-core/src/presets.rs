@@ -33,15 +33,43 @@ const fn p(
     model: &'static str,
     env: &'static str,
 ) -> Preset {
-    Preset { id, label, provider, base_url, model, env }
+    Preset {
+        id,
+        label,
+        provider,
+        base_url,
+        model,
+        env,
+    }
 }
 
 use ProviderKind::{Anthropic, Cli, OpenAi};
 
 pub const PRESETS: [Preset; 14] = [
-    p("openai", "OpenAI", OpenAi, "https://api.openai.com/v1", "gpt-4.1-mini", "OPENAI_API_KEY"),
-    p("anthropic", "Anthropic", Anthropic, "https://api.anthropic.com", "claude-haiku-4-5", "ANTHROPIC_API_KEY"),
-    p("openrouter", "OpenRouter", OpenAi, "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", "OPENROUTER_API_KEY"),
+    p(
+        "openai",
+        "OpenAI",
+        OpenAi,
+        "https://api.openai.com/v1",
+        "gpt-4.1-mini",
+        "OPENAI_API_KEY",
+    ),
+    p(
+        "anthropic",
+        "Anthropic",
+        Anthropic,
+        "https://api.anthropic.com",
+        "claude-haiku-4-5",
+        "ANTHROPIC_API_KEY",
+    ),
+    p(
+        "openrouter",
+        "OpenRouter",
+        OpenAi,
+        "https://openrouter.ai/api/v1",
+        "openai/gpt-4.1-mini",
+        "OPENROUTER_API_KEY",
+    ),
     p(
         "gemini",
         "Google Gemini",
@@ -50,16 +78,65 @@ pub const PRESETS: [Preset; 14] = [
         "gemini-2.5-flash",
         "GEMINI_API_KEY",
     ),
-    p("groq", "Groq", OpenAi, "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "GROQ_API_KEY"),
-    p("deepseek", "DeepSeek", OpenAi, "https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY"),
-    p("mistral", "Mistral", OpenAi, "https://api.mistral.ai/v1", "mistral-small-latest", "MISTRAL_API_KEY"),
-    p("ollama", "Ollama (local)", OpenAi, "http://localhost:11434/v1", "qwen2.5-coder", ""),
-    p("lmstudio", "LM Studio (local)", OpenAi, "http://localhost:1234/v1", "local-model", ""),
+    p(
+        "groq",
+        "Groq",
+        OpenAi,
+        "https://api.groq.com/openai/v1",
+        "llama-3.3-70b-versatile",
+        "GROQ_API_KEY",
+    ),
+    p(
+        "deepseek",
+        "DeepSeek",
+        OpenAi,
+        "https://api.deepseek.com/v1",
+        "deepseek-chat",
+        "DEEPSEEK_API_KEY",
+    ),
+    p(
+        "mistral",
+        "Mistral",
+        OpenAi,
+        "https://api.mistral.ai/v1",
+        "mistral-small-latest",
+        "MISTRAL_API_KEY",
+    ),
+    p(
+        "ollama",
+        "Ollama (local)",
+        OpenAi,
+        "http://localhost:11434/v1",
+        "qwen2.5-coder",
+        "",
+    ),
+    p(
+        "lmstudio",
+        "LM Studio (local)",
+        OpenAi,
+        "http://localhost:1234/v1",
+        "local-model",
+        "",
+    ),
     p("custom", "Custom (OpenAI-compatible)", OpenAi, "", "", ""),
-    p("claude-code", "Claude Code (subscription)", Cli, "", "haiku", ""),
+    p(
+        "claude-code",
+        "Claude Code (subscription)",
+        Cli,
+        "",
+        "haiku",
+        "",
+    ),
     p("codex", "Codex CLI (ChatGPT subscription)", Cli, "", "", ""),
     p("agy-cli", "Agy CLI (Google account)", Cli, "", "", ""),
-    p("custom-cli", "Custom CLI (prompt on stdin)", Cli, "", "", ""),
+    p(
+        "custom-cli",
+        "Custom CLI (prompt on stdin)",
+        Cli,
+        "",
+        "",
+        "",
+    ),
 ];
 
 pub fn preset_by_id(id: &str) -> Option<&'static Preset> {
@@ -73,7 +150,11 @@ pub fn preset_or_custom(id: &str) -> &'static Preset {
 
 /// Variáveis de ambiente que o fallback opt-in sabe ler, na ordem dos presets.
 pub fn env_var_names() -> Vec<&'static str> {
-    PRESETS.iter().map(|p| p.env).filter(|e| !e.is_empty()).collect()
+    PRESETS
+        .iter()
+        .map(|p| p.env)
+        .filter(|e| !e.is_empty())
+        .collect()
 }
 
 /// Perfil de modelo salvo pelo usuário. **Nunca** carrega a chave: ela mora no `SecretStore`.
@@ -146,7 +227,10 @@ pub enum ProfileError {
 }
 
 fn valid_id(id: &str) -> bool {
-    (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    (1..=40).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// `normalizeProfile`: valida o id, limita `maxTokens` a [128, 32000] e força o `provider`
@@ -170,17 +254,29 @@ pub fn normalize_profile(mut p: Profile) -> Result<Profile, ProfileError> {
     p.max_tokens = p.max_tokens.clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
     p.base_url = p.base_url.trim().to_string();
     p.model = p.model.trim().to_string();
-    p.effort = p.effort.take().map(|e| e.trim().to_lowercase()).filter(|e| EFFORTS.contains(&e.as_str()));
+    p.effort = p
+        .effort
+        .take()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| EFFORTS.contains(&e.as_str()));
     Ok(p)
 }
 
 pub fn effective_base_url(p: &Profile) -> String {
-    if p.base_url.is_empty() { preset_or_custom(&p.preset).base_url.to_string() } else { p.base_url.clone() }
+    if p.base_url.is_empty() {
+        preset_or_custom(&p.preset).base_url.to_string()
+    } else {
+        p.base_url.clone()
+    }
 }
 
 /// CLI: `""` continua `""` (sem `--model`, "padrão do CLI"). API: cai no modelo do preset.
 pub fn effective_model(p: &Profile) -> String {
-    if p.provider == Cli || !p.model.is_empty() { p.model.clone() } else { preset_or_custom(&p.preset).model.to_string() }
+    if p.provider == Cli || !p.model.is_empty() {
+        p.model.clone()
+    } else {
+        preset_or_custom(&p.preset).model.to_string()
+    }
 }
 
 pub fn needs_key(p: &Profile) -> bool {
@@ -219,15 +315,24 @@ pub fn resolve_key(
     env: impl Fn(&str) -> Option<String>,
     allow_env_keys: bool,
 ) -> ResolvedKey {
-    let found = |key: Option<String>, source| ResolvedKey { key: key.filter(|k| !k.trim().is_empty()), source };
+    let found = |key: Option<String>, source| ResolvedKey {
+        key: key.filter(|k| !k.trim().is_empty()),
+        source,
+    };
     if p.provider == Cli {
-        return ResolvedKey { key: None, source: KeySource::Subscription };
+        return ResolvedKey {
+            key: None,
+            source: KeySource::Subscription,
+        };
     }
     if let Some(k) = secret(&secret_key_name(&p.id)).filter(|k| !k.trim().is_empty()) {
         return found(Some(k), KeySource::Secret);
     }
     if !needs_key(p) {
-        return ResolvedKey { key: None, source: KeySource::NotNeeded };
+        return ResolvedKey {
+            key: None,
+            source: KeySource::NotNeeded,
+        };
     }
     let var = preset_or_custom(&p.preset).env;
     if allow_env_keys && !var.is_empty() {
@@ -235,12 +340,19 @@ pub fn resolve_key(
             return found(Some(k), KeySource::Env);
         }
     }
-    ResolvedKey { key: None, source: KeySource::None }
+    ResolvedKey {
+        key: None,
+        source: KeySource::None,
+    }
 }
 
 /// `envProfiles`: sem perfis salvos e com o fallback de ambiente permitido, sintetiza um perfil
 /// habilitado (`env-<preset>`) para cada preset cuja variável existe, na ordem dos `PRESETS`.
-pub fn env_profiles(saved: usize, allow_env_keys: bool, env: impl Fn(&str) -> Option<String>) -> Vec<Profile> {
+pub fn env_profiles(
+    saved: usize,
+    allow_env_keys: bool,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<Profile> {
     if saved > 0 || !allow_env_keys {
         return Vec::new();
     }
@@ -252,7 +364,11 @@ pub fn env_profiles(saved: usize, allow_env_keys: bool, env: impl Fn(&str) -> Op
 }
 
 /// `candidates`: só habilitados; o preferido (se habilitado) vai para o início; sem fallback, só o primeiro.
-pub fn candidates(profiles: &[Profile], preferred_id: Option<&str>, fallback: bool) -> Vec<Profile> {
+pub fn candidates(
+    profiles: &[Profile],
+    preferred_id: Option<&str>,
+    fallback: bool,
+) -> Vec<Profile> {
     let mut list: Vec<Profile> = profiles.iter().filter(|p| p.enabled).cloned().collect();
     if let Some(pos) = preferred_id.and_then(|id| list.iter().position(|p| p.id == id)) {
         let preferred = list.remove(pos);
@@ -273,8 +389,14 @@ mod tests {
     fn presets_table_matches_the_fork() {
         assert_eq!(PRESETS.len(), 14);
         let ollama = preset_by_id("ollama").unwrap();
-        assert_eq!((ollama.base_url, ollama.model, ollama.env), ("http://localhost:11434/v1", "qwen2.5-coder", ""));
-        assert_eq!(preset_by_id("anthropic").unwrap().provider, ProviderKind::Anthropic);
+        assert_eq!(
+            (ollama.base_url, ollama.model, ollama.env),
+            ("http://localhost:11434/v1", "qwen2.5-coder", "")
+        );
+        assert_eq!(
+            preset_by_id("anthropic").unwrap().provider,
+            ProviderKind::Anthropic
+        );
         assert_eq!(preset_by_id("claude-code").unwrap().model, "haiku");
         assert_eq!(preset_by_id("gemini").unwrap().env, "GEMINI_API_KEY");
         assert_eq!(preset_or_custom("nope").id, "custom");
@@ -286,9 +408,15 @@ mod tests {
     fn normalize_profile_validates_and_clamps() {
         let mut p = Profile::from_preset("my-openai", "openai");
         p.max_tokens = 5;
-        assert_eq!(normalize_profile(p.clone()).unwrap().max_tokens, MIN_MAX_TOKENS);
+        assert_eq!(
+            normalize_profile(p.clone()).unwrap().max_tokens,
+            MIN_MAX_TOKENS
+        );
         p.max_tokens = 999_999;
-        assert_eq!(normalize_profile(p.clone()).unwrap().max_tokens, MAX_MAX_TOKENS);
+        assert_eq!(
+            normalize_profile(p.clone()).unwrap().max_tokens,
+            MAX_MAX_TOKENS
+        );
         p.id = "Bad Id".into();
         assert_eq!(normalize_profile(p.clone()), Err(ProfileError::InvalidId));
         p.id = "x".repeat(41);
@@ -306,7 +434,11 @@ mod tests {
         old.provider = ProviderKind::OpenAi;
         let migrated = normalize_profile(old).unwrap();
         assert_eq!(
-            (migrated.preset.as_str(), migrated.provider, migrated.model.as_str()),
+            (
+                migrated.preset.as_str(),
+                migrated.provider,
+                migrated.model.as_str()
+            ),
             ("agy-cli", ProviderKind::Cli, "")
         );
     }
@@ -318,10 +450,16 @@ mod tests {
         assert_eq!(normalize_profile(cli).unwrap().provider, ProviderKind::Cli);
         let mut api = Profile::from_preset("oa", "openai");
         api.provider = ProviderKind::Cli;
-        assert_eq!(normalize_profile(api).unwrap().provider, ProviderKind::OpenAi);
+        assert_eq!(
+            normalize_profile(api).unwrap().provider,
+            ProviderKind::OpenAi
+        );
         let mut anth = Profile::from_preset("an", "anthropic");
         anth.provider = ProviderKind::Anthropic;
-        assert_eq!(normalize_profile(anth).unwrap().provider, ProviderKind::Anthropic);
+        assert_eq!(
+            normalize_profile(anth).unwrap().provider,
+            ProviderKind::Anthropic
+        );
     }
 
     #[test]
@@ -351,35 +489,58 @@ mod tests {
 
     #[test]
     fn resolve_key_order_and_env_opt_in() {
-        let store: HashMap<String, String> = [("apiKey.oa".to_string(), "stored-key".to_string())].into();
-        let env: HashMap<&str, &str> = [("OPENAI_API_KEY", "env-key"), ("ANTHROPIC_API_KEY", "env-anthropic")].into();
+        let store: HashMap<String, String> =
+            [("apiKey.oa".to_string(), "stored-key".to_string())].into();
+        let env: HashMap<&str, &str> = [
+            ("OPENAI_API_KEY", "env-key"),
+            ("ANTHROPIC_API_KEY", "env-anthropic"),
+        ]
+        .into();
         let get_secret = |k: &str| store.get(k).cloned();
         let get_env = |k: &str| env.get(k).map(|v| v.to_string());
 
         let oa = Profile::from_preset("oa", "openai");
         let r = resolve_key(&oa, get_secret, get_env, true);
-        assert_eq!((r.key.as_deref(), r.source), (Some("stored-key"), KeySource::Secret));
+        assert_eq!(
+            (r.key.as_deref(), r.source),
+            (Some("stored-key"), KeySource::Secret)
+        );
 
         let other = Profile::from_preset("other", "openai");
         let r = resolve_key(&other, get_secret, get_env, true);
-        assert_eq!((r.key.as_deref(), r.source), (Some("env-key"), KeySource::Env));
+        assert_eq!(
+            (r.key.as_deref(), r.source),
+            (Some("env-key"), KeySource::Env)
+        );
         // opt-in: com o fallback desligado a variável é ignorada.
         let r = resolve_key(&other, get_secret, get_env, false);
         assert_eq!((r.key, r.source), (None, KeySource::None));
 
         let cli = Profile::from_preset("cc", "claude-code");
-        assert_eq!(resolve_key(&cli, get_secret, get_env, true).source, KeySource::Subscription);
+        assert_eq!(
+            resolve_key(&cli, get_secret, get_env, true).source,
+            KeySource::Subscription
+        );
         let local = Profile::from_preset("ol", "ollama");
-        assert_eq!(resolve_key(&local, get_secret, get_env, true).source, KeySource::NotNeeded);
+        assert_eq!(
+            resolve_key(&local, get_secret, get_env, true).source,
+            KeySource::NotNeeded
+        );
         let groq = Profile::from_preset("gq", "groq");
-        assert_eq!(resolve_key(&groq, get_secret, get_env, true).source, KeySource::None);
+        assert_eq!(
+            resolve_key(&groq, get_secret, get_env, true).source,
+            KeySource::None
+        );
     }
 
     #[test]
     fn env_profiles_only_without_saved_profiles() {
         let env = |k: &str| (k == "GROQ_API_KEY" || k == "OPENAI_API_KEY").then(|| "v".to_string());
         let list = env_profiles(0, true, env);
-        assert_eq!(list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["env-openai", "env-groq"]);
+        assert_eq!(
+            list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["env-openai", "env-groq"]
+        );
         assert!(list.iter().all(|p| p.enabled));
         assert!(env_profiles(1, true, env).is_empty());
         assert!(env_profiles(0, false, env).is_empty());
@@ -387,7 +548,10 @@ mod tests {
 
     #[test]
     fn candidates_prefers_and_limits() {
-        let mk = |id: &str, enabled: bool| Profile { enabled, ..Profile::from_preset(id, "openai") };
+        let mk = |id: &str, enabled: bool| Profile {
+            enabled,
+            ..Profile::from_preset(id, "openai")
+        };
         let list = vec![mk("a", true), mk("b", false), mk("c", true), mk("d", true)];
         let ids = |v: Vec<Profile>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
         assert_eq!(ids(candidates(&list, None, true)), ["a", "c", "d"]);
