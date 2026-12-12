@@ -14,7 +14,7 @@ use gpui_component::input::Textarea;
 pub fn render(
     this: &PromptLens,
     ui: &Ui,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let s = this.st.read(cx);
@@ -24,6 +24,7 @@ pub fn render(
     let p = ui.p;
     let busy = s.phase.busy();
     let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_delivery_text = this.has_delivery_text(cx);
 
     let panel = div()
         .size_full()
@@ -36,19 +37,27 @@ pub fn render(
         .bg(p.surface())
         .child(header(this, ui, s, cx))
         .child(body(this, ui, s, busy, has_result, cx))
-        .child(footer(this, ui, has_result, busy, cx));
+        .child(footer(this, ui, has_result, busy, has_delivery_text, cx));
 
     div()
         .size_full()
         .relative()
         .child(panel)
-        .children(crate::views::shared::overlay(this, ui, s, Mode::Mini, cx))
+        .children(crate::views::shared::overlay(
+            this,
+            ui,
+            s,
+            Mode::Mini,
+            window.viewport_size(),
+            cx,
+        ))
         .into_any_element()
 }
 
 /// Aba recolhida: só o ícone da lente com um brilho tangerina sutil.
 fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
+    let tip = ui.l.t("ui.mini_peek");
     div()
         .id("mini-peek")
         .size_full()
@@ -62,6 +71,9 @@ fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
         .cursor_pointer()
         .focusable_ring(this.focus.get("mini-peek", cx), p)
         .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
         .into_any_element()
 }
@@ -207,6 +219,7 @@ fn body(
         .child(
             div()
                 .id("mini-composer")
+                .flex_none()
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(p.primary())
@@ -214,16 +227,24 @@ fn body(
                 .px(px(10.))
                 .py(px(6.))
                 .max_h(px(if has_result { 70. } else { 150. }))
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .child(composer),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .child(model_indicator(this, ui, s, cx)),
         )
-        .children(status)
+        .children(status.map(|el| {
+            div()
+                .id("mini-status")
+                .when(!has_result, |d| d.flex_1())
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(el)
+        }))
         .children(s.result.as_ref().filter(|_| has_result).map(|result| {
             div()
                 .id("mini-result")
@@ -247,22 +268,31 @@ fn footer(
     ui: &Ui,
     has_result: bool,
     busy: bool,
+    has_delivery_text: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let can_enhance = !busy;
+    let can_deliver = !busy && has_delivery_text;
     let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
     let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
     let enhance_focus = this.focus.get("mini-enhance", cx);
     let enhance = if has_result || busy {
-        ui.btn_secondary("mini-enhance", enhance_label, enhance_focus)
+        ui.btn_secondary_state("mini-enhance", enhance_label, can_enhance, enhance_focus)
     } else {
-        ui.btn_primary("mini-enhance", enhance_label, None, enhance_focus)
+        ui.btn_primary_state(
+            "mini-enhance",
+            enhance_label,
+            None,
+            can_enhance,
+            enhance_focus,
+        )
     };
     let paste_focus = this.focus.get("mini-paste", cx);
     let paste = if has_result {
-        ui.btn_primary("mini-paste", paste_label, None, paste_focus)
+        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver, paste_focus)
     } else {
-        ui.btn_secondary("mini-paste", paste_label, paste_focus)
+        ui.btn_secondary_state("mini-paste", paste_label, can_deliver, paste_focus)
     };
     div()
         .flex()
@@ -274,26 +304,25 @@ fn footer(
         .py(px(8.))
         .border_t_1()
         .border_color(p.border())
+        .child(enhance.flex_none().when(can_enhance, |d| {
+            d.on_activate(cx, |this, _window, cx| this.enhance(cx))
+        }))
+        .child(paste.flex_none().when(can_deliver, |d| {
+            d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
+        }))
         .child(
-            enhance
-                .flex_none()
-                .on_activate(cx, |this, _window, cx| this.enhance(cx)),
-        )
-        .child(
-            paste
-                .flex_none()
-                .on_activate(cx, |this, window, cx| this.paste_back(window, cx)),
-        )
-        .child(
-            ui.btn_ghost(
+            ui.btn_ghost_state(
                 "mini-copy",
                 ui.l.t("ui.copy"),
+                can_deliver,
                 this.focus.get("mini-copy", cx),
             )
             .flex_none()
-            .on_activate(cx, |this, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
+            .when(can_deliver, |d| {
+                d.on_activate(cx, |this, _window, cx| {
+                    let text = this.delivery_text(cx);
+                    this.copy_text(text, cx);
+                })
             }),
         )
 }

@@ -8,13 +8,15 @@ use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui, focus_ring};
 use gpui::{
     AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement,
-    PathBuilder, SharedString, Styled, WindowControlArea, canvas, div, point, prelude::*, px,
+    PathBuilder, Pixels, SharedString, Size, Styled, WindowControlArea, canvas, div, point,
+    prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
+use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
 
 pub use crate::backend::LEVELS;
 
@@ -365,22 +367,20 @@ pub fn composer_card(
                                 )
                                 .child(ui.mono(a.name.clone(), TEXT_MICRO))
                                 .child(
-                                    div()
-                                        .id(("rm-attachment", i))
-                                        .cursor_pointer()
-                                        .px(px(2.))
-                                        .rounded(px(RADIUS_SM))
-                                        .text_size(px(TEXT_SMALL))
-                                        .text_color(p.text2())
-                                        .hover(|d| d.text_color(p.danger()))
-                                        .focusable_ring(
-                                            this.focus.get(format!("rm-attachment:{i}"), cx),
-                                            p,
-                                        )
-                                        .child("✕")
-                                        .on_activate(cx, move |this, _window, cx| {
+                                    ui.icon_btn(
+                                        ("rm-attachment", i),
+                                        "✕",
+                                        ui.l.t("ui.remove_attachment"),
+                                        true,
+                                        this.focus.get(format!("rm-attachment:{i}"), cx),
+                                    )
+                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
                                             this.st.update(cx, |s, cx| s.remove_attachment(i, cx));
-                                        }),
+                                        },
+                                    ),
                                 )
                         }))
                         .child(
@@ -910,7 +910,12 @@ pub fn failure_view(
 }
 
 /// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar de volta  Ctrl+Enter`.
-pub fn delivery_bar(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn delivery_bar(
+    this: &PromptLens,
+    ui: &Ui,
+    enabled: bool,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     // Botões `flex_none` para nunca encolher o texto; `flex_wrap` quebra linha em vez de cortar.
     div()
         .flex()
@@ -919,35 +924,44 @@ pub fn delivery_bar(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> imp
         .items_center()
         .gap(px(8.))
         .child(
-            ui.btn_secondary(
+            ui.btn_secondary_state(
                 "fire-cli",
                 format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")),
+                enabled,
                 this.focus.get("fire-cli", cx),
             )
             .flex_none()
-            .on_activate(cx, |this, window, cx| this.open_pop(Pop::Cli, window, cx)),
-        )
-        .child(
-            ui.btn_secondary(
-                "copy",
-                format!("⧉ {}", ui.l.t("ui.copy")),
-                this.focus.get("copy", cx),
-            )
-            .flex_none()
-            .on_activate(cx, |this, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
+            .when(enabled, |d| {
+                d.on_activate(cx, |this, window, cx| this.open_pop(Pop::Cli, window, cx))
             }),
         )
         .child(
-            ui.btn_primary(
+            ui.btn_secondary_state(
+                "copy",
+                format!("⧉ {}", ui.l.t("ui.copy")),
+                enabled,
+                this.focus.get("copy", cx),
+            )
+            .flex_none()
+            .when(enabled, |d| {
+                d.on_activate(cx, |this, _window, cx| {
+                    let text = this.delivery_text(cx);
+                    this.copy_text(text, cx);
+                })
+            }),
+        )
+        .child(
+            ui.btn_primary_state(
                 "paste-back",
                 ui.l.t("ui.paste_back"),
                 Some("Ctrl+Enter"),
+                enabled,
                 this.focus.get("paste-back", cx),
             )
             .flex_none()
-            .on_activate(cx, |this, window, cx| this.paste_back(window, cx)),
+            .when(enabled, |d| {
+                d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
+            }),
         )
 }
 
@@ -1251,6 +1265,7 @@ fn popover_header(
 ) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
         .px(px(12.))
@@ -1265,6 +1280,8 @@ pub fn projects_popover(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    width: f32,
+    max_height: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1321,23 +1338,27 @@ pub fn projects_popover(
                         .into_any_element()
                 })
                 .child(
-                    div()
-                        .id(("pin", i))
-                        .px(px(4.))
-                        .rounded(px(RADIUS_SM))
-                        .cursor_pointer()
-                        .text_color(if pinned_section {
-                            p.primary()
+                    ui.icon_btn(
+                        ("pin", i),
+                        "★",
+                        if pinned_section {
+                            ui.l.t("ui.unpin_project")
                         } else {
-                            p.muted()
-                        })
-                        .focusable_ring(this.focus.get(format!("pop-pin:{}", project.key), cx), p)
-                        .child("★")
-                        .on_activate(cx, move |this, _window, cx| {
-                            let project = pin_target.clone();
-                            cx.stop_propagation();
-                            this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
-                        }),
+                            ui.l.t("ui.pin_project")
+                        },
+                        true,
+                        this.focus.get(format!("pop-pin:{}", project.key), cx),
+                    )
+                    .text_color(if pinned_section {
+                        p.primary()
+                    } else {
+                        p.muted()
+                    })
+                    .on_activate(cx, move |this, _window, cx| {
+                        let project = pin_target.clone();
+                        cx.stop_propagation();
+                        this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
+                    }),
                 ),
         )
         .on_activate(cx, move |this, window, cx| {
@@ -1351,8 +1372,8 @@ pub fn projects_popover(
     let none_index = entries.len();
     let panel = ui
         .popover_surface()
-        .w(px(380.))
-        .max_h(px(if s.mode == Mode::Mini { 258. } else { 340. }))
+        .w(px(width))
+        .max_h(px(max_height))
         .flex()
         .flex_col()
         .child(popover_header(
@@ -1361,7 +1382,7 @@ pub fn projects_popover(
             Some(ui.kbd("Esc").into_any_element()),
         ))
         .child(
-            div().px(px(10.)).py(px(8.)).child(
+            div().flex_none().px(px(10.)).py(px(8.)).child(
                 ui.field_frame()
                     .border_color(p.primary())
                     .shadow(focus_ring(p))
@@ -1423,20 +1444,25 @@ pub fn projects_popover(
                 ),
         )
         .child(
-            div().border_t_1().border_color(p.border()).p(px(6.)).child(
-                ui.menu_row(
-                    "proj-add",
-                    this.pop_sel == none_index + 1,
-                    this.focus.get("pop-proj-add", cx),
-                )
-                .when(this.pop_sel == none_index + 1, |d| {
-                    d.border_l_2().border_color(p.primary())
-                })
-                .justify_between()
-                .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
-                .child(ui.kbd("Ctrl+O"))
-                .on_activate(cx, |this, window, cx| this.pick_folder(window, cx)),
-            ),
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(p.border())
+                .p(px(6.))
+                .child(
+                    ui.menu_row(
+                        "proj-add",
+                        this.pop_sel == none_index + 1,
+                        this.focus.get("pop-proj-add", cx),
+                    )
+                    .when(this.pop_sel == none_index + 1, |d| {
+                        d.border_l_2().border_color(p.primary())
+                    })
+                    .justify_between()
+                    .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
+                    .child(ui.kbd("Ctrl+O"))
+                    .on_activate(cx, |this, window, cx| this.pick_folder(window, cx)),
+                ),
         );
     panel.into_any_element()
 }
@@ -1445,6 +1471,8 @@ pub fn level_popover(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    width: f32,
+    max_height: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1466,106 +1494,116 @@ pub fn level_popover(
         ("ui.ctx_item_files", Level::GIT_CHANGES),
         ("ui.ctx_item_max", Level::Max),
     ];
-    let panel = ui
-        .popover_surface()
-        .w(px(380.))
-        .flex()
-        .flex_col()
-        .child(popover_header(
-            ui,
-            ui.l.t("ui.ctx_depth"),
-            Some(
-                ui.mono(budget_text, TEXT_MICRO)
-                    .text_color(p.text2())
-                    .into_any_element(),
-            ),
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .p(px(6.))
-                .children(LEVELS.iter().enumerate().map(|(i, level)| {
-                    let active = s.level == *level;
-                    ui.menu_row(
-                        ("level", i),
-                        this.pop_sel == i,
-                        this.focus.get(format!("pop-level:{i}"), cx),
-                    )
-                    .child(
-                        div().min_w(px(30.)).child(
-                            ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
-                                .text_color(if active { p.primary() } else { p.muted() }),
-                        ),
-                    )
-                    .child(
-                        ui.label(ui.l.t(level_label_key(*level)))
-                            .text_color(if active { p.primary() } else { p.text() }),
-                    )
-                    .when(active, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .justify_end()
-                                .text_color(p.primary())
-                                .child("✓"),
-                        )
-                    })
-                    .on_activate(cx, move |this, window, cx| {
-                        let prompt = this.composer_text(cx);
-                        this.st
-                            .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
-                        this.close_pop(window, cx);
-                    })
-                })),
-        )
-        .child(
-            div()
-                .border_t_1()
-                .border_color(p.border())
-                .px(px(14.))
-                .py(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(checklist.iter().map(|(key, min)| {
-                    let on = s.level.at_least(*min) && s.level != Level::Off;
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(ui.checkbox_mark(on))
-                        .child(ui.body_sm(ui.l.t(key)).text_color(if on {
-                            p.text()
-                        } else {
-                            p.muted()
-                        }))
-                })),
-        )
-        .child(
-            div()
-                .border_t_1()
-                .border_color(p.border())
-                .px(px(14.))
-                .py(px(8.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
-                .child(
-                    ui.micro(if s.prefs.mask_secrets {
-                        ui.l.t("ui.secret_filter_on")
-                    } else {
-                        ui.l.t("ui.secret_filter_off")
-                    })
-                    .text_color(if s.prefs.mask_secrets {
-                        p.success()
-                    } else {
-                        p.warning()
-                    }),
+    let panel =
+        ui.popover_surface()
+            .w(px(width))
+            .max_h(px(max_height))
+            .flex()
+            .flex_col()
+            .child(popover_header(
+                ui,
+                ui.l.t("ui.ctx_depth"),
+                Some(
+                    ui.mono(budget_text, TEXT_MICRO)
+                        .text_color(p.text2())
+                        .into_any_element(),
                 ),
-        );
+            ))
+            .child(
+                div()
+                    .id("level-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex().flex_col().p(px(6.)).children(
+                        LEVELS.iter().enumerate().map(|(i, level)| {
+                            let active = s.level == *level;
+                            ui.menu_row(
+                                ("level", i),
+                                this.pop_sel == i,
+                                this.focus.get(format!("pop-level:{i}"), cx),
+                            )
+                            .child(
+                                div().min_w(px(30.)).child(
+                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
+                                        .text_color(if active { p.primary() } else { p.muted() }),
+                                ),
+                            )
+                            .child(
+                                ui.label(ui.l.t(level_label_key(*level)))
+                                    .text_color(if active { p.primary() } else { p.text() }),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(p.primary())
+                                        .child("✓"),
+                                )
+                            })
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    let prompt = this.composer_text(cx);
+                                    this.st
+                                        .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
+                                    this.close_pop(window, cx);
+                                },
+                            )
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .border_t_1()
+                            .border_color(p.border())
+                            .px(px(14.))
+                            .py(px(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .children(checklist.iter().map(|(key, min)| {
+                                let on = s.level.at_least(*min) && s.level != Level::Off;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(ui.checkbox_mark(on))
+                                    .child(ui.body_sm(ui.l.t(key)).text_color(if on {
+                                        p.text()
+                                    } else {
+                                        p.muted()
+                                    }))
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(p.border())
+                    .px(px(14.))
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
+                    .child(
+                        ui.micro(if s.prefs.mask_secrets {
+                            ui.l.t("ui.secret_filter_on")
+                        } else {
+                            ui.l.t("ui.secret_filter_off")
+                        })
+                        .text_color(if s.prefs.mask_secrets {
+                            p.success()
+                        } else {
+                            p.warning()
+                        }),
+                    ),
+            );
     panel.into_any_element()
 }
 
@@ -1573,14 +1611,16 @@ pub fn skills_popover(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    width: f32,
+    max_height: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let entries = skill_entries(ui, s);
     let count = entries.len().to_string();
     ui.popover_surface()
-        .w(px(440.))
-        .max_h(px(300.))
+        .w(px(width))
+        .max_h(px(max_height))
         .flex()
         .flex_col()
         .child(popover_header(
@@ -1626,6 +1666,7 @@ pub fn skills_popover(
         )
         .child(
             div()
+                .flex_none()
                 .border_t_1()
                 .border_color(p.border())
                 .px(px(14.))
@@ -1643,12 +1684,15 @@ pub fn cli_popover(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    width: f32,
+    max_height: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let n = s.clis.len();
     ui.popover_surface()
-        .w(px(320.))
+        .w(px(width))
+        .max_h(px(max_height))
         .flex()
         .flex_col()
         .child(popover_header(
@@ -1658,6 +1702,10 @@ pub fn cli_popover(
         ))
         .child(
             div()
+                .id("cli-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -1710,36 +1758,44 @@ pub fn cli_popover(
                 })),
         )
         .child(
-            div().border_t_1().border_color(p.border()).p(px(6.)).child(
-                ui.menu_row(
-                    "cli-wt",
-                    this.pop_sel == n,
-                    this.focus.get("pop-cli-wt", cx),
-                )
-                .justify_between()
-                .when(this.is_armed(&format!("cli:{n}")), |d| {
-                    d.bg(p.danger_tint()).border_1().border_color(p.danger())
-                })
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(p.border())
+                .p(px(6.))
                 .child(
-                    ui.label(if this.is_armed(&format!("cli:{n}")) {
-                        ui.l.t("ui.confirm_launch")
-                    } else {
-                        ui.l.t("ui.open_wt")
+                    ui.menu_row(
+                        "cli-wt",
+                        this.pop_sel == n,
+                        this.focus.get("pop-cli-wt", cx),
+                    )
+                    .justify_between()
+                    .when(this.is_armed(&format!("cli:{n}")), |d| {
+                        d.bg(p.danger_tint()).border_1().border_color(p.danger())
                     })
-                    .text_color(if this.is_armed(&format!("cli:{n}")) {
-                        p.danger()
-                    } else {
-                        p.text()
+                    .child(
+                        ui.label(if this.is_armed(&format!("cli:{n}")) {
+                            ui.l.t("ui.confirm_launch")
+                        } else {
+                            ui.l.t("ui.open_wt")
+                        })
+                        .text_color(
+                            if this.is_armed(&format!("cli:{n}")) {
+                                p.danger()
+                            } else {
+                                p.text()
+                            },
+                        ),
+                    )
+                    .child(ui.kbd("Ctrl+T"))
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::Cli, n, window, cx)
                     }),
-                )
-                .child(ui.kbd("Ctrl+T"))
-                .on_activate(cx, move |this, window, cx| {
-                    pop_apply(this, Pop::Cli, n, window, cx)
-                }),
-            ),
+                ),
         )
         .child(
             div()
+                .flex_none()
                 .px(px(14.))
                 .pb(px(8.))
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted())),
@@ -1752,6 +1808,8 @@ pub fn menu_popover(
     ui: &Ui,
     s: &AppState,
     pop: Pop,
+    width: f32,
+    max_height: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1769,13 +1827,13 @@ pub fn menu_popover(
         menu_items(ui, s, pop)
     };
     ui.popover_surface()
-        .w(px(300.))
-        .max_h(px(if s.mode == Mode::Mini { 258. } else { 340. }))
+        .w(px(width))
+        .max_h(px(max_height))
         .flex()
         .flex_col()
         .when(pop == Pop::Style, |d| {
             d.child(
-                div().p(px(8.)).child(
+                div().flex_none().p(px(8.)).child(
                     ui.micro(format!(
                         "{}   {}▏   Ctrl+Shift+S",
                         ui.l.t("ui.search_style"),
@@ -1827,15 +1885,16 @@ pub fn overlay(
     ui: &Ui,
     s: &AppState,
     mode: Mode,
+    viewport: Size<Pixels>,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let pop = this.pop?;
-    let panel = match pop {
-        Pop::Projects => projects_popover(this, ui, s, cx),
-        Pop::Level => level_popover(this, ui, s, cx),
-        Pop::Skills => skills_popover(this, ui, s, cx),
-        Pop::Cli => cli_popover(this, ui, s, cx),
-        other => menu_popover(this, ui, s, other, cx),
+    let (pref_w, pref_max_h) = match pop {
+        Pop::Projects => (380.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
+        Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
+        Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
+        Pop::Cli => (320.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
+        _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
         match (mode, pop) {
@@ -1853,12 +1912,40 @@ pub fn overlay(
             (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
             (Mode::Mini, _) => (Some(10.), Some(44.), None, None),
         };
-    let anchored = div()
-        .absolute()
-        .when_some(left, |d, v| d.left(px(v)))
-        .when_some(top, |d, v| d.top(px(v)))
-        .when_some(right, |d, v| d.right(px(v)))
-        .when_some(bottom, |d, v| d.bottom(px(v)))
+    let placement = clamp_overlay(
+        viewport.width.as_f32(),
+        viewport.height.as_f32(),
+        pref_w,
+        pref_max_h,
+        OverlayAnchor {
+            left,
+            top,
+            right,
+            bottom,
+        },
+        OVERLAY_MARGIN,
+    );
+    let panel = match pop {
+        Pop::Projects => projects_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Level => level_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
+        other => menu_popover(
+            this,
+            ui,
+            s,
+            other,
+            placement.width,
+            placement.max_height,
+            cx,
+        ),
+    };
+    let anchored = div().absolute().left(px(placement.left));
+    let anchored = match placement.vertical {
+        VerticalEdge::Top(t) => anchored.top(px(t)),
+        VerticalEdge::Bottom(b) => anchored.bottom(px(b)),
+    };
+    let anchored = anchored
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(panel);
     Some(

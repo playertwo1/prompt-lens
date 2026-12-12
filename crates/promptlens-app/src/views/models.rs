@@ -7,7 +7,7 @@ use crate::views::shared::conn_label;
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Styled, Window, div, prelude::*, px,
+    ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
 };
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::fallback::FallbackOn;
@@ -436,6 +436,9 @@ fn chain_section(
                     let latency = s
                         .average_ms(&profile.id)
                         .map(|ms| ui.l.f("models.latency", &[("ms", &ms.to_string())]));
+                    let can_up = i > 0;
+                    let can_down = i + 1 < count;
+                    let testing = matches!(s.conn.get(&profile.id), Some(Conn::Testing));
                     div()
                         .flex()
                         .items_center()
@@ -454,53 +457,44 @@ fn chain_section(
                                     div()
                                         .flex()
                                         .flex_col()
+                                        .gap(px(2.))
                                         .child(
-                                            div()
-                                                .id(("up", i))
-                                                .cursor_pointer()
-                                                .px(px(4.))
-                                                .rounded(px(RADIUS_SM))
-                                                .text_size(px(TEXT_SMALL))
-                                                .text_color(if i > 0 {
-                                                    p.text2()
-                                                } else {
-                                                    p.border()
-                                                })
-                                                .hover(|d| d.text_color(p.primary()))
-                                                .focusable_ring(
-                                                    this.focus.get(format!("prof-up:{id}"), cx),
-                                                    p,
-                                                )
-                                                .child("▲")
-                                                .on_activate(cx, move |this, _window, cx| {
-                                                    this.st.update(cx, |s, cx| {
-                                                        s.move_profile(i, -1, cx)
+                                            ui.icon_btn(
+                                                ("up", i),
+                                                "▲",
+                                                ui.l.t("ui.move_up"),
+                                                can_up,
+                                                this.focus.get(format!("prof-up:{id}"), cx),
+                                            )
+                                            .when(
+                                                can_up,
+                                                |d| {
+                                                    d.on_activate(cx, move |this, _window, cx| {
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.move_profile(i, -1, cx)
+                                                        })
                                                     })
-                                                }),
+                                                },
+                                            ),
                                         )
                                         .child(
-                                            div()
-                                                .id(("down", i))
-                                                .cursor_pointer()
-                                                .px(px(4.))
-                                                .rounded(px(RADIUS_SM))
-                                                .text_size(px(TEXT_SMALL))
-                                                .text_color(if i + 1 < count {
-                                                    p.text2()
-                                                } else {
-                                                    p.border()
-                                                })
-                                                .hover(|d| d.text_color(p.primary()))
-                                                .focusable_ring(
-                                                    this.focus.get(format!("prof-down:{id}"), cx),
-                                                    p,
-                                                )
-                                                .child("▼")
-                                                .on_activate(cx, move |this, _window, cx| {
-                                                    this.st.update(cx, |s, cx| {
-                                                        s.move_profile(i, 1, cx)
+                                            ui.icon_btn(
+                                                ("down", i),
+                                                "▼",
+                                                ui.l.t("ui.move_down"),
+                                                can_down,
+                                                this.focus.get(format!("prof-down:{id}"), cx),
+                                            )
+                                            .when(
+                                                can_down,
+                                                |d| {
+                                                    d.on_activate(cx, move |this, _window, cx| {
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.move_profile(i, 1, cx)
+                                                        })
                                                     })
-                                                }),
+                                                },
+                                            ),
                                         ),
                                 )
                                 .child(
@@ -537,21 +531,21 @@ fn chain_section(
                                 .gap(px(8.))
                                 .children(conn_label(ui, s.conn.get(&profile.id)))
                                 .child(
-                                    ui.btn_secondary(
+                                    ui.btn_secondary_state(
                                         ("test", i),
                                         ui.l.t("ui.test"),
+                                        !testing,
                                         this.focus.get(format!("prof-test:{id}"), cx),
                                     )
-                                    .on_activate(
-                                        cx,
-                                        move |this, _window, cx| {
+                                    .when(!testing, |d| {
+                                        d.on_activate(cx, move |this, _window, cx| {
                                             let profile = test_profile.clone();
                                             let _ = &id_test;
                                             this.st.update(cx, |s, cx| {
                                                 s.test_profile(profile, None, false, cx)
                                             });
-                                        },
-                                    ),
+                                        })
+                                    }),
                                 )
                                 .child(
                                     ui.btn_ghost(
@@ -773,6 +767,7 @@ pub fn provider_modal(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    viewport: Size<Pixels>,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let draft = s.draft.as_ref()?;
@@ -829,6 +824,7 @@ pub fn provider_modal(
     let suggest_handles: Vec<FocusHandle> = (0..suggestions.len())
         .map(|i| this.focus.get(format!("modal-suggest:{i}"), cx))
         .collect();
+    let testing = matches!(draft.conn, Some(Conn::Testing));
     let test_focus = this.focus.get("modal-test", cx);
     let cancel_focus = this.focus.get("modal-cancel", cx);
     let save_focus = this.focus.get("modal-save", cx);
@@ -850,13 +846,23 @@ pub fn provider_modal(
     input_handles.push(model_focus.clone());
     tab_order.push(model_focus);
     tab_order.extend(suggest_handles.iter().cloned());
-    tab_order.push(test_focus.clone());
+    if !testing {
+        tab_order.push(test_focus.clone());
+    }
     tab_order.push(cancel_focus.clone());
     tab_order.push(save_focus.clone());
 
+    let (modal_w, modal_max_h) = promptlens_platform::geometry::clamp_modal_size(
+        viewport.width.as_f32(),
+        viewport.height.as_f32(),
+        540.0,
+        700.0,
+        promptlens_platform::geometry::MODAL_MARGIN,
+    );
+
     let panel = div()
-        .w(px(540.))
-        .max_h(px(700.))
+        .w(px(modal_w))
+        .max_h(px(modal_max_h))
         .flex()
         .flex_col()
         .rounded(px(RADIUS_MD))
@@ -869,6 +875,7 @@ pub fn provider_modal(
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
                 .px(px(20.))
@@ -877,15 +884,7 @@ pub fn provider_modal(
                 .border_color(p.border())
                 .child(ui.headline_md(title))
                 .child(
-                    div()
-                        .id("modal-x")
-                        .cursor_pointer()
-                        .px(px(6.))
-                        .rounded(px(RADIUS_SM))
-                        .text_color(p.text2())
-                        .hover(|d| d.text_color(p.text()))
-                        .focusable_ring(close_focus, p)
-                        .child("✕")
+                    ui.icon_btn("modal-x", "✕", ui.l.t("ui.close"), true, close_focus)
                         .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
                 ),
         )
@@ -967,14 +966,20 @@ pub fn provider_modal(
                             }),
                         )),
                 )
-                .child(
+                .child({
                     div()
                         .flex()
                         .items_center()
                         .gap(px(12.))
                         .child(
-                            ui.btn_secondary("modal-test", ui.l.t("ui.test_conn"), test_focus)
-                                .on_activate(cx, |this, _window, cx| {
+                            ui.btn_secondary_state(
+                                "modal-test",
+                                ui.l.t("ui.test_conn"),
+                                !testing,
+                                test_focus,
+                            )
+                            .when(!testing, |d| {
+                                d.on_activate(cx, |this, _window, cx| {
                                     let Some(profile) = this.draft_profile(cx) else {
                                         return;
                                     };
@@ -982,15 +987,16 @@ pub fn provider_modal(
                                     this.st.update(cx, |s, cx| {
                                         s.test_profile(profile, Some(key), true, cx)
                                     });
-                                }),
+                                })
+                            }),
                         )
                         .children(conn_label(ui, draft.conn.as_ref()))
-                        .when(matches!(draft.conn, Some(Conn::Testing)), |d| d),
-                ),
+                }),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
                 .px(px(20.))

@@ -266,8 +266,16 @@ fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> An
         .into_any_element()
 }
 
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
+    let list_w =
+        promptlens_platform::geometry::history_list_width(viewport_w, crate::theme::SIDEBAR_WIDTH);
     let none = ui.l.t("ui.no_project_short").to_string();
     let project_label = match &s.history_project {
         Some(path) => project_name(&Some(path.clone()), &none),
@@ -356,26 +364,32 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .flex()
                 .gap(px(16.))
                 .child(
-                    ui.card().w(px(420.)).min_h_0().flex().flex_col().child(
-                        div()
-                            .id("hist-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .when(s.history.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .p(px(16.))
-                                        .child(ui.body_sm(ui.l.t("ui.history_empty"))),
-                                )
-                            })
-                            .children(
-                                s.history
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, e)| row(this, ui, s, i, e, cx)),
-                            ),
-                    ),
+                    ui.card()
+                        .w(px(list_w))
+                        .flex_none()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("hist-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .when(s.history.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .p(px(16.))
+                                            .child(ui.body_sm(ui.l.t("ui.history_empty"))),
+                                    )
+                                })
+                                .children(
+                                    s.history
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, e)| row(this, ui, s, i, e, cx)),
+                                ),
+                        ),
                 )
                 .child(
                     div()
@@ -384,7 +398,13 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .children(selected.map(|e| detail(this, ui, e, cx))),
+                        .when_some(selected, |d, e| d.child(detail(this, ui, e, cx)))
+                        .when(selected.is_none(), |d| {
+                            d.flex()
+                                .items_center()
+                                .justify_center()
+                                .child(ui.body_sm(ui.l.t("ui.history_pick")).text_color(p.muted()))
+                        }),
                 ),
         )
         .into_any_element()

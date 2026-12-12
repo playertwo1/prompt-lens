@@ -831,6 +831,41 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Abra um projeto para criar snippets só dele.",
         "Open a project to create project-only snippets.",
     ),
+    // --- validação inline e tooltips ---
+    (
+        "ui.err_rule_body_required",
+        "O conteúdo da regra é obrigatório.",
+        "Rule content is required.",
+    ),
+    (
+        "ui.err_struct_name_required",
+        "O nome da estrutura é obrigatório.",
+        "Structure name is required.",
+    ),
+    (
+        "ui.err_struct_sections_required",
+        "Informe ao menos uma seção.",
+        "Enter at least one section.",
+    ),
+    (
+        "ui.err_quick_text_required",
+        "O texto do snippet é obrigatório.",
+        "Snippet text is required.",
+    ),
+    (
+        "ui.err_folder_name_required",
+        "O nome da pasta é obrigatório.",
+        "Folder name is required.",
+    ),
+    (
+        "ui.err_field_required",
+        "Preencha este campo.",
+        "This field is required.",
+    ),
+    ("ui.remove_attachment", "Remover anexo", "Remove attachment"),
+    ("ui.pin_project", "Fixar projeto", "Pin project"),
+    ("ui.unpin_project", "Desafixar projeto", "Unpin project"),
+    ("ui.open_file", "Abrir arquivo", "Open file"),
 ];
 
 fn find(key: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {

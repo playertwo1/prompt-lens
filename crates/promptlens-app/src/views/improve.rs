@@ -26,6 +26,7 @@ fn select_button(
     div()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap(px(4.))
         .child(ui.micro(ui.l.t(label)).text_color(p.muted()))
         .child(
@@ -59,6 +60,7 @@ fn options_row(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
@@ -76,9 +78,10 @@ fn options_row(
             || ui.l.t("ui.structure_none").to_string(),
             |st| structure_label(ui.l.lang(), &st.id, &st.label),
         );
+    let cols = promptlens_platform::geometry::improve_option_cols(viewport_w);
     div()
         .grid()
-        .grid_cols(4)
+        .grid_cols(cols)
         .gap(px(10.))
         .child(select_button(
             this,
@@ -236,9 +239,11 @@ fn context_checklist(
                             .gap(px(8.))
                             .when(openable, |d| {
                                 d.child(
-                                    ui.btn_ghost(
+                                    ui.icon_btn(
                                         ("ctx-open", i),
                                         "↗",
+                                        ui.l.t("ui.open_file"),
+                                        true,
                                         this.focus.get(format!("ctx-open:{}", c.id), cx),
                                     )
                                     .on_activate(
@@ -280,6 +285,7 @@ fn left_column(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let busy = s.phase.busy();
@@ -321,7 +327,7 @@ fn left_column(
                     .into_any_element()
                 }),
         )
-        .child(options_row(this, ui, s, cx))
+        .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))
 }
 
@@ -465,15 +471,26 @@ fn right_column(
                 .border_t_1()
                 .border_color(p.border())
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted()))
-                .child(delivery_bar(this, ui, cx)),
+                .child(delivery_bar(
+                    this,
+                    ui,
+                    !s.phase.busy() && this.has_delivery_text(cx),
+                    cx,
+                )),
         )
 }
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     div()
         .flex()
         .flex_1()
         .min_h_0()
-        .child(left_column(this, ui, s, cx))
+        .child(left_column(this, ui, s, viewport_w, cx))
         .child(right_column(this, ui, s, cx))
         .into_any_element()
 }
