@@ -1,8 +1,5 @@
 //! `SecretStore` do PromptLens (D11): as chaves de API ficam no **Gerenciador de Credenciais do
 //! Windows** (via `keyring`) e nunca em JSON, SQLite ou logs.
-//!
-//! Também há um helper **opt-in** para variáveis de ambiente (`OPENAI_API_KEY`...), restrito a uma
-//! lista fixa de nomes: o app não lê variáveis arbitrárias do ambiente.
 
 use crate::traits::SecretStore;
 use std::collections::HashMap;
@@ -10,57 +7,6 @@ use std::sync::Mutex;
 
 /// Nome do serviço usado no Gerenciador de Credenciais.
 pub const SERVICE: &str = "PromptLens";
-
-/// Variáveis de ambiente que o fallback opt-in aceita (as dos presets de API).
-pub const ENV_KEY_VARS: [&str; 7] = [
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "OPENROUTER_API_KEY",
-    "GROQ_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "MISTRAL_API_KEY",
-];
-
-/// Leitura opt-in de chaves do ambiente. Desligado (`allowed = false`), sempre devolve `None`.
-#[derive(Debug, Clone, Copy)]
-pub struct EnvKeyFallback {
-    allowed: bool,
-}
-
-impl EnvKeyFallback {
-    pub fn new(allowed: bool) -> Self {
-        Self { allowed }
-    }
-
-    pub fn is_allowed(&self) -> bool {
-        self.allowed
-    }
-
-    /// Valor de `var` se o fallback está ligado, `var` está na lista permitida e não está vazia.
-    pub fn get(&self, var: &str) -> Option<String> {
-        self.get_from(var, |v| std::env::var(v).ok())
-    }
-
-    /// Igual a [`get`](Self::get) com um ambiente injetável (testes).
-    pub fn get_from(&self, var: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
-        if !self.allowed || !ENV_KEY_VARS.contains(&var) {
-            return None;
-        }
-        env(var)
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-    }
-
-    /// Variáveis permitidas que existem agora no ambiente (para mostrar na UI: nunca os valores).
-    pub fn present(&self) -> Vec<&'static str> {
-        ENV_KEY_VARS
-            .iter()
-            .copied()
-            .filter(|v| self.get(v).is_some())
-            .collect()
-    }
-}
 
 /// Armazenamento só em memória (testes e plataformas sem cofre). Nada vai para o disco.
 #[derive(Default)]
@@ -177,60 +123,6 @@ impl SecretStore for WindowsSecretStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn env_of(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> + use<> {
-        let map: HashMap<&'static str, &'static str> = pairs.iter().copied().collect();
-        move |k| map.get(k).map(|v| v.to_string())
-    }
-
-    #[test]
-    fn env_fallback_is_off_unless_opted_in() {
-        let env = env_of(&[("OPENAI_API_KEY", "sk-from-env")]);
-        assert_eq!(
-            EnvKeyFallback::new(false).get_from("OPENAI_API_KEY", &env),
-            None
-        );
-        assert_eq!(
-            EnvKeyFallback::new(true)
-                .get_from("OPENAI_API_KEY", &env)
-                .as_deref(),
-            Some("sk-from-env")
-        );
-        assert!(!EnvKeyFallback::new(false).is_allowed());
-    }
-
-    #[test]
-    fn env_fallback_only_reads_the_allow_list() {
-        let env = env_of(&[
-            ("AWS_SECRET_ACCESS_KEY", "nope"),
-            ("PATH", "x"),
-            ("GROQ_API_KEY", "  gsk-1  "),
-            ("MISTRAL_API_KEY", "   "),
-        ]);
-        let f = EnvKeyFallback::new(true);
-        assert_eq!(f.get_from("AWS_SECRET_ACCESS_KEY", &env), None);
-        assert_eq!(f.get_from("PATH", &env), None);
-        assert_eq!(
-            f.get_from("GROQ_API_KEY", &env).as_deref(),
-            Some("gsk-1"),
-            "aparado"
-        );
-        assert_eq!(f.get_from("MISTRAL_API_KEY", &env), None, "vazia não conta");
-        assert_eq!(f.get_from("OPENROUTER_API_KEY", &env), None);
-    }
-
-    #[test]
-    fn env_var_list_matches_the_presets() {
-        for var in [
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "GEMINI_API_KEY",
-            "OPENROUTER_API_KEY",
-        ] {
-            assert!(ENV_KEY_VARS.contains(&var), "{var}");
-        }
-        assert_eq!(ENV_KEY_VARS.len(), 7);
-    }
 
     #[test]
     fn memory_store_roundtrip() {

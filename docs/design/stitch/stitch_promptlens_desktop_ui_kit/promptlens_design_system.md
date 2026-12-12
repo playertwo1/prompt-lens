@@ -11,10 +11,10 @@ The primary experience is Dark Mode, designed for long coding sessions alongside
 
 ## Colors
 
-PromptLens uses a **neutral carbon and graphite** surface hierarchy (`#0B0B0D` → `#111114` → `#17171C`) with zero blue cast, separated by crisp `1px` zinc hairline borders (`#27272F`). The primary accent is a **Warm Tangerine / Coral** (`#FB923C` in Dark Mode, `#C2410C` in Light Mode), reserved sparingly for keyboard focus rings, active navigation indicators, active mode pills, the primary CTA button, and the minimal geometric lens icon.
+PromptLens uses a **neutral carbon and graphite** surface hierarchy (`#0B0B0D` → `#111114` → `#17171C`) with zero blue cast, separated by crisp `1px` zinc hairline borders (`#27272F`). The primary accent is a **Warm Tangerine / Coral** (`#FB923C` in Dark Mode, `#9A3412` in Light Mode), reserved sparingly for keyboard focus rings, active navigation indicators, active mode pills, the primary CTA button, and the minimal geometric lens icon.
 
-- **Accent & Focus:** `#FB923C` (Dark) / `#C2410C` (Light), with a subtle tint (`bg-dark-primary/12` or `bg-dark-primary/15`) for active pills and selected items, and `ring-dark-primary/25` for the floating command bar's subtle luminous edge.
-- **Semantic Status:** Dark mode uses Success (`#34D399`), Warning (`#FBBF24`), Danger (`#F87171`), and `on-semantic` (`#0B0B0D`). Light mode uses high-contrast dark-ink tokens: Success (`#065F46`), Warning (`#92400E`), Danger (`#B91C1C`), and `on-semantic` (`#FFFFFF`).
+- **Accent & Focus:** `#FB923C` (Dark) / `#9A3412` (Light), with a subtle tint (`bg-dark-primary/12` or `bg-dark-primary/15`) for active pills and selected items, and `ring-dark-primary/25` for the floating command bar's subtle luminous edge.
+- **Semantic Status:** Dark uses Success (`#34D399`), Warning (`#FBBF24`), and Danger (`#F87171`) with `on-semantic` (`#0B0B0D`); Light uses Success (`#065F46`), Warning (`#92400E`), and Danger (`#B91C1C`) with `on-semantic` (`#FFFFFF`) strictly for connection dots, secret-masking shields, diff counts, and destructive actions.
 
 ```yaml
 colors:
@@ -32,13 +32,13 @@ colors:
     border-subtle: "#27272F"
     border-control: "#63636E"
     text-secondary: "#A1A1AA"
-    text-muted: "#8E8E98"
+    text-muted: "#8E8E99"
     success: "#34D399"
     warning: "#FBBF24"
     danger: "#F87171"
     on-semantic: "#0B0B0D"
   light:
-    primary: "#C2410C"
+    primary: "#9A3412"
     primary-text: "#9A3412"
     on-primary: "#FFFFFF"
     surface: "#FAFAFA"
@@ -51,7 +51,7 @@ colors:
     border-subtle: "#D4D4D8"
     border-control: "#76767F"
     text-secondary: "#52525B"
-    text-muted: "#6B6B73"
+    text-muted: "#63636D"
     success: "#065F46"
     warning: "#92400E"
     danger: "#B91C1C"

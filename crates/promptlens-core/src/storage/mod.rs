@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub const MAX_RECENT_PROJECTS: usize = 20;
 
@@ -82,11 +83,10 @@ impl From<rusqlite::Error> for StorageError {
 
 pub type Result<T> = std::result::Result<T, StorageError>;
 
-/// Chave canônica de um projeto: caminho real, `/` como separador, sem `\\?\`, sem barra final e
-/// em minúsculas no Windows (sistema de arquivos sem distinção de caixa).
-pub fn canonical_project_key(path: &Path) -> String {
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut s = real.to_string_lossy().replace('\\', "/");
+/// Normalização pura de um caminho de projeto (sem I/O de disco): `/` como separador,
+/// sem `\\?\`, sem barra final (preservando `/` e `C:/`) e em minúsculas no Windows.
+pub fn normalize_project_key(path: &Path) -> String {
+    let mut s = path.to_string_lossy().replace('\\', "/");
     if let Some(rest) = s.strip_prefix("//?/") {
         s = rest.to_string();
     }
@@ -94,6 +94,59 @@ pub fn canonical_project_key(path: &Path) -> String {
         s.pop();
     }
     if cfg!(windows) { s.to_lowercase() } else { s }
+}
+
+/// Chave canônica de um projeto: caminho real, `/` como separador, sem `\\?\`, sem barra final e
+/// em minúsculas no Windows (sistema de arquivos sem distinção de caixa).
+pub fn canonical_project_key(path: &Path) -> String {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalize_project_key(&real)
+}
+
+/// Lê um arquivo JSON opcional. Devolve `Ok(None)` quando o arquivo não existe ou está vazio/só espaços.
+pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(None),
+        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Grava JSON de forma atômica (`.tmp` + `rename`), criando diretórios pai quando necessário.
+/// Quando `secret_guard` é `Some(label)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
+pub fn write_json_atomic<T: Serialize>(
+    path: &Path,
+    value: &T,
+    secret_guard: Option<&'static str>,
+) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    if let Some(label) = secret_guard
+        && redact_secrets_counted(&text).1 > 0
+    {
+        return Err(StorageError::SecretDetected(label));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Copia um arquivo corrompido para `<arquivo>.<timestamp>.corrupt.bak` antes de cair nos padrões.
+pub fn backup_corrupt_file(path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(format!(".{}.corrupt.bak", now_ms()));
+    let backup = PathBuf::from(backup);
+    std::fs::copy(path, &backup).ok()?;
+    Some(backup)
 }
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -228,6 +281,7 @@ struct CatalogFile {
 
 pub struct Storage {
     dir: PathBuf,
+    history: Mutex<Option<Arc<history::History>>>,
 }
 
 impl Storage {
@@ -250,7 +304,10 @@ impl Storage {
             return Err(StorageError::InsideRepository(dir));
         }
         std::fs::create_dir_all(&dir)?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            history: Mutex::new(None),
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -265,9 +322,15 @@ impl Storage {
         self.dir.join("history.sqlite")
     }
 
-    /// Abre o histórico em SQLite (cria o esquema na primeira vez).
-    pub fn history(&self) -> Result<history::History> {
-        history::History::open(&self.history_path())
+    /// Abre (ou reutiliza) o histórico em SQLite (cria o esquema na primeira vez).
+    pub fn history(&self) -> Result<Arc<history::History>> {
+        let mut slot = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = slot.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let opened = Arc::new(history::History::open(&self.history_path())?);
+        *slot = Some(Arc::clone(&opened));
+        Ok(opened)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -275,12 +338,7 @@ impl Storage {
     }
 
     fn load_json<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
-        match std::fs::read_to_string(self.path(name)) {
-            Ok(text) if text.trim().is_empty() => Ok(T::default()),
-            Ok(text) => Ok(serde_json::from_str(&text)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(read_json_optional(&self.path(name))?.unwrap_or_default())
     }
 
     /// Grava atomicamente (`.tmp` + rename). Com `guard_secrets`, recusa conteúdo com cara de segredo.
@@ -290,15 +348,7 @@ impl Storage {
         value: &T,
         guard_secrets: bool,
     ) -> Result<()> {
-        let text = serde_json::to_string_pretty(value)?;
-        if guard_secrets && redact_secrets_counted(&text).1 > 0 {
-            return Err(StorageError::SecretDetected(name));
-        }
-        let target = self.path(name);
-        let tmp = self.path(&format!("{name}.tmp"));
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &target)?;
-        Ok(())
+        write_json_atomic(&self.path(name), value, guard_secrets.then_some(name))
     }
 
     // --- configurações ---------------------------------------------------------------------
@@ -898,5 +948,111 @@ mod tests {
     fn ids_are_unique() {
         let ids: std::collections::HashSet<String> = (0..500).map(|_| new_id()).collect();
         assert_eq!(ids.len(), 500);
+    }
+
+    #[test]
+    fn normalize_project_key_matches_canonical_rules_without_io() {
+        let expected_drive = if cfg!(windows) { "c:/" } else { "C:/" };
+        assert_eq!(
+            normalize_project_key(Path::new(r"\\?\C:\Work\App\")),
+            if cfg!(windows) {
+                "c:/work/app"
+            } else {
+                "C:/Work/App"
+            }
+        );
+        assert_eq!(normalize_project_key(Path::new(r"C:\")), expected_drive);
+        assert_eq!(normalize_project_key(Path::new("/")), "/");
+        assert_eq!(
+            normalize_project_key(Path::new("/tmp/demo///")),
+            "/tmp/demo"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Sub");
+        std::fs::create_dir_all(&p).unwrap();
+        let real = std::fs::canonicalize(&p).unwrap();
+        assert_eq!(normalize_project_key(&real), canonical_project_key(&p));
+    }
+
+    #[test]
+    fn shared_json_helpers_handle_missing_empty_parents_atomic_and_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nested").join("dir").join("data.json");
+        assert_eq!(read_json_optional::<Settings>(&missing).unwrap(), None);
+
+        write_json_atomic(
+            &missing,
+            &Settings {
+                style: "plan".into(),
+                ..Settings::default()
+            },
+            Some("data.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_json_optional::<Settings>(&missing)
+                .unwrap()
+                .unwrap()
+                .style,
+            "plan"
+        );
+        // No leftover .tmp file
+        let tmp_exists = std::fs::read_dir(missing.parent().unwrap())
+            .unwrap()
+            .any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!tmp_exists);
+
+        // Whitespace-only file returns Ok(None)
+        std::fs::write(&missing, "   \n\t ").unwrap();
+        assert_eq!(read_json_optional::<Settings>(&missing).unwrap(), None);
+
+        // Secret rejection does not touch disk
+        let clean = Settings {
+            style: "clean".into(),
+            ..Settings::default()
+        };
+        write_json_atomic(&missing, &clean, Some("data.json")).unwrap();
+        let leaky = Settings {
+            custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(),
+            ..Settings::default()
+        };
+        assert!(matches!(
+            write_json_atomic(&missing, &leaky, Some("data.json")),
+            Err(StorageError::SecretDetected("data.json"))
+        ));
+        assert_eq!(
+            read_json_optional::<Settings>(&missing)
+                .unwrap()
+                .unwrap()
+                .style,
+            "clean"
+        );
+    }
+
+    #[test]
+    fn backup_corrupt_file_preserves_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.json");
+        std::fs::write(&path, "{broken json").unwrap();
+        let bak = backup_corrupt_file(&path).expect("backup created");
+        assert!(bak.to_string_lossy().ends_with(".corrupt.bak"));
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "{broken json");
+        assert!(backup_corrupt_file(&dir.path().join("missing.json")).is_none());
+    }
+
+    #[test]
+    fn storage_history_caches_handle_and_retries_after_error() {
+        let (_d, s) = store();
+        // Blocking history.sqlite with a directory causes open() to fail; cache must remain None
+        std::fs::create_dir_all(s.history_path()).unwrap();
+        assert!(s.history().is_err());
+        std::fs::remove_dir(s.history_path()).unwrap();
+
+        let h1 = s.history().unwrap();
+        let h2 = s.history().unwrap();
+        assert!(
+            Arc::ptr_eq(&h1, &h2),
+            "Storage::history deve reutilizar a mesma conexão"
+        );
     }
 }

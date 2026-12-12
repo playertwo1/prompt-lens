@@ -5,15 +5,16 @@
 //! `Shift+Clique` (ou o toggle Append) anexa ao rascunho em vez de substituí-lo; snippets de alto
 //! impacto (`confirm_2_clicks`) pedem dois cliques, reutilizando a trava de D13.
 
-use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input};
+use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input, framed_input_state};
+use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, ParentElement, Rgba, Styled, Window, div,
-    prelude::*, px,
+    AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Rgba, Styled, Window, div, prelude::*, px,
 };
-use gpui_component::input::Textarea;
+use gpui_component::input::{InputState, Textarea};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, SLOT_COUNT, append_to_draft, run_quick,
     visible_folders, visible_prompts,
@@ -77,17 +78,37 @@ fn first_line(text: &str, max: usize) -> String {
 // Ações (disparo, Append, trava de 2 cliques) e editores
 // ------------------------------------------------------------------------------------------
 
+/// Campo do formulário, na ordem em que aparece no snippet.
+pub enum PendingField {
+    Input {
+        name: String,
+        input: gpui::Entity<InputState>,
+    },
+    Select {
+        key: String,
+        label: String,
+        options: Vec<String>,
+    },
+}
+
 pub struct PendingForm {
     id: String,
+    title: String,
     append: bool,
-    inputs: Vec<(String, gpui::Entity<gpui_component::input::InputState>)>,
-    choices: Vec<(String, Vec<String>)>,
+    fields: Vec<PendingField>,
     values: FormValues,
+    missing_inputs: std::collections::BTreeSet<String>,
 }
 
 pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<AnyElement> {
     let form = this.quick_form.as_ref()?;
     let labels = form_labels(ui.l.lang());
+    let modal_focus = this.focus.get_non_tab("form-overlay", cx);
+    let mut input_handles: Vec<FocusHandle> = Vec::new();
+    let mut tab_order: Vec<FocusHandle> = Vec::new();
+    // Por grupo de opções: chave, valores e o foco de cada botão (setas navegam dentro do grupo).
+    let mut groups: Vec<(String, Vec<String>, Vec<FocusHandle>)> = Vec::new();
+
     let mut body = div()
         .id("quick-fields")
         .min_h_0()
@@ -95,39 +116,73 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
         .flex()
         .flex_col()
         .gap(px(6.));
-    for (name, input) in &form.inputs {
-        body = body
-            .child(ui.label(name.clone()))
-            .child(framed_input(ui, input));
-    }
-    for (i, (key, options)) in form.choices.iter().enumerate() {
-        body = body
-            .child(ui.label(labels.select_hint))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .children(options.iter().enumerate().map(|(j, value)| {
+    for (i, field) in form.fields.iter().enumerate() {
+        match field {
+            PendingField::Input { name, input } => {
+                let handle = input.read(cx).focus_handle(cx);
+                input_handles.push(handle.clone());
+                tab_order.push(handle);
+                let invalid = form.missing_inputs.contains(name);
+                body = body
+                    .child(ui.label(name.clone()))
+                    .child(framed_input_state(ui, input, invalid))
+                    .when(invalid, |d| {
+                        d.child(ui.field_error(ui.l.t("ui.err_field_required")))
+                    });
+            }
+            PendingField::Select {
+                key,
+                label,
+                options,
+            } => {
+                let mut handles = Vec::with_capacity(options.len());
+                let choice_buttons: Vec<_> = options
+                    .iter()
+                    .enumerate()
+                    .map(|(j, value)| {
                         let selected = form.values.get(key) == Some(value);
                         let (key, value) = (key.clone(), value.clone());
+                        let focus = this.focus.get(format!("choice:{i}:{j}"), cx);
+                        tab_order.push(focus.clone());
+                        handles.push(focus.clone());
                         ui.btn_ghost(
                             (gpui::ElementId::from(("choice", i)), j.to_string()),
                             value.clone(),
+                            focus,
                         )
                         .when(selected, |d| {
                             d.bg(ui.p.primary_tint()).text_color(ui.p.primary_text())
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_activate(cx, move |this, _w, cx| {
                             if let Some(form) = &mut this.quick_form {
                                 form.values.insert(key.clone(), value.clone());
                             }
                             cx.notify();
-                        }))
-                    })),
-            );
+                        })
+                    })
+                    .collect();
+                groups.push((key.clone(), options.clone(), handles));
+                body = body
+                    .child(ui.label(label.clone()))
+                    .child(div().flex().flex_wrap().children(choice_buttons));
+            }
+        }
     }
+    let header = if form.title.trim().is_empty() {
+        labels.title.to_string()
+    } else {
+        form.title.clone()
+    };
+
+    let cancel_focus = this.focus.get("form-cancel", cx);
+    let go_focus = this.focus.get("form-go", cx);
+    tab_order.push(cancel_focus.clone());
+    tab_order.push(go_focus.clone());
+
     Some(
         div()
+            .id("form-overlay-backdrop")
+            .track_focus(&modal_focus)
             .absolute()
             .inset_0()
             .occlude()
@@ -135,6 +190,48 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
             .flex()
             .justify_center()
             .items_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| this.close_quick_form(w, cx)),
+            )
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "tab" && !m.control && !m.alt && !m.platform {
+                    cx.stop_propagation();
+                    trap_modal_tab(&tab_order, m.shift, window, cx);
+                } else if ev.keystroke.key == "enter"
+                    && !m.control
+                    && !m.alt
+                    && !m.platform
+                    && !m.shift
+                    && let Some(current) = input_handles.iter().position(|h| h.is_focused(window))
+                {
+                    cx.stop_propagation();
+                    this.enter_quick_form(current, window, cx);
+                } else if matches!(ev.keystroke.key.as_str(), "left" | "right" | "up" | "down")
+                    && !m.control
+                    && !m.alt
+                    && !m.platform
+                {
+                    let focused = groups.iter().find_map(|(key, options, handles)| {
+                        let at = handles.iter().position(|h| h.is_focused(window))?;
+                        Some((key, options, handles, at))
+                    });
+                    let Some((key, options, handles, at)) = focused else {
+                        return;
+                    };
+                    let back = matches!(ev.keystroke.key.as_str(), "left" | "up");
+                    let Some(next) = next_tab_index(Some(at), handles.len(), back) else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    if let Some(form) = &mut this.quick_form {
+                        form.values.insert(key.clone(), options[next].clone());
+                    }
+                    handles[next].focus(window, cx);
+                    cx.notify();
+                }
+            }))
             .child(
                 ui.popover_surface()
                     .w(px(380.))
@@ -144,47 +241,24 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(ui.title_md(labels.title))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(ui.title_md(header))
+                    .when(!form.title.trim().is_empty(), |d| {
+                        d.child(ui.micro(labels.title).text_color(ui.p.muted()))
+                    })
                     .child(body)
                     .child(
                         div()
                             .flex()
                             .justify_end()
                             .gap(px(8.))
-                            .child(ui.btn_secondary("form-cancel", labels.cancel).on_click(
-                                cx.listener(|this, _, w, cx| {
-                                    this.quick_form = None;
-                                    this.refocus(w, cx);
-                                    this.reconcile_mini_collapse(w, cx);
-                                    cx.notify();
-                                }),
-                            ))
                             .child(
-                                ui.btn_primary("form-go", labels.continue_label, None)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        let Some(form) = &mut this.quick_form else {
-                                            return;
-                                        };
-                                        for (key, input) in &form.inputs {
-                                            let value = input.read(cx).value().to_string();
-                                            if value.trim().is_empty() {
-                                                input.update(cx, |input, cx| input.focus(w, cx));
-                                                return;
-                                            }
-                                            form.values.insert(key.clone(), value);
-                                        }
-                                        if let Some(form) = this.quick_form.take() {
-                                            this.run_quick_with_form(
-                                                &form.id,
-                                                form.append,
-                                                &form.values,
-                                                w,
-                                                cx,
-                                            );
-                                            this.reconcile_mini_collapse(w, cx);
-                                            cx.notify();
-                                        }
-                                    })),
+                                ui.btn_secondary("form-cancel", labels.cancel, cancel_focus)
+                                    .on_activate(cx, |this, w, cx| this.close_quick_form(w, cx)),
+                            )
+                            .child(
+                                ui.btn_primary("form-go", labels.continue_label, None, go_focus)
+                                    .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
                             ),
                     ),
             )
@@ -193,6 +267,63 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
 }
 
 impl PromptLens {
+    pub fn close_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_form = None;
+        self.refocus(window, cx);
+        self.reconcile_mini_collapse(window, cx);
+        cx.notify();
+    }
+
+    /// `Enter` num campo de texto: vai ao próximo campo vazio ou envia o formulário.
+    fn enter_quick_form(&mut self, current: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let next_empty = self.quick_form.as_ref().and_then(|form| {
+            form.fields
+                .iter()
+                .filter_map(|field| match field {
+                    PendingField::Input { input, .. } => Some(input),
+                    PendingField::Select { .. } => None,
+                })
+                .skip(current + 1)
+                .find(|input| input.read(cx).value().trim().is_empty())
+                .cloned()
+        });
+        match next_empty {
+            Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),
+            None => self.submit_quick_form(window, cx),
+        }
+    }
+
+    pub fn submit_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.quick_form else {
+            return;
+        };
+        form.missing_inputs.clear();
+        let mut first_empty = None;
+        for field in &form.fields {
+            let PendingField::Input { name: key, input } = field else {
+                continue;
+            };
+            let value = input.read(cx).value().to_string();
+            if value.trim().is_empty() {
+                form.missing_inputs.insert(key.clone());
+                if first_empty.is_none() {
+                    first_empty = Some(input.clone());
+                }
+            } else {
+                form.values.insert(key.clone(), value);
+            }
+        }
+        if let Some(input) = first_empty {
+            input.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        if let Some(form) = self.quick_form.take() {
+            self.run_quick_with_form(&form.id, form.append, &form.values, window, cx);
+            self.reconcile_mini_collapse(window, cx);
+            cx.notify();
+        }
+    }
     /// Dispara um Quick Prompt. `append` (Shift+Clique) ou o toggle Append anexam ao rascunho.
     pub fn run_quick(
         &mut self,
@@ -232,37 +363,64 @@ impl PromptLens {
         if values.is_empty() {
             let fields = form_fields(&prompt.text);
             if !fields.is_empty() {
+                let lang = self.st.read(cx).lang;
+                let labels = form_labels(lang);
+                let select_total = fields
+                    .iter()
+                    .filter_map(|f| match f {
+                        FormField::Select { key, .. } => Some(key),
+                        FormField::Input { .. } => None,
+                    })
+                    .collect::<std::collections::HashSet<_>>()
+                    .len();
+                let mut select_seen = 0usize;
                 let mut form = PendingForm {
                     id: id.to_owned(),
+                    title: prompt.title.clone(),
                     append,
-                    inputs: vec![],
-                    choices: vec![],
+                    fields: vec![],
                     values: FormValues::new(),
+                    missing_inputs: std::collections::BTreeSet::new(),
                 };
-                let labels = form_labels(self.st.read(cx).lang);
                 for field in fields {
                     match field {
                         FormField::Input { name }
-                            if !form.inputs.iter().any(|(n, _)| n == &name) =>
+                            if !form.fields.iter().any(
+                                |f| matches!(f, PendingField::Input { name: n, .. } if n == &name),
+                            ) =>
                         {
                             let input = cx.new(|cx| {
-                                gpui_component::input::InputState::new(window, cx)
-                                    .placeholder(labels.input_hint)
+                                InputState::new(window, cx).placeholder(labels.input_hint)
                             });
-                            form.inputs.push((name, input));
+                            form.fields.push(PendingField::Input { name, input });
                         }
                         FormField::Select { key, options } if !form.values.contains_key(&key) => {
+                            select_seen += 1;
+                            let label = if select_total > 1 {
+                                L(lang)
+                                    .f("ui.quick_choice_group", &[("n", &select_seen.to_string())])
+                            } else {
+                                labels.select_hint.to_string()
+                            };
                             form.values.insert(key.clone(), options[0].clone());
-                            form.choices.push((key, options));
+                            form.fields.push(PendingField::Select {
+                                key,
+                                label,
+                                options,
+                            });
                         }
                         _ => {}
                     }
                 }
                 self.pop = None;
-                if let Some((_, input)) = form.inputs.first() {
-                    input.update(cx, |input, cx| input.focus(window, cx));
-                } else {
-                    self.root_focus.focus(window, cx);
+                match form.fields.first() {
+                    Some(PendingField::Input { input, .. }) => {
+                        input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                    Some(PendingField::Select { .. }) => {
+                        self.focus.get("choice:0:0", cx).focus(window, cx);
+                    }
+                    None => self.focus.get_non_tab("form-overlay", cx).focus(window, cx),
                 }
                 self.quick_form = Some(form);
                 cx.notify();
@@ -288,7 +446,7 @@ impl PromptLens {
         };
         self.st.update(cx, |s, cx| {
             // O composer só aparece fora da tela de resultado.
-            if s.phase == Phase::Done {
+            if s.has_visible_result() {
                 s.result = None;
                 s.phase = Phase::Idle;
             }
@@ -349,6 +507,7 @@ impl PromptLens {
                     project_only: !p.scope.is_global(),
                     confirm_2_clicks: p.confirm_2_clicks,
                     send: p.delivery_mode == DeliveryMode::Send,
+                    error: None,
                 },
             ),
             None => (
@@ -363,6 +522,7 @@ impl PromptLens {
                     project_only: false,
                     confirm_2_clicks: false,
                     send: false,
+                    error: None,
                 },
             ),
         };
@@ -379,27 +539,36 @@ impl PromptLens {
     }
 
     pub fn save_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_edit.is_none() {
+            return;
+        }
+        let title = self.inp.quick_title.read(cx).value().trim().to_string();
+        let text = self.inp.quick_text.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            if let Some(edit) = &mut self.quick_edit {
+                edit.error = Some("ui.err_quick_text_required");
+            }
+            self.inp.quick_text.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let Some(edit) = self.quick_edit.take() else {
             return;
         };
-        let title = self.inp.quick_title.read(cx).value().trim().to_string();
-        let text = self.inp.quick_text.read(cx).value().to_string();
-        if !text.trim().is_empty() {
-            let scope = self.st.read(cx).quick_scope(edit.project_only);
-            let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
-            prompt.folder_id = edit.folder_id;
-            prompt.pin_slot = edit.slot;
-            prompt.icon = edit.icon;
-            prompt.color = edit.color;
-            prompt.scope = scope;
-            prompt.confirm_2_clicks = edit.confirm_2_clicks;
-            prompt.delivery_mode = if edit.send {
-                DeliveryMode::Send
-            } else {
-                DeliveryMode::Insert
-            };
-            self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
-        }
+        let scope = self.st.read(cx).quick_scope(edit.project_only);
+        let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
+        prompt.folder_id = edit.folder_id;
+        prompt.pin_slot = edit.slot;
+        prompt.icon = edit.icon;
+        prompt.color = edit.color;
+        prompt.scope = scope;
+        prompt.confirm_2_clicks = edit.confirm_2_clicks;
+        prompt.delivery_mode = if edit.send {
+            DeliveryMode::Send
+        } else {
+            DeliveryMode::Insert
+        };
+        self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -418,6 +587,7 @@ impl PromptLens {
                     icon: f.icon.clone(),
                     color: f.color.clone(),
                     project_only: !f.scope.is_global(),
+                    error: None,
                 },
             ),
             None => (
@@ -427,6 +597,7 @@ impl PromptLens {
                     icon: String::new(),
                     color: String::new(),
                     project_only: false,
+                    error: None,
                 },
             ),
         };
@@ -442,29 +613,40 @@ impl PromptLens {
     }
 
     pub fn save_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_edit.is_none() {
+            return;
+        }
+        let name = self.inp.quick_folder.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            if let Some(edit) = &mut self.folder_edit {
+                edit.error = Some("ui.err_folder_name_required");
+            }
+            self.inp
+                .quick_folder
+                .update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let Some(edit) = self.folder_edit.take() else {
             return;
         };
-        let name = self.inp.quick_folder.read(cx).value().trim().to_string();
-        if !name.is_empty() {
-            let scope = self.st.read(cx).quick_scope(edit.project_only);
-            let existing = edit.id.as_ref().and_then(|id| {
-                self.st
-                    .read(cx)
-                    .quick_lib
-                    .folders
-                    .iter()
-                    .find(|f| &f.id == id)
-                    .cloned()
-            });
-            let mut folder =
-                existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
-            folder.name = name;
-            folder.icon = edit.icon;
-            folder.color = edit.color;
-            folder.scope = scope;
-            self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
-        }
+        let scope = self.st.read(cx).quick_scope(edit.project_only);
+        let existing = edit.id.as_ref().and_then(|id| {
+            self.st
+                .read(cx)
+                .quick_lib
+                .folders
+                .iter()
+                .find(|f| &f.id == id)
+                .cloned()
+        });
+        let mut folder =
+            existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
+        folder.name = name;
+        folder.icon = edit.icon;
+        folder.color = edit.color;
+        folder.scope = scope;
+        self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -519,6 +701,7 @@ pub fn floating_slots_bar(
                                 .hover(|d| d.bg(p.primary_tint()).border_color(p.primary()))
                         })
                         .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
+                        .focusable_ring(this.focus.get(format!("slot:{i}"), cx), p)
                         .child(ui.kbd(n.to_string()))
                         .child(
                             div()
@@ -528,19 +711,24 @@ pub fn floating_slots_bar(
                                 .truncate()
                                 .child(label),
                         )
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                            this.run_quick(&id, ev.modifiers().shift, window, cx);
-                        })),
+                        .on_activate_shift(cx, move |this, shift, window, cx| {
+                            this.run_quick(&id, shift, window, cx);
+                        }),
                 )
             }))
             .child(
-                ui.check_chip("append-toggle", ui.l.t("ui.quick_append"), s.append_mode)
-                    .on_click(cx.listener(|this, _, _w, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.append_mode = !s.append_mode;
-                            cx.notify();
-                        });
-                    })),
+                ui.check_chip(
+                    "append-toggle",
+                    ui.l.t("ui.quick_append"),
+                    s.append_mode,
+                    this.focus.get("append-toggle", cx),
+                )
+                .on_activate(cx, |this, _w, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.append_mode = !s.append_mode;
+                        cx.notify();
+                    });
+                }),
             )
             .into_any_element(),
     )
@@ -593,6 +781,7 @@ pub fn slots_bar(
                     d.border_color(p.border()).hover(|d| d.bg(p.hover()))
                 })
                 .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
+                .focusable_ring(this.focus.get(format!("slot:{i}"), cx), p)
                 .child(ui.kbd(n.to_string()))
                 .child(
                     div()
@@ -608,27 +797,30 @@ pub fn slots_bar(
                         .truncate()
                         .child(label),
                 )
-                .on_click(
-                    cx.listener(move |this, ev: &ClickEvent, window, cx| match &id {
-                        Some(id) => this.run_quick(id, ev.modifiers().shift, window, cx),
-                        None => {
-                            // Slot vazio: leva para a aba Quick Prompts, onde se atribui o slot.
-                            if this.st.read(cx).mode == Mode::Floating {
-                                this.toggle_mode(window, cx);
-                            }
-                            this.set_tab(Tab::Quick, window, cx);
+                .on_activate_shift(cx, move |this, shift, window, cx| match &id {
+                    Some(id) => this.run_quick(id, shift, window, cx),
+                    None => {
+                        // Slot vazio: leva para a aba Quick Prompts, onde se atribui o slot.
+                        if this.st.read(cx).mode == Mode::Floating {
+                            this.toggle_mode(window, cx);
                         }
-                    }),
-                )
+                        this.set_tab(Tab::Quick, window, cx);
+                    }
+                })
         }))
         .child(
-            ui.check_chip("append-toggle", ui.l.t("ui.quick_append"), s.append_mode)
-                .on_click(cx.listener(|this, _, _w, cx| {
-                    this.st.update(cx, |s, cx| {
-                        s.append_mode = !s.append_mode;
-                        cx.notify();
-                    });
-                })),
+            ui.check_chip(
+                "append-toggle",
+                ui.l.t("ui.quick_append"),
+                s.append_mode,
+                this.focus.get("append-toggle", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.append_mode = !s.append_mode;
+                    cx.notify();
+                });
+            }),
         )
 }
 
@@ -660,14 +852,15 @@ fn item_card(
     let del_id = q.id.clone();
     let edit_q = q.clone();
     let run_label = ui.l.t("ui.quick_run");
+    let run_focus = this.focus.get(format!("q-run:{}", q.id), cx);
     let run_btn = (if q.confirm_2_clicks {
-        ui.btn_confirm(("q-run", n), run_label, armed)
+        ui.btn_confirm(("q-run", n), run_label, armed, run_focus)
     } else {
-        ui.btn_secondary(("q-run", n), run_label)
+        ui.btn_secondary(("q-run", n), run_label, run_focus)
     })
-    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-        this.run_quick(&run_id, ev.modifiers().shift, window, cx)
-    }));
+    .on_activate_shift(cx, move |this, shift, window, cx| {
+        this.run_quick(&run_id, shift, window, cx)
+    });
 
     div()
         .flex()
@@ -754,25 +947,32 @@ fn item_card(
                     div()
                         .flex()
                         .gap(px(4.))
-                        .child(ui.btn_ghost(("q-edit", n), ui.l.t("ui.edit")).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.edit_quick(Some(&edit_q), None, window, cx)
-                            }),
-                        ))
+                        .child(
+                            ui.btn_ghost(
+                                ("q-edit", n),
+                                ui.l.t("ui.edit"),
+                                this.focus.get(format!("q-edit:{}", q.id), cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    this.edit_quick(Some(&edit_q), None, window, cx)
+                                },
+                            ),
+                        )
                         .child(
                             ui.btn_confirm(
                                 ("q-del", n),
                                 ui.l.t("ui.remove"),
                                 this.is_armed(&format!("quick-del:{del_id}")),
+                                this.focus.get(format!("q-del:{}", q.id), cx),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _w, cx| {
-                                    if this.confirm_click(&format!("quick-del:{del_id}"), cx) {
-                                        let id = del_id.clone();
-                                        this.st.update(cx, |s, cx| s.delete_quick_prompt(&id, cx));
-                                    }
-                                },
-                            )),
+                            .on_activate(cx, move |this, _w, cx| {
+                                if this.confirm_click(&format!("quick-del:{del_id}"), cx) {
+                                    let id = del_id.clone();
+                                    this.st.update(cx, |s, cx| s.delete_quick_prompt(&id, cx));
+                                }
+                            }),
                         ),
                 ),
         )
@@ -835,13 +1035,18 @@ fn quick_editor(
             .enumerate()
             .map(|(i, (fid, name))| {
                 let active = edit.folder_id == fid;
-                ui.pill(("qe-folder", i), name, active)
-                    .on_click(cx.listener(move |this, _, _w, cx| {
-                        if let Some(e) = &mut this.quick_edit {
-                            e.folder_id = fid.clone();
-                        }
-                        cx.notify();
-                    }))
+                ui.pill(
+                    ("qe-folder", i),
+                    name,
+                    active,
+                    this.focus.get(format!("qe-folder:{i}"), cx),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    if let Some(e) = &mut this.quick_edit {
+                        e.folder_id = fid.clone();
+                    }
+                    cx.notify();
+                })
             })
             .collect();
 
@@ -860,14 +1065,19 @@ fn quick_editor(
                     .as_ref()
                     .is_some_and(|q| Some(&q.id) != edit.id.as_ref())
             });
-            ui.pill(("qe-slot", i), label, edit.slot == slot)
-                .when(taken, |d| d.opacity(0.7))
-                .on_click(cx.listener(move |this, _, _w, cx| {
-                    if let Some(e) = &mut this.quick_edit {
-                        e.slot = slot;
-                    }
-                    cx.notify();
-                }))
+            ui.pill(
+                ("qe-slot", i),
+                label,
+                edit.slot == slot,
+                this.focus.get(format!("qe-slot:{i}"), cx),
+            )
+            .when(taken, |d| d.opacity(0.7))
+            .on_activate(cx, move |this, _w, cx| {
+                if let Some(e) = &mut this.quick_edit {
+                    e.slot = slot;
+                }
+                cx.notify();
+            })
         })
         .collect();
 
@@ -876,13 +1086,18 @@ fn quick_editor(
         .enumerate()
         .map(|(i, icon)| {
             let label = if icon.is_empty() { "—" } else { icon };
-            ui.pill(("qe-icon", i), label, edit.icon == icon)
-                .on_click(cx.listener(move |this, _, _w, cx| {
-                    if let Some(e) = &mut this.quick_edit {
-                        e.icon = icon.to_string();
-                    }
-                    cx.notify();
-                }))
+            ui.pill(
+                ("qe-icon", i),
+                label,
+                edit.icon == icon,
+                this.focus.get(format!("qe-icon:{i}"), cx),
+            )
+            .on_activate(cx, move |this, _w, cx| {
+                if let Some(e) = &mut this.quick_edit {
+                    e.icon = icon.to_string();
+                }
+                cx.notify();
+            })
         })
         .collect();
 
@@ -890,13 +1105,18 @@ fn quick_editor(
         .iter()
         .enumerate()
         .map(|(i, (name, key))| {
-            ui.pill(("qe-color", i), ui.l.t(key), edit.color == *name)
-                .on_click(cx.listener(move |this, _, _w, cx| {
-                    if let Some(e) = &mut this.quick_edit {
-                        e.color = (*name).to_string();
-                    }
-                    cx.notify();
-                }))
+            ui.pill(
+                ("qe-color", i),
+                ui.l.t(key),
+                edit.color == *name,
+                this.focus.get(format!("qe-color:{i}"), cx),
+            )
+            .on_activate(cx, move |this, _w, cx| {
+                if let Some(e) = &mut this.quick_edit {
+                    e.color = (*name).to_string();
+                }
+                cx.notify();
+            })
         })
         .collect();
 
@@ -915,12 +1135,13 @@ fn quick_editor(
         .child(ui.micro("{{input:…}}    {{select:A,B,C}}"))
         .child(ui.field_label(ui.l.t("ui.quick_text_label")))
         .child(
-            ui.field_frame().child(
+            ui.field_frame_state(edit.error.is_some()).child(
                 Textarea::new(&this.inp.quick_text)
                     .appearance(false)
                     .bordered(false),
             ),
         )
+        .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
         .child(pick_row(ui, "ui.quick_folder_label", folder_chips))
         .child(pick_row(ui, "ui.quick_slot_label", slot_chips))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
@@ -936,36 +1157,43 @@ fn quick_editor(
                         "qe-confirm",
                         ui.l.t("ui.quick_confirm_2"),
                         edit.confirm_2_clicks,
+                        this.focus.get("qe-confirm", cx),
                     )
-                    .on_click(cx.listener(|this, _, _w, cx| {
+                    .on_activate(cx, |this, _w, cx| {
                         if let Some(e) = &mut this.quick_edit {
                             e.confirm_2_clicks = !e.confirm_2_clicks;
                         }
                         cx.notify();
-                    })),
+                    }),
                 )
                 .child(
-                    ui.check_chip("qe-send", ui.l.t("ui.quick_mode_send"), edit.send)
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            if let Some(e) = &mut this.quick_edit {
-                                e.send = !e.send;
-                            }
-                            cx.notify();
-                        })),
+                    ui.check_chip(
+                        "qe-send",
+                        ui.l.t("ui.quick_mode_send"),
+                        edit.send,
+                        this.focus.get("qe-send", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        if let Some(e) = &mut this.quick_edit {
+                            e.send = !e.send;
+                        }
+                        cx.notify();
+                    }),
                 )
                 .child(
                     ui.check_chip(
                         "qe-scope",
                         ui.l.t("ui.quick_scope_project"),
                         edit.project_only && has_project,
+                        this.focus.get("qe-scope", cx),
                     )
-                    .on_click(cx.listener(|this, _, _w, cx| {
+                    .on_activate(cx, |this, _w, cx| {
                         let has_project = this.st.read(cx).project.is_some();
                         if let Some(e) = &mut this.quick_edit {
                             e.project_only = has_project && !e.project_only;
                         }
                         cx.notify();
-                    })),
+                    }),
                 )
                 .when(!has_project, |d| {
                     d.child(
@@ -980,17 +1208,25 @@ fn quick_editor(
                 .justify_end()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary("qe-cancel", ui.l.t("ui.cancel"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.quick_edit = None;
-                            this.refocus(window, cx);
-                            cx.notify();
-                        })),
+                    ui.btn_secondary(
+                        "qe-cancel",
+                        ui.l.t("ui.cancel"),
+                        this.focus.get("qe-cancel", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.quick_edit = None;
+                        this.refocus(window, cx);
+                        cx.notify();
+                    }),
                 )
                 .child(
-                    ui.btn_primary("qe-save", ui.l.t("ui.save"), None).on_click(
-                        cx.listener(|this, _, window, cx| this.save_quick_edit(window, cx)),
-                    ),
+                    ui.btn_primary(
+                        "qe-save",
+                        ui.l.t("ui.save"),
+                        None,
+                        this.focus.get("qe-save", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.save_quick_edit(window, cx)),
                 ),
         )
         .into_any_element()
@@ -1009,13 +1245,18 @@ fn folder_editor(
         .enumerate()
         .map(|(i, icon)| {
             let label = if icon.is_empty() { "—" } else { icon };
-            ui.pill(("fe-icon", i), label, edit.icon == icon)
-                .on_click(cx.listener(move |this, _, _w, cx| {
-                    if let Some(e) = &mut this.folder_edit {
-                        e.icon = icon.to_string();
-                    }
-                    cx.notify();
-                }))
+            ui.pill(
+                ("fe-icon", i),
+                label,
+                edit.icon == icon,
+                this.focus.get(format!("fe-icon:{i}"), cx),
+            )
+            .on_activate(cx, move |this, _w, cx| {
+                if let Some(e) = &mut this.folder_edit {
+                    e.icon = icon.to_string();
+                }
+                cx.notify();
+            })
         })
         .collect();
     let has_project = s.project.is_some();
@@ -1029,7 +1270,12 @@ fn folder_editor(
         .border_color(p.primary())
         .bg(p.card())
         .child(ui.field_label(ui.l.t("ui.quick_folder_name")))
-        .child(framed_input(ui, &this.inp.quick_folder))
+        .child(framed_input_state(
+            ui,
+            &this.inp.quick_folder,
+            edit.error.is_some(),
+        ))
+        .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(
             div().flex().items_center().gap(px(8.)).child(
@@ -1037,14 +1283,15 @@ fn folder_editor(
                     "fe-scope",
                     ui.l.t("ui.quick_scope_project"),
                     edit.project_only && has_project,
+                    this.focus.get("fe-scope", cx),
                 )
-                .on_click(cx.listener(|this, _, _w, cx| {
+                .on_activate(cx, |this, _w, cx| {
                     let has_project = this.st.read(cx).project.is_some();
                     if let Some(e) = &mut this.folder_edit {
                         e.project_only = has_project && !e.project_only;
                     }
                     cx.notify();
-                })),
+                }),
             ),
         )
         .child(
@@ -1053,16 +1300,26 @@ fn folder_editor(
                 .justify_end()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary("fe-cancel", ui.l.t("ui.cancel"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.folder_edit = None;
-                            this.refocus(window, cx);
-                            cx.notify();
-                        })),
+                    ui.btn_secondary(
+                        "fe-cancel",
+                        ui.l.t("ui.cancel"),
+                        this.focus.get("fe-cancel", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.folder_edit = None;
+                        this.refocus(window, cx);
+                        cx.notify();
+                    }),
                 )
-                .child(ui.btn_primary("fe-save", ui.l.t("ui.save"), None).on_click(
-                    cx.listener(|this, _, window, cx| this.save_folder_edit(window, cx)),
-                )),
+                .child(
+                    ui.btn_primary(
+                        "fe-save",
+                        ui.l.t("ui.save"),
+                        None,
+                        this.focus.get("fe-save", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.save_folder_edit(window, cx)),
+                ),
         )
         .into_any_element()
 }
@@ -1084,22 +1341,32 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    ui.pill("qv-grid", ui.l.t("ui.quick_grid"), grid)
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.quick_grid = true;
-                                cx.notify();
-                            })
-                        })),
+                    ui.pill(
+                        "qv-grid",
+                        ui.l.t("ui.quick_grid"),
+                        grid,
+                        this.focus.get("qv-grid", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.quick_grid = true;
+                            cx.notify();
+                        })
+                    }),
                 )
                 .child(
-                    ui.pill("qv-list", ui.l.t("ui.quick_list"), !grid)
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.quick_grid = false;
-                                cx.notify();
-                            })
-                        })),
+                    ui.pill(
+                        "qv-list",
+                        ui.l.t("ui.quick_list"),
+                        !grid,
+                        this.focus.get("qv-list", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.quick_grid = false;
+                            cx.notify();
+                        })
+                    }),
                 )
                 .child(
                     ui.micro(ui.l.t("ui.quick_append_hint"))
@@ -1111,16 +1378,23 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .flex()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary("q-new-folder", ui.l.t("ui.quick_new_folder"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.edit_folder(None, window, cx)),
-                        ),
+                    ui.btn_secondary(
+                        "q-new-folder",
+                        ui.l.t("ui.quick_new_folder"),
+                        this.focus.get("q-new-folder", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.edit_folder(None, window, cx)),
                 )
                 .child(
-                    ui.btn_primary("q-new", ui.l.t("ui.quick_new"), None)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_quick(None, None, window, cx)
-                        })),
+                    ui.btn_primary(
+                        "q-new",
+                        ui.l.t("ui.quick_new"),
+                        None,
+                        this.focus.get("q-new", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.edit_quick(None, None, window, cx)
+                    }),
                 ),
         );
 
@@ -1168,7 +1442,13 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
+                    .px(px(4.))
+                    .py(px(2.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .cursor_pointer()
+                    .focusable_ring(this.focus.get(format!("qf-toggle:{}", folder.id), cx), p)
                     .child(
                         div()
                             .w(px(12.))
@@ -1192,57 +1472,83 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                             p.hover(),
                         ))
                     })
-                    .on_click(cx.listener(move |this, _, _w, cx| {
+                    .on_activate(cx, move |this, _w, cx| {
                         let id = id_toggle.clone();
                         this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
-                    })),
+                    }),
             )
-            .child(
+            .child({
+                let can_up = fi > 0;
+                let can_down = fi < last_folder;
                 div()
                     .flex()
+                    .items_center()
                     .gap(px(4.))
                     .child(
-                        ui.btn_ghost(("qf-up", fi), "▲")
-                            .when(fi == 0, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _w, cx| {
+                        ui.icon_btn(
+                            ("qf-up", fi),
+                            "▲",
+                            ui.l.t("ui.move_up"),
+                            can_up,
+                            this.focus.get(format!("qf-up:{}", folder.id), cx),
+                        )
+                        .when(can_up, |d| {
+                            d.on_activate(cx, move |this, _w, cx| {
                                 let id = id_up.clone();
                                 this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
-                            })),
+                            })
+                        }),
                     )
                     .child(
-                        ui.btn_ghost(("qf-down", fi), "▼")
-                            .when(fi == last_folder, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _w, cx| {
+                        ui.icon_btn(
+                            ("qf-down", fi),
+                            "▼",
+                            ui.l.t("ui.move_down"),
+                            can_down,
+                            this.focus.get(format!("qf-down:{}", folder.id), cx),
+                        )
+                        .when(can_down, |d| {
+                            d.on_activate(cx, move |this, _w, cx| {
                                 let id = id_down.clone();
                                 this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
-                            })),
+                            })
+                        }),
                     )
                     .child(
-                        ui.btn_ghost(("qf-add", fi), format!("+ {}", ui.l.t("ui.quick_new")))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit_quick(None, Some(id_new.clone()), window, cx)
-                            })),
+                        ui.btn_ghost(
+                            ("qf-add", fi),
+                            format!("+ {}", ui.l.t("ui.quick_new")),
+                            this.focus.get(format!("qf-add:{}", folder.id), cx),
+                        )
+                        .on_activate(cx, move |this, window, cx| {
+                            this.edit_quick(None, Some(id_new.clone()), window, cx)
+                        }),
                     )
                     .child(
-                        ui.btn_ghost(("qf-edit", fi), ui.l.t("ui.edit"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit_folder(Some(&edit_folder), window, cx)
-                            })),
+                        ui.btn_ghost(
+                            ("qf-edit", fi),
+                            ui.l.t("ui.edit"),
+                            this.focus.get(format!("qf-edit:{}", folder.id), cx),
+                        )
+                        .on_activate(cx, move |this, window, cx| {
+                            this.edit_folder(Some(&edit_folder), window, cx)
+                        }),
                     )
                     .child(
                         ui.btn_confirm(
                             ("qf-del", fi),
                             ui.l.t("ui.remove"),
                             this.is_armed(&format!("qf-del:{id_del}")),
+                            this.focus.get(format!("qf-del:{}", folder.id), cx),
                         )
-                        .on_click(cx.listener(move |this, _, _w, cx| {
+                        .on_activate(cx, move |this, _w, cx| {
                             if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
                                 let id = id_del.clone();
                                 this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
                             }
-                        })),
-                    ),
-            );
+                        }),
+                    )
+            });
         sections.push(
             div()
                 .flex()

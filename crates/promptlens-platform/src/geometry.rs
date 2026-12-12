@@ -69,6 +69,143 @@ pub fn point_in_rect(px: i32, py: i32, rect: Rect) -> bool {
     px >= rect.x && px < rect.right() && py >= rect.y && py < rect.bottom()
 }
 
+/// Margem padrão (em pixels lógicos) aplicada ao clamar popovers dentro da viewport.
+pub const OVERLAY_MARGIN: f32 = 10.0;
+
+/// Margem padrão (em pixels lógicos) aplicada ao clamar modais dentro da viewport.
+pub const MODAL_MARGIN: f32 = 16.0;
+
+/// Âncora desejada de um popover em coordenadas lógicas relativas às bordas da janela.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlayAnchor {
+    pub left: Option<f32>,
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+}
+
+/// Borda vertical à qual o popover fica ancorado após o clamping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VerticalEdge {
+    Top(f32),
+    Bottom(f32),
+}
+
+/// Posição e dimensões máximas (em pixels lógicos) de um popover já clamado na viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlayPlacement {
+    pub left: f32,
+    pub vertical: VerticalEdge,
+    pub width: f32,
+    pub max_height: f32,
+}
+
+/// Clama posição, largura e altura máxima de um popover dentro de `viewport_w × viewport_h`
+/// respeitando uma margem uniforme `margin` em todas as bordas.
+pub fn clamp_overlay(
+    viewport_w: f32,
+    viewport_h: f32,
+    pref_w: f32,
+    pref_max_h: f32,
+    anchor: OverlayAnchor,
+    margin: f32,
+) -> OverlayPlacement {
+    let margin = if margin.is_finite() {
+        margin.max(0.0)
+    } else {
+        0.0
+    };
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let vh = if viewport_h.is_finite() {
+        viewport_h.max(0.0)
+    } else {
+        0.0
+    };
+
+    let avail_w = (vw - 2.0 * margin).max(0.0);
+    let avail_h = (vh - 2.0 * margin).max(0.0);
+    let width = pref_w.max(0.0).min(avail_w);
+    let max_height = pref_max_h.max(0.0).min(avail_h);
+
+    let desired_left = if let Some(l) = anchor.left {
+        l
+    } else if let Some(r) = anchor.right {
+        vw - r - width
+    } else {
+        margin
+    };
+    let max_left = (vw - margin - width).max(margin);
+    let left = desired_left.clamp(margin, max_left);
+
+    let max_vertical = (vh - margin - max_height).max(margin);
+    let vertical = if anchor.top.is_none() {
+        if let Some(b) = anchor.bottom {
+            VerticalEdge::Bottom(b.clamp(margin, max_vertical))
+        } else {
+            VerticalEdge::Top(margin)
+        }
+    } else {
+        let desired_top = anchor.top.unwrap_or(margin);
+        VerticalEdge::Top(desired_top.clamp(margin, max_vertical))
+    };
+
+    OverlayPlacement {
+        left,
+        vertical,
+        width,
+        max_height,
+    }
+}
+
+/// Clama largura e altura máxima de um modal centralizado à viewport menos `margin` em cada borda.
+pub fn clamp_modal_size(
+    viewport_w: f32,
+    viewport_h: f32,
+    pref_w: f32,
+    pref_max_h: f32,
+    margin: f32,
+) -> (f32, f32) {
+    let margin = if margin.is_finite() {
+        margin.max(0.0)
+    } else {
+        0.0
+    };
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let vh = if viewport_h.is_finite() {
+        viewport_h.max(0.0)
+    } else {
+        0.0
+    };
+    let width = pref_w.max(0.0).min((vw - 2.0 * margin).max(0.0));
+    let max_height = pref_max_h.max(0.0).min((vh - 2.0 * margin).max(0.0));
+    (width, max_height)
+}
+
+/// Largura fluida limitada para a lista do Histórico ao lado da sidebar fixa.
+pub fn history_list_width(viewport_w: f32, sidebar_w: f32) -> f32 {
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let content_w = (vw - sidebar_w - 48.0).max(0.0);
+    let max_half = content_w * 0.5;
+    (content_w * 0.42).clamp(240.0, 420.0).min(max_half)
+}
+
+/// Número de colunas da grade de opções da aba Melhorar (`2` em janelas estreitas, `4` em largas).
+pub fn improve_option_cols(viewport_w: f32) -> u16 {
+    if viewport_w < 1180.0 { 2 } else { 4 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +296,118 @@ mod tests {
         assert!(!point_in_rect(39, 60, rect));
         assert!(!point_in_rect(9, 20, rect));
         assert!(!point_in_rect(10, 19, rect));
+    }
+
+    #[test]
+    fn mini_popovers_fit_inside_380x320_viewport() {
+        let anchor = OverlayAnchor {
+            left: Some(10.0),
+            top: Some(44.0),
+            right: None,
+            bottom: None,
+        };
+        for (pref_w, pref_h) in [
+            (380.0, 258.0),
+            (440.0, 258.0),
+            (320.0, 258.0),
+            (300.0, 258.0),
+        ] {
+            let p = clamp_overlay(380.0, 320.0, pref_w, pref_h, anchor, OVERLAY_MARGIN);
+            assert!(p.left >= OVERLAY_MARGIN);
+            assert!(p.left + p.width <= 380.0 - OVERLAY_MARGIN);
+            assert_eq!(p.vertical, VerticalEdge::Top(44.0));
+            assert!(44.0 + p.max_height <= 320.0 - OVERLAY_MARGIN);
+        }
+    }
+
+    #[test]
+    fn workbench_history_popovers_stay_inside_900x600_viewport() {
+        let model_anchor = OverlayAnchor {
+            left: Some(720.0),
+            top: Some(120.0),
+            right: None,
+            bottom: None,
+        };
+        let p = clamp_overlay(900.0, 600.0, 300.0, 340.0, model_anchor, OVERLAY_MARGIN);
+        assert_eq!(p.left, 590.0);
+        assert_eq!(p.width, 300.0);
+        assert!(p.left + p.width <= 900.0 - OVERLAY_MARGIN);
+        assert_eq!(p.vertical, VerticalEdge::Top(120.0));
+        assert!(120.0 + p.max_height <= 600.0 - OVERLAY_MARGIN);
+
+        let project_anchor = OverlayAnchor {
+            left: Some(560.0),
+            top: Some(120.0),
+            right: None,
+            bottom: None,
+        };
+        let p2 = clamp_overlay(900.0, 600.0, 300.0, 340.0, project_anchor, OVERLAY_MARGIN);
+        assert_eq!(p2.left, 560.0);
+        assert!(p2.left + p2.width <= 900.0 - OVERLAY_MARGIN);
+
+        // Popover positioned near the bottom shifts upward to stay within bottom margin.
+        let low_anchor = OverlayAnchor {
+            left: Some(240.0),
+            top: Some(360.0),
+            right: None,
+            bottom: None,
+        };
+        let p3 = clamp_overlay(900.0, 600.0, 300.0, 340.0, low_anchor, OVERLAY_MARGIN);
+        assert_eq!(p3.vertical, VerticalEdge::Top(250.0));
+        assert!(250.0 + p3.max_height <= 600.0 - OVERLAY_MARGIN);
+    }
+
+    #[test]
+    fn bottom_and_right_anchored_popovers_clamp_without_clipping() {
+        let cli_floating = OverlayAnchor {
+            left: None,
+            top: None,
+            right: Some(14.0),
+            bottom: Some(58.0),
+        };
+        let p = clamp_overlay(760.0, 460.0, 320.0, 320.0, cli_floating, OVERLAY_MARGIN);
+        assert_eq!(p.left, 760.0 - 14.0 - 320.0);
+        assert_eq!(p.vertical, VerticalEdge::Bottom(58.0));
+        assert_eq!(p.max_height, 320.0);
+
+        // Compact height shifts bottom-anchored popover down so its top stays inside the viewport.
+        let p_short = clamp_overlay(400.0, 300.0, 320.0, 320.0, cli_floating, OVERLAY_MARGIN);
+        assert_eq!(p_short.max_height, 280.0);
+        assert_eq!(p_short.vertical, VerticalEdge::Bottom(OVERLAY_MARGIN));
+    }
+
+    #[test]
+    fn modal_size_clamps_to_viewport_with_margins() {
+        assert_eq!(
+            clamp_modal_size(1280.0, 820.0, 540.0, 700.0, MODAL_MARGIN),
+            (540.0, 700.0)
+        );
+        assert_eq!(
+            clamp_modal_size(900.0, 600.0, 540.0, 700.0, MODAL_MARGIN),
+            (540.0, 568.0)
+        );
+        assert_eq!(
+            clamp_modal_size(480.0, 400.0, 540.0, 700.0, MODAL_MARGIN),
+            (448.0, 368.0)
+        );
+    }
+
+    #[test]
+    fn history_list_width_shrinks_gracefully_and_caps_at_420() {
+        assert_eq!(history_list_width(1280.0, 200.0), 420.0);
+        let narrow = history_list_width(900.0, 200.0);
+        assert!((240.0..=300.0).contains(&narrow), "narrow={narrow}");
+        // Detail pane retains generous width at 900px (652 - narrow - 16).
+        let detail = (900.0 - 200.0 - 48.0) - narrow - 16.0;
+        assert!(detail >= 340.0, "detail={detail}");
+    }
+
+    #[test]
+    fn improve_option_cols_switches_between_two_and_four() {
+        assert_eq!(improve_option_cols(900.0), 2);
+        assert_eq!(improve_option_cols(920.0), 2);
+        assert_eq!(improve_option_cols(1179.0), 2);
+        assert_eq!(improve_option_cols(1180.0), 4);
+        assert_eq!(improve_option_cols(1280.0), 4);
     }
 }

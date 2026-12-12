@@ -36,9 +36,6 @@ pub enum ThemePref {
 }
 
 impl ThemePref {
-    #[expect(dead_code, reason = "seletor de tema ainda sem tela")]
-    pub const ALL: [ThemePref; 3] = [ThemePref::Dark, ThemePref::Light, ThemePref::System];
-
     pub fn tag(self) -> &'static str {
         match self {
             ThemePref::Dark => "dark",
@@ -52,15 +49,6 @@ impl ThemePref {
             "light" => ThemePref::Light,
             "system" => ThemePref::System,
             _ => ThemePref::Dark,
-        }
-    }
-
-    #[expect(dead_code, reason = "seletor de tema ainda sem tela")]
-    pub fn label_key(self) -> &'static str {
-        match self {
-            ThemePref::Dark => "ui.theme_dark",
-            ThemePref::Light => "ui.theme_light",
-            ThemePref::System => "ui.theme_system",
         }
     }
 
@@ -112,7 +100,7 @@ pub const DARK: Palette = Palette {
     border_control: 0x63636E,
     on_surface: 0xF4F4F5,
     text_secondary: 0xA1A1AA,
-    text_muted: 0x8E8E98,
+    text_muted: 0x8E8E99,
     success: 0x34D399,
     warning: 0xFBBF24,
     danger: 0xF87171,
@@ -121,7 +109,7 @@ pub const DARK: Palette = Palette {
 
 pub const LIGHT: Palette = Palette {
     dark: false,
-    primary: 0xC2410C,
+    primary: 0x9A3412,
     primary_text: 0x9A3412,
     on_primary: 0xFFFFFF,
     surface: 0xFAFAFA,
@@ -132,7 +120,7 @@ pub const LIGHT: Palette = Palette {
     border_control: 0x76767F,
     on_surface: 0x18181B,
     text_secondary: 0x52525B,
-    text_muted: 0x6B6B73,
+    text_muted: 0x63636D,
     success: 0x065F46,
     warning: 0x92400E,
     danger: 0xB91C1C,
@@ -140,11 +128,6 @@ pub const LIGHT: Palette = Palette {
 };
 
 impl Palette {
-    #[expect(dead_code, reason = "auxiliar de paleta sem chamador atual")]
-    pub fn color(&self, hex: u32) -> Rgba {
-        rgb(hex)
-    }
-
     /// `hex` com opacidade `alpha` (0–255).
     pub fn alpha(&self, hex: u32, alpha: u8) -> Rgba {
         rgba((hex << 8) | u32::from(alpha))
@@ -303,7 +286,7 @@ mod tests {
     fn tokens_match_design_md() {
         assert_eq!(DARK.primary, 0xFB923C);
         assert_eq!(DARK.primary_text, 0xFB923C);
-        assert_eq!(LIGHT.primary, 0xC2410C);
+        assert_eq!(LIGHT.primary, 0x9A3412);
         assert_eq!(LIGHT.primary_text, 0x9A3412);
         assert_eq!(
             (DARK.surface, DARK.sidebar, DARK.card),
@@ -324,7 +307,7 @@ mod tests {
         assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xF0F0F3));
         assert_ne!(LIGHT.hover, LIGHT.border_subtle);
         assert_eq!((DARK.on_surface, LIGHT.on_surface), (0xF4F4F5, 0x18181B));
-        assert_eq!((DARK.text_muted, LIGHT.text_muted), (0x8E8E98, 0x6B6B73));
+        assert_eq!((DARK.text_muted, LIGHT.text_muted), (0x8E8E99, 0x63636D));
         assert_eq!(
             (DARK.success, DARK.warning, DARK.danger, DARK.on_semantic),
             (0x34D399, 0xFBBF24, 0xF87171, 0x0B0B0D)
@@ -340,125 +323,128 @@ mod tests {
         );
     }
 
-    fn channel(c: u8) -> f64 {
-        let s = f64::from(c) / 255.0;
-        if s <= 0.03928 {
-            s / 12.92
+    fn srgb_channel(c: u8) -> f64 {
+        let v = f64::from(c) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
         } else {
-            ((s + 0.055) / 1.055).powf(2.4)
+            ((v + 0.055) / 1.055).powf(2.4)
         }
     }
 
-    fn rgb_parts(hex: u32) -> (u8, u8, u8) {
-        (
-            ((hex >> 16) & 0xFF) as u8,
-            ((hex >> 8) & 0xFF) as u8,
-            (hex & 0xFF) as u8,
-        )
+    fn relative_luminance(hex: u32) -> f64 {
+        let r = ((hex >> 16) & 0xFF) as u8;
+        let g = ((hex >> 8) & 0xFF) as u8;
+        let b = (hex & 0xFF) as u8;
+        0.2126 * srgb_channel(r) + 0.7152 * srgb_channel(g) + 0.0722 * srgb_channel(b)
     }
 
-    fn relative_luminance(hex: u32) -> f64 {
-        let (r, g, b) = rgb_parts(hex);
-        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    fn blend_over(fg: u32, alpha: u8, bg: u32) -> u32 {
+        let a = f64::from(alpha) / 255.0;
+        let mix = |shift: u32| -> u32 {
+            let f = f64::from((fg >> shift) & 0xFF);
+            let b = f64::from((bg >> shift) & 0xFF);
+            (f * a + b * (1.0 - a)).round().clamp(0.0, 255.0) as u32
+        };
+        (mix(16) << 16) | (mix(8) << 8) | mix(0)
     }
 
     fn contrast_ratio(fg: u32, bg: u32) -> f64 {
-        let l1 = relative_luminance(fg);
-        let l2 = relative_luminance(bg);
-        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        let (l1, l2) = (relative_luminance(fg), relative_luminance(bg));
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
         (hi + 0.05) / (lo + 0.05)
     }
 
-    fn blend(fg: u32, alpha: u8, bg: u32) -> u32 {
-        let a = f64::from(alpha) / 255.0;
-        let (fr, fg_c, fb) = rgb_parts(fg);
-        let (br, bg_c, bb) = rgb_parts(bg);
-        let mix = |f: u8, b: u8| -> u32 {
-            (f64::from(f) * a + f64::from(b) * (1.0 - a))
-                .round()
-                .clamp(0.0, 255.0) as u32
-        };
-        (mix(fr, br) << 16) | (mix(fg_c, bg_c) << 8) | mix(fb, bb)
-    }
-
     #[test]
-    fn wcag_aa_contrast_matrix_passes_for_dark_and_light() {
-        for (name, p) in [("DARK", &DARK), ("LIGHT", &LIGHT)] {
-            // Core text pairs >= 4.5:1 across surface, sidebar, and card
-            for (bg_name, bg) in [
+    fn all_palette_pairs_meet_wcag_aa() {
+        const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+        const WCAG_AA_NON_TEXT: f64 = 3.0;
+
+        for (theme_name, p) in [("DARK", DARK), ("LIGHT", LIGHT)] {
+            let neutral_bgs = [
                 ("surface", p.surface),
                 ("sidebar", p.sidebar),
                 ("card", p.card),
+                ("hover", p.hover),
+            ];
+            let tint_bgs = [
+                ("surface", p.surface),
+                ("sidebar", p.sidebar),
+                ("card", p.card),
+            ];
+
+            let mut pairs: Vec<(String, u32, u32)> = Vec::new();
+            for (fg_name, fg) in [
+                ("on_surface", p.on_surface),
+                ("text_secondary", p.text_secondary),
+                ("text_muted", p.text_muted),
+                ("primary_text", p.primary_text),
             ] {
-                for (fg_name, fg) in [
-                    ("on_surface", p.on_surface),
-                    ("text_secondary", p.text_secondary),
-                    ("text_muted", p.text_muted),
-                    ("primary_text", p.primary_text),
-                    ("success", p.success),
-                    ("warning", p.warning),
-                    ("danger", p.danger),
-                ] {
-                    let ratio = contrast_ratio(fg, bg);
-                    assert!(
-                        ratio >= 4.5,
-                        "{name} {fg_name} (#{fg:06X}) on {bg_name} (#{bg:06X}) contrast {ratio:.2}:1 < 4.5:1"
-                    );
+                for (bg_name, bg) in neutral_bgs {
+                    pairs.push((format!("{fg_name} on {bg_name}"), fg, bg));
                 }
             }
 
-            // Solid button / badge foreground pairs >= 4.5:1
-            assert!(
-                contrast_ratio(p.on_primary, p.primary) >= 4.5,
-                "{name} on_primary on primary"
-            );
+            pairs.push(("on_primary on primary".into(), p.on_primary, p.primary));
+            pairs.push((
+                "on_primary on primary_keycap".into(),
+                p.on_primary,
+                blend_over(p.on_primary, 0x26, p.primary),
+            ));
+
             for (sem_name, sem) in [
                 ("success", p.success),
                 ("warning", p.warning),
                 ("danger", p.danger),
             ] {
-                let ratio = contrast_ratio(p.on_semantic, sem);
-                assert!(
-                    ratio >= 4.5,
-                    "{name} on_semantic on {sem_name} contrast {ratio:.2}:1 < 4.5:1"
-                );
+                pairs.push((format!("on_semantic on {sem_name}"), p.on_semantic, sem));
             }
 
-            // Tinted badges / banners on card and sidebar >= 4.5:1
-            for (bg_name, bg) in [("card", p.card), ("sidebar", p.sidebar)] {
-                let primary_tint_bg = blend(p.primary, 0x26, bg);
-                let ratio = contrast_ratio(p.primary_text, primary_tint_bg);
-                assert!(
-                    ratio >= 4.5,
-                    "{name} primary_text on primary_tint/{bg_name} contrast {ratio:.2}:1 < 4.5:1"
-                );
-                for (sem_name, sem) in [
-                    ("success", p.success),
-                    ("warning", p.warning),
-                    ("danger", p.danger),
-                ] {
-                    let tint_bg = blend(sem, 0x1F, bg);
-                    let ratio = contrast_ratio(sem, tint_bg);
-                    assert!(
-                        ratio >= 4.5,
-                        "{name} {sem_name} on {sem_name}_tint/{bg_name} contrast {ratio:.2}:1 < 4.5:1"
-                    );
+            for (bg_name, bg) in neutral_bgs {
+                pairs.push((format!("primary on {bg_name}"), p.primary, bg));
+            }
+            for (bg_name, bg) in tint_bgs {
+                pairs.push((
+                    format!("primary_text on primary_tint/{bg_name}"),
+                    p.primary_text,
+                    blend_over(p.primary, 0x26, bg),
+                ));
+            }
+
+            for (sem_name, sem) in [
+                ("success", p.success),
+                ("warning", p.warning),
+                ("danger", p.danger),
+            ] {
+                for (bg_name, bg) in neutral_bgs {
+                    pairs.push((format!("{sem_name} on {bg_name}"), sem, bg));
+                }
+                for (bg_name, bg) in tint_bgs {
+                    pairs.push((
+                        format!("{sem_name} on {sem_name}_tint/{bg_name}"),
+                        sem,
+                        blend_over(sem, 0x1F, bg),
+                    ));
                 }
             }
 
-            // Inline code: primary_text on hover >= 4.5:1
-            let inline_ratio = contrast_ratio(p.primary_text, p.hover);
             assert!(
-                inline_ratio >= 4.5,
-                "{name} primary_text on hover contrast {inline_ratio:.2}:1 < 4.5:1"
+                pairs.len() >= 35,
+                "{theme_name} should audit at least 35 pairs"
             );
+            for (label, fg, bg) in pairs {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= WCAG_AA_NORMAL_TEXT,
+                    "{theme_name} {label} (#{fg:06X} on #{bg:06X}) contrast {ratio:.2}:1 < {WCAG_AA_NORMAL_TEXT}:1"
+                );
+            }
 
-            // WCAG 1.4.11 non-text interactive control borders >= 3.0:1 against card and surface
             for (bg_name, bg) in [("card", p.card), ("surface", p.surface)] {
                 let ratio = contrast_ratio(p.border_control, bg);
                 assert!(
-                    ratio >= 3.0,
-                    "{name} border_control on {bg_name} contrast {ratio:.2}:1 < 3.0:1"
+                    ratio >= WCAG_AA_NON_TEXT,
+                    "{theme_name} border_control on {bg_name} contrast {ratio:.2}:1 < {WCAG_AA_NON_TEXT}:1"
                 );
             }
         }
@@ -466,7 +452,9 @@ mod tests {
 
     #[test]
     fn text_floor_is_eleven_pixels() {
-        const { assert!(MIN_TEXT_PX >= 11.0) };
+        const {
+            assert!(MIN_TEXT_PX >= 11.0);
+        }
         for size in [TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
             assert!(size >= MIN_TEXT_PX);
         }

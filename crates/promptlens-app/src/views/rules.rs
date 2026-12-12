@@ -1,10 +1,10 @@
 //! Aba **Regras & Estruturas** (T5 + T14): regras globais/do projeto e estruturas de prompt,
 //! com editor markdown.
 
-use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input};
+use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input_state};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 use promptlens_core::rules::{Rule, Structure, built_in_structures, project_scope};
@@ -14,6 +14,11 @@ fn is_built_in(id: &str) -> bool {
 }
 
 impl PromptLens {
+    fn notify_rule_needs_project(&mut self, cx: &mut Context<Self>) {
+        let msg = self.st.read(cx).l().t("ui.rule_needs_project").to_string();
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+    }
+
     pub fn edit_rule(
         &mut self,
         rule: Option<&Rule>,
@@ -21,6 +26,10 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if project_only && rule.is_none() && self.st.read(cx).project_key().is_none() {
+            self.notify_rule_needs_project(cx);
+            return;
+        }
         let (text, scoped) = match rule {
             Some(r) => (r.text.clone(), !r.scope.is_empty()),
             None => (String::new(), project_only),
@@ -28,6 +37,7 @@ impl PromptLens {
         self.rule_edit = Some(RuleEdit {
             id: rule.map(|r| r.id.clone()),
             project_only: scoped,
+            error: None,
         });
         self.inp
             .rule_body
@@ -37,15 +47,31 @@ impl PromptLens {
     }
 
     pub fn save_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rule_edit.is_none() {
+            return;
+        }
+        let text = self.inp.rule_body.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            if let Some(edit) = &mut self.rule_edit {
+                edit.error = Some("ui.err_rule_body_required");
+            }
+            self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        // Sem projeto, uma regra "do projeto" viraria global em silêncio.
+        if self.rule_edit.as_ref().is_some_and(|e| e.project_only)
+            && self.st.read(cx).project_key().is_none()
+        {
+            self.notify_rule_needs_project(cx);
+            return;
+        }
         let Some(edit) = self.rule_edit.take() else {
             return;
         };
-        let text = self.inp.rule_body.read(cx).value().trim().to_string();
-        if !text.is_empty() {
-            self.st.update(cx, |s, cx| {
-                s.save_rule(edit.id, text, edit.project_only, cx)
-            });
-        }
+        self.st.update(cx, |s, cx| {
+            s.save_rule(edit.id, text, edit.project_only, cx)
+        });
         self.refocus(window, cx);
         cx.notify();
     }
@@ -62,6 +88,8 @@ impl PromptLens {
         };
         self.struct_edit = Some(StructEdit {
             id: structure.map(|s| s.id.clone()),
+            label_error: None,
+            sections_error: None,
         });
         self.inp
             .struct_label
@@ -76,9 +104,9 @@ impl PromptLens {
     }
 
     pub fn save_structure_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.struct_edit.take() else {
+        if self.struct_edit.is_none() {
             return;
-        };
+        }
         let label = self.inp.struct_label.read(cx).value().trim().to_string();
         let sections: Vec<String> = self
             .inp
@@ -94,16 +122,38 @@ impl PromptLens {
             })
             .filter(|l| !l.is_empty())
             .collect();
-        if !label.is_empty() && !sections.is_empty() {
-            self.st
-                .update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
+        let label_error = label.is_empty().then_some("ui.err_struct_name_required");
+        let sections_error = sections
+            .is_empty()
+            .then_some("ui.err_struct_sections_required");
+        if label_error.is_some() || sections_error.is_some() {
+            if let Some(edit) = &mut self.struct_edit {
+                edit.label_error = label_error;
+                edit.sections_error = sections_error;
+            }
+            if label_error.is_some() {
+                self.inp
+                    .struct_label
+                    .update(cx, |i, cx| i.focus(window, cx));
+            } else {
+                self.inp
+                    .struct_sections
+                    .update(cx, |i, cx| i.focus(window, cx));
+            }
+            cx.notify();
+            return;
         }
+        let Some(edit) = self.struct_edit.take() else {
+            return;
+        };
+        self.st
+            .update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
         self.refocus(window, cx);
         cx.notify();
     }
 }
 
-fn tabs(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn tabs(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     div()
         .flex()
         .gap(px(8.))
@@ -112,26 +162,28 @@ fn tabs(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
                 "tab-rules",
                 ui.l.t("rules.tab_rules"),
                 s.rules_tab == RulesTab::Rules,
+                this.focus.get("tab-rules", cx),
             )
-            .on_click(cx.listener(|this, _, _w, cx| {
+            .on_activate(cx, |this, _w, cx| {
                 this.st.update(cx, |s, cx| {
                     s.rules_tab = RulesTab::Rules;
                     cx.notify();
                 })
-            })),
+            }),
         )
         .child(
             ui.pill(
                 "tab-structs",
                 ui.l.t("rules.tab_structures"),
                 s.rules_tab == RulesTab::Structures,
+                this.focus.get("tab-structs", cx),
             )
-            .on_click(cx.listener(|this, _, _w, cx| {
+            .on_activate(cx, |this, _w, cx| {
                 this.st.update(cx, |s, cx| {
                     s.rules_tab = RulesTab::Structures;
                     cx.notify();
                 })
-            })),
+            }),
         )
 }
 
@@ -170,11 +222,15 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .gap(px(10.))
                     .min_w_0()
                     .child(
-                        ui.toggle(("rule-toggle", i), rule.enabled)
-                            .on_click(cx.listener(move |this, _, _w, cx| {
-                                let id = id_toggle.clone();
-                                this.st.update(cx, |s, cx| s.toggle_rule(&id, cx));
-                            })),
+                        ui.toggle(
+                            ("rule-toggle", i),
+                            rule.enabled,
+                            this.focus.get(format!("rule-toggle:{}", rule.id), cx),
+                        )
+                        .on_activate(cx, move |this, _w, cx| {
+                            let id = id_toggle.clone();
+                            this.st.update(cx, |s, cx| s.toggle_rule(&id, cx));
+                        }),
                     )
                     .child(
                         div()
@@ -201,75 +257,114 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .flex()
                     .gap(px(4.))
                     .child(
-                        ui.btn_ghost(("rule-edit", i), ui.l.t("ui.edit"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit_rule(Some(&edit_rule), false, window, cx)
-                            })),
+                        ui.btn_ghost(
+                            ("rule-edit", i),
+                            ui.l.t("ui.edit"),
+                            this.focus.get(format!("rule-edit:{}", rule.id), cx),
+                        )
+                        .on_activate(cx, move |this, window, cx| {
+                            this.edit_rule(Some(&edit_rule), false, window, cx)
+                        }),
                     )
                     .child(
                         ui.btn_confirm(
                             ("rule-del", i),
                             ui.l.t("ui.remove"),
                             this.is_armed(&format!("rule-del:{id_delete}")),
+                            this.focus.get(format!("rule-del:{}", rule.id), cx),
                         )
-                        .on_click(cx.listener(move |this, _, _w, cx| {
+                        .on_activate(cx, move |this, _w, cx| {
                             let id = id_delete.clone();
                             if this.confirm_click(&format!("rule-del:{id}"), cx) {
                                 this.st.update(cx, |s, cx| s.delete_rule(&id, cx));
                             }
-                        })),
+                        }),
                     ),
             )
     }));
 
+    let has_project = project_key.is_some();
     let editor = editing.map(|edit| {
+        let invalid = edit.error.is_some();
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(ui.field_label(ui.l.t("rules.editor")))
             .child(
-                ui.field_frame().child(
+                ui.field_frame_state(invalid).child(
                     Textarea::new(&this.inp.rule_body)
                         .appearance(false)
                         .bordered(false),
                 ),
             )
+            .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(
-                        ui.check_chip(
-                            "rule-scope",
-                            ui.l.t("rules.scope_project"),
-                            project_scope_on || edit.project_only,
-                        )
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            if let Some(e) = &mut this.rule_edit {
-                                e.project_only = !e.project_only;
-                            }
-                            cx.notify();
-                        })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                ui.check_chip(
+                                    "rule-scope",
+                                    ui.l.t("rules.scope_project"),
+                                    has_project && (project_scope_on || edit.project_only),
+                                    this.focus.get("rule-scope", cx),
+                                )
+                                .when(!has_project, |d| d.opacity(0.5))
+                                .on_activate(cx, |this, _w, cx| {
+                                    if this.st.read(cx).project_key().is_none() {
+                                        this.notify_rule_needs_project(cx);
+                                        return;
+                                    }
+                                    if let Some(e) = &mut this.rule_edit {
+                                        e.project_only = !e.project_only;
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .when(!has_project, |d| {
+                                d.child(
+                                    ui.micro(ui.l.t("ui.rule_needs_project"))
+                                        .text_color(p.muted()),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(px(8.))
                             .child(
-                                ui.btn_secondary("rule-cancel", ui.l.t("ui.cancel"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                ui.btn_secondary(
+                                    "rule-cancel",
+                                    ui.l.t("ui.cancel"),
+                                    this.focus.get("rule-cancel", cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    |this, window, cx| {
                                         this.rule_edit = None;
                                         this.refocus(window, cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                ),
                             )
                             .child(
-                                ui.btn_primary("rule-save", ui.l.t("ui.save"), None)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_rule_edit(window, cx)
-                                    })),
+                                ui.btn_primary(
+                                    "rule-save",
+                                    ui.l.t("ui.save"),
+                                    None,
+                                    this.focus.get("rule-save", cx),
+                                )
+                                .on_activate(cx, |this, window, cx| {
+                                    this.save_rule_edit(window, cx)
+                                }),
                             ),
                     ),
             )
@@ -290,16 +385,26 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .flex()
                         .gap(px(8.))
                         .child(
-                            ui.btn_secondary("rule-new-project", ui.l.t("rules.new_project"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.edit_rule(None, true, window, cx)
-                                })),
+                            ui.btn_secondary_state(
+                                "rule-new-project",
+                                ui.l.t("rules.new_project"),
+                                s.project_key().is_some(),
+                                this.focus.get("rule-new-project", cx),
+                            )
+                            .on_activate(cx, |this, window, cx| {
+                                this.edit_rule(None, true, window, cx)
+                            }),
                         )
                         .child(
-                            ui.btn_primary("rule-new", ui.l.t("rules.new"), None)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.edit_rule(None, false, window, cx)
-                                })),
+                            ui.btn_primary(
+                                "rule-new",
+                                ui.l.t("rules.new"),
+                                None,
+                                this.focus.get("rule-new", cx),
+                            )
+                            .on_activate(cx, |this, window, cx| {
+                                this.edit_rule(None, false, window, cx)
+                            }),
                         ),
                 ),
         )
@@ -384,41 +489,58 @@ fn structures_list(
                         })
                         .when(!is_default, |d| {
                             d.child(
-                                ui.btn_ghost(("st-default", i), ui.l.t("rules.set_default"))
-                                    .on_click(cx.listener(move |this, _, _w, cx| {
+                                ui.btn_ghost(
+                                    ("st-default", i),
+                                    ui.l.t("rules.set_default"),
+                                    this.focus.get(format!("st-default:{}", st.id), cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, _w, cx| {
                                         let id = id_default.clone();
                                         this.st.update(cx, |s, cx| {
                                             s.set_default_structure(Some(id), cx)
                                         });
-                                    })),
+                                    },
+                                ),
                             )
                         })
                         .when(!builtin, |d| {
-                            d.child(ui.btn_ghost(("st-edit", i), ui.l.t("ui.edit")).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.edit_structure(Some(&edit_st), window, cx)
-                                }),
-                            ))
+                            d.child(
+                                ui.btn_ghost(
+                                    ("st-edit", i),
+                                    ui.l.t("ui.edit"),
+                                    this.focus.get(format!("st-edit:{}", st.id), cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, window, cx| {
+                                        this.edit_structure(Some(&edit_st), window, cx)
+                                    },
+                                ),
+                            )
                             .child(
                                 ui.btn_confirm(
                                     ("st-del", i),
                                     ui.l.t("ui.remove"),
                                     this.is_armed(&format!("st-del:{id_delete}")),
+                                    this.focus.get(format!("st-del:{}", st.id), cx),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _w, cx| {
+                                .on_activate(
+                                    cx,
+                                    move |this, _w, cx| {
                                         let id = id_delete.clone();
                                         if this.confirm_click(&format!("st-del:{id}"), cx) {
                                             this.st.update(cx, |s, cx| s.delete_structure(&id, cx));
                                         }
                                     },
-                                )),
+                                ),
                             )
                         }),
                 )
         }));
 
-    let editor = this.struct_edit.as_ref().map(|_| {
+    let editor = this.struct_edit.as_ref().map(|edit| {
         div()
             .flex()
             .flex_col()
@@ -428,30 +550,51 @@ fn structures_list(
             .border_1()
             .border_color(p.border())
             .child(ui.field_label(ui.l.t("rules.struct_name")))
-            .child(framed_input(ui, &this.inp.struct_label))
+            .child(framed_input_state(
+                ui,
+                &this.inp.struct_label,
+                edit.label_error.is_some(),
+            ))
+            .when_some(edit.label_error, |d, key| {
+                d.child(ui.field_error(ui.l.t(key)))
+            })
             .child(ui.field_label(ui.l.t("rules.struct_sections")))
             .child(
-                ui.field_frame().child(
+                ui.field_frame_state(edit.sections_error.is_some()).child(
                     Textarea::new(&this.inp.struct_sections)
                         .appearance(false)
                         .bordered(false),
                 ),
             )
+            .when_some(edit.sections_error, |d, key| {
+                d.child(ui.field_error(ui.l.t(key)))
+            })
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(ui.btn_secondary("st-cancel", ui.l.t("ui.cancel")).on_click(
-                        cx.listener(|this, _, window, cx| {
+                    .child(
+                        ui.btn_secondary(
+                            "st-cancel",
+                            ui.l.t("ui.cancel"),
+                            this.focus.get("st-cancel", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| {
                             this.struct_edit = None;
                             this.refocus(window, cx);
                             cx.notify();
                         }),
-                    ))
-                    .child(ui.btn_primary("st-save", ui.l.t("ui.save"), None).on_click(
-                        cx.listener(|this, _, window, cx| this.save_structure_edit(window, cx)),
-                    )),
+                    )
+                    .child(
+                        ui.btn_primary(
+                            "st-save",
+                            ui.l.t("ui.save"),
+                            None,
+                            this.focus.get("st-save", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| this.save_structure_edit(window, cx)),
+                    ),
             )
     });
 
@@ -466,12 +609,13 @@ fn structures_list(
                 .justify_between()
                 .child(ui.body_sm(ui.l.t("rules.struct_sub")))
                 .child(
-                    ui.btn_primary("st-new", ui.l.t("rules.struct_new"), None)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.edit_structure(None, window, cx)
-                            }),
-                        ),
+                    ui.btn_primary(
+                        "st-new",
+                        ui.l.t("rules.struct_new"),
+                        None,
+                        this.focus.get("st-new", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.edit_structure(None, window, cx)),
                 ),
         )
         .child(list)
@@ -490,7 +634,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .flex_col()
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("rules.title")))
-        .child(tabs(ui, s, cx))
+        .child(tabs(this, ui, s, cx))
         .child(match s.rules_tab {
             RulesTab::Rules => rules_list(this, ui, s, cx),
             RulesTab::Structures => structures_list(this, ui, s, cx),

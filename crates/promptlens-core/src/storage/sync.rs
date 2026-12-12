@@ -10,7 +10,7 @@
 //!   detectadas por hash do conteúdo (`sync-meta.json`), então nenhum ponto de gravação precisa
 //!   conhecer o sync; exclusões viram *tombstones* para não ressuscitarem na outra máquina.
 
-use super::{Result, Storage, StorageError, now_ms};
+use super::{Result, Storage, StorageError, now_ms, read_json_optional, write_json_atomic};
 use crate::context::secrets::redact_secrets_counted;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};
 use crate::rules::{Rule, Structure};
@@ -262,13 +262,9 @@ where
 }
 
 fn read_sync_file(path: &Path) -> Result<Option<SyncFile>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) if t.trim().is_empty() => return Ok(None),
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
+    let Some(file) = read_json_optional::<SyncFile>(path)? else {
+        return Ok(None);
     };
-    let file: SyncFile = serde_json::from_str(&text)?;
     if file.version > SYNC_VERSION {
         return Err(StorageError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -279,20 +275,17 @@ fn read_sync_file(path: &Path) -> Result<Option<SyncFile>> {
 }
 
 fn write_sync_file(path: &Path, file: &SyncFile) -> Result<()> {
-    let text = serde_json::to_string_pretty(file)?;
     // Cinto e suspensório: o arquivo compartilhado jamais carrega um segredo.
-    if redact_secrets_counted(&text).1 > 0 {
-        return Err(StorageError::SecretDetected("arquivo de sync"));
-    }
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    write_json_atomic(path, file, Some("arquivo de sync"))
+}
+
+struct PreparedSync {
+    rules: Vec<Rule>,
+    structures: Vec<Structure>,
+    quick: QuickLibrary,
+    meta: SyncMeta,
+    file: SyncFile,
+    report: SyncReport,
 }
 
 impl Storage {
@@ -300,8 +293,8 @@ impl Storage {
         self.load_json::<SyncMeta>(META_FILE).unwrap_or_default()
     }
 
-    /// Núcleo: mescla `remote` no estado local, grava o local e devolve o arquivo mesclado.
-    fn merge_remote(&self, remote: Option<SyncFile>, now: i64) -> Result<(SyncFile, SyncReport)> {
+    /// Mescla `remote` com o estado local apenas em memória (sem gravar nada em disco).
+    fn prepare_merge(&self, remote: Option<SyncFile>, now: i64) -> Result<PreparedSync> {
         let mut meta = self.sync_meta();
         let remote = remote.unwrap_or(SyncFile {
             version: SYNC_VERSION,
@@ -340,13 +333,6 @@ impl Storage {
             remote.quick_prompts,
             now,
         );
-        self.save_rules(rules.items.clone())?;
-        self.save_structures(structures.items.clone())?;
-        self.save_quick(QuickLibrary {
-            folders: folders.items.clone(),
-            prompts: prompts.items.clone(),
-        })?;
-        self.save_json(META_FILE, &meta, false)?;
         let report = SyncReport {
             pulled: rules.pulled + structures.pulled + folders.pulled + prompts.pulled,
             pushed: rules.pushed + structures.pushed + folders.pushed + prompts.pushed,
@@ -360,7 +346,26 @@ impl Storage {
             quick_folders: folders.entries,
             quick_prompts: prompts.entries,
         };
-        Ok((file, report))
+        Ok(PreparedSync {
+            rules: rules.items,
+            structures: structures.items,
+            quick: QuickLibrary {
+                folders: folders.items,
+                prompts: prompts.items,
+            },
+            meta,
+            file,
+            report,
+        })
+    }
+
+    /// Persiste no disco local o resultado de um merge já preparado.
+    fn commit_merge(&self, prepared: &PreparedSync) -> Result<()> {
+        self.save_rules(prepared.rules.clone())?;
+        self.save_structures(prepared.structures.clone())?;
+        self.save_quick(prepared.quick.clone())?;
+        self.save_json(META_FILE, &prepared.meta, false)?;
+        Ok(())
     }
 
     /// Sync completo: puxa o que for mais novo no arquivo e grava o resultado de volta.
@@ -370,16 +375,18 @@ impl Storage {
 
     pub fn sync_with_file_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
         let remote = read_sync_file(path)?;
-        let (file, report) = self.merge_remote(remote, now)?;
-        write_sync_file(path, &file)?;
-        Ok(report)
+        let prepared = self.prepare_merge(remote, now)?;
+        write_sync_file(path, &prepared.file)?;
+        self.commit_merge(&prepared)?;
+        Ok(prepared.report)
     }
 
     /// Export manual: grava só o estado local no destino (nada é puxado de lá).
     pub fn export_json(&self, path: &Path) -> Result<SyncReport> {
-        let (file, report) = self.merge_remote(None, now_ms())?;
-        write_sync_file(path, &file)?;
-        Ok(report)
+        let prepared = self.prepare_merge(None, now_ms())?;
+        write_sync_file(path, &prepared.file)?;
+        self.commit_merge(&prepared)?;
+        Ok(prepared.report)
     }
 
     /// Import manual: traz os itens mais novos do arquivo, sem alterá-lo.
@@ -389,8 +396,9 @@ impl Storage {
 
     pub fn import_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
         let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
-        let (_, report) = self.merge_remote(Some(remote), now)?;
-        Ok(report)
+        let prepared = self.prepare_merge(Some(remote), now)?;
+        self.commit_merge(&prepared)?;
+        Ok(prepared.report)
     }
 }
 
@@ -650,5 +658,53 @@ mod tests {
         let file = dir.path().join("sync.json");
         std::fs::write(&file, r#"{"version":99,"exportedAt":0}"#).unwrap();
         assert!(a.sync_with_file(&file).is_err());
+    }
+
+    #[test]
+    fn failed_remote_write_leaves_local_files_untouched() {
+        let (dir, a) = store();
+        a.save_rules(vec![rule("local", "keep me")]).unwrap();
+        let rules_before = std::fs::read_to_string(a.dir().join("rules.json")).unwrap();
+        assert!(!a.dir().join(META_FILE).exists());
+
+        // Create a remote file in a read-only directory so reading succeeds but writing .tmp fails
+        let ro_dir = dir.path().join("readonly");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        let remote_file = ro_dir.join("sync.json");
+        let remote = SyncFile {
+            version: SYNC_VERSION,
+            exported_at: 5_000,
+            rules: vec![SyncEntry {
+                id: "remote".into(),
+                updated_at: 5_000,
+                deleted: false,
+                value: Some(rule("remote", "from remote")),
+            }],
+            structures: vec![],
+            quick_folders: vec![],
+            quick_prompts: vec![],
+        };
+        std::fs::write(&remote_file, serde_json::to_string(&remote).unwrap()).unwrap();
+
+        // Pointing sync_with_file_at to a path whose .tmp sibling is a directory guarantees write_sync_file fails
+        // deterministically even when running as root on Unix or on Windows.
+        let blocking_tmp = ro_dir.join("sync.json.tmp");
+        std::fs::create_dir_all(&blocking_tmp).unwrap();
+
+        let err = a.sync_with_file_at(&remote_file, 6_000);
+        assert!(
+            err.is_err(),
+            "remote write should fail when .tmp is a directory"
+        );
+
+        // Local files and sync-meta.json must remain untouched
+        assert_eq!(
+            std::fs::read_to_string(a.dir().join("rules.json")).unwrap(),
+            rules_before
+        );
+        assert!(
+            !a.dir().join(META_FILE).exists(),
+            "sync-meta.json must not be created on remote failure"
+        );
     }
 }

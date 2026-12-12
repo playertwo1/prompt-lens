@@ -3,7 +3,7 @@ name: Windows Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -21,11 +21,16 @@ jobs:
       - name: Checkout tag
         uses: actions/checkout@v4
 
-      - name: Verify tag matches Cargo.toml version
+      - name: Verify tag format and Cargo.toml version parity
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            Write-Error "Release tag '$tag' does not match strict semver format '^v[0-9]+\.[0-9]+\.[0-9]+$'."
+            exit 1
+          }
           $inWorkspacePackage = $false
           $cargoVersion = $null
           foreach ($line in Get-Content -LiteralPath 'Cargo.toml') {
@@ -44,16 +49,11 @@ jobs:
             exit 1
           }
           $expectedTag = "v$cargoVersion"
-          if ($env:GITHUB_REF_NAME -cne $expectedTag) {
-            Write-Error "Tag '$($env:GITHUB_REF_NAME)' does not match Cargo.toml version '$cargoVersion' (expected '$expectedTag')."
+          if ($tag -cne $expectedTag) {
+            Write-Error "Tag '$tag' does not match Cargo.toml version '$cargoVersion' (expected '$expectedTag')."
             exit 1
           }
-          Write-Host "Verified tag $($env:GITHUB_REF_NAME) matches Cargo.toml version $cargoVersion."
-
-      - name: Install Rust MSVC toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
+          Write-Host "Verified tag $tag matches Cargo.toml version $cargoVersion."
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -61,49 +61,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked -p promptlens-app
 
-      - name: Stage release assets and checksums
+      - name: Package release assets and checksums
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = $env:GITHUB_REF_NAME
-          $binaryPath = 'target\release\promptlens.exe'
-          $iconPath = 'assets\promptlens.ico'
-          $installerPath = 'scripts\install-local.ps1'
-
-          foreach ($required in @($binaryPath, $iconPath, $installerPath)) {
-            if (-not (Test-Path -LiteralPath $required)) {
-              throw "Required release input not found: $required"
-            }
-          }
-
-          $distDir = Join-Path $PWD 'dist\release'
-          $zipStageDir = Join-Path $PWD 'dist\zip-stage'
-          New-Item -ItemType Directory -Force -Path $distDir, $zipStageDir | Out-Null
-
-          $exeName = "PromptLens-$tag-windows-x64.exe"
-          $zipName = "PromptLens-$tag-windows-x64.zip"
-          $exeDest = Join-Path $distDir $exeName
-          $zipDest = Join-Path $distDir $zipName
-
-          Copy-Item -LiteralPath $binaryPath -Destination $exeDest -Force
-
-          Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $zipStageDir 'promptlens.exe') -Force
-          Copy-Item -LiteralPath $iconPath -Destination (Join-Path $zipStageDir 'promptlens.ico') -Force
-          Copy-Item -LiteralPath $installerPath -Destination (Join-Path $zipStageDir 'install-local.ps1') -Force
-          Compress-Archive -Path (Join-Path $zipStageDir '*') -DestinationPath $zipDest -Force
-
-          $checksumLines = foreach ($fileName in @($exeName, $zipName)) {
-            $filePath = Join-Path $distDir $fileName
-            $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $fileName"
-          }
-          $checksumPath = Join-Path $distDir 'SHA256SUMS.txt'
-          $checksumContent = ($checksumLines -join "`n") + "`n"
-          [System.IO.File]::WriteAllText($checksumPath, $checksumContent, [System.Text.UTF8Encoding]::new($false))
-
-          Get-ChildItem -LiteralPath $distDir
-          Get-Content -LiteralPath $checksumPath
+          & ./scripts/package-windows.ps1 -Tag $env:GITHUB_REF_NAME -OutputDir dist/release
 
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@v4
@@ -147,6 +110,7 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
+          set -euo pipefail
           gh release create "$GITHUB_REF_NAME" \
             "release/PromptLens-${GITHUB_REF_NAME}-windows-x64.exe" \
             "release/PromptLens-${GITHUB_REF_NAME}-windows-x64.zip" \

@@ -4,8 +4,10 @@ use crate::app::Pop;
 use crate::app::PromptLens;
 use crate::state::{AppState, Tab, ago};
 use crate::theme::{RADIUS_SM, TEXT_MICRO};
-use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use crate::widgets::{KeyboardControl as _, Ui};
+use gpui::{
+    AnyElement, Context, IntoElement, KeyDownEvent, ParentElement, Styled, div, prelude::*, px,
+};
 use gpui_component::input::Input;
 use promptlens_core::storage::history::Entry;
 
@@ -28,10 +30,16 @@ fn project_name(path: &Option<String>, none: &str) -> String {
     }
 }
 
+fn delete_confirm_key(id: i64) -> String {
+    format!("h-delete:{id}")
+}
+
 fn filter_button(
+    this: &PromptLens,
     ui: &Ui,
     id: &'static str,
     label: String,
+    active: bool,
     pop: Pop,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
@@ -45,24 +53,42 @@ fn filter_button(
         .py(px(6.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(p.border())
-        .bg(p.card())
+        .border_color(if active { p.primary() } else { p.border() })
+        .bg(if active { p.primary_tint() } else { p.card() })
         .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
-        .child(ui.label(label).text_color(p.text2()))
+        .hover(move |d| d.bg(if active { p.primary_tint() } else { p.hover() }))
+        .focusable_ring(this.focus.get(id, cx), p)
+        .child(
+            ui.label(label)
+                .text_color(if active { p.primary() } else { p.text2() }),
+        )
         .child(
             div()
                 .text_size(px(TEXT_MICRO))
-                .text_color(p.muted())
+                .text_color(if active { p.primary() } else { p.muted() })
                 .child("▾"),
         )
-        .on_click(cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx)))
+        .on_activate_at(cx, move |this, anchor, window, cx| match anchor {
+            Some(anchor) => this.open_pop_at(pop, anchor, window, cx),
+            None => this.open_pop(pop, window, cx),
+        })
 }
 
-fn row(ui: &Ui, s: &AppState, i: usize, e: &Entry, cx: &Context<PromptLens>) -> impl IntoElement {
+fn row(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    i: usize,
+    e: &Entry,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     let selected = s.history_selected == Some(e.id);
     let id = e.id;
+    let reuse = e.original.clone();
+    let focus_key = format!("hist:{id}");
+    let focus = this.focus.get(focus_key, cx);
+    let click_focus = focus.clone();
     div()
         .id(("hist", i))
         .flex()
@@ -75,6 +101,7 @@ fn row(ui: &Ui, s: &AppState, i: usize, e: &Entry, cx: &Context<PromptLens>) -> 
         .cursor_pointer()
         .when(selected, |d| d.bg(p.primary_tint()))
         .when(!selected, |d| d.hover(|d| d.bg(p.hover())))
+        .focusable_ring(focus, p)
         .child(
             div()
                 .flex()
@@ -90,11 +117,71 @@ fn row(ui: &Ui, s: &AppState, i: usize, e: &Entry, cx: &Context<PromptLens>) -> 
         )
         .child(ui.label(short(&e.original, 90)).text_color(p.text()))
         .child(ui.mono(e.model.clone(), TEXT_MICRO).text_color(p.muted()))
-        .on_click(cx.listener(move |this, _, _w, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
+            click_focus.focus(window, cx);
             this.st.update(cx, |s, cx| {
                 s.history_selected = Some(id);
                 cx.notify();
             })
+        }))
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.modifiers.control
+                || event.keystroke.modifiers.alt
+                || event.keystroke.modifiers.platform
+            {
+                return;
+            }
+            match event.keystroke.key.as_str() {
+                "down" | "up" => {
+                    let down = event.keystroke.key.as_str() == "down";
+                    let target_id = {
+                        let s = this.st.read(cx);
+                        let len = s.history.len();
+                        if len == 0 {
+                            None
+                        } else {
+                            let cur = s
+                                .history
+                                .iter()
+                                .position(|entry| entry.id == id)
+                                .unwrap_or(i);
+                            let next = if down {
+                                (cur + 1) % len
+                            } else {
+                                (cur + len - 1) % len
+                            };
+                            Some(s.history[next].id)
+                        }
+                    };
+                    if let Some(next_id) = target_id {
+                        cx.stop_propagation();
+                        this.st.update(cx, |s, cx| {
+                            s.history_selected = Some(next_id);
+                            cx.notify();
+                        });
+                        if let Some(handle) = this.focus.lookup(&format!("hist:{next_id}")) {
+                            handle.focus(window, cx);
+                        }
+                    }
+                }
+                "space" => {
+                    cx.stop_propagation();
+                    this.st.update(cx, |s, cx| {
+                        s.history_selected = Some(id);
+                        cx.notify();
+                    });
+                }
+                "enter" => {
+                    cx.stop_propagation();
+                    this.st.update(cx, |s, cx| {
+                        s.history_selected = Some(id);
+                        cx.notify();
+                    });
+                    this.set_composer(&reuse, window, cx);
+                    this.set_tab(Tab::Improve, window, cx);
+                }
+                _ => {}
+            }
         }))
 }
 
@@ -148,37 +235,60 @@ fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> An
                 .flex_wrap()
                 .gap(px(8.))
                 .child(
-                    ui.btn_primary("h-reuse", ui.l.t("ui.reuse"), None)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_composer(&reuse, window, cx);
-                            this.set_tab(Tab::Improve, window, cx);
-                        })),
+                    ui.btn_primary(
+                        "h-reuse",
+                        ui.l.t("ui.reuse"),
+                        None,
+                        this.focus.get("h-reuse", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        this.set_composer(&reuse, window, cx);
+                        this.set_tab(Tab::Improve, window, cx);
+                    }),
                 )
                 .child(
-                    ui.btn_secondary("h-copy", ui.l.t("ui.copy")).on_click(
-                        cx.listener(move |this, _, _w, cx| this.copy_text(copy.clone(), cx)),
-                    ),
+                    ui.btn_secondary("h-copy", ui.l.t("ui.copy"), this.focus.get("h-copy", cx))
+                        .on_activate(cx, move |this, _w, cx| this.copy_text(copy.clone(), cx)),
                 )
                 .child(
-                    ui.btn_secondary("h-paste", ui.l.t("ui.paste_back"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.paste_text(paste.clone(), window, cx)
-                        })),
+                    ui.btn_secondary(
+                        "h-paste",
+                        ui.l.t("ui.paste_back"),
+                        this.focus.get("h-paste", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        this.paste_text(paste.clone(), window, cx)
+                    }),
                 )
-                .child(
-                    ui.btn_confirm("h-delete", ui.l.t("ui.delete"), this.is_armed("h-delete"))
-                        .on_click(cx.listener(move |this, _, _w, cx| {
-                            if this.confirm_click("h-delete", cx) {
-                                this.st.update(cx, |s, cx| s.delete_history(id, cx))
-                            }
-                        })),
-                ),
+                .child({
+                    // Armado por entrada: trocar a seleção nunca herda a confirmação.
+                    let delete_key = delete_confirm_key(id);
+                    ui.btn_confirm(
+                        "h-delete",
+                        ui.l.t("ui.delete"),
+                        this.is_armed(&delete_key),
+                        this.focus.get("h-delete", cx),
+                    )
+                    .on_activate(cx, move |this, _w, cx| {
+                        if this.confirm_click(&delete_key, cx) {
+                            this.st.update(cx, |s, cx| s.delete_history(id, cx))
+                        }
+                    })
+                }),
         )
         .into_any_element()
 }
 
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
+    let list_w =
+        promptlens_platform::geometry::history_list_width(viewport_w, crate::theme::SIDEBAR_WIDTH);
     let none = ui.l.t("ui.no_project_short").to_string();
     let project_label = match &s.history_project {
         Some(path) => project_name(&Some(path.clone()), &none),
@@ -189,6 +299,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .clone()
         .unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
     let selected = s.history.iter().find(|e| Some(e.id) == s.history_selected);
+    let any_filter = !s.history_query.trim().is_empty()
+        || s.history_project.is_some()
+        || s.history_model.is_some();
 
     div()
         .flex_1()
@@ -210,6 +323,12 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .gap(px(10.))
                         .child(
                             ui.micro(
+                                ui.l.f("ui.history_loaded", &[("n", &s.history.len().to_string())]),
+                            )
+                            .text_color(p.text2()),
+                        )
+                        .child(
+                            ui.micro(
                                 ui.l.f("ui.history_count", &[("n", &s.history_count.to_string())]),
                             )
                             .text_color(p.muted()),
@@ -219,14 +338,13 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                 "h-clear",
                                 ui.l.t("ui.clear_history"),
                                 this.is_armed("h-clear"),
+                                this.focus.get("h-clear", cx),
                             )
-                            .on_click(cx.listener(
-                                |this, _, _w, cx| {
-                                    if this.confirm_click("h-clear", cx) {
-                                        this.st.update(cx, |s, cx| s.clear_history(cx))
-                                    }
-                                },
-                            )),
+                            .on_activate(cx, |this, _w, cx| {
+                                if this.confirm_click("h-clear", cx) {
+                                    this.st.update(cx, |s, cx| s.clear_history(cx))
+                                }
+                            }),
                         ),
                 ),
         )
@@ -245,19 +363,43 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     ),
                 )
                 .child(filter_button(
+                    this,
                     ui,
                     "f-project",
                     project_label,
+                    s.history_project.is_some(),
                     Pop::HistoryProject,
                     cx,
                 ))
                 .child(filter_button(
+                    this,
                     ui,
                     "f-model",
                     model_label,
+                    s.history_model.is_some(),
                     Pop::HistoryModel,
                     cx,
-                )),
+                ))
+                .when(any_filter, |d| {
+                    d.child(
+                        ui.btn_ghost(
+                            "f-clear",
+                            ui.l.t("ui.clear_filters"),
+                            this.focus.get("f-clear", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| {
+                            this.inp
+                                .history_search
+                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.st.update(cx, |s, cx| {
+                                s.history_query.clear();
+                                s.history_project = None;
+                                s.history_model = None;
+                                s.search_history(cx);
+                            });
+                        }),
+                    )
+                }),
         )
         .child(
             div()
@@ -266,26 +408,60 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .flex()
                 .gap(px(16.))
                 .child(
-                    ui.card().w(px(420.)).min_h_0().flex().flex_col().child(
-                        div()
-                            .id("hist-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .when(s.history.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .p(px(16.))
-                                        .child(ui.body_sm(ui.l.t("ui.history_empty"))),
+                    ui.card()
+                        .w(px(list_w))
+                        .flex_none()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("hist-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .when(s.history.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .p(px(16.))
+                                            .child(ui.body_sm(ui.l.t("ui.history_empty"))),
+                                    )
+                                })
+                                .children(
+                                    s.history
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, e)| row(this, ui, s, i, e, cx)),
                                 )
-                            })
-                            .children(
-                                s.history
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, e)| row(ui, s, i, e, cx)),
-                            ),
-                    ),
+                                .when(s.history_has_more, |d| {
+                                    let loading = s.history_loading_more;
+                                    let label = if loading {
+                                        ui.l.t("ui.loading_more")
+                                    } else {
+                                        ui.l.t("ui.load_more")
+                                    };
+                                    d.child(
+                                        div().flex().justify_center().p(px(10.)).child(
+                                            ui.btn_secondary_state(
+                                                "h-load-more",
+                                                label,
+                                                !loading,
+                                                this.focus.get("h-load-more", cx),
+                                            )
+                                            .when(
+                                                !loading,
+                                                |b| {
+                                                    b.on_activate(cx, |this, _w, cx| {
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.load_more_history(cx)
+                                                        })
+                                                    })
+                                                },
+                                            ),
+                                        ),
+                                    )
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -294,8 +470,25 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .children(selected.map(|e| detail(this, ui, e, cx))),
+                        .when_some(selected, |d, e| d.child(detail(this, ui, e, cx)))
+                        .when(selected.is_none(), |d| {
+                            d.flex()
+                                .items_center()
+                                .justify_center()
+                                .child(ui.body_sm(ui.l.t("ui.history_pick")).text_color(p.muted()))
+                        }),
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_confirm_key_is_scoped_per_entry_id() {
+        assert_eq!(delete_confirm_key(42), "h-delete:42");
+        assert_ne!(delete_confirm_key(42), delete_confirm_key(43));
+    }
 }

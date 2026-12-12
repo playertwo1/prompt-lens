@@ -15,15 +15,28 @@ fn words(text: &str) -> Vec<Range<usize>> {
 
 pub(crate) type Change = (Range<usize>, Range<usize>);
 
+#[derive(Clone)]
+pub(crate) struct DiffResult {
+    pub(crate) edits: Vec<Change>,
+    pub(crate) truncated_large: bool,
+}
+
 // Longest common subsequence, with a hard ceiling on the matrix for large pastes.
-pub(crate) fn changes(a: &str, b: &str) -> Vec<Change> {
+pub(crate) fn changes(a: &str, b: &str) -> DiffResult {
     if a == b {
-        return vec![];
+        return DiffResult {
+            edits: vec![],
+            truncated_large: false,
+        };
     }
     let (x, y) = (words(a), words(b));
     let (m, n) = (x.len(), y.len());
-    if m.saturating_mul(n) > 500_000 || m == 0 || n == 0 {
-        return vec![(0..a.len(), 0..b.len())];
+    let truncated_large = m.saturating_mul(n) > 500_000;
+    if truncated_large || m == 0 || n == 0 {
+        return DiffResult {
+            edits: vec![(0..a.len(), 0..b.len())],
+            truncated_large,
+        };
     }
     let at = |i: usize, j: usize| i * (n + 1) + j;
     let same = |i: usize, j: usize| a[x[i].clone()] == b[y[j].clone()];
@@ -60,7 +73,10 @@ pub(crate) fn changes(a: &str, b: &str) -> Vec<Change> {
         }
         edits.push((start.0..left(i), start.1..right(j)));
     }
-    edits
+    DiffResult {
+        edits,
+        truncated_large: false,
+    }
 }
 
 pub(super) fn panel(
@@ -72,6 +88,7 @@ pub(super) fn panel(
     let Some(r) = &s.result else {
         return div().into_any_element();
     };
+    let p = ui.p;
     let previous = s
         .undo
         .iter()
@@ -80,9 +97,10 @@ pub(super) fn panel(
         .find(|other| other.original == r.original && other.text != r.text);
     let active = previous.filter(|_| this.compare_previous);
     let base = active.map_or(&r.original, |other| &other.text);
-    let edits = this.cached_diff(base, &r.text);
+    let diff = this.cached_diff(base, &r.text);
+    let edits = &diff.edits;
     let side = |new: bool, value: &str| {
-        let color = if new { ui.p.success() } else { ui.p.danger() };
+        let color = if new { p.success() } else { p.danger() };
         let marks: Vec<_> = edits
             .iter()
             .map(|(a, b)| if new { b } else { a })
@@ -98,104 +116,199 @@ pub(super) fn panel(
                 )
             })
             .collect();
-        div()
+        ui.card()
             .flex_1()
             .min_w_0()
-            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
             .child(
-                ui.label(if new {
-                    format!("+ {}", r.model)
-                } else {
-                    active.map_or_else(
-                        || format!("− {}", ui.l.t("ui.original")),
-                        |other| format!("− {}", other.model),
-                    )
-                })
-                .text_color(color),
+                div()
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(
+                        ui.label(if new {
+                            format!("+ {}", r.model)
+                        } else {
+                            active.map_or_else(
+                                || format!("− {}", ui.l.t("ui.original")),
+                                |other| format!("− {}", other.model),
+                            )
+                        })
+                        .text_color(color),
+                    ),
             )
             .child(div().child(StyledText::new(value.to_owned()).with_highlights(marks)))
     };
-    div()
-        .id("revision")
-        .when(previous.is_some(), |d| {
-            d.child(
-                ui.btn_secondary(
-                    "compare-base",
-                    if active.is_some() {
-                        ui.l.t("ui.original")
-                    } else {
-                        ui.l.t("ui.previous_version")
-                    },
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.compare_previous = !this.compare_previous;
-                    cx.notify();
-                })),
-            )
-        })
-        .when_some(active, |d, other| {
-            let other = other.clone();
-            d.child(
-                ui.btn_secondary("use-previous", ui.l.t("ui.use_version"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.st.update(cx, |s, cx| {
-                            if let Some(current) = s.result.replace(other.clone()) {
-                                s.undo.push(crate::state::UndoEntry {
-                                    text: current.original.clone(),
-                                    result: Some(current),
-                                });
-                            }
-                            cx.notify();
-                        });
-                        this.comparing = false;
-                        cx.notify();
-                    })),
-            )
-        })
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+
+    let action_bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
         .child(
             div()
                 .flex()
-                .gap(px(8.))
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .when(previous.is_some(), |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            "compare-base",
+                            if active.is_some() {
+                                ui.l.t("ui.original")
+                            } else {
+                                ui.l.t("ui.previous_version")
+                            },
+                            this.focus.get("compare-base", cx),
+                        )
+                        .on_activate(cx, |this, _, cx| {
+                            this.compare_previous = !this.compare_previous;
+                            cx.notify();
+                        }),
+                    )
+                })
+                .when_some(active, |d, other| {
+                    let other = other.clone();
+                    d.child(
+                        ui.btn_secondary(
+                            "use-previous",
+                            ui.l.t("ui.use_version"),
+                            this.focus.get("use-previous", cx),
+                        )
+                        .on_activate(cx, move |this, _, cx| {
+                            this.st.update(cx, |s, cx| {
+                                if let Some(current) = s.result.replace(other.clone()) {
+                                    s.undo.push(crate::state::UndoEntry {
+                                        text: current.original.clone(),
+                                        result: Some(current),
+                                    });
+                                }
+                                cx.notify();
+                            });
+                            this.comparing = false;
+                            cx.notify();
+                        }),
+                    )
+                }),
+        )
+        .child(
+            ui.btn_secondary(
+                "restore",
+                ui.l.t("ui.restore_original"),
+                this.focus.get("restore", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    if let Some(r) = &s.result {
+                        s.replace_result_text_undoable(r.original.clone(), cx);
+                    }
+                });
+                this.comparing = false;
+                cx.notify();
+            }),
+        );
+
+    let overflow_count = edits.len().saturating_sub(64);
+    let hunks_card = (!edits.is_empty()).then(|| {
+        ui.card()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        ui.micro(ui.l.t("ui.hunk_revert_title"))
+                            .text_color(p.muted()),
+                    )
+                    .when(overflow_count > 0, |d| {
+                        d.child(
+                            ui.micro(
+                                ui.l.f("ui.hunk_overflow", &[("n", &overflow_count.to_string())]),
+                            )
+                            .text_color(p.warning()),
+                        )
+                    }),
+            )
+            .child(div().flex().flex_wrap().gap(px(6.)).children(
+                edits.iter().enumerate().take(64).map(|(i, (a, b))| {
+                    let replacement = base[a.clone()].to_owned();
+                    let removed = &r.text[b.clone()];
+                    let label = if replacement.is_empty() {
+                        format!("− {removed}")
+                    } else {
+                        format!("↶ {replacement}")
+                    };
+                    let b = b.clone();
+                    ui.btn_ghost(
+                        ("revert", i),
+                        label.chars().take(48).collect::<String>(),
+                        this.focus.get(format!("revert:{i}"), cx),
+                    )
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.surface())
+                    .on_activate(cx, move |this, _, cx| {
+                        this.st.update(cx, |s, cx| {
+                            if let Some(result) = &s.result {
+                                let mut text = result.text.clone();
+                                if text.get(b.clone()).is_some() {
+                                    text.replace_range(b.clone(), &replacement);
+                                    s.replace_result_text_undoable(text, cx);
+                                }
+                            }
+                        });
+                    })
+                }),
+            ))
+    });
+
+    div()
+        .id("revision")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(px(12.))
+        .overflow_y_scroll()
+        .child(action_bar)
+        .when(diff.truncated_large, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.warning())
+                    .bg(p.warning_tint())
+                    .child(
+                        ui.micro(ui.l.t("ui.large_diff_notice"))
+                            .text_color(p.warning()),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
                 .child(side(false, base))
                 .child(side(true, &r.text)),
         )
-        .child(
-            ui.btn_secondary("restore", ui.l.t("ui.restore_original"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.st.update(cx, |s, cx| {
-                        if let Some(r) = &s.result {
-                            s.set_result_text(r.original.clone(), cx);
-                        }
-                    });
-                    this.comparing = false;
-                    cx.notify();
-                })),
-        )
-        .children(edits.iter().enumerate().take(64).map(|(i, (a, b))| {
-            let replacement = base[a.clone()].to_owned();
-            let removed = &r.text[b.clone()];
-            let label = if replacement.is_empty() {
-                format!("− {removed}")
-            } else {
-                format!("↶ {replacement}")
-            };
-            let b = b.clone();
-            ui.btn_ghost(("revert", i), label.chars().take(48).collect::<String>())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.st.update(cx, |s, cx| {
-                        if let Some(result) = &s.result {
-                            let mut text = result.text.clone();
-                            if text.get(b.clone()).is_some() {
-                                text.replace_range(b.clone(), &replacement);
-                                s.set_result_text(text, cx);
-                            }
-                        }
-                    });
-                }))
-        }))
+        .children(hunks_card)
         .into_any_element()
 }
 
@@ -203,16 +316,26 @@ pub(super) fn panel(
 fn highlights_lost_constraint_and_round_trips_unicode() {
     let a = "Corrija ação.rs e preserve os dados antes de sair.";
     let b = "Corrija ação.rs antes de sair. Teste.";
-    let edits = changes(a, b);
+    let diff = changes(a, b);
+    assert!(!diff.truncated_large);
     assert!(
-        edits
+        diff.edits
             .iter()
             .any(|(r, _)| a[r.clone()].contains("preserve os dados"))
     );
     let mut text = b.to_string();
-    for (x, y) in edits.into_iter().rev() {
+    for (x, y) in diff.edits.into_iter().rev() {
         text.replace_range(y, &a[x]);
     }
     assert_eq!(text, a);
-    assert!(changes(a, a).is_empty());
+    assert!(changes(a, a).edits.is_empty());
+}
+
+#[test]
+fn large_diff_sets_truncated_large_flag() {
+    let a = "word ".repeat(800);
+    let b = "other ".repeat(800);
+    let diff = changes(&a, &b);
+    assert!(diff.truncated_large);
+    assert_eq!(diff.edits.len(), 1);
 }

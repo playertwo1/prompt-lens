@@ -7,6 +7,7 @@ use crate::context::secrets::redact_secrets;
 use rusqlite::{Connection, Row, params};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS history (
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE INDEX IF NOT EXISTS history_created ON history(created_ms DESC);
 CREATE INDEX IF NOT EXISTS history_project ON history(project);
+CREATE INDEX IF NOT EXISTS history_model ON history(model);
 CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
     original, enhanced,
     content='history', content_rowid='id',
@@ -108,15 +110,19 @@ pub fn fts_query(text: &str) -> Option<String> {
 impl History {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init(conn, true)
     }
 
     /// Banco em memória (testes e pré-visualizações).
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, false)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, is_file: bool) -> Result<Self> {
+        conn.busy_timeout(Duration::from_secs(5))?;
+        if is_file {
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        }
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -601,5 +607,115 @@ mod tests {
         );
         assert_eq!(fts_query("  ").as_deref(), None);
         assert_eq!(fts_query("a-b_c").as_deref(), Some("\"a\"* \"b\"* \"c\"*"));
+    }
+
+    #[test]
+    fn legacy_database_opens_with_data_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        // Esquema anterior ao índice por modelo, em rollback journal (sem WAL).
+        let legacy = SCHEMA.replace(
+            "CREATE INDEX IF NOT EXISTS history_model ON history(model);",
+            "",
+        );
+        assert_ne!(legacy, SCHEMA);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&legacy).unwrap();
+        conn.execute(
+            "INSERT INTO history (created_ms, project, model, original, enhanced) \
+             VALUES (1, 'c:/app', 'm1', 'pedido antigo', 'resposta antiga')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let h = History::open(&path).unwrap();
+        assert_eq!(h.count().unwrap(), 1);
+        let found = h
+            .search(&Query {
+                text: Some("antigo".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].enhanced, "resposta antiga");
+        assert_eq!(h.models().unwrap(), ["m1"]);
+    }
+
+    #[test]
+    fn file_backed_history_uses_wal_busy_timeout_and_model_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        let h = History::open(&path).unwrap();
+        h.add(&entry(Some("c:/app"), "gpt-4.1-mini", "hello", "world"))
+            .unwrap();
+
+        let conn = h.conn.lock().unwrap();
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+        let sync_mode: i64 = conn
+            .query_row("PRAGMA synchronous;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sync_mode, 1, "NORMAL synchronous mode");
+        let busy_ms: i64 = conn
+            .query_row("PRAGMA busy_timeout;", [], |r| r.get(0))
+            .unwrap();
+        assert!(busy_ms >= 5000, "busy_timeout={busy_ms}");
+
+        let mut stmt = conn
+            .prepare("EXPLAIN QUERY PLAN SELECT DISTINCT model FROM history WHERE model IS NOT NULL AND model <> '' ORDER BY model")
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("history_model")),
+            "expected history_model index in query plan, got: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn concurrent_reads_and_writes_succeed_without_busy_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.sqlite");
+        let writer = std::sync::Arc::new(History::open(&path).unwrap());
+        let reader = std::sync::Arc::new(History::open(&path).unwrap());
+
+        let w = std::thread::spawn({
+            let writer = std::sync::Arc::clone(&writer);
+            move || {
+                for i in 0..40 {
+                    writer
+                        .add(&entry(
+                            Some("p"),
+                            "m1",
+                            &format!("req {i}"),
+                            &format!("enh {i}"),
+                        ))
+                        .unwrap();
+                }
+            }
+        });
+        let r = std::thread::spawn({
+            let reader = std::sync::Arc::clone(&reader);
+            move || {
+                for _ in 0..40 {
+                    let _ = reader
+                        .search(&Query {
+                            text: Some("req".into()),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    let _ = reader.models().unwrap();
+                }
+            }
+        });
+        w.join().unwrap();
+        r.join().unwrap();
+        assert_eq!(writer.count().unwrap(), 40);
     }
 }

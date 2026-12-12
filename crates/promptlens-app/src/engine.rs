@@ -2,18 +2,19 @@
 
 use crate::backend::{Backend, profiles_from_clis};
 use promptlens_core::attachments::{ImageSupport, SavedAttachment, image_support};
-use promptlens_core::cli_runner::{CliKind, DetectedCli, resolve_executable};
+use promptlens_core::cli_runner::{CliKind, DetectedCli, probe_cli_auth, resolve_executable_async};
 use promptlens_core::context::{AttachedImage, CancellationToken, ContextBlock};
-use promptlens_core::error::LlmError;
+use promptlens_core::error::{ErrorCode, LlmError};
 use promptlens_core::fallback::{
     ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry,
 };
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
-use promptlens_core::presets::{Profile, ProviderKind, candidates, env_profiles, resolve_key};
+use promptlens_core::presets::{
+    EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
+};
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
 use promptlens_core::providers::{ApiConfig, ModelInfo, build_client, fetch_models};
 use promptlens_core::rules::Structure;
-use promptlens_platform::secrets::EnvKeyFallback;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -49,6 +50,22 @@ pub struct RunOutcome {
     pub sent_prompt: String,
 }
 
+fn cancelled_outcome(
+    labels: HashMap<String, String>,
+    prompt_secrets: usize,
+    sent_prompt: String,
+) -> RunOutcome {
+    RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+            attempts: Vec::new(),
+        }),
+        labels,
+        prompt_secrets,
+        sent_prompt,
+    }
+}
+
 /// Monta o pedido, resolve a cadeia (chaves no Credential Manager) e chama os modelos.
 pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let env = EnvKeyFallback::new(job.allow_env);
@@ -69,19 +86,36 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         .iter()
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
-    let chain: Vec<ChainProfile> = candidates(&profiles, job.preferred.as_deref(), job.fallback)
-        .into_iter()
-        .map(|profile| {
-            let key = resolve_key(
-                &profile,
-                |k| job.backend.secrets.get(k).ok().flatten(),
-                |v| env.get(v),
-                job.allow_env,
-            )
-            .key;
-            ChainProfile { profile, key }
+    if cancel.is_cancelled() {
+        return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+    }
+
+    let selected = candidates(&profiles, job.preferred.as_deref(), job.fallback);
+    let backend_for_keys = job.backend.clone();
+    let allow_env = job.allow_env;
+    let chain: Vec<ChainProfile> = promptlens_core::runtime::shared()
+        .spawn_blocking(move || {
+            let env = EnvKeyFallback::new(allow_env);
+            selected
+                .into_iter()
+                .map(|profile| {
+                    let key = resolve_key(
+                        &profile,
+                        |k| backend_for_keys.secrets.get(k).ok().flatten(),
+                        |v| env.get(v),
+                        allow_env,
+                    )
+                    .key;
+                    ChainProfile { profile, key }
+                })
+                .collect()
         })
-        .collect();
+        .await
+        .unwrap_or_default();
+
+    if cancel.is_cancelled() {
+        return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+    }
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
     let wants_data = chain
@@ -94,13 +128,16 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let mut images = Vec::new();
     let mut other_files = Vec::new();
     for a in &job.attachments {
+        if cancel.is_cancelled() {
+            return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+        }
         if a.is_image() {
             images.push(AttachedImage {
                 path: a.path.to_string_lossy().into_owned(),
                 name: a.name.clone(),
                 bytes: a.bytes,
             });
-            if wants_data && let Ok(data) = a.image_data() {
+            if wants_data && let Ok(data) = a.image_data_async().await {
                 attached.images.push(data);
             }
             if wants_files {
@@ -111,6 +148,10 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         } else {
             other_files.push(a.path.to_string_lossy().into_owned());
         }
+    }
+
+    if cancel.is_cancelled() {
+        return cancelled_outcome(labels, prompt_secrets, sent_prompt);
     }
 
     let mut params = EnhanceParams::new(&sent_prompt, &job.context);
@@ -126,7 +167,12 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
 
     let result = match DefaultCompleter::new() {
         Ok(completer) => {
-            let telemetry = Mutex::new(job.backend.storage.telemetry().unwrap_or_default());
+            let backend_read = job.backend.clone();
+            let initial_telemetry = promptlens_core::runtime::shared()
+                .spawn_blocking(move || backend_read.storage.telemetry().unwrap_or_default())
+                .await
+                .unwrap_or_default();
+            let telemetry = Mutex::new(initial_telemetry);
             let opts = ChainOptions {
                 timeout: Duration::from_secs(job.timeout_s.max(5)),
                 total: None,
@@ -143,7 +189,12 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
             )
             .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-            let _ = job.backend.storage.save_telemetry(&snapshot);
+            let backend_save = job.backend.clone();
+            let _ = promptlens_core::runtime::shared()
+                .spawn_blocking(move || {
+                    let _ = backend_save.storage.save_telemetry(&snapshot);
+                })
+                .await;
             result
         }
         Err(error) => Err(EnhanceError {
@@ -159,7 +210,8 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     }
 }
 
-/// `Testar conexão`: CLIs só precisam existir no PATH; APIs listam os modelos do provedor.
+/// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
+/// os modelos do provedor.
 pub async fn test_connection(
     backend: Arc<Backend>,
     profile: Profile,
@@ -168,31 +220,44 @@ pub async fn test_connection(
 ) -> Result<(u64, Vec<ModelInfo>), LlmError> {
     let started = Instant::now();
     if profile.provider == ProviderKind::Cli {
-        let kind = CliKind::from_preset(&profile.preset).ok_or_else(|| {
-            LlmError::new(
-                promptlens_core::error::ErrorCode::InvalidParams,
-                "error.not_cli_profile",
-            )
-        })?;
-        return resolve_executable(kind, &profile.command)
-            .map(|_| (started.elapsed().as_millis() as u64, Vec::new()))
-            .ok_or_else(|| {
-                LlmError::new(
-                    promptlens_core::error::ErrorCode::ActionFailed,
-                    "error.cli_not_found",
-                )
-            });
-    }
-    let env = EnvKeyFallback::new(allow_env);
-    let key = key_override.filter(|k| !k.trim().is_empty()).or_else(|| {
-        resolve_key(
-            &profile,
-            |k| backend.secrets.get(k).ok().flatten(),
-            |v| env.get(v),
-            allow_env,
+        let kind = CliKind::from_preset(&profile.preset)
+            .ok_or_else(|| LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile"))?;
+        let executable = resolve_executable_async(kind, profile.command.clone())
+            .await
+            .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found"))?;
+        let cancel = CancellationToken::new();
+        probe_cli_auth(
+            kind,
+            executable,
+            effective_model(&profile),
+            profile.custom_args.clone(),
+            &cancel,
         )
-        .key
-    });
+        .await?;
+        return Ok((started.elapsed().as_millis() as u64, Vec::new()));
+    }
+    let key = match key_override.filter(|k| !k.trim().is_empty()) {
+        Some(k) => Some(k),
+        None => {
+            let profile_for_key = profile.clone();
+            promptlens_core::runtime::shared()
+                .spawn_blocking(move || {
+                    let env = EnvKeyFallback::new(allow_env);
+                    resolve_key(
+                        &profile_for_key,
+                        |k| backend.secrets.get(k).ok().flatten(),
+                        |v| env.get(v),
+                        allow_env,
+                    )
+                    .key
+                })
+                .await
+                .map_err(|e| {
+                    LlmError::new(ErrorCode::ActionFailed, "error.network")
+                        .with_detail(e.to_string())
+                })?
+        }
+    };
     let cfg = ApiConfig::from_profile(&profile, key);
     let client = build_client()?;
     let models = fetch_models(&client, &cfg, Duration::from_secs(15)).await?;

@@ -12,9 +12,9 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, StartupWarning, bind_keys, close_window, focus_editor,
-    install_rebind_channel, install_tray_label_channel, mode_min_size, mode_size,
-    push_startup_warning, set_active_hotkey, tray_labels, trim_when_idle,
+    PasteKind, PromptLens, StartupWarning, bind_keys, capture_selection_enabled, close_window,
+    focus_editor, install_rebind_channel, install_tray_label_channel, mode_min_size, mode_size,
+    push_startup_warning, set_active_hotkey, set_capture_selection, tray_labels, trim_when_idle,
 };
 use async_channel::Sender;
 use gpui::{
@@ -76,13 +76,18 @@ fn open_window(
                 if let Some(text) = &selection {
                     view.set_composer(text, window, cx);
                 }
-                view.focus_composer(window, cx);
+                // Uma sessão restaurada pode abrir direto no resultado, sem composer.
+                view.refocus(window, cx);
                 view
             });
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
-                let previous = editor.upgrade().map(|view| view.read(cx).previous);
-                if let Some(previous) = previous {
+                if let Some(view) = editor.upgrade() {
+                    let previous = {
+                        let v = view.read(cx);
+                        v.save_session(cx);
+                        v.previous
+                    };
                     close_window(window, cx, previous, PasteKind::None);
                 }
                 false
@@ -90,10 +95,6 @@ fn open_window(
             cx.new(|cx| Root::new(view, window, cx))
         },
     )
-}
-
-fn ui_prefs() -> prefs::Prefs {
-    prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir())
 }
 
 fn initial_lang() -> i18n::Lang {
@@ -105,9 +106,8 @@ fn initial_lang() -> i18n::Lang {
 }
 
 /// Atalho das preferências; inválido vira o padrão (com aviso na janela).
-fn configured_hotkey() -> HotkeySpec {
-    let text = ui_prefs().hotkey;
-    HotkeySpec::parse(&text).unwrap_or_else(|error| {
+fn configured_hotkey(text: &str) -> HotkeySpec {
+    HotkeySpec::parse(text).unwrap_or_else(|error| {
         push_startup_warning(StartupWarning::InvalidHotkey {
             error,
             fallback: HotkeySpec::default_hotkey().to_string(),
@@ -118,8 +118,16 @@ fn configured_hotkey() -> HotkeySpec {
 
 async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     let (send, events) = async_channel::unbounded();
+    let (initial_prefs, lang) = cx
+        .background_executor()
+        .spawn(async move {
+            let prefs = prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir());
+            let lang = initial_lang();
+            (prefs, lang)
+        })
+        .await;
     // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
-    let tray = Rc::new(WindowsTray::new(&tray_labels(initial_lang()))?);
+    let tray = Rc::new(WindowsTray::new(&tray_labels(lang))?);
     tray.on_event({
         let send = send.clone();
         move |event| {
@@ -135,7 +143,8 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             }
         }
     });
-    let requested = configured_hotkey();
+    set_capture_selection(initial_prefs.capture_selection);
+    let requested = configured_hotkey(&initial_prefs.hotkey);
     let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
         hotkey.on_open(move |event| {
             let _ = send.try_send(event);
@@ -202,7 +211,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         };
         // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
         // Precisa rodar antes de o PromptLens tomar o foco.
-        let selection = if !toggle && !mini && ui_prefs().capture_selection {
+        let selection = if !toggle && !mini && capture_selection_enabled() {
             cx.background_executor()
                 .spawn(async move { target.capture_selected_text() })
                 .await
@@ -215,6 +224,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     focus_editor(window, cx);
                     let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
                     view.update(cx, |view, cx| {
+                        view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
                         if target.validate_target().is_ok() {
                             view.previous = target;
                         }

@@ -6,21 +6,24 @@
 use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::ParsedMarkdown;
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Mode, Phase, StateEvent, Tab};
+use crate::state::{AppState, Enhanced, Mode, Phase, QuickSel, StateEvent, Tab, UndoEntry};
 use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
-use crate::views::improve::comparison::{self, Change};
+use crate::views::improve::comparison::{self, DiffResult};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
-    PathPromptOptions, Pixels, Render, SharedString, Size, Styled, Subscription, Task, Window,
-    actions, div, prelude::*, px, size,
+    PathPromptOptions, Pixels, Point, Render, SharedString, Size, Styled, Subscription, Task,
+    Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use promptlens_core::attachments::SavedAttachment;
+use promptlens_core::context::Level;
+use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{CliAgent, LaunchRequest};
 use promptlens_platform::traits::HotkeySpec;
@@ -32,8 +35,71 @@ use promptlens_platform::windows::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// Registro persistente de `FocusHandle`s indexados por chave estável entre re-renders.
+///
+/// Reutiliza o mesmo `FocusHandle` para cada chave enquanto o elemento estiver montado e
+/// descarta chaves obsoletas ao final de cada frame (`prune`) para manter o uso de memória limitado.
+#[derive(Clone, Default)]
+pub struct FocusRegistry {
+    inner: Rc<RefCell<FocusRegistryInner>>,
+}
+
+#[derive(Default)]
+struct FocusRegistryInner {
+    handles: HashMap<String, FocusHandle>,
+    seen: HashSet<String>,
+}
+
+impl FocusRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inicia um frame de renderização, zerando o conjunto de chaves vistas.
+    pub fn begin_frame(&self) {
+        self.inner.borrow_mut().seen.clear();
+    }
+
+    /// Obtém ou aloca um `FocusHandle` com `tab_stop(true)` para `key`.
+    pub fn get(&self, key: impl Into<String>, cx: &App) -> FocusHandle {
+        let key = key.into();
+        let mut inner = self.inner.borrow_mut();
+        inner.seen.insert(key.clone());
+        inner
+            .handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    /// Obtém ou aloca um `FocusHandle` com `tab_stop(false)` (contêineres de modal/overlay).
+    pub fn get_non_tab(&self, key: impl Into<String>, cx: &App) -> FocusHandle {
+        let key = key.into();
+        let mut inner = self.inner.borrow_mut();
+        inner.seen.insert(key.clone());
+        inner
+            .handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(false))
+            .clone()
+    }
+
+    /// Consulta um handle já registrado sem criar nem marcar como visto.
+    pub fn lookup(&self, key: &str) -> Option<FocusHandle> {
+        self.inner.borrow().handles.get(key).cloned()
+    }
+
+    /// Remove chaves dinâmicas que não foram renderizadas no frame atual.
+    pub fn prune(&self) {
+        let mut inner = self.inner.borrow_mut();
+        let seen = std::mem::take(&mut inner.seen);
+        inner.handles.retain(|k, _| seen.contains(k));
+    }
+}
 
 actions!(
     promptlens,
@@ -55,6 +121,9 @@ actions!(
     promptlens_quick,
     [Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7, Slot8]
 );
+
+// Abas do Workbench (`Alt+1..6`), sem conflito com `Ctrl+1..8`.
+actions!(promptlens_tabs, [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6]);
 
 pub fn mode_size(mode: Mode) -> Size<Pixels> {
     let (w, h) = match mode {
@@ -117,7 +186,114 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-6", Slot6, Some(ctx)),
             KeyBinding::new("ctrl-7", Slot7, Some(ctx)),
             KeyBinding::new("ctrl-8", Slot8, Some(ctx)),
+            KeyBinding::new("alt-1", Tab1, Some(ctx)),
+            KeyBinding::new("alt-2", Tab2, Some(ctx)),
+            KeyBinding::new("alt-3", Tab3, Some(ctx)),
+            KeyBinding::new("alt-4", Tab4, Some(ctx)),
+            KeyBinding::new("alt-5", Tab5, Some(ctx)),
+            KeyBinding::new("alt-6", Tab6, Some(ctx)),
         ]);
+    }
+}
+
+/// Escopo de foco ativo para rotear atalhos globais de teclado sem conflitos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusScope {
+    HotkeyRecorder,
+    QuickForm,
+    ProviderModal,
+    Popover,
+    EditingDraft,
+    Busy,
+    Main,
+}
+
+impl FocusScope {
+    /// `false` atrás de modais, popovers e do gravador de atalho: os atalhos raiz não disparam.
+    pub fn allows_window_shortcuts(self) -> bool {
+        matches!(self, Self::Main | Self::EditingDraft | Self::Busy)
+    }
+}
+
+pub fn resolve_focus_scope(
+    hotkey_rec: bool,
+    quick_form: bool,
+    provider_modal: bool,
+    pop: bool,
+    editing_draft: bool,
+    busy: bool,
+) -> FocusScope {
+    if hotkey_rec {
+        FocusScope::HotkeyRecorder
+    } else if quick_form {
+        FocusScope::QuickForm
+    } else if provider_modal {
+        FocusScope::ProviderModal
+    } else if pop {
+        FocusScope::Popover
+    } else if editing_draft {
+        FocusScope::EditingDraft
+    } else if busy {
+        FocusScope::Busy
+    } else {
+        FocusScope::Main
+    }
+}
+
+/// Escolhe o texto fonte da entrega: rascunho em edição, resultado ou composer.
+pub fn resolve_delivery_source<'a>(
+    editing_draft: bool,
+    draft_text: &'a str,
+    result_text: Option<&'a str>,
+    composer_text: &'a str,
+) -> &'a str {
+    if editing_draft {
+        draft_text
+    } else if let Some(result) = result_text {
+        result
+    } else {
+        composer_text
+    }
+}
+
+/// Indica se o editor de rascunho possui alterações ainda não confirmadas.
+pub fn has_unsaved_draft_edits(
+    editing_draft: bool,
+    draft_text: &str,
+    result_text: Option<&str>,
+) -> bool {
+    editing_draft && result_text != Some(draft_text)
+}
+
+/// Snapshot volátil em memória preservado ao fechar sem entrega (`PasteKind::None`).
+#[derive(Debug, Clone)]
+pub struct SessionSnapshot {
+    pub composer: String,
+    pub attachments: Vec<SavedAttachment>,
+    pub excluded: HashSet<String>,
+    pub project: Option<Project>,
+    pub level: Level,
+    pub quick: QuickSel,
+    pub result: Option<Enhanced>,
+    pub phase: Phase,
+    pub undo: Vec<UndoEntry>,
+}
+
+static SESSION_SNAPSHOT: std::sync::Mutex<Option<SessionSnapshot>> = std::sync::Mutex::new(None);
+
+pub fn save_session_snapshot(snapshot: SessionSnapshot) {
+    if let Ok(mut slot) = SESSION_SNAPSHOT.lock() {
+        *slot = Some(snapshot);
+    }
+}
+
+pub fn take_session_snapshot() -> Option<SessionSnapshot> {
+    SESSION_SNAPSHOT.lock().ok()?.take()
+}
+
+pub fn clear_session_snapshot() {
+    if let Ok(mut slot) = SESSION_SNAPSHOT.lock() {
+        *slot = None;
     }
 }
 
@@ -139,11 +315,14 @@ pub enum Pop {
 pub struct RuleEdit {
     pub id: Option<String>,
     pub project_only: bool,
+    pub error: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructEdit {
     pub id: Option<String>,
+    pub label_error: Option<&'static str>,
+    pub sections_error: Option<&'static str>,
 }
 
 /// Editor de Quick Prompt aberto (título e texto vivem nos campos de `Inputs`).
@@ -157,6 +336,7 @@ pub struct QuickEdit {
     pub project_only: bool,
     pub confirm_2_clicks: bool,
     pub send: bool,
+    pub error: Option<&'static str>,
 }
 
 /// Editor de pasta aberto (o nome vive em `Inputs::quick_folder`).
@@ -166,6 +346,7 @@ pub struct FolderEdit {
     pub icon: String,
     pub color: String,
     pub project_only: bool,
+    pub error: Option<&'static str>,
 }
 
 /// Todos os campos de texto da janela (criados uma vez, com a janela).
@@ -174,7 +355,6 @@ pub struct Inputs {
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
     pub history_search: Entity<InputState>,
-    pub rule_title: Entity<InputState>,
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
     pub struct_sections: Entity<TextareaState>,
@@ -185,6 +365,7 @@ pub struct Inputs {
     pub prov_model: Entity<InputState>,
     pub prov_url: Entity<InputState>,
     pub prov_cmd: Entity<InputState>,
+    pub prov_args: Entity<InputState>,
     pub terminal: Entity<InputState>,
     pub editor: Entity<InputState>,
     pub sync_path: Entity<InputState>,
@@ -243,6 +424,8 @@ impl StartupWarning {
 static STARTUP_WARNINGS: std::sync::Mutex<Vec<StartupWarning>> = std::sync::Mutex::new(Vec::new());
 /// Atalho global realmente registrado (pode ser o de reserva).
 static ACTIVE_HOTKEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Espelho em memória de `Prefs::capture_selection` para o loop de atalho global não ler o disco.
+static CAPTURE_SELECTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn push_startup_warning(warning: StartupWarning) {
     if let Ok(mut list) = STARTUP_WARNINGS.lock() {
@@ -295,6 +478,14 @@ pub fn active_hotkey() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub fn set_capture_selection(enabled: bool) {
+    CAPTURE_SELECTION.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn capture_selection_enabled() -> bool {
+    CAPTURE_SELECTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Pedido para trocar o atalho global ao vivo. Quem registra é a tarefa `desktop()` (a thread dona
 /// do gerenciador de atalhos); a resposta traz o atalho ativo ou o motivo da recusa.
 pub struct HotkeyRebind {
@@ -343,13 +534,14 @@ pub enum HotkeyStatus {
 }
 
 type MarkdownCache = RefCell<Option<(String, Rc<ParsedMarkdown>)>>;
-type DiffCache = RefCell<Option<(String, String, Rc<Vec<Change>>)>>;
+type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
 
 pub struct PromptLens {
     pub st: Entity<AppState>,
     pub inp: Inputs,
     pub previous: WindowsPasteBack,
     pub pop: Option<Pop>,
+    pub pop_anchor: Option<Point<Pixels>>,
     pub style_query: String,
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub compare_previous: bool,
@@ -357,6 +549,7 @@ pub struct PromptLens {
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
+    pub focus: FocusRegistry,
     pub editing_draft: bool,
     pub inspect: bool,
     pub rule_edit: Option<RuleEdit>,
@@ -432,17 +625,17 @@ impl PromptLens {
             draft: textarea(window, cx, "", (8, 16)),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
-            rule_title: input(window, cx, &lang.t("ui.rule_title")),
             rule_body: textarea(window, cx, &lang.t("rules.placeholder"), (6, 12)),
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
             struct_sections: textarea(window, cx, "", (6, 12)),
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_text: textarea(window, cx, "", (6, 12)),
             quick_folder: input(window, cx, &lang.t("ui.quick_folder_name")),
-            prov_key: input(window, cx, "sk-…"),
+            prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
             prov_url: input(window, cx, "https://"),
             prov_cmd: input(window, cx, "claude"),
+            prov_args: input(window, cx, "--model ..."),
             terminal: input(window, cx, "Windows Terminal"),
             editor: input(window, cx, "VS Code"),
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
@@ -495,7 +688,7 @@ impl PromptLens {
                     let text = state.read(cx).value().to_string();
                     this.st.update(cx, |s, cx| {
                         s.history_query = text;
-                        s.search_history(cx);
+                        s.search_history_debounced(cx);
                     });
                 }
             },
@@ -503,12 +696,46 @@ impl PromptLens {
         subs.push(cx.subscribe_in(
             &inp.project_filter,
             window,
-            |_, _, event: &InputEvent, _window, cx| {
+            |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
                     cx.notify();
                 }
             },
         ));
+        // Digitar em um campo apaga o erro inline dele.
+        for (field, entity) in [
+            ("struct_label", &inp.struct_label),
+            ("quick_folder", &inp.quick_folder),
+            ("prov_url", &inp.prov_url),
+            ("prov_model", &inp.prov_model),
+            ("prov_cmd", &inp.prov_cmd),
+        ] {
+            subs.push(cx.subscribe_in(
+                entity,
+                window,
+                move |this, _, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.clear_field_error(field, cx);
+                    }
+                },
+            ));
+        }
+        for (field, entity) in [
+            ("rule_body", &inp.rule_body),
+            ("struct_sections", &inp.struct_sections),
+            ("quick_text", &inp.quick_text),
+        ] {
+            subs.push(cx.subscribe_in(
+                entity,
+                window,
+                move |this, _, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.clear_field_error(field, cx);
+                    }
+                },
+            ));
+        }
         subs.push(
             cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)),
         );
@@ -518,6 +745,7 @@ impl PromptLens {
             inp,
             previous,
             pop: None,
+            pop_anchor: None,
             style_query: String::new(),
             quick_form: None,
             compare_previous: false,
@@ -525,6 +753,7 @@ impl PromptLens {
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
+            focus: FocusRegistry::new(),
             editing_draft: false,
             inspect: false,
             rule_edit: None,
@@ -543,6 +772,23 @@ impl PromptLens {
             fonts,
             _subs: subs,
         };
+        if let Some(snap) = take_session_snapshot() {
+            let composer = snap.composer.clone();
+            this.inp
+                .composer
+                .update(cx, |input, cx| input.set_value(composer, window, cx));
+            st.update(cx, |s, _| {
+                s.session_hydrated = true;
+                s.attachments = snap.attachments;
+                s.excluded = snap.excluded;
+                s.project = snap.project;
+                s.level = snap.level;
+                s.quick = snap.quick;
+                s.result = snap.result;
+                s.phase = snap.phase;
+                s.undo = snap.undo;
+            });
+        }
         st.update(cx, |s, cx| s.load(cx));
         this.sync_theme(window, cx);
         if mode == Mode::Mini {
@@ -562,7 +808,7 @@ impl PromptLens {
         parsed
     }
 
-    pub fn cached_diff(&self, base: &str, text: &str) -> Rc<Vec<Change>> {
+    pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
         if let Some((cached_base, cached_text, diff)) = self.diff_cache.borrow().as_ref()
             && cached_base == base
             && cached_text == text
@@ -574,7 +820,7 @@ impl PromptLens {
         diff
     }
 
-    /// Atualiza os placeholders de todos os 9 campos localizados ao carregar ou trocar o idioma.
+    /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.
     pub fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.st.read(cx).l();
         self.inp.composer.update(cx, |i, cx| {
@@ -585,9 +831,6 @@ impl PromptLens {
         });
         self.inp.history_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.search_history"), window, cx)
-        });
-        self.inp.rule_title.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.rule_title"), window, cx)
         });
         self.inp.rule_body.update(cx, |i, cx| {
             i.set_placeholder(l.t("rules.placeholder"), window, cx)
@@ -632,19 +875,98 @@ impl PromptLens {
     // Foco e modo
     // ---------------------------------------------------------------------------------------
 
+    pub fn focus_scope(&self, cx: &App) -> FocusScope {
+        let s = self.st.read(cx);
+        resolve_focus_scope(
+            self.hotkey_rec.is_some(),
+            self.quick_form.is_some(),
+            s.draft.is_some(),
+            self.pop.is_some(),
+            self.editing_draft,
+            s.phase.busy(),
+        )
+    }
+
+    /// Apaga o erro de validação do campo `field` (o erro vive no editor aberto).
+    fn clear_field_error(&mut self, field: &str, cx: &mut Context<Self>) {
+        let cleared = match field {
+            "rule_body" => self.rule_edit.as_mut().and_then(|e| e.error.take()),
+            "struct_label" => self.struct_edit.as_mut().and_then(|e| e.label_error.take()),
+            "struct_sections" => self
+                .struct_edit
+                .as_mut()
+                .and_then(|e| e.sections_error.take()),
+            "quick_text" => self.quick_edit.as_mut().and_then(|e| e.error.take()),
+            "quick_folder" => self.folder_edit.as_mut().and_then(|e| e.error.take()),
+            provider => self.st.update(cx, |s, _| {
+                let draft = s.draft.as_mut()?;
+                match provider {
+                    "prov_url" => draft.url_error.take(),
+                    "prov_model" => draft.model_error.take(),
+                    "prov_cmd" => draft.command_error.take(),
+                    _ => None,
+                }
+            }),
+        };
+        if cleared.is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn capture_session_snapshot(&self, cx: &App) -> SessionSnapshot {
+        let s = self.st.read(cx);
+        let mut result = s.result.clone();
+        if self.editing_draft {
+            let draft_text = self.inp.draft.read(cx).value().to_string();
+            if let Some(res) = result.as_mut() {
+                res.text = draft_text;
+            }
+        }
+        let phase = if s.phase.busy() {
+            if result.is_some() {
+                Phase::Cancelled
+            } else {
+                Phase::Idle
+            }
+        } else {
+            s.phase.clone()
+        };
+        SessionSnapshot {
+            composer: self.composer_text(cx),
+            attachments: s.attachments.clone(),
+            excluded: s.excluded.clone(),
+            project: s.project.clone(),
+            level: s.level,
+            quick: s.quick.clone(),
+            result,
+            phase,
+            undo: s.undo.clone(),
+        }
+    }
+
+    pub fn save_session(&self, cx: &App) {
+        save_session_snapshot(self.capture_session_snapshot(cx));
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.inp
             .composer
             .update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// Devolve o foco ao composer (ou à raiz quando a aba atual não tem composer).
+    /// Devolve o foco ao composer (ou à raiz quando a aba/tela atual não tem composer visível).
     pub fn refocus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let (mode, tab) = {
+        let (mode, tab, floating_non_composer) = {
             let s = self.st.read(cx);
-            (s.mode, s.tab)
+            (
+                s.mode,
+                s.tab,
+                s.mode == Mode::Floating && (s.phase.busy() || s.has_visible_result()),
+            )
         };
-        if mode != Mode::Workbench || tab == Tab::Improve {
+        if floating_non_composer {
+            self.root_focus.focus(window, cx);
+        } else if mode != Mode::Workbench || tab == Tab::Improve {
             self.focus_composer(window, cx);
         } else {
             self.root_focus.focus(window, cx);
@@ -760,6 +1082,7 @@ impl PromptLens {
                 cx.notify();
             });
             self.apply_mode_geometry(Mode::Mini, window, cx);
+            self.focus_composer(window, cx);
             cx.notify();
         }
     }
@@ -901,6 +1224,22 @@ impl PromptLens {
         cx.notify();
     }
 
+    pub fn switch_workbench_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_scope(cx).allows_window_shortcuts() {
+            return;
+        }
+        if self.st.read(cx).mode == Mode::Workbench {
+            self.set_tab(tab, window, cx);
+        }
+    }
+
+    /// `Ctrl+1..8` só dispara na tela principal (nunca durante uma edição ou melhoria).
+    pub fn run_slot_shortcut(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_scope(cx) == FocusScope::Main {
+            self.run_slot(n, false, window, cx);
+        }
+    }
+
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| {
             s.tab = tab;
@@ -915,7 +1254,30 @@ impl PromptLens {
     }
 
     pub fn open_pop(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_form.is_some() {
+        self.open_pop_internal(pop, None, window, cx);
+    }
+
+    pub fn open_pop_at(
+        &mut self,
+        pop: Pop,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_pop_internal(pop, Some(anchor), window, cx);
+    }
+
+    fn open_pop_internal(
+        &mut self,
+        pop: Pop,
+        anchor: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hotkey_rec.is_some()
+            || self.quick_form.is_some()
+            || self.st.read(cx).draft.is_some()
+        {
             return;
         }
         if self.pop == Some(pop) {
@@ -923,17 +1285,25 @@ impl PromptLens {
         }
         self.style_query.clear();
         self.pop = Some(pop);
+        self.pop_anchor = anchor;
         self.pop_sel = 0;
         if pop == Pop::Level {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
-        self.overlay_focus.focus(window, cx);
+        if pop == Pop::Projects {
+            self.inp
+                .project_filter
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.overlay_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
     pub fn close_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pop.take().is_some() {
+            self.pop_anchor = None;
             self.inspect = false;
             self.refocus(window, cx);
             self.reconcile_mini_collapse(window, cx);
@@ -942,27 +1312,76 @@ impl PromptLens {
     }
 
     pub fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (draft_open, mode) = {
+        if self.hotkey_rec.is_some() {
+            return;
+        }
+        let (draft_open, mode, busy, lang) = {
             let s = self.st.read(cx);
-            (s.draft.is_some(), s.mode)
+            (s.draft.is_some(), s.mode, s.phase.busy(), s.lang)
         };
-        if self.quick_form.take().is_some() {
-            self.refocus(window, cx);
-            self.reconcile_mini_collapse(window, cx);
-            cx.notify();
-        } else if self.pop.is_some() {
-            self.close_pop(window, cx);
-        } else if draft_open {
-            self.st.update(cx, |s, cx| {
-                s.draft = None;
+        match escape_action(
+            self.quick_form.is_some(),
+            self.pop.is_some(),
+            draft_open,
+            self.editing_draft,
+            self.rule_edit.is_some()
+                || self.struct_edit.is_some()
+                || self.quick_edit.is_some()
+                || self.folder_edit.is_some(),
+            busy,
+            mode,
+        ) {
+            EscapeAction::CloseQuickForm => {
+                self.quick_form = None;
+                self.refocus(window, cx);
+                self.reconcile_mini_collapse(window, cx);
                 cx.notify();
-            });
-            self.refocus(window, cx);
-        } else if self.editing_draft {
-            self.editing_draft = false;
-            cx.notify();
-        } else if mode != Mode::Workbench {
-            close_window(window, cx, self.previous, PasteKind::None);
+            }
+            EscapeAction::ClosePop => self.close_pop(window, cx),
+            EscapeAction::CloseDraft => {
+                self.st.update(cx, |s, cx| {
+                    s.draft = None;
+                    cx.notify();
+                });
+                self.refocus(window, cx);
+            }
+            EscapeAction::StopEditingDraft => {
+                let draft = self.inp.draft.read(cx).value().to_string();
+                let dirty = {
+                    let s = self.st.read(cx);
+                    has_unsaved_draft_edits(
+                        true,
+                        &draft,
+                        s.result.as_ref().map(|r| r.text.as_str()),
+                    )
+                };
+                // Rascunho alterado só é descartado no 2º `Esc`.
+                if dirty && !self.confirm_click("discard-draft", cx) {
+                    let msg = L(lang).t("ui.confirm_discard_draft").to_string();
+                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                    return;
+                }
+                self.editing_draft = false;
+                self.refocus(window, cx);
+                cx.notify();
+            }
+            EscapeAction::CloseInlineEdit => {
+                self.rule_edit = None;
+                self.struct_edit = None;
+                self.quick_edit = None;
+                self.folder_edit = None;
+                self.refocus(window, cx);
+                cx.notify();
+            }
+            EscapeAction::CancelEnhance => {
+                self.st.update(cx, |s, cx| s.cancel_enhance(cx));
+                self.refocus(window, cx);
+            }
+            EscapeAction::CloseWindow => {
+                self.save_session(cx);
+                close_window(window, cx, self.previous, PasteKind::None)
+            }
+            EscapeAction::None => {}
         }
     }
 
@@ -1000,14 +1419,25 @@ impl PromptLens {
         });
     }
 
-    /// Texto que será entregue: o resultado (já editado) ou, sem resultado, o composer.
+    /// Texto que será entregue: o rascunho em edição, o resultado ou, sem resultado, o composer.
     pub fn delivery_text(&self, cx: &App) -> String {
         let state = self.st.read(cx);
-        let text = state
-            .result
-            .as_ref()
-            .map_or_else(|| self.composer_text(cx), |r| r.text.clone());
-        state.expand_for_delivery(&text, cx)
+        let draft = self.inp.draft.read(cx).value();
+        let composer = self.inp.composer.read(cx).value();
+        let result = state.result.as_ref().map(|r| r.text.as_str());
+        let text = resolve_delivery_source(self.editing_draft, &draft, result, &composer);
+        state.expand_for_delivery(text, cx)
+    }
+
+    /// `true` quando há texto não vazio pronto para entrega (sem ler a área de transferência).
+    pub fn has_delivery_text(&self, cx: &App) -> bool {
+        let state = self.st.read(cx);
+        let draft = self.inp.draft.read(cx).value();
+        let composer = self.inp.composer.read(cx).value();
+        let result = state.result.as_ref().map(|r| r.text.as_str());
+        !resolve_delivery_source(self.editing_draft, &draft, result, &composer)
+            .trim()
+            .is_empty()
     }
 
     /// Mostra nos campos de texto das Configurações os valores salvos.
@@ -1078,21 +1508,38 @@ impl PromptLens {
         cx.notify();
     }
 
-    pub fn finish_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_draft(&mut self, cx: &mut Context<Self>) {
+        if !self.editing_draft {
+            return;
+        }
         let text = self.inp.draft.read(cx).value().to_string();
         self.st.update(cx, |s, cx| s.set_result_text(text, cx));
         self.editing_draft = false;
-        self.refocus(window, cx);
         cx.notify();
     }
 
+    pub fn finish_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        self.refocus(window, cx);
+    }
+
     pub fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         let msg = self.st.read(cx).l().t("ui.copied").to_string();
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
     }
 
+    pub fn copy_delivery(&mut self, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        let text = self.delivery_text(cx);
+        self.copy_text(text, cx);
+    }
+
     pub fn paste_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
         let text = self.delivery_text(cx);
         self.paste_text(text, window, cx);
     }
@@ -1101,9 +1548,7 @@ impl PromptLens {
         if text.trim().is_empty() {
             return;
         }
-        if self.editing_draft {
-            self.finish_editing_draft(window, cx);
-        }
+        self.commit_draft(cx);
         let mode = PasteMode::from_pref(&self.st.read(cx).prefs.paste_shortcut);
         let lang = self.st.read(cx).lang;
         let result = self.previous.validate_target().and_then(|()| {
@@ -1137,6 +1582,7 @@ impl PromptLens {
     /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
     /// o agente escolhido. Nunca pressiona Enter por você.
     pub fn launch_cli(&mut self, binary: Option<String>, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
         let text = self.delivery_text(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let (dir, lang, terminal, template) = {
@@ -1219,12 +1665,7 @@ impl PromptLens {
     }
 
     pub fn on_drop_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let list: Vec<_> = paths
-            .paths()
-            .iter()
-            .filter(|p| p.is_file())
-            .cloned()
-            .collect();
+        let list = paths.paths().to_vec();
         if !list.is_empty() {
             self.st.update(cx, |s, cx| s.add_attachment_paths(list, cx));
         }
@@ -1242,26 +1683,60 @@ impl PromptLens {
     ) {
         let Some(pop) = self.pop else { return };
         let key = event.keystroke.key.as_str();
+        let no_mods = !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform;
         if pop == Pop::Style && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt
         {
             if key == "backspace" {
                 self.style_query.pop();
                 self.pop_sel = 0;
+                cx.stop_propagation();
+            } else if key == "space" {
+                self.style_query.push(' ');
+                self.pop_sel = 0;
+                cx.stop_propagation();
             } else if key.chars().count() == 1 && key.chars().all(char::is_alphanumeric) {
                 self.style_query.push_str(key);
                 self.pop_sel = 0;
+                cx.stop_propagation();
             }
         }
         let count = crate::views::shared::pop_len(self, pop, cx);
+        if count > 0 && self.pop_sel >= count {
+            self.pop_sel = 0;
+        }
         match key {
-            "down" if count > 0 => self.pop_sel = (self.pop_sel + 1) % count,
-            "up" if count > 0 => self.pop_sel = (self.pop_sel + count - 1) % count,
-            "enter" => crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx),
-            "1" | "2" | "3" | "4" | "5" if pop == Pop::Level => {
+            "down" if count > 0 && no_mods => {
+                self.pop_sel = (self.pop_sel + 1) % count;
+                cx.stop_propagation();
+            }
+            "up" if count > 0 && no_mods => {
+                self.pop_sel = (self.pop_sel + count - 1) % count;
+                cx.stop_propagation();
+            }
+            "enter" if no_mods => {
+                cx.stop_propagation();
+                if count > 0 {
+                    crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx);
+                }
+            }
+            "1" | "2" | "3" | "4" | "5" if pop == Pop::Level && no_mods => {
                 let index = key.parse::<usize>().unwrap_or(1) - 1;
+                cx.stop_propagation();
                 crate::views::shared::pop_apply(self, pop, index, window, cx);
             }
-            "escape" => self.close_pop(window, cx),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if pop == Pop::Cli && no_mods => {
+                let index = key.parse::<usize>().unwrap_or(1) - 1;
+                if index < self.st.read(cx).clis.len() {
+                    cx.stop_propagation();
+                    crate::views::shared::pop_apply(self, pop, index, window, cx);
+                }
+            }
+            "escape" => {
+                cx.stop_propagation();
+                self.close_pop(window, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -1276,6 +1751,7 @@ impl Focusable for PromptLens {
 
 impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus.begin_frame();
         let ui = self.ui(window, cx);
         let (mode, notice, target_floating_h) = {
             let s = self.st.read(cx);
@@ -1297,6 +1773,8 @@ impl Render for PromptLens {
             Mode::Workbench => workbench::render(self, &ui, window, cx),
             Mode::Mini => mini::render(self, &ui, window, cx),
         };
+        let quick_form = crate::views::quick::form_overlay(self, &ui, cx);
+        self.focus.prune();
         div()
             .id("promptlens-root")
             .size_full()
@@ -1309,30 +1787,60 @@ impl Render for PromptLens {
             .text_size(px(theme::TEXT_BODY))
             .key_context("PromptLens")
             .track_focus(&self.root_focus)
-            .capture_action(
-                cx.listener(|this, _: &CloseToTray, window, cx| this.on_escape(window, cx)),
-            )
+            .capture_action(cx.listener(|this, _: &CloseToTray, window, cx| {
+                if this.focus_scope(cx) != FocusScope::HotkeyRecorder {
+                    this.on_escape(window, cx);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| {
-                if this.quick_form.is_none() {
-                    this.paste_back(window, cx)
+                if matches!(
+                    this.focus_scope(cx),
+                    FocusScope::Main | FocusScope::EditingDraft
+                ) {
+                    this.paste_back(window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &ToggleSkills, window, cx| {
-                this.open_pop(Pop::Skills, window, cx)
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Skills, window, cx);
+                }
             }))
             .capture_action(cx.listener(|this, _: &ToggleProjects, window, cx| {
-                this.open_pop(Pop::Projects, window, cx)
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Projects, window, cx);
+                }
             }))
             .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| {
-                this.open_pop(Pop::Style, window, cx)
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Style, window, cx);
+                }
             }))
             .capture_action(cx.listener(|this, _: &ToggleLevel, window, cx| {
-                this.open_pop(Pop::Level, window, cx)
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Level, window, cx);
+                }
             }))
-            .capture_action(
-                cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder(window, cx)),
-            )
+            .capture_action(cx.listener(|this, _: &AddFolder, window, cx| {
+                if this.focus_scope(cx).allows_window_shortcuts() {
+                    this.pick_folder(window, cx);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &OpenTerminal, _window, cx| {
+                if !this.focus_scope(cx).allows_window_shortcuts() {
+                    return;
+                }
                 if this.confirm_click("cli-key", cx) {
                     this.launch_cli(None, cx);
                 } else {
@@ -1342,35 +1850,55 @@ impl Render for PromptLens {
                     this.st.update(cx, |s, cx| s.notify_user(text, cx));
                 }
             }))
+            .capture_action(cx.listener(|this, _: &ToggleMode, window, cx| {
+                if this.focus_scope(cx).allows_window_shortcuts() {
+                    this.toggle_mode(window, cx);
+                }
+            }))
             .capture_action(
-                cx.listener(|this, _: &ToggleMode, window, cx| this.toggle_mode(window, cx)),
+                cx.listener(|this, _: &Slot1, window, cx| this.run_slot_shortcut(1, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot1, window, cx| this.run_slot(1, false, window, cx)),
+                cx.listener(|this, _: &Slot2, window, cx| this.run_slot_shortcut(2, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot2, window, cx| this.run_slot(2, false, window, cx)),
+                cx.listener(|this, _: &Slot3, window, cx| this.run_slot_shortcut(3, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot3, window, cx| this.run_slot(3, false, window, cx)),
+                cx.listener(|this, _: &Slot4, window, cx| this.run_slot_shortcut(4, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot4, window, cx| this.run_slot(4, false, window, cx)),
+                cx.listener(|this, _: &Slot5, window, cx| this.run_slot_shortcut(5, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot5, window, cx| this.run_slot(5, false, window, cx)),
+                cx.listener(|this, _: &Slot6, window, cx| this.run_slot_shortcut(6, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot6, window, cx| this.run_slot(6, false, window, cx)),
+                cx.listener(|this, _: &Slot7, window, cx| this.run_slot_shortcut(7, window, cx)),
             )
             .capture_action(
-                cx.listener(|this, _: &Slot7, window, cx| this.run_slot(7, false, window, cx)),
+                cx.listener(|this, _: &Slot8, window, cx| this.run_slot_shortcut(8, window, cx)),
             )
-            .capture_action(
-                cx.listener(|this, _: &Slot8, window, cx| this.run_slot(8, false, window, cx)),
-            )
+            .capture_action(cx.listener(|this, _: &Tab1, window, cx| {
+                this.switch_workbench_tab(Tab::Improve, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab2, window, cx| {
+                this.switch_workbench_tab(Tab::Quick, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab3, window, cx| {
+                this.switch_workbench_tab(Tab::Models, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab4, window, cx| {
+                this.switch_workbench_tab(Tab::Rules, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab5, window, cx| {
+                this.switch_workbench_tab(Tab::History, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab6, window, cx| {
+                this.switch_workbench_tab(Tab::Settings, window, cx)
+            }))
             .child(body)
-            .children(crate::views::quick::form_overlay(self, &ui, cx))
+            .children(quick_form)
             .when_some(notice, |root, text| {
                 root.child(
                     div()
@@ -1431,6 +1959,9 @@ pub fn close_window(
     previous: WindowsPasteBack,
     paste: PasteKind,
 ) {
+    if matches!(paste, PasteKind::Paste(_)) {
+        clear_session_snapshot();
+    }
     window.remove_window();
     cx.spawn(async move |cx| {
         // Resume after GPUI has removed the native window.
@@ -1495,8 +2026,53 @@ pub fn clipboard_image(item: &ClipboardItem) -> Option<(String, Vec<u8>)> {
 
 /// Campo de texto simples com a moldura do tema.
 pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
-    ui.field_frame()
+    framed_input_state(ui, state, false)
+}
+
+/// Campo de texto simples com destaque de erro quando `invalid` é verdadeiro.
+pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) -> impl IntoElement {
+    ui.field_frame_state(invalid)
         .child(Input::new(state).appearance(false).bordered(false))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscapeAction {
+    CloseQuickForm,
+    ClosePop,
+    CloseDraft,
+    StopEditingDraft,
+    CloseInlineEdit,
+    CancelEnhance,
+    CloseWindow,
+    None,
+}
+
+fn escape_action(
+    quick_form_open: bool,
+    pop_open: bool,
+    draft_open: bool,
+    editing_draft: bool,
+    inline_edit_open: bool,
+    busy: bool,
+    mode: Mode,
+) -> EscapeAction {
+    if quick_form_open {
+        EscapeAction::CloseQuickForm
+    } else if pop_open {
+        EscapeAction::ClosePop
+    } else if draft_open {
+        EscapeAction::CloseDraft
+    } else if editing_draft {
+        EscapeAction::StopEditingDraft
+    } else if inline_edit_open {
+        EscapeAction::CloseInlineEdit
+    } else if busy {
+        EscapeAction::CancelEnhance
+    } else if mode != Mode::Workbench {
+        EscapeAction::CloseWindow
+    } else {
+        EscapeAction::None
+    }
 }
 
 #[cfg(test)]
@@ -1539,5 +2115,131 @@ mod tests {
         assert_eq!(pt_tray.exit, "Sair");
         assert_eq!(en_tray.exit, "Exit");
         assert_ne!(pt_tray.open, en_tray.open);
+    }
+
+    #[test]
+    fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
+        assert_eq!(
+            escape_action(false, false, false, false, false, true, Mode::Floating),
+            EscapeAction::CancelEnhance
+        );
+        assert_eq!(
+            escape_action(false, false, false, false, false, true, Mode::Mini),
+            EscapeAction::CancelEnhance
+        );
+        assert_eq!(
+            escape_action(false, false, false, false, false, true, Mode::Workbench),
+            EscapeAction::CancelEnhance
+        );
+        assert_eq!(
+            escape_action(false, false, false, false, false, false, Mode::Floating),
+            EscapeAction::CloseWindow
+        );
+        assert_eq!(
+            escape_action(false, false, false, false, false, false, Mode::Mini),
+            EscapeAction::CloseWindow
+        );
+        assert_eq!(
+            escape_action(false, false, false, false, false, false, Mode::Workbench),
+            EscapeAction::None
+        );
+        // Overlays still dismiss before cancelling enhancement
+        assert_eq!(
+            escape_action(true, false, false, false, false, true, Mode::Floating),
+            EscapeAction::CloseQuickForm
+        );
+        assert_eq!(
+            escape_action(false, true, false, false, false, true, Mode::Floating),
+            EscapeAction::ClosePop
+        );
+        assert_eq!(
+            escape_action(false, false, true, false, false, true, Mode::Floating),
+            EscapeAction::CloseDraft
+        );
+        assert_eq!(
+            escape_action(false, false, false, true, false, true, Mode::Floating),
+            EscapeAction::StopEditingDraft
+        );
+        assert_eq!(
+            escape_action(false, false, false, false, true, true, Mode::Workbench),
+            EscapeAction::CloseInlineEdit
+        );
+    }
+
+    #[test]
+    fn resolve_delivery_source_prefers_active_draft_edits() {
+        assert_eq!(
+            resolve_delivery_source(true, "edited draft", Some("old result"), "composer"),
+            "edited draft"
+        );
+        assert_eq!(
+            resolve_delivery_source(false, "stale draft", Some("committed result"), "composer"),
+            "committed result"
+        );
+        assert_eq!(
+            resolve_delivery_source(false, "", None, "composer idea"),
+            "composer idea"
+        );
+    }
+
+    #[test]
+    fn has_unsaved_draft_edits_detects_dirty_vs_clean_state() {
+        assert!(!has_unsaved_draft_edits(false, "changed", Some("orig")));
+        assert!(!has_unsaved_draft_edits(true, "same", Some("same")));
+        assert!(has_unsaved_draft_edits(true, "edited", Some("orig")));
+        assert!(has_unsaved_draft_edits(true, "edited", None));
+    }
+
+    #[test]
+    fn focus_scope_precedence_matches_overlay_hierarchy() {
+        assert_eq!(
+            resolve_focus_scope(true, true, true, true, true, true),
+            FocusScope::HotkeyRecorder
+        );
+        assert_eq!(
+            resolve_focus_scope(false, true, true, true, true, true),
+            FocusScope::QuickForm
+        );
+        assert_eq!(
+            resolve_focus_scope(false, false, true, true, true, true),
+            FocusScope::ProviderModal
+        );
+        assert_eq!(
+            resolve_focus_scope(false, false, false, true, true, true),
+            FocusScope::Popover
+        );
+        assert_eq!(
+            resolve_focus_scope(false, false, false, false, true, true),
+            FocusScope::EditingDraft
+        );
+        assert_eq!(
+            resolve_focus_scope(false, false, false, false, false, true),
+            FocusScope::Busy
+        );
+        assert_eq!(
+            resolve_focus_scope(false, false, false, false, false, false),
+            FocusScope::Main
+        );
+    }
+
+    #[test]
+    fn session_snapshot_roundtrip_and_clear() {
+        clear_session_snapshot();
+        assert!(take_session_snapshot().is_none());
+        save_session_snapshot(SessionSnapshot {
+            composer: "draft idea".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::from(["ctx-1".into()]),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: None,
+            phase: Phase::Idle,
+            undo: Vec::new(),
+        });
+        let taken = take_session_snapshot().expect("snapshot should be stored");
+        assert_eq!(taken.composer, "draft idea");
+        assert!(taken.excluded.contains("ctx-1"));
+        assert!(take_session_snapshot().is_none());
     }
 }
