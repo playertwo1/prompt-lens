@@ -587,18 +587,29 @@ impl ContextEngine {
                 }
                 let mut changed: HashSet<String> = HashSet::new();
                 if is_git && opts.allow_git {
-                    if let Some(status) = git::git_status(root, &excludes, cancel)? {
+                    let (status, log) = std::thread::scope(|s| {
+                        let log_handle = s.spawn(|| git::git_log(root, cancel));
+                        let status = git::git_status(root, &excludes, cancel);
+                        let log = log_handle.join().unwrap_or(Ok(None));
+                        (status, log)
+                    });
+                    let status = status?;
+                    let log = log?;
+                    let should_diff = status.as_ref().is_none_or(|s| s.has_tracked_changes);
+                    if let Some(status) = status {
                         changed.extend(status.changed);
                         let (text, m) = redact_secrets_counted(&status.text);
                         masked += m;
                         items.push(Item::new("git:status", "git", "git:status", text));
                     }
-                    if let Some(log) = git::git_log(root, cancel)? {
+                    if let Some(log) = log {
                         let (text, m) = redact_secrets_counted(&log);
                         masked += m;
                         items.push(Item::new("git:log", "git", "git:log", text));
                     }
-                    if let Some(diff) = git::git_diff(root, level.diff_chars(), &excludes, cancel)?
+                    if should_diff
+                        && let Some(diff) =
+                            git::git_diff(root, level.diff_chars(), &excludes, cancel)?
                     {
                         masked += diff.masked;
                         items.push(Item::new("git:diff", "git", "git:diff", diff.text));

@@ -167,14 +167,20 @@ pub fn current_branch(
     root: &Path,
     cancel: &CancellationToken,
 ) -> Result<Option<String>, Cancelled> {
-    let out = run_git(
-        root,
-        &args(&["branch", "--show-current"]),
-        Duration::from_millis(2000),
-        10_000,
-        cancel,
-    )?;
-    Ok(out.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    cancel.check()?;
+    let has_git_env = std::env::var_os("GIT_DIR").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("GIT_WORK_TREE").is_some_and(|v| !v.is_empty());
+    if has_git_env {
+        let out = run_git(
+            root,
+            &args(&["branch", "--show-current"]),
+            Duration::from_millis(2000),
+            10_000,
+            cancel,
+        )?;
+        return Ok(out.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    }
+    Ok(crate::variables::read_branch_fast(root))
 }
 
 /// `ls-files -co --exclude-standard` (rastreados + novos não ignorados).
@@ -210,6 +216,9 @@ pub struct GitStatus {
     pub text: String,
     /// Caminhos alterados (alimentam o boost de relevância).
     pub changed: HashSet<String>,
+    /// Verdadeiro se `--porcelain=v1` bruto contém qualquer linha não-cabeçalho
+    /// que não começa com `?? ` (antes dos filtros de sensíveis/exclusão).
+    pub has_tracked_changes: bool,
 }
 
 pub fn git_status(
@@ -230,10 +239,17 @@ pub fn git_status(
     let mut header = String::new();
     let mut lines = Vec::new();
     let mut changed = HashSet::new();
+    let mut has_tracked_changes = false;
     for line in out.lines() {
         if let Some(branch) = line.strip_prefix("## ") {
             header = format!("## {branch}");
             continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with("?? ") {
+            has_tracked_changes = true;
         }
         let Some(path) = porcelain_path(line) else {
             continue;
@@ -253,7 +269,11 @@ pub fn git_status(
         }
         text.push_str(&l);
     }
-    Ok(Some(GitStatus { text, changed }))
+    Ok(Some(GitStatus {
+        text,
+        changed,
+        has_tracked_changes,
+    }))
 }
 
 pub fn git_log(root: &Path, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
@@ -334,6 +354,7 @@ pub fn git_diff(
         return Ok(None);
     };
     let mut refused: HashSet<String> = HashSet::new();
+    let mut has_allowed = false;
     let mut tokens = names.split('\0').filter(|t| !t.is_empty());
     while let Some(status) = tokens.next() {
         let n_paths = if status.starts_with('R') || status.starts_with('C') {
@@ -347,9 +368,11 @@ pub fn git_diff(
             .any(|p| is_sensitive(p) || is_agent_config(p) || !excludes.allows(p));
         if any_refused {
             refused.extend(paths.iter().map(|p| p.to_string()));
+        } else if !paths.is_empty() {
+            has_allowed = true;
         }
     }
-    if refused.len() > MAX_DIFF_EXCLUSIONS {
+    if !has_allowed || refused.len() > MAX_DIFF_EXCLUSIONS {
         return Ok(None);
     }
     let mut specs = safe_pathspecs();
@@ -357,23 +380,31 @@ pub fn git_diff(
 
     let mut stat_args = args(&["diff", "HEAD", "-M", "--stat=100", "--"]);
     stat_args.extend(specs.iter().cloned());
-    let stat = run_git(
-        root,
-        &stat_args,
-        Duration::from_millis(4000),
-        4_000_000,
-        cancel,
-    )?;
     let mut patch_args = args(&["diff", "HEAD", "-M", "-U2", "--no-ext-diff", "--"]);
     patch_args.extend(specs);
-    let Some(patch) = run_git(
-        root,
-        &patch_args,
-        Duration::from_millis(4000),
-        4_000_000,
-        cancel,
-    )?
-    else {
+
+    let (stat, patch) = std::thread::scope(|s| {
+        let stat_handle = s.spawn(|| {
+            run_git(
+                root,
+                &stat_args,
+                Duration::from_millis(4000),
+                4_000_000,
+                cancel,
+            )
+        });
+        let patch = run_git(
+            root,
+            &patch_args,
+            Duration::from_millis(4000),
+            4_000_000,
+            cancel,
+        );
+        let stat = stat_handle.join().unwrap_or(Ok(None));
+        (stat, patch)
+    });
+    let stat = stat?;
+    let Some(patch) = patch? else {
         return Ok(None);
     };
     if patch.trim().is_empty() {

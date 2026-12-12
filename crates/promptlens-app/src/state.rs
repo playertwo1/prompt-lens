@@ -691,7 +691,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let vars = cx
                 .background_executor()
-                .spawn(async move { Variables::from_project(root.as_deref(), &name, None) })
+                .spawn(async move { Variables::from_project_fast(root.as_deref(), &name, None) })
                 .await;
             let _ = this.update(cx, |state, cx| {
                 if state.apply_live_vars(generation, vars) {
@@ -1335,7 +1335,7 @@ impl AppState {
             let vars = cx
                 .background_executor()
                 .spawn(async move {
-                    Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
+                    Variables::from_project_fast(var_root.as_deref(), &var_workspace, clipboard)
                 })
                 .await;
             let live = Variables {

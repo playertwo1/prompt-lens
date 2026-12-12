@@ -1285,6 +1285,153 @@ fn git_status_log_and_diff_are_collected_and_masked() {
     assert!(!b.items.iter().any(|i| i.id == "file:debug.log"));
 }
 
+#[test]
+fn git_diff_short_circuits_clean_and_refused_repos_and_preserves_item_order() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "feature/perf"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+
+    let excludes = files::Excludes::compile(&DEFAULT_EXCLUDES.lines().collect::<Vec<_>>());
+    let cancel = CancellationToken::new();
+
+    // 1. Repositório limpo: has_tracked_changes == false e git_diff retorna Ok(None).
+    let status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("git_status");
+    assert!(!status.has_tracked_changes);
+    assert!(
+        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+            .unwrap()
+            .is_none()
+    );
+
+    let clean_block = ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Deep), &cancel)
+        .unwrap();
+    let clean_git_ids: Vec<&str> = clean_block
+        .items
+        .iter()
+        .filter(|i| i.kind == "git")
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(clean_git_ids, vec!["git:status", "git:log"]);
+
+    // 2. Apenas arquivo não rastreado: continua sem alterações rastreadas.
+    d.write("src/untracked.ts", "export const u = 1;\n");
+    let untracked_status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("git_status");
+    assert!(!untracked_status.has_tracked_changes);
+    assert!(
+        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+            .unwrap()
+            .is_none()
+    );
+
+    // 3. Apenas arquivo sensível rastreado modificado: has_tracked_changes == true
+    //    (definido antes dos filtros), mas git_diff recusa tudo e retorna Ok(None).
+    d.write(".env", "OPENAI_API_KEY=only-sensitive-change-123\n");
+    let sensitive_status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("git_status");
+    assert!(sensitive_status.has_tracked_changes);
+    assert!(
+        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+            .unwrap()
+            .is_none()
+    );
+
+    // 4. Alteração rastreada não sensível com segredo: emite git:status, git:log e git:diff na ordem exata.
+    d.write(
+        "src/auth/session.ts",
+        &format!("{SESSION_TS}\nconst leaked = '{FAKE_OPENAI}';\n"),
+    );
+    let dirty_block = ContextEngine::new()
+        .gather(&request(&d.0, "fix validateSession", Level::Deep), &cancel)
+        .unwrap();
+    let dirty_git_ids: Vec<&str> = dirty_block
+        .items
+        .iter()
+        .filter(|i| i.kind == "git")
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(dirty_git_ids, vec!["git:status", "git:log", "git:diff"]);
+    let diff = dirty_block
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .unwrap();
+    assert!(diff.content.contains("session.ts"));
+    assert!(diff.content.contains("[redacted]"));
+    assert!(!diff.content.contains("sk-proj-abcdef"));
+    assert!(!diff.content.contains("only-sensitive-change-123"));
+}
+
+#[test]
+fn current_branch_matches_git_for_nested_worktree_and_detached_head() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "feature/head-parity"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert_eq!(
+        git::current_branch(&d.0, &cancelled).unwrap_err(),
+        Cancelled
+    );
+
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        git::current_branch(&d.0, &cancel).unwrap().as_deref(),
+        Some("feature/head-parity")
+    );
+    assert_eq!(
+        git::current_branch(&d.0.join("src/auth"), &cancel)
+            .unwrap()
+            .as_deref(),
+        Some("feature/head-parity")
+    );
+
+    // Linked worktree
+    let wt = TempDir::new("worktree");
+    let wt_path = wt.0.join("linked");
+    git(
+        &d.0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt/branch",
+            wt_path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        git::current_branch(&wt_path, &cancel).unwrap().as_deref(),
+        Some("wt/branch")
+    );
+    assert_eq!(
+        git::current_branch(&wt_path.join("src"), &cancel)
+            .unwrap()
+            .as_deref(),
+        Some("wt/branch")
+    );
+
+    // Detached HEAD
+    git(&wt_path, &["checkout", "-q", "--detach"]);
+    assert_eq!(git::current_branch(&wt_path, &cancel).unwrap(), None);
+}
+
 // ---------------------------------------------------------------------------
 // Desempenho (CP1): Deep em ~500 arquivos < 500 ms
 // ---------------------------------------------------------------------------
