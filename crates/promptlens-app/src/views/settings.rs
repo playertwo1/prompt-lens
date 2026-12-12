@@ -154,7 +154,8 @@ impl PromptLens {
     pub fn apply_hotkey(&mut self, spec: HotkeySpec, cx: &mut Context<Self>) {
         self.hotkey_rec = None;
         let wanted = spec.to_string();
-        match crate::app::request_rebind(spec) {
+        let lang = self.st.read(cx).lang;
+        match crate::app::request_rebind(spec, lang) {
             Ok(answer) => cx
                 .spawn(async move |this, cx| {
                     let result = answer.recv().await.unwrap_or_else(|e| Err(e.to_string()));
@@ -205,7 +206,7 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
     let record_label = if recording { ui.l.t("ui.hotkey_recording") } else { ui.l.t("ui.hotkey_record") };
     let record = ui
         .btn_secondary("hotkey-record", record_label)
-        .when(recording, |d| d.border_color(p.primary()).bg(p.primary_tint()).text_color(p.primary()))
+        .when(recording, |d| d.border_color(p.primary()).bg(p.primary_tint()).text_color(p.primary_text()))
         .on_click(cx.listener(|this, _, _w, cx| this.toggle_recording(cx)));
     let chips = PRESET_HOTKEYS.into_iter().map(|preset| {
         let on = active.as_deref() == Some(preset);
@@ -273,13 +274,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         toggle_row(ui, "t-capture", "ui.capture_selection", s.prefs.capture_selection, |this, _w, cx| {
             this.st.update(cx, |s, cx| {
                 s.prefs.capture_selection = !s.prefs.capture_selection;
-                s.save_prefs(cx);
-            })
-        }, cx)
-        .into_any_element(),
-        toggle_row(ui, "t-auto", "ui.auto_enhance", s.prefs.auto_enhance, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.auto_enhance = !s.prefs.auto_enhance;
                 s.save_prefs(cx);
             })
         }, cx)

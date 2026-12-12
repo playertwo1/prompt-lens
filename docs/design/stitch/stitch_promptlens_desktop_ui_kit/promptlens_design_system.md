@@ -14,18 +14,13 @@ The primary experience is Dark Mode, designed for long coding sessions alongside
 PromptLens uses a **neutral carbon and graphite** surface hierarchy (`#0B0B0D` → `#111114` → `#17171C`) with zero blue cast, separated by crisp `1px` zinc hairline borders (`#27272F`). The primary accent is a **Warm Tangerine / Coral** (`#FB923C` in Dark Mode, `#C2410C` in Light Mode), reserved sparingly for keyboard focus rings, active navigation indicators, active mode pills, the primary CTA button, and the minimal geometric lens icon.
 
 - **Accent & Focus:** `#FB923C` (Dark) / `#C2410C` (Light), with a subtle tint (`bg-dark-primary/12` or `bg-dark-primary/15`) for active pills and selected items, and `ring-dark-primary/25` for the floating command bar's subtle luminous edge.
-- **Semantic Status:** Success (`#34D399`), Warning (`#FBBF24`), and Danger (`#F87171`) are used strictly for connection dots, secret-masking shields, diff counts, and destructive actions.
+- **Semantic Status:** Dark mode uses Success (`#34D399`), Warning (`#FBBF24`), Danger (`#F87171`), and `on-semantic` (`#0B0B0D`). Light mode uses high-contrast dark-ink tokens: Success (`#065F46`), Warning (`#92400E`), Danger (`#B91C1C`), and `on-semantic` (`#FFFFFF`).
 
 ```yaml
 colors:
-  success: "#34D399"
-  on-success: "#0B0B0D"
-  warning: "#FBBF24"
-  on-warning: "#0B0B0D"
-  danger: "#F87171"
-  on-danger: "#0B0B0D"
   dark:
     primary: "#FB923C"
+    primary-text: "#FB923C"
     on-primary: "#0B0B0D"
     surface: "#0B0B0D"
     on-surface: "#F4F4F5"
@@ -34,11 +29,17 @@ colors:
     card: "#17171C"
     on-card: "#F4F4F5"
     hover: "#202027"
-    border: "#27272F"
+    border-subtle: "#27272F"
+    border-control: "#63636E"
     text-secondary: "#A1A1AA"
-    text-muted: "#71717A"
+    text-muted: "#8E8E98"
+    success: "#34D399"
+    warning: "#FBBF24"
+    danger: "#F87171"
+    on-semantic: "#0B0B0D"
   light:
     primary: "#C2410C"
+    primary-text: "#9A3412"
     on-primary: "#FFFFFF"
     surface: "#FAFAFA"
     on-surface: "#18181B"
@@ -46,10 +47,15 @@ colors:
     on-sidebar: "#18181B"
     card: "#FFFFFF"
     on-card: "#18181B"
-    hover: "#E4E4E7"
-    border: "#E4E4E7"
+    hover: "#F0F0F3"
+    border-subtle: "#D4D4D8"
+    border-control: "#76767F"
     text-secondary: "#52525B"
-    text-muted: "#A1A1AA"
+    text-muted: "#6B6B73"
+    success: "#065F46"
+    warning: "#92400E"
+    danger: "#B91C1C"
+    on-semantic: "#FFFFFF"
 ```
 
 ## Typography

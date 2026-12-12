@@ -27,7 +27,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.mini_enhance", "Melhorar", "Enhance"),
     ("ui.mini_paste", "Colar", "Paste"),
     ("ui.mini_working", "Melhorando…", "Enhancing…"),
-    ("ui.mini_peek", "Passe o mouse para abrir o PromptLens", "Hover to open PromptLens"),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
     ("ui.mini_hint", "Janela pequena, sempre por cima, encaixada num canto. Com auto-ocultar ela recolhe numa aba e reaparece quando o mouse passa por cima.", "Small always-on-top window docked to a corner. With auto-hide it collapses into a tab and reappears when the mouse moves over it."),
@@ -41,7 +40,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.copy", "Copiar", "Copy"),
     ("ui.copied", "Copiado", "Copied"),
     ("ui.delete", "Excluir", "Delete"),
-    ("ui.discard", "Descartar", "Discard"),
     ("ui.apply", "Aplicar", "Apply"),
     ("ui.loading", "Carregando…", "Loading…"),
     ("ui.scroll_more", "↓ role para ver mais", "↓ scroll for more"),
@@ -49,8 +47,17 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.empty_prompt", "Digite uma ideia antes de melhorar.", "Type an idea before enhancing."),
     ("ui.attach_error", "Não foi possível anexar: {error}", "Could not attach: {error}"),
     ("ui.save_error", "Não foi possível salvar: {error}", "Could not save: {error}"),
+    // --- bandeja e avisos de inicialização ---
+    ("ui.tray_open", "Abrir PromptLens", "Open PromptLens"),
+    ("ui.tray_toggle", "Alternar Flutuante / Janela", "Toggle Floating / Window"),
+    ("ui.tray_mini", "Modo Mini", "Mini mode"),
+    ("ui.tray_exit", "Sair", "Exit"),
+    ("ui.warn_hotkey_invalid", "Atalho configurado inválido ({error}). Usando {fallback}.", "Invalid configured shortcut ({error}). Using {fallback}."),
+    ("ui.warn_hotkey_fallback", "O atalho {requested} estava ocupado ({error}). Usando {active}.", "Shortcut {requested} was in use ({error}). Using {active}."),
+    ("ui.warn_hotkey_failed", "Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja.", "No global shortcut could be registered ({error}). Use the tray icon."),
+    ("ui.hotkey_rebind_unavailable", "o registro de atalhos globais não está disponível", "global shortcut registration is unavailable"),
+    ("ui.paste_win32_unavailable", "janela do Windows indisponível", "Windows window handle unavailable"),
     // --- entrega ---
-    ("ui.paste_prev", "Colar na janela anterior", "Paste into previous window"),
     ("ui.paste_back", "Colar de volta", "Paste back"),
     ("ui.paste_hint", "Cola sem pressionar Enter automaticamente", "Pastes without pressing Enter"),
     ("ui.paste_error", "Não foi possível colar: {error}", "Could not paste: {error}"),
@@ -67,7 +74,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.improve", "Melhorar", "Enhance"),
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
-    ("ui.cancelled", "Cancelado", "Cancelled"),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     ("ui.improved_in", "Melhorado em {secs}s · {model}", "Enhanced in {secs}s · {model}"),
@@ -91,7 +97,9 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.effort_high", "High", "High"),
     ("ui.model_custom", "Outro…", "Other…"),
     ("ui.subscription", "Assinatura", "Subscription"),
-    ("ui.footer_enter", "Enter", "Enter"),
+    ("ui.save_quick_prompt", "Salvar como Quick Prompt", "Save as Quick Prompt"),
+    ("ui.ctx_budget_chars", "~{used}k / {budget}k tokens ({chars} chars)", "~{used}k / {budget}k tokens ({chars} chars)"),
+    ("ui.ctx_item_tokens", "~{tokens}t", "~{tokens}t"),
     // --- modos rápidos e skills ---
     ("ui.mode_auto", "Auto", "Auto"),
     ("ui.mode_bugfix", "Bug Fix", "Bug Fix"),
@@ -128,7 +136,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.secret_filter_off", "Filtro de segredos desligado", "Secret filter off"),
     ("ui.ctx_empty", "Sem contexto de projeto", "No project context"),
     ("ui.ctx_gathering", "Coletando…", "Gathering…"),
-    ("ui.git_diff", "git diff", "git diff"),
     ("ui.secrets_n", "{count} segredos", "{count} secrets"),
     ("ui.secrets_banner", "{count} segredos mascarados antes do envio.", "{count} secrets masked before sending."),
     ("ui.inspect", "Inspecionar", "Inspect"),
@@ -155,10 +162,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.result", "Resultado", "Result"),
     ("ui.result_empty", "O prompt melhorado aparece aqui.", "The enhanced prompt appears here."),
     ("ui.result_hint", "Escreva a ideia à esquerda e pressione Melhorar.", "Write the idea on the left and press Enhance."),
-    ("ui.progress_title", "Progresso", "Progress"),
-    ("ui.step_context", "Contexto coletado", "Context gathered"),
-    ("ui.step_model", "Modelo respondeu", "Model answered"),
-    ("ui.options", "Opções", "Options"),
     // --- modelos ---
     ("ui.models_title", "Modelos & Cadeia de Fallback", "Models & Fallback Chain"),
     ("ui.models_sub", "Priorize CLIs por assinatura sem API Key e defina provedores secundários para contingência automática.", "Prefer subscription CLIs without an API key and set secondary providers for automatic contingency."),
@@ -172,7 +175,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.cli_desc_agy", "Usa a sessão autenticada da CLI agy local.", "Uses the authenticated session of the local agy CLI."),
     ("ui.cli_add_chain", "Adicionar à cadeia", "Add to chain"),
     ("ui.cli_add_all", "Adicionar todas detectadas", "Add all detected"),
-    ("ui.cli_in_chain", "Na cadeia · #{n}", "In chain · #{n}"),
     ("ui.detect_again", "Detectar novamente", "Detect again"),
     ("ui.chain_title", "Provedores por API & Locais (Cadeia de Fallback)", "API & Local Providers (Fallback Chain)"),
     ("ui.chain_empty_list", "A cadeia está vazia. Adicione uma CLI detectada ou um provedor de API.", "The chain is empty. Add a detected CLI or an API provider."),
@@ -182,11 +184,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.conn_ok", "Conexão validada · {ms}ms", "Connection verified · {ms}ms"),
     ("ui.conn_fail", "Falhou: {error}", "Failed: {error}"),
     ("ui.add_provider_row", "Adicionar provedor (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)", "Add provider (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)"),
-    ("ui.move_up", "Subir", "Move up"),
-    ("ui.move_down", "Descer", "Move down"),
-    ("ui.enabled_on", "Ativo", "On"),
-    ("ui.enabled_off", "Inativo", "Off"),
-    ("ui.set_first", "Preferido", "Preferred"),
     ("ui.key_ok", "Windows Credential Manager", "Windows Credential Manager"),
     ("ui.key_env", "Variável de ambiente", "Environment variable"),
     ("ui.key_none", "Sem chave", "No key"),
@@ -203,44 +200,17 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.save_provider", "Salvar provedor", "Save provider"),
     ("ui.remove", "Remover", "Remove"),
     ("ui.edit", "Editar", "Edit"),
-    ("ui.custom_command", "Comando da CLI", "CLI command"),
     // --- regras e estruturas ---
-    ("ui.tab_rules", "Regras", "Rules"),
-    ("ui.tab_structures", "Estruturas de Prompt", "Prompt Structures"),
-    ("ui.new_rule", "Nova regra", "New rule"),
-    ("ui.global_rules", "Regras Globais", "Global Rules"),
     ("ui.all_projects", "Todos os projetos", "All projects"),
-    ("ui.project_rules", "Regras de {project}", "{project} rules"),
-    ("ui.local_appdata", "%APPDATA% (local)", "%APPDATA% (local)"),
-    ("ui.rule_editor", "Editor de Regra", "Rule Editor"),
-    ("ui.saved_locally", "Salvo localmente em %APPDATA%\\PromptLens", "Saved locally in %APPDATA%\\PromptLens"),
     ("ui.rule_title", "Título da regra", "Rule title"),
-    ("ui.scope", "Escopo", "Scope"),
-    ("ui.scope_global", "Global", "Global"),
-    ("ui.scope_project", "Este projeto", "This project"),
-    ("ui.rule_body", "Conteúdo Markdown injetado", "Injected Markdown content"),
-    ("ui.save_rule", "Salvar regra", "Save rule"),
-    ("ui.no_rules", "Nenhuma regra ainda.", "No rules yet."),
-    ("ui.rule_needs_project", "Escolha um projeto para criar regras só dele.", "Pick a project to create project-only rules."),
-    ("ui.templates_available", "Templates Disponíveis", "Available Templates"),
-    ("ui.n_active", "{count} ativos", "{count} active"),
-    ("ui.new_structure", "Nova estrutura", "New structure"),
-    ("ui.structure_of", "Estrutura: {name}", "Structure: {name}"),
-    ("ui.mode_default", "Padrão do modo", "Mode default"),
-    ("ui.restore_default", "Restaurar padrão", "Restore default"),
-    ("ui.sections_label", "Seções (uma por linha, até {max})", "Sections (one per line, up to {max})"),
-    ("ui.save_structure", "Salvar estrutura", "Save structure"),
     ("ui.built_in", "Embutida", "Built-in"),
-    ("ui.custom", "Personalizada", "Custom"),
     ("ui.struct_name", "Nome da estrutura", "Structure name"),
-    ("ui.struct_builtin_note", "Estruturas embutidas são somente leitura. Defina como padrão do modo ou crie uma nova.", "Built-in structures are read-only. Set one as the mode default or create a new one."),
     // --- histórico ---
     ("ui.search_history", "Buscar no histórico", "Search history"),
     ("ui.all_models", "Todos os modelos", "All models"),
     ("ui.no_project_short", "Sem projeto", "No project"),
     ("ui.reuse", "Reutilizar no Composer", "Reuse in Composer"),
     ("ui.history_empty", "Ainda não há nada aqui.", "Nothing here yet."),
-    ("ui.history_pick", "Selecione um item para ver o detalhe.", "Select an item to see its details."),
     ("ui.ago_now", "agora", "now"),
     ("ui.ago_min", "há {n} min", "{n} min ago"),
     ("ui.ago_hour", "há {n} h", "{n} h ago"),
@@ -274,6 +244,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.cli_template_note", "Comando PowerShell para \"Abrir no Windows Terminal\". Use {{prompt}} e {{dir}}. Vazio = só abre o terminal.", "PowerShell command for \"Open in Windows Terminal\". Use {{prompt}} and {{dir}}. Empty = just opens the terminal."),
     ("ui.sec_sync", "Sync entre máquinas (JSON)", "Multi-machine sync (JSON)"),
     ("ui.sync_file", "Arquivo de sync compartilhado", "Shared sync file"),
+    ("ui.sync_path_placeholder", r"C:\Users\você\OneDrive\PromptLens\sync.json", r"C:\Users\you\OneDrive\PromptLens\sync.json"),
     ("ui.sync_note", "Regras e estruturas, por data de alteração. Chaves de API nunca são sincronizadas.", "Rules and structures, newest change wins. API keys are never synced."),
     ("ui.sync_now", "Sincronizar agora", "Sync now"),
     ("ui.sync_export", "Exportar JSON…", "Export JSON…"),
@@ -283,7 +254,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.sync_error", "Falha no sync: {error}", "Sync failed: {error}"),
     ("ui.paste_shortcut", "Atalho de Paste-back", "Paste-back shortcut"),
     ("ui.capture_selection", "Capturar texto selecionado ao abrir", "Capture selected text on open"),
-    ("ui.auto_enhance", "Modo Auto-enhance", "Auto-enhance mode"),
     ("ui.external_terminal", "Terminal externo", "External terminal"),
     ("ui.editor", "Editor ao abrir arquivo", "Editor to open files"),
     ("ui.start_windows", "Iniciar com o Windows", "Start with Windows"),
@@ -419,10 +389,10 @@ mod tests {
         assert_eq!(trx(Lang::En, "ui.secrets_n", &[("count", "3")]), "3 secrets");
     }
 
-    #[test]
-    fn every_ui_key_used_in_the_sources_exists() {
+    fn collect_used_ui_keys() -> (BTreeSet<String>, Vec<String>) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut stack = vec![dir];
+        let mut used = BTreeSet::new();
         let mut missing = Vec::new();
         while let Some(path) = stack.pop() {
             for entry in std::fs::read_dir(path).unwrap().flatten() {
@@ -440,16 +410,34 @@ mod tests {
                     let after = &rest[i + 1..];
                     let end = after.find('"').unwrap_or(after.len());
                     let key = &after[..end];
-                    if key.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit())
-                        && find(key).is_none()
-                    {
-                        missing.push(format!("{}: {key}", p.display()));
+                    if key.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit()) {
+                        used.insert(key.to_string());
+                        if find(key).is_none() {
+                            missing.push(format!("{}: {key}", p.display()));
+                        }
                     }
                     rest = &after[end..];
                 }
             }
         }
+        (used, missing)
+    }
+
+    #[test]
+    fn every_ui_key_used_in_the_sources_exists() {
+        let (_, missing) = collect_used_ui_keys();
         assert!(missing.is_empty(), "chaves sem tradução: {missing:?}");
+    }
+
+    #[test]
+    fn every_ui_key_in_table_is_used_in_sources() {
+        let (used, _) = collect_used_ui_keys();
+        let unused: Vec<&str> = TABLE
+            .iter()
+            .map(|(k, _, _)| *k)
+            .filter(|k| !used.contains(*k))
+            .collect();
+        assert!(unused.is_empty(), "chaves sem uso em TABLE: {unused:?}");
     }
 }
 

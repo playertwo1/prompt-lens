@@ -95,15 +95,68 @@ pub fn inline_code(text: &str) -> (String, Vec<Range<usize>>) {
     (plain, ranges)
 }
 
-fn inline(p: &Palette, text: &str, size: f32, color: gpui::Rgba) -> Div {
-    let (plain, ranges) = inline_code(text);
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
-        .into_iter()
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedInline {
+    pub plain: SharedString,
+    pub code_ranges: Vec<Range<usize>>,
+}
+
+impl ParsedInline {
+    pub fn parse(text: &str) -> Self {
+        let (plain, code_ranges) = inline_code(text);
+        Self { plain: SharedString::from(plain), code_ranges }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedBlock {
+    Heading(SharedString),
+    Bullet(ParsedInline),
+    Numbered(SharedString, ParsedInline),
+    Paragraph(ParsedInline),
+    Code(Vec<SharedString>),
+    Gap,
+}
+
+/// Theme-independent pre-parsed markdown blocks for cached frame rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedMarkdown {
+    pub blocks: Vec<ParsedBlock>,
+    pub is_long: bool,
+}
+
+impl ParsedMarkdown {
+    pub fn parse(text: &str) -> Self {
+        let blocks = parse(text)
+            .into_iter()
+            .map(|block| match block {
+                Block::Heading(h) => ParsedBlock::Heading(SharedString::from(h)),
+                Block::Bullet(t) => ParsedBlock::Bullet(ParsedInline::parse(&t)),
+                Block::Numbered(n, t) => ParsedBlock::Numbered(SharedString::from(n), ParsedInline::parse(&t)),
+                Block::Paragraph(t) => ParsedBlock::Paragraph(ParsedInline::parse(&t)),
+                Block::Code(lines) => ParsedBlock::Code(
+                    lines
+                        .into_iter()
+                        .map(|l| SharedString::from(if l.is_empty() { " ".to_string() } else { l }))
+                        .collect(),
+                ),
+                Block::Gap => ParsedBlock::Gap,
+            })
+            .collect();
+        Self { blocks, is_long: text.chars().count() > 900 }
+    }
+}
+
+fn render_inline(p: &Palette, parsed: &ParsedInline, size: f32, color: gpui::Rgba) -> Div {
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = parsed
+        .code_ranges
+        .iter()
+        .cloned()
         .map(|r| {
             (
                 r,
                 HighlightStyle {
-                    color: Some(p.primary().into()),
+                    color: Some(p.primary_text().into()),
                     background_color: Some(p.hover().into()),
                     font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
@@ -115,31 +168,31 @@ fn inline(p: &Palette, text: &str, size: f32, color: gpui::Rgba) -> Div {
         .text_size(px(size))
         .line_height(px(size + 7.))
         .text_color(color)
-        .child(StyledText::new(SharedString::from(plain)).with_highlights(highlights))
+        .child(StyledText::new(parsed.plain.clone()).with_highlights(highlights))
 }
 
-/// Desenha o markdown como uma coluna de blocos.
-pub fn render(p: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
+/// Desenha o markdown já parseado aplicando a paleta atual ao vivo.
+pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> AnyElement {
     let mut col = div().flex().flex_col().gap(px(4.)).w_full();
-    for block in parse(text) {
+    for block in &parsed.blocks {
         col = match block {
-            Block::Heading(h) => col.child(
+            ParsedBlock::Heading(h) => col.child(
                 div()
                     .pt(px(8.))
                     .text_size(px(TEXT_SMALL))
                     .line_height(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.primary())
-                    .child(h),
+                    .text_color(p.primary_text())
+                    .child(h.clone()),
             ),
-            Block::Bullet(t) => col.child(
+            ParsedBlock::Bullet(t) => col.child(
                 div()
                     .flex()
                     .gap(px(8.))
                     .child(div().text_size(px(TEXT_BODY)).line_height(px(20.)).text_color(p.muted()).child("•"))
-                    .child(inline(p, &t, TEXT_BODY, p.text()).flex_1().min_w_0()),
+                    .child(render_inline(p, t, TEXT_BODY, p.text()).flex_1().min_w_0()),
             ),
-            Block::Numbered(n, t) => col.child(
+            ParsedBlock::Numbered(n, t) => col.child(
                 div()
                     .flex()
                     .gap(px(8.))
@@ -150,30 +203,35 @@ pub fn render(p: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
                             .text_size(px(TEXT_SMALL))
                             .line_height(px(20.))
                             .text_color(p.muted())
-                            .child(n),
+                            .child(n.clone()),
                     )
-                    .child(inline(p, &t, TEXT_BODY, p.text()).flex_1().min_w_0()),
+                    .child(render_inline(p, t, TEXT_BODY, p.text()).flex_1().min_w_0()),
             ),
-            Block::Paragraph(t) => col.child(inline(p, &t, TEXT_BODY, p.text())),
-            Block::Code(lines) => col.child(
+            ParsedBlock::Paragraph(t) => col.child(render_inline(p, t, TEXT_BODY, p.text())),
+            ParsedBlock::Code(lines) => col.child(
                 div()
                     .w_full()
                     .px(px(10.))
                     .py(px(8.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(p.border())
+                    .border_color(p.border_subtle())
                     .bg(p.surface())
                     .font_family(fonts.mono.clone())
                     .text_size(px(TEXT_SMALL))
                     .line_height(px(18.))
                     .text_color(p.text())
-                    .children(lines.into_iter().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l }))),
+                    .children(lines.iter().cloned().map(|l| div().child(l))),
             ),
-            Block::Gap => col.child(div().h(px(4.))),
+            ParsedBlock::Gap => col.child(div().h(px(4.))),
         };
     }
     col.into_any_element()
+}
+
+/// Desenha o markdown como uma coluna de blocos.
+pub fn render(p: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
+    render_parsed(p, fonts, &ParsedMarkdown::parse(text))
 }
 
 #[cfg(test)]
@@ -199,5 +257,23 @@ mod tests {
         assert_eq!(&plain[ranges[0].clone()], "Ctrl+V");
         assert_eq!(&plain[ranges[1].clone()], "Ctrl+Shift+V");
         assert_eq!(inline_code("lone ` tick").0, "lone ` tick");
+    }
+
+    #[test]
+    fn parsed_markdown_preserves_blocks_inline_code_and_long_flag() {
+        let short = "## Goal\nFix `paste` now.\n- item `one`\n1. step `two`\n```\nlet x = 1;\n```";
+        let parsed = ParsedMarkdown::parse(short);
+        assert!(!parsed.is_long);
+        assert_eq!(parsed.blocks.len(), 5);
+        match &parsed.blocks[1] {
+            ParsedBlock::Paragraph(inline) => {
+                assert_eq!(inline.plain.as_ref(), "Fix paste now.");
+                assert_eq!(inline.code_ranges, vec![4..9]);
+            }
+            other => panic!("expected Paragraph, got {other:?}"),
+        }
+        let long_text = "a".repeat(901);
+        assert!(ParsedMarkdown::parse(&long_text).is_long);
+        assert!(!ParsedMarkdown::parse(&"a".repeat(900)).is_long);
     }
 }

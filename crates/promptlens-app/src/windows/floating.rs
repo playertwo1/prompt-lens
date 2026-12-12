@@ -13,9 +13,9 @@ use crate::views::shared::{
     settings_button, shortcut_hint, drag_region, window_controls,
 };
 use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
-pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
     let s = this.st.read(cx);
     let p = ui.p;
     let has_result = s.result.is_some() && s.phase == Phase::Done;
@@ -75,24 +75,36 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(this, ui, s, Mode::Floating, cx))
+        .children(overlay(this, ui, s, Mode::Floating, window, cx))
         .into_any_element()
 }
 
 fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let at_cap = crate::app::floating_height(s) >= crate::theme::FLOATING_MAX_HEIGHT;
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(px(10.))
-        .child(composer_card(this, ui, s, cx))
-        .child(quick_pills(this, ui, s, cx))
-        .child(crate::views::quick::slots_bar(this, ui, s, cx))
-        .child(match &s.phase {
-            Phase::Failed(message) => failure_view(ui, message, cx),
-            _ => context_strip(this, ui, s, cx, 8).into_any_element(),
-        })
+        .gap(px(6.))
+        .child(
+            div()
+                .id("floating-input-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(10.))
+                .child(composer_card(this, ui, s, cx))
+                .child(quick_pills(this, ui, s, cx))
+                .children(crate::views::quick::floating_slots_bar(this, ui, s, cx))
+                .child(match &s.phase {
+                    Phase::Failed(message) => failure_view(ui, message, cx),
+                    _ => context_strip(this, ui, s, cx, 8).into_any_element(),
+                }),
+        )
+        .when(at_cap, |d| d.child(ui.scroll_hint()))
         .into_any_element()
 }
 

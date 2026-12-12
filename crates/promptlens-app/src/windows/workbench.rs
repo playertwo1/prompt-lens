@@ -47,7 +47,7 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
         .child(window_controls(ui, Some(window.is_maximized()), cx));
 
     let content: AnyElement = match s.tab {
-        Tab::Improve => improve::render(this, ui, s, cx),
+        Tab::Improve => improve::render(this, ui, s, window, cx),
         Tab::Quick => quick::render(this, ui, s, cx),
         Tab::Models => models::render(this, ui, s, cx),
         Tab::Rules => rules::render(this, ui, s, cx),
@@ -69,7 +69,7 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
                 .child(sidebar(this, ui, s, cx))
                 .child(div().flex().flex_col().flex_1().min_w_0().h_full().bg(p.surface()).child(content)),
         )
-        .children(overlay(this, ui, s, Mode::Workbench, cx))
+        .children(overlay(this, ui, s, Mode::Workbench, window, cx))
         .children(models::provider_modal(this, ui, s, cx))
         .into_any_element()
 }
@@ -91,16 +91,16 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
             .cursor_pointer()
             .when(active, |d| d.bg(p.primary_tint()))
             .hover(|d| d.bg(p.hover()))
-            .child(div().w(px(16.)).text_size(px(TEXT_SMALL)).text_color(if active { p.primary() } else { p.text2() }).child(glyph))
+            .child(div().w(px(16.)).text_size(px(TEXT_SMALL)).text_color(if active { p.primary_text() } else { p.text2() }).child(glyph))
             .child(
                 ui.label(ui.l.t(tab.label_key()))
-                    .text_color(if active { p.primary() } else { p.text() })
+                    .text_color(if active { p.primary_text() } else { p.text() })
                     .truncate(),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
     }));
 
-    let projects = s.projects.iter().take(12).enumerate().map(|(i, project)| {
+    let projects = s.projects.iter().enumerate().map(|(i, project)| {
         let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
         let target = project.clone();
         div()
@@ -114,8 +114,8 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
             .cursor_pointer()
             .when(current, |d| d.bg(p.primary_tint()))
             .hover(|d| d.bg(p.hover()))
-            .child(div().text_size(px(TEXT_MICRO)).text_color(if project.pinned { p.primary() } else { p.muted() }).child(if project.pinned { "★" } else { "▣" }))
-            .child(ui.label(project.name.clone()).text_color(if current { p.primary() } else { p.text() }).truncate())
+            .child(div().text_size(px(TEXT_MICRO)).text_color(if project.pinned { p.primary_text() } else { p.muted() }).child(if project.pinned { "★" } else { "▣" }))
+            .child(ui.label(project.name.clone()).text_color(if current { p.primary_text() } else { p.text() }).truncate())
             .on_click(cx.listener(move |this, _, _window, cx| {
                 let prompt = this.composer_text(cx);
                 let project = target.clone();
@@ -167,7 +167,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                                 .when(current, |d| d.bg(p.primary_tint()))
                                 .hover(|d| d.bg(p.hover()))
                                 .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("○"))
-                                .child(ui.label(ui.l.t("context.no_project")).text_color(if current { p.primary() } else { p.text() }))
+                                .child(ui.label(ui.l.t("context.no_project")).text_color(if current { p.primary_text() } else { p.text() }))
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     let prompt = this.composer_text(cx);
                                     this.st.update(cx, |s, cx| s.select_project(None, prompt, cx));

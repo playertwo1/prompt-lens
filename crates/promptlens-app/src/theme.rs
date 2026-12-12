@@ -19,7 +19,9 @@ pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_FULL: f32 = 9999.0;
 
 pub const FLOATING_SIZE: (f32, f32) = (760.0, 460.0);
+pub const FLOATING_MAX_HEIGHT: f32 = 560.0;
 pub const WORKBENCH_SIZE: (f32, f32) = (1280.0, 820.0);
+pub const WORKBENCH_MIN_SIZE: (f32, f32) = (840.0, 600.0);
 /// Modo Mini expandido / recolhido (aba), em pixels lógicos.
 pub const MINI_SIZE: (f32, f32) = (380.0, 320.0);
 pub const MINI_PEEK_SIZE: (f32, f32) = (44.0, 36.0);
@@ -79,12 +81,14 @@ impl ThemePref {
 pub struct Palette {
     pub dark: bool,
     pub primary: u32,
+    pub primary_text: u32,
     pub on_primary: u32,
     pub surface: u32,
     pub sidebar: u32,
     pub card: u32,
     pub hover: u32,
-    pub border: u32,
+    pub border_subtle: u32,
+    pub border_control: u32,
     pub on_surface: u32,
     pub text_secondary: u32,
     pub text_muted: u32,
@@ -97,15 +101,17 @@ pub struct Palette {
 pub const DARK: Palette = Palette {
     dark: true,
     primary: 0xFB923C,
+    primary_text: 0xFB923C,
     on_primary: 0x0B0B0D,
     surface: 0x0B0B0D,
     sidebar: 0x111114,
     card: 0x17171C,
     hover: 0x202027,
-    border: 0x27272F,
+    border_subtle: 0x27272F,
+    border_control: 0x63636E,
     on_surface: 0xF4F4F5,
     text_secondary: 0xA1A1AA,
-    text_muted: 0x71717A,
+    text_muted: 0x8E8E98,
     success: 0x34D399,
     warning: 0xFBBF24,
     danger: 0xF87171,
@@ -115,19 +121,21 @@ pub const DARK: Palette = Palette {
 pub const LIGHT: Palette = Palette {
     dark: false,
     primary: 0xC2410C,
+    primary_text: 0x9A3412,
     on_primary: 0xFFFFFF,
     surface: 0xFAFAFA,
     sidebar: 0xF4F4F5,
     card: 0xFFFFFF,
-    hover: 0xE4E4E7,
-    border: 0xE4E4E7,
+    hover: 0xF0F0F3,
+    border_subtle: 0xD4D4D8,
+    border_control: 0x76767F,
     on_surface: 0x18181B,
     text_secondary: 0x52525B,
-    text_muted: 0xA1A1AA,
-    success: 0x34D399,
-    warning: 0xFBBF24,
-    danger: 0xF87171,
-    on_semantic: 0x0B0B0D,
+    text_muted: 0x6B6B73,
+    success: 0x065F46,
+    warning: 0x92400E,
+    danger: 0xB91C1C,
+    on_semantic: 0xFFFFFF,
 };
 
 impl Palette {
@@ -142,6 +150,9 @@ impl Palette {
 
     pub fn primary(&self) -> Rgba {
         rgb(self.primary)
+    }
+    pub fn primary_text(&self) -> Rgba {
+        rgb(self.primary_text)
     }
     pub fn on_primary(&self) -> Rgba {
         rgb(self.on_primary)
@@ -159,7 +170,13 @@ impl Palette {
         rgb(self.hover)
     }
     pub fn border(&self) -> Rgba {
-        rgb(self.border)
+        rgb(self.border_subtle)
+    }
+    pub fn border_subtle(&self) -> Rgba {
+        rgb(self.border_subtle)
+    }
+    pub fn border_control(&self) -> Rgba {
+        rgb(self.border_control)
     }
     pub fn text(&self) -> Rgba {
         rgb(self.on_surface)
@@ -245,8 +262,8 @@ pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
         let c = &mut theme.colors;
         c.background = hsla(p.card());
         c.foreground = hsla(p.text());
-        c.border = hsla(p.border());
-        c.input = hsla(p.border());
+        c.border = hsla(p.border_subtle());
+        c.input = hsla(p.border_control());
         c.caret = hsla(p.primary());
         c.ring = hsla(p.primary());
         c.primary = hsla(p.primary());
@@ -258,7 +275,7 @@ pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
         c.selection = hsla(p.alpha(p.primary, 0x55));
         c.accent = hsla(p.hover());
         c.accent_foreground = hsla(p.text());
-        c.scrollbar = hsla(p.alpha(p.border, 0x00));
+        c.scrollbar = hsla(p.alpha(p.border_subtle, 0x00));
         c.scrollbar_thumb = hsla(p.alpha(p.text_muted, 0x99));
         c.scrollbar_thumb_hover = hsla(p.alpha(p.text_secondary, 0xCC));
         theme.font_family = ui;
@@ -279,13 +296,116 @@ mod tests {
     #[test]
     fn tokens_match_design_md() {
         assert_eq!(DARK.primary, 0xFB923C);
+        assert_eq!(DARK.primary_text, 0xFB923C);
         assert_eq!(LIGHT.primary, 0xC2410C);
+        assert_eq!(LIGHT.primary_text, 0x9A3412);
         assert_eq!((DARK.surface, DARK.sidebar, DARK.card), (0x0B0B0D, 0x111114, 0x17171C));
         assert_eq!((LIGHT.surface, LIGHT.sidebar, LIGHT.card), (0xFAFAFA, 0xF4F4F5, 0xFFFFFF));
-        assert_eq!((DARK.border, LIGHT.border), (0x27272F, 0xE4E4E7));
-        assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xE4E4E7));
+        assert_eq!((DARK.border_subtle, LIGHT.border_subtle), (0x27272F, 0xD4D4D8));
+        assert_eq!((DARK.border_control, LIGHT.border_control), (0x63636E, 0x76767F));
+        assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xF0F0F3));
+        assert_ne!(LIGHT.hover, LIGHT.border_subtle);
         assert_eq!((DARK.on_surface, LIGHT.on_surface), (0xF4F4F5, 0x18181B));
-        assert_eq!((DARK.success, DARK.warning, DARK.danger), (0x34D399, 0xFBBF24, 0xF87171));
+        assert_eq!((DARK.text_muted, LIGHT.text_muted), (0x8E8E98, 0x6B6B73));
+        assert_eq!((DARK.success, DARK.warning, DARK.danger, DARK.on_semantic), (0x34D399, 0xFBBF24, 0xF87171, 0x0B0B0D));
+        assert_eq!((LIGHT.success, LIGHT.warning, LIGHT.danger, LIGHT.on_semantic), (0x065F46, 0x92400E, 0xB91C1C, 0xFFFFFF));
+    }
+
+    fn channel(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    }
+
+    fn rgb_parts(hex: u32) -> (u8, u8, u8) {
+        (((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8)
+    }
+
+    fn relative_luminance(hex: u32) -> f64 {
+        let (r, g, b) = rgb_parts(hex);
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    fn contrast_ratio(fg: u32, bg: u32) -> f64 {
+        let l1 = relative_luminance(fg);
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn blend(fg: u32, alpha: u8, bg: u32) -> u32 {
+        let a = f64::from(alpha) / 255.0;
+        let (fr, fg_c, fb) = rgb_parts(fg);
+        let (br, bg_c, bb) = rgb_parts(bg);
+        let mix = |f: u8, b: u8| -> u32 { (f64::from(f) * a + f64::from(b) * (1.0 - a)).round().clamp(0.0, 255.0) as u32 };
+        (mix(fr, br) << 16) | (mix(fg_c, bg_c) << 8) | mix(fb, bb)
+    }
+
+    #[test]
+    fn wcag_aa_contrast_matrix_passes_for_dark_and_light() {
+        for (name, p) in [("DARK", &DARK), ("LIGHT", &LIGHT)] {
+            // Core text pairs >= 4.5:1 across surface, sidebar, and card
+            for (bg_name, bg) in [("surface", p.surface), ("sidebar", p.sidebar), ("card", p.card)] {
+                for (fg_name, fg) in [
+                    ("on_surface", p.on_surface),
+                    ("text_secondary", p.text_secondary),
+                    ("text_muted", p.text_muted),
+                    ("primary_text", p.primary_text),
+                    ("success", p.success),
+                    ("warning", p.warning),
+                    ("danger", p.danger),
+                ] {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} {fg_name} (#{fg:06X}) on {bg_name} (#{bg:06X}) contrast {ratio:.2}:1 < 4.5:1"
+                    );
+                }
+            }
+
+            // Solid button / badge foreground pairs >= 4.5:1
+            assert!(contrast_ratio(p.on_primary, p.primary) >= 4.5, "{name} on_primary on primary");
+            for (sem_name, sem) in [("success", p.success), ("warning", p.warning), ("danger", p.danger)] {
+                let ratio = contrast_ratio(p.on_semantic, sem);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} on_semantic on {sem_name} contrast {ratio:.2}:1 < 4.5:1"
+                );
+            }
+
+            // Tinted badges / banners on card and sidebar >= 4.5:1
+            for (bg_name, bg) in [("card", p.card), ("sidebar", p.sidebar)] {
+                let primary_tint_bg = blend(p.primary, 0x26, bg);
+                let ratio = contrast_ratio(p.primary_text, primary_tint_bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} primary_text on primary_tint/{bg_name} contrast {ratio:.2}:1 < 4.5:1"
+                );
+                for (sem_name, sem) in [("success", p.success), ("warning", p.warning), ("danger", p.danger)] {
+                    let tint_bg = blend(sem, 0x1F, bg);
+                    let ratio = contrast_ratio(sem, tint_bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} {sem_name} on {sem_name}_tint/{bg_name} contrast {ratio:.2}:1 < 4.5:1"
+                    );
+                }
+            }
+
+            // Inline code: primary_text on hover >= 4.5:1
+            let inline_ratio = contrast_ratio(p.primary_text, p.hover);
+            assert!(
+                inline_ratio >= 4.5,
+                "{name} primary_text on hover contrast {inline_ratio:.2}:1 < 4.5:1"
+            );
+
+            // WCAG 1.4.11 non-text interactive control borders >= 3.0:1 against card and surface
+            for (bg_name, bg) in [("card", p.card), ("surface", p.surface)] {
+                let ratio = contrast_ratio(p.border_control, bg);
+                assert!(
+                    ratio >= 3.0,
+                    "{name} border_control on {bg_name} contrast {ratio:.2}:1 < 3.0:1"
+                );
+            }
+        }
     }
 
     #[test]

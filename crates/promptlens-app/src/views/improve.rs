@@ -9,7 +9,7 @@ use crate::views::shared::{
     result_card, secrets_banner, structure_label, style_key,
 };
 use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
@@ -31,7 +31,7 @@ fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, 
                 .py(px(6.))
                 .rounded(px(RADIUS_SM))
                 .border_1()
-                .border_color(p.border())
+                .border_color(p.border_control())
                 .bg(p.card())
                 .cursor_pointer()
                 .hover(|d| d.bg(p.hover()))
@@ -41,7 +41,7 @@ fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, 
         )
 }
 
-fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn options_row(ui: &Ui, s: &AppState, cols: u16, cx: &Context<PromptLens>) -> impl IntoElement {
     let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
     let output = match s.settings.output_language.as_str() {
         "en" => ui.l.t("ui.output_en"),
@@ -56,7 +56,7 @@ fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
         .map_or_else(|| ui.l.t("ui.structure_none").to_string(), |st| structure_label(ui.l.lang(), &st.id, &st.label));
     div()
         .grid()
-        .grid_cols(4)
+        .grid_cols(cols)
         .gap(px(10.))
         .child(select_button(ui, "opt-style", "ui.style", ui.l.t(style_key(style)).to_string(), Pop::Style, cx))
         .child(select_button(ui, "opt-context", "ui.context", level_summary(ui, s.level), Pop::Level, cx))
@@ -95,8 +95,15 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                         .rounded(px(9999.))
                         .bg(if used > 0 && used >= s.level.budget() { p.warning_tint() } else { p.hover() })
                         .child(
-                            ui.micro(format!("{used}/{} chars · ≈{} tokens", s.level.budget(), used.div_ceil(4)))
-                                .text_color(if used > 0 && used >= s.level.budget() { p.warning() } else { p.text2() }),
+                            ui.micro(ui.l.f(
+                                "ui.ctx_budget_chars",
+                                &[
+                                    ("used", &used.to_string()),
+                                    ("budget", &s.level.budget().to_string()),
+                                    ("tokens", &used.div_ceil(4).to_string()),
+                                ],
+                            ))
+                            .text_color(if used > 0 && used >= s.level.budget() { p.warning() } else { p.text2() }),
                         ),
                 ),
         )
@@ -120,7 +127,11 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                     let open_label = c.label.clone();
                     let trimmed = c.note.as_deref() == Some("trimmed");
                     let suffix = if trimmed { ui.l.t("ui.truncated").to_string() } else { c.note.clone().unwrap_or_default() };
-                    let note = format!("{} chars · ≈{} tok  {suffix}", c.chars, c.chars.div_ceil(4));
+                    let base = ui.l.f(
+                        "ui.ctx_item_tokens",
+                        &[("chars", &c.chars.to_string()), ("tokens", &c.chars.div_ceil(4).to_string())],
+                    );
+                    let note = if suffix.is_empty() { base } else { format!("{base}  {suffix}") };
                     ui.menu_row(("ctx-row", i), false)
                         .justify_between()
                         .child(
@@ -164,14 +175,13 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
         })
 }
 
-fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, option_cols: u16, stacked: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     let busy = s.phase.busy();
     div()
         .flex()
         .flex_col()
-        .flex_1()
+        .when(!stacked, |d| d.flex_1().h_full())
         .min_w_0()
-        .h_full()
         .gap(px(12.))
         .p(px(20.))
         .child(ui.headline_md(ui.l.t("ui.original_idea")))
@@ -179,6 +189,7 @@ fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
@@ -193,13 +204,13 @@ fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                         .into_any_element()
                 }),
         )
-        .child(options_row(ui, s, cx))
+        .child(options_row(ui, s, option_cols, cx))
         .child(context_checklist(ui, s, cx))
 }
 
-mod comparison;
+pub(crate) mod comparison;
 
-fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, stacked: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
     let has_result = s.result.is_some() && s.phase == Phase::Done;
     let body: AnyElement = if s.phase.busy() {
@@ -235,7 +246,7 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                         })),
                     )
                     .child(
-                        ui.btn_ghost("save-result-quick", "+ Quick Prompt")
+                        ui.btn_ghost("save-result-quick", ui.l.t("ui.save_quick_prompt"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let Some(text) = this.st.read(cx).result.as_ref().map(|r| r.text.clone()) else {
                                     return;
@@ -277,12 +288,11 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
     div()
         .flex()
         .flex_col()
-        .flex_1()
+        .when(!stacked, |d| d.flex_1().h_full().border_l_1())
+        .when(stacked, |d| d.border_t_1())
         .min_w_0()
-        .h_full()
         .gap(px(12.))
         .p(px(20.))
-        .border_l_1()
         .border_color(p.border())
         .child(
             div()
@@ -318,12 +328,28 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                 .child(delivery_bar(ui, cx)),
         )
 }
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
-    div()
-        .flex()
-        .flex_1()
-        .min_h_0()
-        .child(left_column(this, ui, s, cx))
-        .child(right_column(this, ui, s, cx))
-        .into_any_element()
+pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, window: &Window, cx: &Context<PromptLens>) -> AnyElement {
+    let vp_w = f32::from(window.viewport_size().width);
+    let option_cols = if vp_w < 1160.0 { 2 } else { 4 };
+    let stacked = vp_w < 960.0;
+    if stacked {
+        div()
+            .id("improve-stacked-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(left_column(this, ui, s, option_cols, true, cx))
+            .child(right_column(this, ui, s, true, cx))
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(left_column(this, ui, s, option_cols, false, cx))
+            .child(right_column(this, ui, s, false, cx))
+            .into_any_element()
+    }
 }

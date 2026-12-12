@@ -68,19 +68,23 @@ Superfícies neutras **carbono/grafite** sem tom azulado, separadas por hairline
 
 | Papel | Dark (Padrão) | Light | Uso |
 |---|---|---|---|
-| `primary` | `#FB923C` | `#C2410C` | Foco de teclado, item ativo, CTA primário, ícone da lente |
+| `primary` | `#FB923C` | `#C2410C` | Foco de teclado, CTA primário, preenchimento de checkbox/toggle, ícone da lente |
+| `primary-text` | `#FB923C` | `#9A3412` | Texto de acento sobre tints (`primary/15`), hover, sidebar ativa e código inline |
 | `on-primary` | `#0B0B0D` | `#FFFFFF` | Texto sobre botão primário sólido |
 | `surface` | `#0B0B0D` | `#FAFAFA` | Fundo principal da janela |
 | `sidebar` | `#111114` | `#F4F4F5` | Barra lateral do Workbench |
 | `card` | `#17171C` | `#FFFFFF` | Cards, composer, caixa de resultado |
-| `hover` | `#202027` | `#E4E4E7` | Hover em linhas, pills e itens de lista |
-| `border` | `#27272F` | `#E4E4E7` | Bordas `1px` e divisórias hairline |
+| `hover` | `#202027` | `#F0F0F3` | Hover em linhas, pills e itens de lista |
+| `border-subtle` | `#27272F` | `#D4D4D8` | Divisórias hairline `1px` e bordas de cards/painéis |
+| `border-control` | `#63636E` | `#76767F` | Contornos interativos `>= 3:1` (inputs, checkboxes, toggles, keycaps, botões secundários) |
 | `on-surface` / `on-card` / `on-sidebar` | `#F4F4F5` | `#18181B` | Texto principal e títulos |
 | `text-secondary` | `#A1A1AA` | `#52525B` | Labels, metadados, atalhos |
-| `text-muted` | `#71717A` | `#A1A1AA` | Placeholders e texto desabilitado |
+| `text-muted` | `#8E8E98` | `#6B6B73` | Placeholders e texto desabilitado (`>= 4.5:1` em todas as superfícies) |
 
 - **Tint do acento:** `primary/12`–`primary/15` para pill ativa e item selecionado; `ring-primary/25` para o brilho sutil da borda da command bar.
-- **Semânticas (iguais nos dois temas):** `success` `#34D399` (CLI conectada, colado/copiado), `warning` `#FBBF24` (fallback acionado, segredos mascarados), `danger` `#F87171` (erro de provedor, ação destrutiva); `on-success/warning/danger` = `#0B0B0D`.
+- **Semânticas (WCAG AA por tema):**
+  - **Dark:** `success` `#34D399`, `warning` `#FBBF24`, `danger` `#F87171`; `on-semantic` = `#0B0B0D`.
+  - **Light:** `success` `#065F46`, `warning` `#92400E`, `danger` `#B91C1C`; `on-semantic` = `#FFFFFF`.
 
 ---
 
