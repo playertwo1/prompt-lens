@@ -93,6 +93,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Não foi possível salvar: {error}",
         "Could not save: {error}",
     ),
+    (
+        "ui.warnings_summary",
+        "{first} (+{more} avisos)",
+        "{first} (+{more} more warnings)",
+    ),
     // --- entrega ---
     (
         "ui.paste_prev",

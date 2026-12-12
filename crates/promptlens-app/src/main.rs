@@ -12,8 +12,9 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, bind_keys, close_window, focus_editor, install_rebind_channel,
-    mode_size, push_startup_warning, set_active_hotkey, trim_when_idle,
+    PasteKind, PromptLens, bind_keys, capture_selection_enabled, close_window, focus_editor,
+    install_rebind_channel, mode_size, push_startup_warning, set_active_hotkey,
+    set_capture_selection, trim_when_idle,
 };
 use async_channel::Sender;
 use gpui::{
@@ -90,14 +91,9 @@ fn open_window(
     )
 }
 
-fn ui_prefs() -> prefs::Prefs {
-    prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir())
-}
-
 /// Atalho das preferências; inválido vira o padrão (com aviso na janela).
-fn configured_hotkey() -> HotkeySpec {
-    let text = ui_prefs().hotkey;
-    HotkeySpec::parse(&text).unwrap_or_else(|error| {
+fn configured_hotkey(text: &str) -> HotkeySpec {
+    HotkeySpec::parse(text).unwrap_or_else(|error| {
         push_startup_warning(format!(
             "Atalho configurado inválido ({error}). Usando {}.",
             HotkeySpec::default_hotkey()
@@ -116,7 +112,12 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             let _ = send.try_send(event);
         }
     });
-    let requested = configured_hotkey();
+    let initial_prefs = cx
+        .background_executor()
+        .spawn(async move { prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir()) })
+        .await;
+    set_capture_selection(initial_prefs.capture_selection);
+    let requested = configured_hotkey(&initial_prefs.hotkey);
     let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
         hotkey.on_open(move |event| {
             let _ = send.try_send(event);
@@ -177,7 +178,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         };
         // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
         // Precisa rodar antes de o PromptLens tomar o foco.
-        let selection = if !toggle && !mini && ui_prefs().capture_selection {
+        let selection = if !toggle && !mini && capture_selection_enabled() {
             cx.background_executor()
                 .spawn(async move { target.capture_selected_text() })
                 .await
@@ -190,6 +191,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     focus_editor(window, cx);
                     let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
                     view.update(cx, |view, cx| {
+                        view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
                         if target.validate_target().is_ok() {
                             view.previous = target;
                         }

@@ -243,6 +243,8 @@ pub enum PasteKind {
 static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// Atalho global realmente registrado (pode ser o de reserva).
 static ACTIVE_HOTKEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Espelho em memória de `Prefs::capture_selection` para o loop de atalho global não ler o disco.
+static CAPTURE_SELECTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn push_startup_warning(text: String) {
     if let Ok(mut list) = STARTUP_WARNINGS.lock() {
@@ -262,6 +264,14 @@ pub fn active_hotkey() -> Option<String> {
         .ok()
         .map(|s| s.clone())
         .filter(|s| !s.is_empty())
+}
+
+pub fn set_capture_selection(enabled: bool) {
+    CAPTURE_SELECTION.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn capture_selection_enabled() -> bool {
+    CAPTURE_SELECTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Pedido para trocar o atalho global ao vivo. Quem registra é a tarefa `desktop()` (a thread dona
@@ -454,7 +464,7 @@ impl PromptLens {
                     let text = state.read(cx).value().to_string();
                     this.st.update(cx, |s, cx| {
                         s.history_query = text;
-                        s.search_history(cx);
+                        s.search_history_debounced(cx);
                     });
                 }
             },
@@ -1124,12 +1134,7 @@ impl PromptLens {
     }
 
     pub fn on_drop_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let list: Vec<_> = paths
-            .paths()
-            .iter()
-            .filter(|p| p.is_file())
-            .cloned()
-            .collect();
+        let list = paths.paths().to_vec();
         if !list.is_empty() {
             self.st.update(cx, |s, cx| s.add_attachment_paths(list, cx));
         }
