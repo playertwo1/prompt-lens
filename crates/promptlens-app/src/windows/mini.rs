@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::input::Textarea;
 
-pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
     let s = this.st.read(cx);
     if s.mini_collapsed {
         return peek(ui, cx);
@@ -39,7 +39,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .size_full()
         .relative()
         .child(panel)
-        .children(crate::views::shared::overlay(this, ui, s, Mode::Mini, cx))
+        .children(crate::views::shared::overlay(this, ui, s, Mode::Mini, window.viewport_size(), cx))
         .into_any_element()
 }
 
@@ -163,6 +163,7 @@ fn body(
         .child(
             div()
                 .id("mini-composer")
+                .flex_none()
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(p.primary())
@@ -170,11 +171,18 @@ fn body(
                 .px(px(10.))
                 .py(px(6.))
                 .max_h(px(if has_result { 70. } else { 150. }))
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .child(composer),
         )
-        .child(div().flex().items_center().child(model_indicator(ui, s, cx)))
-        .children(status)
+        .child(div().flex().flex_none().items_center().child(model_indicator(ui, s, cx)))
+        .children(status.map(|el| {
+            div()
+                .id("mini-status")
+                .when(!has_result, |d| d.flex_1())
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(el)
+        }))
         .children(s.result.as_ref().filter(|_| has_result).map(|result| {
             div()
                 .id("mini-result")

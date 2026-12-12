@@ -46,12 +46,14 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
         .child(expand_button(ui, Mode::Workbench, cx))
         .child(window_controls(ui, Some(window.is_maximized()), cx));
 
+    let viewport = window.viewport_size();
+    let viewport_w = viewport.width.as_f32();
     let content: AnyElement = match s.tab {
-        Tab::Improve => improve::render(this, ui, s, cx),
+        Tab::Improve => improve::render(this, ui, s, viewport_w, cx),
         Tab::Quick => quick::render(this, ui, s, cx),
         Tab::Models => models::render(this, ui, s, cx),
         Tab::Rules => rules::render(this, ui, s, cx),
-        Tab::History => history::render(this, ui, s, cx),
+        Tab::History => history::render(this, ui, s, viewport_w, cx),
         Tab::Settings => settings::render(this, ui, s, cx),
     };
 
@@ -69,8 +71,8 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
                 .child(sidebar(this, ui, s, cx))
                 .child(div().flex().flex_col().flex_1().min_w_0().h_full().bg(p.surface()).child(content)),
         )
-        .children(overlay(this, ui, s, Mode::Workbench, cx))
-        .children(models::provider_modal(this, ui, s, cx))
+        .children(overlay(this, ui, s, Mode::Workbench, viewport, cx))
+        .children(models::provider_modal(this, ui, s, viewport, cx))
         .into_any_element()
 }
 

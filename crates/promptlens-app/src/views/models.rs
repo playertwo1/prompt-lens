@@ -5,7 +5,7 @@ use crate::state::{AppState, Conn, ProviderDraft};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
 use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, MouseButton, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, MouseButton, ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
@@ -492,7 +492,13 @@ impl PromptLens {
     }
 }
 
-pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> Option<AnyElement> {
+pub fn provider_modal(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport: Size<Pixels>,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let draft = s.draft.as_ref()?;
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
@@ -513,9 +519,17 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
         draft.models.iter().map(|m| m.id.clone()).collect()
     };
 
+    let (modal_w, modal_max_h) = promptlens_platform::geometry::clamp_modal_size(
+        viewport.width.as_f32(),
+        viewport.height.as_f32(),
+        540.0,
+        700.0,
+        promptlens_platform::geometry::MODAL_MARGIN,
+    );
+
     let panel = div()
-        .w(px(540.))
-        .max_h(px(700.))
+        .w(px(modal_w))
+        .max_h(px(modal_max_h))
         .flex()
         .flex_col()
         .rounded(px(RADIUS_MD))
@@ -528,6 +542,7 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
                 .px(px(20.))
@@ -629,6 +644,7 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
                 .px(px(20.))

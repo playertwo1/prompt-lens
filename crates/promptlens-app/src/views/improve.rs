@@ -18,6 +18,7 @@ fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, 
     div()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap(px(4.))
         .child(ui.micro(ui.l.t(label)).text_color(p.muted()))
         .child(
@@ -41,7 +42,7 @@ fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, 
         )
 }
 
-fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn options_row(ui: &Ui, s: &AppState, viewport_w: f32, cx: &Context<PromptLens>) -> impl IntoElement {
     let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
     let output = match s.settings.output_language.as_str() {
         "en" => ui.l.t("ui.output_en"),
@@ -54,9 +55,10 @@ fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
         .as_deref()
         .and_then(|id| find_structure(id, &s.structures))
         .map_or_else(|| ui.l.t("ui.structure_none").to_string(), |st| structure_label(ui.l.lang(), &st.id, &st.label));
+    let cols = promptlens_platform::geometry::improve_option_cols(viewport_w);
     div()
         .grid()
-        .grid_cols(4)
+        .grid_cols(cols)
         .gap(px(10.))
         .child(select_button(ui, "opt-style", "ui.style", ui.l.t(style_key(style)).to_string(), Pop::Style, cx))
         .child(select_button(ui, "opt-context", "ui.context", level_summary(ui, s.level), Pop::Level, cx))
@@ -164,7 +166,7 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
         })
 }
 
-fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, viewport_w: f32, cx: &Context<PromptLens>) -> impl IntoElement {
     let busy = s.phase.busy();
     div()
         .flex()
@@ -193,7 +195,7 @@ fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                         .into_any_element()
                 }),
         )
-        .child(options_row(ui, s, cx))
+        .child(options_row(ui, s, viewport_w, cx))
         .child(context_checklist(ui, s, cx))
 }
 
@@ -318,12 +320,12 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                 .child(delivery_bar(ui, cx)),
         )
 }
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, viewport_w: f32, cx: &Context<PromptLens>) -> AnyElement {
     div()
         .flex()
         .flex_1()
         .min_h_0()
-        .child(left_column(this, ui, s, cx))
+        .child(left_column(this, ui, s, viewport_w, cx))
         .child(right_column(this, ui, s, cx))
         .into_any_element()
 }
