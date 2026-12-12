@@ -13,12 +13,12 @@ use crate::views::shared::{
     result_badge, result_card, secrets_banner, settings_button, shortcut_hint, window_controls,
 };
 use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 pub fn render(
     this: &PromptLens,
     ui: &Ui,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let s = this.st.read(cx);
@@ -28,6 +28,7 @@ pub fn render(
 
     let header = div()
         .flex()
+        .flex_none()
         .items_center()
         .pl(px(14.))
         .h(px(TITLEBAR_HEIGHT + 4.))
@@ -99,16 +100,25 @@ pub fn render(
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(this, ui, s, Mode::Floating, cx))
+        .children(overlay(
+            this,
+            ui,
+            s,
+            Mode::Floating,
+            window.viewport_size(),
+            cx,
+        ))
         .into_any_element()
 }
 
 fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     div()
+        .id("floating-input-scroll")
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
+        .overflow_y_scroll()
         .gap(px(10.))
         .child(composer_card(this, ui, s, cx))
         .child(quick_pills(this, ui, s, cx))
@@ -136,6 +146,7 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
 fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
         .px(px(14.))
@@ -156,6 +167,7 @@ fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoEle
 fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
         .px(px(14.))

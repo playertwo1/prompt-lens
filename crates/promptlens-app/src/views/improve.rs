@@ -25,6 +25,7 @@ fn select_button(
     div()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap(px(4.))
         .child(ui.micro(ui.l.t(label)).text_color(p.muted()))
         .child(
@@ -53,7 +54,12 @@ fn select_button(
         )
 }
 
-fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn options_row(
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
     let output = match s.settings.output_language.as_str() {
         "en" => ui.l.t("ui.output_en"),
@@ -69,9 +75,10 @@ fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
             || ui.l.t("ui.structure_none").to_string(),
             |st| structure_label(ui.l.lang(), &st.id, &st.label),
         );
+    let cols = promptlens_platform::geometry::improve_option_cols(viewport_w);
     div()
         .grid()
-        .grid_cols(4)
+        .grid_cols(cols)
         .gap(px(10.))
         .child(select_button(
             ui,
@@ -252,6 +259,7 @@ fn left_column(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let busy = s.phase.busy();
@@ -284,7 +292,7 @@ fn left_column(
                         .into_any_element()
                 }),
         )
-        .child(options_row(ui, s, cx))
+        .child(options_row(ui, s, viewport_w, cx))
         .child(context_checklist(ui, s, cx))
 }
 
@@ -425,12 +433,18 @@ fn right_column(
                 .child(delivery_bar(ui, cx)),
         )
 }
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     div()
         .flex()
         .flex_1()
         .min_h_0()
-        .child(left_column(this, ui, s, cx))
+        .child(left_column(this, ui, s, viewport_w, cx))
         .child(right_column(this, ui, s, cx))
         .into_any_element()
 }
