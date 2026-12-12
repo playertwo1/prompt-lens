@@ -66,7 +66,8 @@ fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
 
 fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
-    let secrets = s.secrets_total();
+    let used = s.context_chars();
+    let secrets = s.context_secrets;
     div()
         .flex()
         .flex_col()
@@ -85,16 +86,17 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                 .py(px(10.))
                 .border_b_1()
                 .border_color(p.border())
-                .child(ui.title_md(ui.l.t("ui.project_context")))
+                .child(ui.label(ui.l.t("ui.project_context")))
+                .when(secrets > 0, |d| d.child(ui.micro(ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())])).text_color(p.warning())))
                 .child(
                     div()
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(9999.))
-                        .bg(if secrets > 0 { p.warning_tint() } else { p.hover() })
+                        .bg(if used > 0 && used >= s.level.budget() { p.warning_tint() } else { p.hover() })
                         .child(
-                            ui.micro(ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())]))
-                                .text_color(if secrets > 0 { p.warning() } else { p.text2() }),
+                            ui.micro(format!("{used}/{} chars · ≈{} tokens", s.level.budget(), used.div_ceil(4)))
+                                .text_color(if used > 0 && used >= s.level.budget() { p.warning() } else { p.text2() }),
                         ),
                 ),
         )
@@ -116,7 +118,9 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                     let id = c.id.clone();
                     let openable = matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
                     let open_label = c.label.clone();
-                    let note = c.note.clone().unwrap_or_else(|| format!("{} chars", c.chars));
+                    let trimmed = c.note.as_deref() == Some("trimmed");
+                    let suffix = if trimmed { ui.l.t("ui.truncated").to_string() } else { c.note.clone().unwrap_or_default() };
+                    let note = format!("{} chars · ≈{} tok  {suffix}", c.chars, c.chars.div_ceil(4));
                     ui.menu_row(("ctx-row", i), false)
                         .justify_between()
                         .child(
@@ -147,7 +151,7 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                                         })),
                                     )
                                 })
-                                .child(ui.mono(note, TEXT_MICRO).text_color(p.muted())),
+                                .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed { p.warning() } else { p.muted() })),
                         )
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let id = id.clone();
@@ -193,6 +197,8 @@ fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .child(context_checklist(ui, s, cx))
 }
 
+mod comparison;
+
 fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
     let has_result = s.result.is_some() && s.phase == Phase::Done;
@@ -207,10 +213,52 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
             .gap(px(8.))
             .children(secrets_banner(this, ui, s, cx))
             .children(fallback_log(ui, s))
-            .child(result_card(this, ui, s, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        ui.btn_secondary(
+                            "compare",
+                            if this.comparing {
+                                ui.l.t("ui.result")
+                            } else {
+                                ui.l.t("ui.compare")
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.compare_previous = false;
+                            this.comparing = !this.comparing;
+                            this.editing_draft = false;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        ui.btn_ghost("save-result-quick", "+ Quick Prompt")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let Some(text) = this.st.read(cx).result.as_ref().map(|r| r.text.clone()) else {
+                                    return;
+                                };
+                                this.set_tab(crate::state::Tab::Quick, window, cx);
+                                this.edit_quick(None, None, window, cx);
+                                this.inp.quick_text.update(cx, |i, cx| i.set_value(text, window, cx));
+                            })),
+                    ),
+            )
+            .child(if this.comparing {
+                comparison::panel(this, ui, s, cx)
+            } else {
+                result_card(this, ui, s, cx)
+            })
             .into_any_element()
     } else if let Phase::Failed(message) = &s.phase {
-        div().flex().flex_col().flex_1().child(failure_view(ui, message, cx)).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .child(failure_view(ui, message, cx))
+            .into_any_element()
     } else {
         div()
             .flex()
@@ -270,7 +318,6 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                 .child(delivery_bar(ui, cx)),
         )
 }
-
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     div()
         .flex()

@@ -1,6 +1,6 @@
-# Ideias para futuras versões do PromptLens
+# Melhorias do PromptLens e referências
 
-Pesquisa de 12 de dezembro de 2026, com a [v0.1.1](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.1) como referência. As propostas abaixo estão abertas para avaliação.
+Pesquisa de 12 de dezembro de 2026, com a [v0.1.1](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.1) como referência. As correções e melhorias estão disponíveis na [v0.1.2](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.2).
 
 ## O que corrigir primeiro
 
@@ -49,6 +49,22 @@ O promptfoo compara saídas de modelos para um conjunto de casos. O PromptLens j
 
 **Primeiro recorte.** Comparar duas versões de uma estrutura com os mesmos pedidos de teste. Verificar a presença de restrições, o idioma e a preservação de nomes de arquivos. Manter qualquer avaliação que consuma uma API como opção explícita.
 
-## Ordem sugerida
 
-Corrigir as telas e alinhar o seletor com o contexto real. Em seguida, priorizar a prévia por item e os formulários locais, que aproveitam os dados e o fluxo de atalhos existentes. Deixar a comparação completa e a avaliação por modelos para depois de validar os casos sintéticos.
+## Como usar as novidades
+
+1. Abra **Expandir → Melhorar** e escolha **Profundo**. A lista mostra caracteres e tokens aproximados por item. O total usa uma estimativa de um token para cada quatro caracteres do conteúdo. Não inclui as instruções do sistema nem os anexos. Uma nova coleta ocorre quando você edita o pedido, muda de projeto ou troca de nível.
+2. Crie um Quick Prompt com `Revise {{input:modulo}} em {{workspace}}. Foque em {{select:Regressões,Desempenho,Acessibilidade}}.` e fixe-o em um slot. Use o slot para abrir o formulário. A primeira opção vem selecionada. **Esc** cancela. **Continuar** segue o modo de entrega do snippet, inclusive o envio direto se estiver habilitado.
+3. Use **Ctrl+Shift+S**, digite parte do estilo, escolha com as setas e confirme com **Enter**. **Esc** fecha sem aplicar.
+4. Após melhorar o texto, abra **Ver alterações**. O vermelho indica trechos removidos e o verde indica acréscimos. Os botões abaixo da comparação revertem trechos individuais. Para textos muito extensos a comparação destaca o bloco inteiro. A lista oferece até 64 reversões por vez.
+5. Para comparar modelos, escolha outro modelo e gere novamente o mesmo pedido. Essa etapa faz outra chamada. Em **Ver alterações → Versão anterior**, compare com a resposta diferente mais recente para o mesmo original nesta sessão. Use **+ Quick Prompt** para editar e salvar a versão escolhida.
+
+### Avaliação sem rede
+
+Execute na raiz do projeto para comparar as estruturas de exemplo ou dois arquivos locais.
+
+```powershell
+cargo run --locked -p promptlens-core --example avaliar
+cargo run --locked -p promptlens-core --example avaliar -- A.json B.json
+```
+
+Cada arquivo contém uma estrutura, como `{"id":"revisao","label":"Revisão","sections":["Objetivo","Restrições","Testes"]}`. O comando monta as mensagens reais para dois pedidos sintéticos e verifica nomes de arquivos, restrições, instrução de idioma e seções. Falhas retornam código de saída diferente de zero. O teste não envia mensagens a provedores nem avalia respostas geradas.

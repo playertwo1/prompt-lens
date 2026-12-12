@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.zip"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20v0.1.1-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador do PromptLens v0.1.1"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.exe"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20v0.1.1-475569?style=for-the-badge" alt="Baixar executável do PromptLens v0.1.1"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/PromptLens-v0.1.2-windows-x64.zip"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20v0.1.2-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador do PromptLens v0.1.2"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/PromptLens-v0.1.2-windows-x64.exe"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20v0.1.2-475569?style=for-the-badge" alt="Baixar executável do PromptLens v0.1.2"></a>
 </p>
 
 <p align="center">
@@ -65,7 +65,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
 
 Abra **PromptLens** pelo Menu Iniciar, pelo atalho na Área de Trabalho ou com <kbd>Win</kbd> + <kbd>R</kbd> → `promptlens`. Em **Configurações**, você pode ativar a inicialização com o Windows, gravar outro atalho e escolher entre português e inglês.
 
-O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/SHA256SUMS.txt).
+O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/SHA256SUMS.txt).
 
 ## Primeiro uso
 
@@ -149,8 +149,13 @@ Em **Modelos**, organize os agentes na ordem em que devem ser usados e escolha m
 | `Enter` / `Ctrl+Enter` | Melhorar / colar de volta |
 | `Ctrl+1` a `Ctrl+8` | Usar um Quick Prompt fixado |
 | `Ctrl+T` | Escolher um agente para abrir em terminal externo |
+| `Ctrl+Shift+S` | Buscar estilos com as setas e confirmar com Enter |
 | `Ctrl+Shift+E` | Alternar entre Flutuante e Workbench ou sair do Mini |
 | `Esc` | Fechar a sobreposição ativa ou recolher a janela para a bandeja |
+
+## Novidades da v0.1.2
+
+Na v0.1.2, o Workbench mostra o peso dos itens de contexto e permite comparar revisões. Use `Ctrl+Shift+S` para buscar estilos. Quick Prompts aceitam campos como `{{input:modulo}}` e escolhas como `{{select:Alta,Média,Baixa}}`. [Veja o guia de uso e avaliação local](docs/REFERENCIAS-E-MELHORIAS.md#como-usar-as-novidades).
 
 ## Desenvolvimento
 
@@ -172,6 +177,6 @@ Para atualizar a partir de um clone, rode `git pull --ff-only` e repita a compil
 | [promptlens-platform](crates/promptlens-platform) | Bandeja, atalhos, colagem e credenciais do Windows |
 | [promptlens-app](crates/promptlens-app) | Interface GPUI, modelos e modos de janela |
 
-[Arquitetura](docs/ARCHITECTURE.md) · [Design](DESIGN.md) · [Roadmap](ROADMAP.md) · [Ideias para futuras versões](docs/REFERENCIAS-E-MELHORIAS.md) · [Decisões do projeto](docs/questionario/2026-12-10-prompt-lens.md)
+[Arquitetura](docs/ARCHITECTURE.md) · [Design](DESIGN.md) · [Roadmap](ROADMAP.md) · [Melhorias e referências](docs/REFERENCIAS-E-MELHORIAS.md) · [Decisões do projeto](docs/questionario/2026-12-10-prompt-lens.md)
 
 O PromptLens nasceu de um fork do [Orca Enhance Prompt](https://github.com/cattfan/orca-enhance-prompt) e incorporou ideias de [Orca Quick Prompts](https://github.com/yohangwak/orca-quick-prompts). O [manifesto Cargo](Cargo.toml) declara licença MIT.

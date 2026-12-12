@@ -1033,3 +1033,12 @@ fn exclude_rules_cover_globs_anchors_and_folders() {
     assert!(ex.is_excluded("gen/a.rs") && ex.is_excluded("pkg/gen/a.rs") && !ex.is_excluded("generator.rs"));
     assert!(ex.is_excluded("t/__X__.SNAP") && ex.is_excluded("ab.txt") && !ex.is_excluded("abc.txt"));
 }
+
+#[test]
+fn trimmed_markers_fit_inside_budget() {
+    for kind in ["terminal", "file"] {
+        let items = fit_budget(vec![Item::new("example", kind, "label", "ç".repeat(1300))], 1000);
+        assert_eq!(items[0].chars, 1000);
+        assert_eq!(items[0].note.as_deref(), Some("trimmed"));
+    }
+}

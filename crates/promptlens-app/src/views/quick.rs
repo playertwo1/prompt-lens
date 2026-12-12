@@ -16,6 +16,10 @@ use promptlens_core::quick::{
     visible_prompts,
 };
 
+#[path = "quick_form.rs"]
+mod quick_form;
+use quick_form::{FormField, FormValues, form_fields, form_labels, resolve_form};
+
 const ICONS: [&str; 6] = ["✦", "★", "✎", "☰", "⚙", "❯"];
 /// `""` = acento do tema.
 const COLORS: [(&str, &str); 4] =
@@ -62,22 +66,179 @@ fn first_line(text: &str, max: usize) -> String {
 // Ações (disparo, Append, trava de 2 cliques) e editores
 // ------------------------------------------------------------------------------------------
 
+pub struct PendingForm {
+    id: String,
+    append: bool,
+    inputs: Vec<(String, gpui::Entity<gpui_component::input::InputState>)>,
+    choices: Vec<(String, Vec<String>)>,
+    values: FormValues,
+}
+
+pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<AnyElement> {
+    let form = this.quick_form.as_ref()?;
+    let labels = form_labels(ui.l.lang());
+    let mut body = div()
+        .id("quick-fields")
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(6.));
+    for (name, input) in &form.inputs {
+        body = body.child(ui.label(name.clone())).child(framed_input(ui, input));
+    }
+    for (i, (key, options)) in form.choices.iter().enumerate() {
+        body = body
+            .child(ui.label(labels.select_hint))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .children(options.iter().enumerate().map(|(j, value)| {
+                        let selected = form.values.get(key) == Some(value);
+                        let (key, value) = (key.clone(), value.clone());
+                        ui.btn_ghost((gpui::ElementId::from(("choice", i)), j.to_string()), value.clone())
+                            .when(selected, |d| d.bg(ui.p.primary_tint()).text_color(ui.p.primary()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = &mut this.quick_form {
+                                    form.values.insert(key.clone(), value.clone());
+                                }
+                                cx.notify();
+                            }))
+                    })),
+            );
+    }
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui::black().opacity(0.6))
+            .flex()
+            .justify_center()
+            .items_center()
+            .child(
+                ui.popover_surface()
+                    .w(px(380.))
+                    .max_w_full()
+                    .max_h_full()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(ui.title_md(labels.title))
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(ui.btn_secondary("form-cancel", labels.cancel).on_click(cx.listener(
+                                |this, _, w, cx| {
+                                    this.quick_form = None;
+                                    this.refocus(w, cx);
+                                    cx.notify();
+                                },
+                            )))
+                            .child(
+                                ui.btn_primary("form-go", labels.continue_label, None)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        let Some(form) = &mut this.quick_form else { return };
+                                        for (key, input) in &form.inputs {
+                                            let value = input.read(cx).value().to_string();
+                                            if value.trim().is_empty() {
+                                                input.update(cx, |input, cx| input.focus(w, cx));
+                                                return;
+                                            }
+                                            form.values.insert(key.clone(), value);
+                                        }
+                                        if let Some(form) = this.quick_form.take() {
+                                            this.run_quick_with_form(&form.id, form.append, &form.values, w, cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
 impl PromptLens {
     /// Dispara um Quick Prompt. `append` (Shift+Clique) ou o toggle Append anexam ao rascunho.
     pub fn run_quick(&mut self, id: &str, append: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prompt) = self.st.read(cx).find_quick(id) else { return };
+        if self.quick_form.is_some() {
+            return;
+        }
+        self.run_quick_with_form(id, append, &FormValues::new(), window, cx);
+    }
+
+    /// Continuação do fluxo de formulário: chamar apenas após o usuário confirmar os campos.
+    /// Cancelar o formulário não chama este método e, portanto, não toca no rascunho.
+    pub fn run_quick_with_form(
+        &mut self,
+        id: &str,
+        append: bool,
+        values: &FormValues,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prompt) = self.st.read(cx).find_quick(id) else {
+            return;
+        };
         // Trava de 2 cliques (D13): o 1º arma em vermelho, o 2º dispara.
-        if prompt.confirm_2_clicks && !self.confirm_click(&format!("quick:{id}"), cx) {
+        if values.is_empty() && prompt.confirm_2_clicks && !self.confirm_click(&format!("quick:{id}"), cx) {
             let msg = self.st.read(cx).l().t("ui.quick_confirm_hint").to_string();
             self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             return;
+        }
+        if values.is_empty() {
+            let fields = form_fields(&prompt.text);
+            if !fields.is_empty() {
+                let mut form = PendingForm {
+                    id: id.to_owned(),
+                    append,
+                    inputs: vec![],
+                    choices: vec![],
+                    values: FormValues::new(),
+                };
+                let labels = form_labels(self.st.read(cx).lang);
+                for field in fields {
+                    match field {
+                        FormField::Input { name } if !form.inputs.iter().any(|(n, _)| n == &name) => {
+                            let input = cx.new(|cx| {
+                                gpui_component::input::InputState::new(window, cx).placeholder(labels.input_hint)
+                            });
+                            form.inputs.push((name, input));
+                        }
+                        FormField::Select { key, options } if !form.values.contains_key(&key) => {
+                            form.values.insert(key.clone(), options[0].clone());
+                            form.choices.push((key, options));
+                        }
+                        _ => {}
+                    }
+                }
+                self.pop = None;
+                if let Some((_, input)) = form.inputs.first() {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    self.root_focus.focus(window, cx);
+                }
+                self.quick_form = Some(form);
+                cx.notify();
+                return;
+            }
         }
         let (vars, append_mode) = {
             let s = self.st.read(cx);
             (s.quick_vars(&prompt.text, cx), s.append_mode)
         };
         let append = append || append_mode;
-        let run = run_quick(&prompt, &vars);
+        let mut run = run_quick(&prompt, &vars);
+        // Text entered into a field must never trigger a second clipboard expansion.
+        if !values.is_empty() {
+            run.text = resolve_form(&run.text, values);
+        }
         let text = match plan_delivery(&self.composer_text(cx), run, append) {
             Delivery::Paste(text) => {
                 self.paste_text(text, window, cx);
@@ -452,6 +613,7 @@ fn quick_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &QuickEdit, cx: 
         .bg(p.card())
         .child(ui.field_label(ui.l.t("ui.quick_title_label")))
         .child(framed_input(ui, &this.inp.quick_title))
+        .child(ui.micro("{{input:…}}    {{select:A,B,C}}"))
         .child(ui.field_label(ui.l.t("ui.quick_text_label")))
         .child(ui.field_frame().child(Textarea::new(&this.inp.quick_text).appearance(false).bordered(false)))
         .child(pick_row(ui, "ui.quick_folder_label", folder_chips))

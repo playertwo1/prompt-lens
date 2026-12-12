@@ -64,6 +64,9 @@ pub enum Level {
 }
 
 impl Level {
+    pub const PROJECT_FILES: Self = Self::Standard;
+    pub const GIT_CHANGES: Self = Self::Deep;
+
     pub fn rank(self) -> u8 {
         self as u8
     }
@@ -431,7 +434,7 @@ impl ContextEngine {
             return Ok(ContextBlock { level: Some(Level::Off), ..Default::default() });
         }
         let mut notes: Vec<String> = Vec::new();
-        if !opts.allow_project_files && level.at_least(Level::Standard) {
+        if !opts.allow_project_files && level.at_least(Level::PROJECT_FILES) {
             level = Level::Basic;
             notes.push("note.project_files_off".to_string());
         }
@@ -463,7 +466,7 @@ impl ContextEngine {
                 ));
             }
             Some(root) => {
-                if level.at_least(Level::Standard) {
+                if level.at_least(Level::PROJECT_FILES) {
                     let s = self.static_parts(root, opts, cancel)?;
                     is_git = s.is_git;
                     st = Some(s);
@@ -543,7 +546,7 @@ impl ContextEngine {
             }
 
             // ---- Deep: branch specs, git, arquivos relevantes, regras por escopo, saves, atividade.
-            if level.at_least(Level::Deep) {
+            if level.at_least(Level::GIT_CHANGES) {
                 let excludes = Excludes::compile(&opts.exclude_patterns);
                 if let Some(b) = &branch {
                     let (specs, m) = ecosystem::find_branch_specs(root, b, &st.known, 4);
@@ -783,7 +786,11 @@ fn relevant_files(
                 let text = text.to_lowercase();
                 let counts: Vec<usize> = lowered
                     .iter()
-                    .map(|w| text.lines().filter(|l| l.contains(w.as_str())).count())
+                    .map(|w| {
+                        // Avoid searching every line for terms absent from the entire file.
+                        if !text.contains(w.as_str()) { return 0; }
+                        text.lines().filter(|l| l.contains(w.as_str())).count()
+                    })
                     .collect();
                 if counts.iter().any(|&n| n > 0) {
                     out.push((path.clone(), counts));

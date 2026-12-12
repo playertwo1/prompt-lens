@@ -35,7 +35,12 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .child(body(this, ui, s, busy, has_result, cx))
         .child(footer(ui, has_result, busy, cx));
 
-    div().size_full().relative().child(panel).into_any_element()
+    div()
+        .size_full()
+        .relative()
+        .child(panel)
+        .children(crate::views::shared::overlay(this, ui, s, Mode::Mini, cx))
+        .into_any_element()
 }
 
 /// Aba recolhida: só o ícone da lente com um brilho tangerina sutil.
