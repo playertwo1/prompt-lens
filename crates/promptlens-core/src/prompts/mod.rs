@@ -9,7 +9,8 @@ pub mod language;
 
 pub use assemble::{EnhanceInput, EnhanceParams, build_enhance_input, finish_output};
 pub use command::{
-    LeadCommand, clean_output, is_bare_command, restore_lead_command, split_lead_command, strip_think,
+    LeadCommand, clean_output, is_bare_command, restore_lead_command, split_lead_command,
+    strip_think,
 };
 pub use language::{detect_language, language_name, plainly_not_english, prose_words};
 
@@ -82,15 +83,33 @@ impl Style {
     /// `STYLE_RULES`.
     pub fn rule(self) -> &'static str {
         match self {
-            Style::Balanced => "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small.",
-            Style::Concise => "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions.",
-            Style::Detailed => "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad.",
-            Style::Bugfix => "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests).",
-            Style::Feature => "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when.",
-            Style::Refactor => "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing).",
-            Style::Review => "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
-            Style::Plan => "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements.",
-            Style::Custom => "Follow the custom instructions below for the shape and content of the prompt.",
+            Style::Balanced => {
+                "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small."
+            }
+            Style::Concise => {
+                "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions."
+            }
+            Style::Detailed => {
+                "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad."
+            }
+            Style::Bugfix => {
+                "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests)."
+            }
+            Style::Feature => {
+                "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when."
+            }
+            Style::Refactor => {
+                "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing)."
+            }
+            Style::Review => {
+                "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked."
+            }
+            Style::Plan => {
+                "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements."
+            }
+            Style::Custom => {
+                "Follow the custom instructions below for the shape and content of the prompt."
+            }
         }
     }
 }
@@ -110,7 +129,10 @@ static AGENT_HINTS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 
 /// Dica específica do agente alvo (primeira regra que casa).
 pub fn agent_hint(agent: &str) -> Option<&'static str> {
-    AGENT_HINTS.iter().find(|(re, _)| re.is_match(agent)).map(|(_, hint)| *hint)
+    AGENT_HINTS
+        .iter()
+        .find(|(re, _)| re.is_match(agent))
+        .map(|(_, hint)| *hint)
 }
 
 static SDD: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -140,7 +162,13 @@ pub fn sdd_phase_hint(command: Option<&str>, structure_id: Option<&str>) -> Opti
         .unwrap_or("")
         .trim_start_matches(['/', '$', '@'])
         .chars()
-        .map(|c| if matches!(c, '-' | '_' | ':') { '.' } else { c.to_ascii_lowercase() })
+        .map(|c| {
+            if matches!(c, '-' | '_' | ':') {
+                '.'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
         .collect();
     let m = |i: usize| SDD[i].is_match(&cmd);
     if structure_id == Some("spec") || m(0) || m(1) {
@@ -160,7 +188,11 @@ pub fn sdd_phase_hint(command: Option<&str>, structure_id: Option<&str>) -> Opti
 
 /// `structureShape(sections)`.
 pub fn structure_shape(sections: &[String]) -> String {
-    let list: Vec<String> = sections.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect();
+    let list: Vec<String> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("{}. {s}", i + 1))
+        .collect();
     format!(
         "Shape: write the prompt under exactly these headings, in this order:\n{}\nUse the headings as given, translated into the output language when they are in another language. Add no other headings: put open questions or assumptions under the closest heading. Leave a heading out only when nothing in the request or the context belongs under it; never invent content to fill one.",
         list.join("\n")
@@ -208,14 +240,22 @@ fn command_guidance(command: &str) -> String {
 const SKILLS_CATALOG_GUIDANCE: &str = "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow.";
 
 fn language_rule(language: &str, request_for_lang: &str) -> String {
-    let resolved = if language == "auto" { detect_language(request_for_lang) } else { Some(language) };
+    let resolved = if language == "auto" {
+        detect_language(request_for_lang)
+    } else {
+        Some(language)
+    };
     if let Some(name) = resolved.and_then(language_name) {
         let headings = if name == "English" {
             String::new()
         } else {
-            format!(" The section names in the shape only say what each part holds: write the headings in {name} too.")
+            format!(
+                " The section names in the shape only say what each part holds: write the headings in {name} too."
+            )
         };
-        return format!("Write the final prompt in {name}.{headings} Keep code, identifiers, paths and error messages verbatim.");
+        return format!(
+            "Write the final prompt in {name}.{headings} Keep code, identifiers, paths and error messages verbatim."
+        );
     }
     if plainly_not_english(request_for_lang) {
         "Write the final prompt in the language the text inside <request> is written in, even when the project context is in another language. The section names in the shape are given in English only to say what each part holds: translate each of them into the language of the request, so that a prompt in another language than English has no English heading left. Keep code, identifiers, paths and error messages verbatim.".to_string()
@@ -227,7 +267,10 @@ fn language_rule(language: &str, request_for_lang: &str) -> String {
 /// `buildSystemPrompt`: junta as partes não vazias com uma linha em branco, na ordem do fork.
 pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
     let mut parts: Vec<String> = vec![BASE.to_string()];
-    match input.structure.filter(|s| s.sections.iter().any(|x| !x.trim().is_empty())) {
+    match input
+        .structure
+        .filter(|s| s.sections.iter().any(|x| !x.trim().is_empty()))
+    {
         Some(s) => parts.push(structure_shape(&s.sections)),
         None => parts.push(input.style.rule().to_string()),
     }
@@ -239,16 +282,23 @@ pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
     } else if input.has_skills_catalog {
         parts.push(SKILLS_CATALOG_GUIDANCE.to_string());
     }
-    if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str())) {
+    if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
+    {
         parts.push(hint.to_string());
     }
     parts.push(language_rule(input.language, input.request_for_lang));
     if !input.custom.trim().is_empty() {
-        parts.push(format!("Custom instructions from the user (follow them):\n{}", input.custom.trim()));
+        parts.push(format!(
+            "Custom instructions from the user (follow them):\n{}",
+            input.custom.trim()
+        ));
     }
     if !input.rules.is_empty() {
         let list: Vec<String> = input.rules.iter().map(|r| format!("- {r}")).collect();
-        parts.push(format!("Rules from the user (always follow them; they win over the shape above):\n{}", list.join("\n")));
+        parts.push(format!(
+            "Rules from the user (always follow them; they win over the shape above):\n{}",
+            list.join("\n")
+        ));
     }
     parts.join("\n\n")
 }
@@ -283,9 +333,12 @@ pub fn terminal_safe(text: &str) -> String {
 pub fn format_for_terminal(text: &str, format: TerminalFormat) -> String {
     let safe = terminal_safe(text);
     match format {
-        TerminalFormat::SingleLine => {
-            safe.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
-        }
+        TerminalFormat::SingleLine => safe
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
         TerminalFormat::Raw => safe,
         TerminalFormat::Paste if safe.contains('\n') => format!("{PASTE_START}{safe}{PASTE_END}"),
         TerminalFormat::Paste => safe,
@@ -346,7 +399,9 @@ mod tests {
     #[test]
     fn base_is_the_verbatim_spec_text() {
         assert!(BASE.starts_with("You are a prompt engineer for AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode and similar)."));
-        assert!(BASE.contains("Larger tasks. When the task has several steps or touches several files"));
+        assert!(
+            BASE.contains("Larger tasks. When the task has several steps or touches several files")
+        );
         assert!(BASE.contains("Complete every part of this task before you end your turn. When a command fails or times out, find the cause and retry or try another way rather than stopping."));
         assert!(BASE.ends_with("the evidence rule above is enough for it."));
         assert_eq!(BASE.lines().filter(|l| l.starts_with("- ")).count(), 22);
@@ -367,28 +422,73 @@ mod tests {
 
     #[test]
     fn agent_hints_match_in_order() {
-        assert!(agent_hint("claude").unwrap().starts_with("Target is Claude Code"));
-        assert!(agent_hint("Claude Code").unwrap().starts_with("Target is Claude Code"));
-        assert!(agent_hint("codex").unwrap().starts_with("Target is OpenAI Codex CLI"));
-        assert!(agent_hint("gemini-cli").unwrap().starts_with("Target is Gemini CLI"));
+        assert!(
+            agent_hint("claude")
+                .unwrap()
+                .starts_with("Target is Claude Code")
+        );
+        assert!(
+            agent_hint("Claude Code")
+                .unwrap()
+                .starts_with("Target is Claude Code")
+        );
+        assert!(
+            agent_hint("codex")
+                .unwrap()
+                .starts_with("Target is OpenAI Codex CLI")
+        );
+        assert!(
+            agent_hint("gemini-cli")
+                .unwrap()
+                .starts_with("Target is Gemini CLI")
+        );
         assert!(agent_hint("aider").unwrap().starts_with("Target is Aider"));
-        assert!(agent_hint("opencode").unwrap().starts_with("Target is a terminal coding agent"));
-        assert!(agent_hint("goose").unwrap().starts_with("Target is a terminal coding agent"));
+        assert!(
+            agent_hint("opencode")
+                .unwrap()
+                .starts_with("Target is a terminal coding agent")
+        );
+        assert!(
+            agent_hint("goose")
+                .unwrap()
+                .starts_with("Target is a terminal coding agent")
+        );
         assert_eq!(agent_hint("vim"), None);
     }
 
     #[test]
     fn sdd_hints() {
-        assert_eq!(sdd_phase_hint(Some("/speckit.specify"), None), Some(SPEC_HINT));
-        assert_eq!(sdd_phase_hint(Some("/speckit-specify"), None), Some(SPEC_HINT));
-        assert_eq!(sdd_phase_hint(Some("/openspec:proposal"), None), Some(SPEC_HINT));
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.specify"), None),
+            Some(SPEC_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit-specify"), None),
+            Some(SPEC_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/openspec:proposal"), None),
+            Some(SPEC_HINT)
+        );
         assert_eq!(sdd_phase_hint(None, Some("spec")), Some(SPEC_HINT));
-        assert_eq!(sdd_phase_hint(Some("/speckit.clarify"), None), Some(CLARIFY_HINT));
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.clarify"), None),
+            Some(CLARIFY_HINT)
+        );
         assert_eq!(sdd_phase_hint(Some("/plan"), None), Some(PLAN_HINT));
         assert_eq!(sdd_phase_hint(None, Some("plan")), Some(PLAN_HINT));
-        assert_eq!(sdd_phase_hint(Some("/speckit.implement"), None), Some(TASKS_HINT));
-        assert_eq!(sdd_phase_hint(Some("$openspec.apply"), None), Some(TASKS_HINT));
-        assert_eq!(sdd_phase_hint(Some("/constitution"), None), Some(CONSTITUTION_HINT));
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.implement"), None),
+            Some(TASKS_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("$openspec.apply"), None),
+            Some(TASKS_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/constitution"), None),
+            Some(CONSTITUTION_HINT)
+        );
         assert_eq!(sdd_phase_hint(Some("/tdd"), None), None);
         assert_eq!(sdd_phase_hint(None, None), None);
     }
@@ -409,25 +509,46 @@ mod tests {
         let pos = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         assert!(s.starts_with(BASE));
         assert!(pos("Shape: a bug-fix brief") < pos("Target is OpenAI Codex CLI"));
-        assert!(pos("Target is OpenAI Codex CLI") < pos("The prompt invokes the agent command or skill `/tdd`"));
+        assert!(
+            pos("Target is OpenAI Codex CLI")
+                < pos("The prompt invokes the agent command or skill `/tdd`")
+        );
         assert!(pos("The prompt invokes") < pos("Write the final prompt in"));
-        assert!(pos("Write the final prompt in") < pos("Custom instructions from the user (follow them):\nBe brief."));
-        assert!(pos("Custom instructions") < pos("Rules from the user (always follow them; they win over the shape above):\n- use pnpm\n- no emojis"));
+        assert!(
+            pos("Write the final prompt in")
+                < pos("Custom instructions from the user (follow them):\nBe brief.")
+        );
+        assert!(
+            pos("Custom instructions")
+                < pos(
+                    "Rules from the user (always follow them; they win over the shape above):\n- use pnpm\n- no emojis"
+                )
+        );
         assert!(!s.contains("lists installed skills"));
     }
 
     #[test]
     fn skills_catalog_only_without_active_command() {
-        let with = SystemPromptInput { has_skills_catalog: true, ..Default::default() };
+        let with = SystemPromptInput {
+            has_skills_catalog: true,
+            ..Default::default()
+        };
         assert!(build_system_prompt(&with).contains("The project context lists installed skills"));
-        let both = SystemPromptInput { has_skills_catalog: true, active_command: Some("/tdd"), ..Default::default() };
+        let both = SystemPromptInput {
+            has_skills_catalog: true,
+            active_command: Some("/tdd"),
+            ..Default::default()
+        };
         assert!(!build_system_prompt(&both).contains("The project context lists installed skills"));
     }
 
     #[test]
     fn structure_replaces_style_shape() {
         let spec = find_structure("spec", &[]).unwrap();
-        let input = SystemPromptInput { structure: Some(&spec), ..Default::default() };
+        let input = SystemPromptInput {
+            structure: Some(&spec),
+            ..Default::default()
+        };
         let s = build_system_prompt(&input);
         assert!(s.contains("Shape: write the prompt under exactly these headings, in this order:\n1. Goal & user value\n2. User scenarios"));
         assert!(s.contains("7. Open questions\nUse the headings as given"));
@@ -438,7 +559,10 @@ mod tests {
     #[test]
     fn language_rule_variants() {
         let en = language_rule("en", "x");
-        assert_eq!(en, "Write the final prompt in English. Keep code, identifiers, paths and error messages verbatim.");
+        assert_eq!(
+            en,
+            "Write the final prompt in English. Keep code, identifiers, paths and error messages verbatim."
+        );
         let pt = language_rule("pt", "x");
         assert!(pt.starts_with("Write the final prompt in Portuguese. The section names in the shape only say what each part holds: write the headings in Portuguese too."));
         let vi = language_rule("auto", "panel mở chậm quá, sửa đi");
@@ -447,7 +571,10 @@ mod tests {
         assert!(unresolved.contains("write the headings in that language too"));
         // não detectado, mas claramente não-inglês: traduz cada cabeçalho
         let plain = language_rule("auto", "ok, dùng cách 2 đi hả");
-        assert!(plain.starts_with("Write the final prompt in Vietnamese.") || plain.contains("translate each of them"));
+        assert!(
+            plain.starts_with("Write the final prompt in Vietnamese.")
+                || plain.contains("translate each of them")
+        );
         let unknown = language_rule("auto", "café résumé naïve façade");
         assert!(unknown.contains("translate each of them"), "{unknown}");
     }
@@ -455,10 +582,19 @@ mod tests {
     #[test]
     fn terminal_helpers() {
         assert_eq!(terminal_safe("a\r\nb\rc\u{1}\u{7f}\u{85}\td"), "a\nb\nc\td");
-        assert_eq!(format_for_terminal("  a \n\n b  ", TerminalFormat::SingleLine), "a b");
+        assert_eq!(
+            format_for_terminal("  a \n\n b  ", TerminalFormat::SingleLine),
+            "a b"
+        );
         assert_eq!(format_for_terminal("a\nb", TerminalFormat::Raw), "a\nb");
-        assert_eq!(format_for_terminal("a\nb", TerminalFormat::Paste), format!("{PASTE_START}a\nb{PASTE_END}"));
-        assert_eq!(format_for_terminal("one line", TerminalFormat::Paste), "one line");
+        assert_eq!(
+            format_for_terminal("a\nb", TerminalFormat::Paste),
+            format!("{PASTE_START}a\nb{PASTE_END}")
+        );
+        assert_eq!(
+            format_for_terminal("one line", TerminalFormat::Paste),
+            "one line"
+        );
     }
 
     #[test]

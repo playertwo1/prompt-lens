@@ -20,19 +20,32 @@ pub struct Variables {
 impl Variables {
     /// `branch` e `workspace` vêm da pasta do projeto; o clipboard é informado por quem chama
     /// (a UI lê o clipboard na thread dela).
-    pub fn from_project(root: Option<&Path>, workspace_name: &str, clipboard: Option<String>) -> Self {
+    pub fn from_project(
+        root: Option<&Path>,
+        workspace_name: &str,
+        clipboard: Option<String>,
+    ) -> Self {
         let branch = root.and_then(|r| current_branch(r, &CancellationToken::new()).ok().flatten());
         let workspace = if !workspace_name.trim().is_empty() {
             Some(workspace_name.trim().to_string())
         } else {
-            root.and_then(|r| r.file_name()).map(|n| n.to_string_lossy().into_owned())
+            root.and_then(|r| r.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
         };
-        Self { branch, workspace, clipboard }
+        Self {
+            branch,
+            workspace,
+            clipboard,
+        }
     }
 
     /// Como [`Variables::from_project`], mas **sem criar processos**: a branch sai direto de
     /// `.git/HEAD`. Usado no disparo de Quick Prompts (meta `< 20 ms`).
-    pub fn from_project_fast(root: Option<&Path>, workspace_name: &str, clipboard: Option<String>) -> Self {
+    pub fn from_project_fast(
+        root: Option<&Path>,
+        workspace_name: &str,
+        clipboard: Option<String>,
+    ) -> Self {
         let mut v = Self::from_project(None, workspace_name, clipboard);
         if let Some(root) = root {
             v.branch = read_branch_fast(root);
@@ -56,12 +69,19 @@ impl Variables {
 /// Branch atual lida de `.git/HEAD` (sobe pelas pastas; entende `.git` de worktree). HEAD
 /// destacado ou ausente = `None`.
 pub fn read_branch_fast(root: &Path) -> Option<String> {
-    let dot_git = root.ancestors().map(|a| a.join(".git")).find(|g| g.exists())?;
+    let dot_git = root
+        .ancestors()
+        .map(|a| a.join(".git"))
+        .find(|g| g.exists())?;
     let git_dir = if dot_git.is_file() {
         let text = std::fs::read_to_string(&dot_git).ok()?;
         let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
         let target = Path::new(target);
-        if target.is_absolute() { target.to_path_buf() } else { dot_git.parent()?.join(target) }
+        if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            dot_git.parent()?.join(target)
+        }
     } else {
         dot_git
     };
@@ -116,26 +136,45 @@ mod tests {
     use super::*;
 
     fn vars() -> Variables {
-        Variables { branch: Some("feat/x".into()), workspace: Some("prompt-lens".into()), clipboard: Some("CLIP".into()) }
+        Variables {
+            branch: Some("feat/x".into()),
+            workspace: Some("prompt-lens".into()),
+            clipboard: Some("CLIP".into()),
+        }
     }
 
     #[test]
     fn expands_case_insensitively_and_trims_inner_spaces() {
-        let out = expand("{{branch}} {{ BRANCH }} {{  Workspace}} {{clipboard }}", &vars());
+        let out = expand(
+            "{{branch}} {{ BRANCH }} {{  Workspace}} {{clipboard }}",
+            &vars(),
+        );
         assert_eq!(out, "feat/x feat/x prompt-lens CLIP");
     }
 
     #[test]
     fn unknown_or_unavailable_variables_are_kept_verbatim() {
-        let partial = Variables { branch: None, ..vars() };
-        assert_eq!(expand("a {{ nope }} b {{Branch}}", &partial), "a {{ nope }} b {{Branch}}");
+        let partial = Variables {
+            branch: None,
+            ..vars()
+        };
+        assert_eq!(
+            expand("a {{ nope }} b {{Branch}}", &partial),
+            "a {{ nope }} b {{Branch}}"
+        );
         assert_eq!(expand("aberto {{branch", &vars()), "aberto {{branch");
-        assert_eq!(expand("sem variáveis é ção", &vars()), "sem variáveis é ção");
+        assert_eq!(
+            expand("sem variáveis é ção", &vars()),
+            "sem variáveis é ção"
+        );
     }
 
     #[test]
     fn inserted_values_are_not_expanded_again() {
-        let v = Variables { clipboard: Some("{{branch}}".into()), ..vars() };
+        let v = Variables {
+            clipboard: Some("{{branch}}".into()),
+            ..vars()
+        };
         assert_eq!(expand("{{clipboard}}", &v), "{{branch}}");
     }
 
@@ -143,9 +182,16 @@ mod tests {
     fn expands_rules_and_structures() {
         let rules = expand_all(&["Work on {{branch}}".to_string()], &vars());
         assert_eq!(rules, ["Work on feat/x"]);
-        let s = Structure { id: "x".into(), label: "{{workspace}}".into(), sections: vec!["Goal ({{branch}})".into()] };
+        let s = Structure {
+            id: "x".into(),
+            label: "{{workspace}}".into(),
+            sections: vec!["Goal ({{branch}})".into()],
+        };
         let out = expand_structure(&s, &vars());
-        assert_eq!((out.label.as_str(), out.sections[0].as_str()), ("prompt-lens", "Goal (feat/x)"));
+        assert_eq!(
+            (out.label.as_str(), out.sections[0].as_str()),
+            ("prompt-lens", "Goal (feat/x)")
+        );
     }
 
     #[test]
@@ -155,9 +201,19 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/feat/p5\n").unwrap();
-        assert_eq!(read_branch_fast(&repo.join("src")).as_deref(), Some("feat/p5"));
+        assert_eq!(
+            read_branch_fast(&repo.join("src")).as_deref(),
+            Some("feat/p5")
+        );
         let v = Variables::from_project_fast(Some(&repo), "", Some("c".into()));
-        assert_eq!((v.branch.as_deref(), v.workspace.as_deref(), v.clipboard.as_deref()), (Some("feat/p5"), Some("repo"), Some("c")));
+        assert_eq!(
+            (
+                v.branch.as_deref(),
+                v.workspace.as_deref(),
+                v.clipboard.as_deref()
+            ),
+            (Some("feat/p5"), Some("repo"), Some("c"))
+        );
         std::fs::write(repo.join(".git").join("HEAD"), "0123456789abcdef\n").unwrap();
         assert_eq!(read_branch_fast(&repo), None, "HEAD destacado");
     }
