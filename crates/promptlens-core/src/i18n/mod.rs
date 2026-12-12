@@ -23,7 +23,11 @@ impl Lang {
     /// `pt-BR`, `pt_br`, `pt` → PT-BR; `en`, `en-US`... → EN. Qualquer outro valor cai em PT-BR.
     pub fn from_tag(tag: &str) -> Lang {
         let t = tag.trim().to_lowercase().replace('_', "-");
-        if t == "en" || t.starts_with("en-") { Lang::En } else { Lang::PtBr }
+        if t == "en" || t.starts_with("en-") {
+            Lang::En
+        } else {
+            Lang::PtBr
+        }
     }
 
     pub fn tag(self) -> &'static str {
@@ -42,8 +46,10 @@ impl Lang {
     }
 }
 
-static PT: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| pt_br::ENTRIES.iter().copied().collect());
-static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| en::ENTRIES.iter().copied().collect());
+static PT: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| pt_br::ENTRIES.iter().copied().collect());
+static EN: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| en::ENTRIES.iter().copied().collect());
 
 fn map(lang: Lang) -> &'static HashMap<&'static str, &'static str> {
     match lang {
@@ -96,7 +102,9 @@ mod tests {
         let mut out = BTreeSet::new();
         let mut rest = text;
         while let Some(start) = rest.find('{') {
-            let Some(len) = rest[start..].find('}') else { break };
+            let Some(len) = rest[start..].find('}') else {
+                break;
+            };
             out.insert(rest[start + 1..start + len].to_string());
             rest = &rest[start + len + 1..];
         }
@@ -131,7 +139,11 @@ mod tests {
             assert!(!en_text.trim().is_empty(), "EN vazio: {key}");
             assert!(!pt_text.trim().is_empty(), "PT-BR vazio: {key}");
             assert_ne!(pt_text, *key, "PT-BR sem tradução: {key}");
-            assert_eq!(placeholders(en_text), placeholders(pt_text), "marcadores diferentes em {key}");
+            assert_eq!(
+                placeholders(en_text),
+                placeholders(pt_text),
+                "marcadores diferentes em {key}"
+            );
         }
     }
 
@@ -139,7 +151,11 @@ mod tests {
     fn keys_are_well_formed_lowercase_dotted_identifiers() {
         for key in keys() {
             assert!(key.split('.').count() >= 2, "{key}");
-            assert!(key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'), "{key}");
+            assert!(
+                key.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'),
+                "{key}"
+            );
         }
     }
 
@@ -147,12 +163,30 @@ mod tests {
     fn every_error_and_note_key_used_by_the_core_is_translated() {
         // chaves emitidas por providers, cli_runner, fallback, pipeline e context
         let used = [
-            "error.https_only", "error.key_in_url", "error.invalid_url", "error.no_key", "error.no_key_env",
-            "error.refused", "error.cut_off", "error.empty_answer", "error.http", "error.network",
-            "error.bad_response", "error.model_timeout", "error.cancelled", "error.no_model_ran",
-            "error.not_api_profile", "error.not_cli_profile", "error.cli_empty", "error.cli_sign_in",
-            "error.cli_failed", "error.cli_not_found", "error.cli_unsafe_arg", "note.command_only",
-            "note.project_files_off", "note.no_project",
+            "error.https_only",
+            "error.key_in_url",
+            "error.invalid_url",
+            "error.no_key",
+            "error.no_key_env",
+            "error.refused",
+            "error.cut_off",
+            "error.empty_answer",
+            "error.http",
+            "error.network",
+            "error.bad_response",
+            "error.model_timeout",
+            "error.cancelled",
+            "error.no_model_ran",
+            "error.not_api_profile",
+            "error.not_cli_profile",
+            "error.cli_empty",
+            "error.cli_sign_in",
+            "error.cli_failed",
+            "error.cli_not_found",
+            "error.cli_unsafe_arg",
+            "note.command_only",
+            "note.project_files_off",
+            "note.no_project",
         ];
         for key in used {
             assert!(has_key(key), "sem tradução: {key}");
@@ -167,7 +201,10 @@ mod tests {
         for s in crate::rules::built_in_structures() {
             assert!(has_key(&format!("structure.{}", s.id)), "{}", s.id);
         }
-        assert_eq!(t(Lang::En, "style.detailed"), crate::prompts::Style::Detailed.label());
+        assert_eq!(
+            t(Lang::En, "style.detailed"),
+            crate::prompts::Style::Detailed.label()
+        );
         assert_eq!(t(Lang::En, "structure.spec"), "Feature spec (SDD)");
         for lvl in ["off", "basic", "standard", "deep", "max"] {
             assert!(has_key(&format!("context.level.{lvl}")), "{lvl}");
@@ -179,9 +216,26 @@ mod tests {
         assert_eq!(t(Lang::En, "nav.history"), "History");
         assert_eq!(t(Lang::PtBr, "nav.history"), "Histórico");
         assert_eq!(t(Lang::En, "no.such.key"), "no.such.key");
-        assert_eq!(tr(Lang::En, "improve.used_model", &[("model", "gpt-4.1-mini"), ("ms", "812")]), "Model: gpt-4.1-mini (812 ms)");
-        assert_eq!(tr(Lang::PtBr, "context.attach_limit", &[("max", "4"), ("mb", "5")]), "Até 4 imagens, 5 MB cada");
-        assert_eq!(tr(Lang::En, "history.no_results", &[("query", "login")]), "No results for “login”");
+        assert_eq!(
+            tr(
+                Lang::En,
+                "improve.used_model",
+                &[("model", "gpt-4.1-mini"), ("ms", "812")]
+            ),
+            "Model: gpt-4.1-mini (812 ms)"
+        );
+        assert_eq!(
+            tr(
+                Lang::PtBr,
+                "context.attach_limit",
+                &[("max", "4"), ("mb", "5")]
+            ),
+            "Até 4 imagens, 5 MB cada"
+        );
+        assert_eq!(
+            tr(Lang::En, "history.no_results", &[("query", "login")]),
+            "No results for “login”"
+        );
     }
 
     #[test]
@@ -197,9 +251,26 @@ mod tests {
 
     #[test]
     fn error_text_adds_status_and_detail() {
-        let e = LlmError::new(ErrorCode::RateLimited, "error.http").with_status(429).with_detail("quota");
-        assert_eq!(error_text(Lang::En, &e), "The provider returned an error. (429: quota)");
-        assert_eq!(error_text(Lang::PtBr, &LlmError::new(ErrorCode::Timeout, "error.model_timeout")), "O modelo demorou demais para responder.");
-        assert_eq!(error_text(Lang::En, &LlmError::new(ErrorCode::ActionFailed, "error.unknown_key")), "error.unknown_key");
+        let e = LlmError::new(ErrorCode::RateLimited, "error.http")
+            .with_status(429)
+            .with_detail("quota");
+        assert_eq!(
+            error_text(Lang::En, &e),
+            "The provider returned an error. (429: quota)"
+        );
+        assert_eq!(
+            error_text(
+                Lang::PtBr,
+                &LlmError::new(ErrorCode::Timeout, "error.model_timeout")
+            ),
+            "O modelo demorou demais para responder."
+        );
+        assert_eq!(
+            error_text(
+                Lang::En,
+                &LlmError::new(ErrorCode::ActionFailed, "error.unknown_key")
+            ),
+            "error.unknown_key"
+        );
     }
 }

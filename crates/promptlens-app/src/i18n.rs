@@ -8,11 +8,23 @@ pub use promptlens_core::i18n::Lang;
 
 /// `(chave, PT-BR, EN)`. Uma única tabela garante paridade entre os idiomas.
 pub const TABLE: &[(&str, &str, &str)] = &[
-    ("ui.ctx_basic", "Projeto, branch e agente", "Project, branch and agent"),
+    (
+        "ui.ctx_basic",
+        "Projeto, branch e agente",
+        "Project, branch and agent",
+    ),
     ("ui.previous_version", "Versão anterior", "Previous version"),
-    ("ui.use_version", "Usar versão anterior", "Use previous version"),
+    (
+        "ui.use_version",
+        "Usar versão anterior",
+        "Use previous version",
+    ),
     ("ui.compare", "Ver alterações", "View changes"),
-    ("ui.restore_original", "Restaurar original", "Restore original"),
+    (
+        "ui.restore_original",
+        "Restaurar original",
+        "Restore original",
+    ),
     ("ui.truncated", "cortado", "trimmed"),
     ("ui.search_style", "Buscar estilo", "Search styles"),
     // --- comum ---
@@ -23,14 +35,26 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.mini_button", "Mini", "Mini"),
     ("ui.mini_auto_hide", "Auto-ocultar", "Auto-hide"),
     ("ui.mini_pin", "Fixar", "Pin"),
-    ("ui.mini_auto_hide_label", "Auto-ocultar (aparecer ao passar o mouse)", "Auto-hide (show on mouse hover)"),
+    (
+        "ui.mini_auto_hide_label",
+        "Auto-ocultar (aparecer ao passar o mouse)",
+        "Auto-hide (show on mouse hover)",
+    ),
     ("ui.mini_enhance", "Melhorar", "Enhance"),
     ("ui.mini_paste", "Colar", "Paste"),
     ("ui.mini_working", "Melhorando…", "Enhancing…"),
-    ("ui.mini_peek", "Passe o mouse para abrir o PromptLens", "Hover to open PromptLens"),
+    (
+        "ui.mini_peek",
+        "Passe o mouse para abrir o PromptLens",
+        "Hover to open PromptLens",
+    ),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
-    ("ui.mini_hint", "Janela pequena, sempre por cima, encaixada num canto. Com auto-ocultar ela recolhe numa aba e reaparece quando o mouse passa por cima.", "Small always-on-top window docked to a corner. With auto-hide it collapses into a tab and reappears when the mouse moves over it."),
+    (
+        "ui.mini_hint",
+        "Janela pequena, sempre por cima, encaixada num canto. Com auto-ocultar ela recolhe numa aba e reaparece quando o mouse passa por cima.",
+        "Small always-on-top window docked to a corner. With auto-hide it collapses into a tab and reappears when the mouse moves over it.",
+    ),
     ("ui.corner_tl", "Superior esquerdo", "Top left"),
     ("ui.corner_tr", "Superior direito", "Top right"),
     ("ui.corner_bl", "Inferior esquerdo", "Bottom left"),
@@ -44,25 +68,73 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.discard", "Descartar", "Discard"),
     ("ui.apply", "Aplicar", "Apply"),
     ("ui.loading", "Carregando…", "Loading…"),
-    ("ui.scroll_more", "↓ role para ver mais", "↓ scroll for more"),
-    ("ui.storage_error", "Não foi possível abrir a pasta de dados: {error}", "Could not open the data folder: {error}"),
-    ("ui.empty_prompt", "Digite uma ideia antes de melhorar.", "Type an idea before enhancing."),
-    ("ui.attach_error", "Não foi possível anexar: {error}", "Could not attach: {error}"),
-    ("ui.save_error", "Não foi possível salvar: {error}", "Could not save: {error}"),
+    (
+        "ui.scroll_more",
+        "↓ role para ver mais",
+        "↓ scroll for more",
+    ),
+    (
+        "ui.storage_error",
+        "Não foi possível abrir a pasta de dados: {error}",
+        "Could not open the data folder: {error}",
+    ),
+    (
+        "ui.empty_prompt",
+        "Digite uma ideia antes de melhorar.",
+        "Type an idea before enhancing.",
+    ),
+    (
+        "ui.attach_error",
+        "Não foi possível anexar: {error}",
+        "Could not attach: {error}",
+    ),
+    (
+        "ui.save_error",
+        "Não foi possível salvar: {error}",
+        "Could not save: {error}",
+    ),
     // --- entrega ---
-    ("ui.paste_prev", "Colar na janela anterior", "Paste into previous window"),
+    (
+        "ui.paste_prev",
+        "Colar na janela anterior",
+        "Paste into previous window",
+    ),
     ("ui.paste_back", "Colar de volta", "Paste back"),
-    ("ui.paste_hint", "Cola sem pressionar Enter automaticamente", "Pastes without pressing Enter"),
-    ("ui.paste_error", "Não foi possível colar: {error}", "Could not paste: {error}"),
+    (
+        "ui.paste_hint",
+        "Cola sem pressionar Enter automaticamente",
+        "Pastes without pressing Enter",
+    ),
+    (
+        "ui.paste_error",
+        "Não foi possível colar: {error}",
+        "Could not paste: {error}",
+    ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
     ("ui.done_editing", "Concluir edição", "Done editing"),
     ("ui.fire_cli", "Disparar CLI", "Launch CLI"),
-    ("ui.send_to_agent", "Enviar para agente CLI", "Send to CLI agent"),
-    ("ui.open_wt", "Abrir no Windows Terminal", "Open in Windows Terminal"),
-    ("ui.cli_copied_note", "Terminal aberto na pasta do projeto. O prompt também está na área de transferência (Ctrl+Shift+V).", "Terminal opened in the project folder. The prompt is also on the clipboard (Ctrl+Shift+V)."),
-    ("ui.cli_launch_error", "Não foi possível abrir o terminal: {error}", "Could not open the terminal: {error}"),
+    (
+        "ui.send_to_agent",
+        "Enviar para agente CLI",
+        "Send to CLI agent",
+    ),
+    (
+        "ui.open_wt",
+        "Abrir no Windows Terminal",
+        "Open in Windows Terminal",
+    ),
+    (
+        "ui.cli_copied_note",
+        "Terminal aberto na pasta do projeto. O prompt também está na área de transferência (Ctrl+Shift+V).",
+        "Terminal opened in the project folder. The prompt is also on the clipboard (Ctrl+Shift+V).",
+    ),
+    (
+        "ui.cli_launch_error",
+        "Não foi possível abrir o terminal: {error}",
+        "Could not open the terminal: {error}",
+    ),
     // --- melhorar ---
     ("ui.improve", "Melhorar", "Enhance"),
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
@@ -70,18 +142,54 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.cancelled", "Cancelado", "Cancelled"),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
-    ("ui.improved_in", "Melhorado em {secs}s · {model}", "Enhanced in {secs}s · {model}"),
-    ("ui.kept_as_is", "Mantido como está · {model}", "Kept as is · {model}"),
-    ("ui.fallback_active", "Fallback ativo · {model} ({secs}s)", "Fallback active · {model} ({secs}s)"),
-    ("ui.ready_for_delivery", "Estrutura pronta para entrega", "Structure ready for delivery"),
+    (
+        "ui.improved_in",
+        "Melhorado em {secs}s · {model}",
+        "Enhanced in {secs}s · {model}",
+    ),
+    (
+        "ui.kept_as_is",
+        "Mantido como está · {model}",
+        "Kept as is · {model}",
+    ),
+    (
+        "ui.fallback_active",
+        "Fallback ativo · {model} ({secs}s)",
+        "Fallback active · {model} ({secs}s)",
+    ),
+    (
+        "ui.ready_for_delivery",
+        "Estrutura pronta para entrega",
+        "Structure ready for delivery",
+    ),
     ("ui.fallback_log", "Fallback Log", "Fallback Log"),
-    ("ui.fallback_line", "{from} ({reason}) → Alternado automaticamente para {to}", "{from} ({reason}) → Switched automatically to {to}"),
-    ("ui.failed_title", "Não foi possível melhorar", "Could not enhance"),
-    ("ui.chain_summary", "{first} · Fallback: {next}", "{first} · Fallback: {next}"),
+    (
+        "ui.fallback_line",
+        "{from} ({reason}) → Alternado automaticamente para {to}",
+        "{from} ({reason}) → Switched automatically to {to}",
+    ),
+    (
+        "ui.failed_title",
+        "Não foi possível melhorar",
+        "Could not enhance",
+    ),
+    (
+        "ui.chain_summary",
+        "{first} · Fallback: {next}",
+        "{first} · Fallback: {next}",
+    ),
     ("ui.chain_single", "{first}", "{first}"),
-    ("ui.chain_empty", "Nenhum modelo configurado", "No model configured"),
+    (
+        "ui.chain_empty",
+        "Nenhum modelo configurado",
+        "No model configured",
+    ),
     ("ui.chain_auto", "Detectando modelos…", "Detecting models…"),
-    ("ui.configure_models", "Configurar modelos", "Configure models"),
+    (
+        "ui.configure_models",
+        "Configurar modelos",
+        "Configure models",
+    ),
     ("ui.model_default", "padrão", "default"),
     ("ui.model_label", "Modelo", "Model"),
     ("ui.effort_label", "Esforço", "Effort"),
@@ -99,40 +207,124 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.mode_refactor", "Refactor", "Refactor"),
     ("ui.mode_review", "Code Review", "Code Review"),
     ("ui.skill_fix", "Bug Fix Estruturado", "Structured Bug Fix"),
-    ("ui.skill_fix_desc", "Isola causa raiz, arquivos e critério de teste", "Isolates root cause, files and test criteria"),
+    (
+        "ui.skill_fix_desc",
+        "Isola causa raiz, arquivos e critério de teste",
+        "Isolates root cause, files and test criteria",
+    ),
     ("ui.skill_sdd", "Feature Spec (SDD)", "Feature Spec (SDD)"),
-    ("ui.skill_sdd_desc", "Gera especificação completa antes do código", "Writes a full spec before the code"),
+    (
+        "ui.skill_sdd_desc",
+        "Gera especificação completa antes do código",
+        "Writes a full spec before the code",
+    ),
     ("ui.skill_refactor", "Refatoração Segura", "Safe Refactor"),
-    ("ui.skill_refactor_desc", "Preserva contratos públicos e testes", "Preserves public contracts and tests"),
-    ("ui.skill_review", "Code Review Rigoroso", "Strict Code Review"),
-    ("ui.skill_review_desc", "Analisa git diff buscando regressões", "Reads the git diff looking for regressions"),
-    ("ui.skills_count", "{count} skills disponíveis", "{count} skills available"),
-    ("ui.nav_hint", "↑↓ Navegar · Enter Aplicar", "↑↓ Navigate · Enter Apply"),
+    (
+        "ui.skill_refactor_desc",
+        "Preserva contratos públicos e testes",
+        "Preserves public contracts and tests",
+    ),
+    (
+        "ui.skill_review",
+        "Code Review Rigoroso",
+        "Strict Code Review",
+    ),
+    (
+        "ui.skill_review_desc",
+        "Analisa git diff buscando regressões",
+        "Reads the git diff looking for regressions",
+    ),
+    (
+        "ui.skills_count",
+        "{count} skills disponíveis",
+        "{count} skills available",
+    ),
+    (
+        "ui.nav_hint",
+        "↑↓ Navegar · Enter Aplicar",
+        "↑↓ Navigate · Enter Apply",
+    ),
     ("ui.skill_project", "Skill do projeto", "Project skill"),
     // --- projetos e contexto ---
     ("ui.projects_search", "Buscar projeto…", "Search project…"),
     ("ui.pinned", "FIXADOS", "PINNED"),
     ("ui.recent", "RECENTES", "RECENT"),
-    ("ui.no_project_desc", "Modo rápido sem contexto de repositório", "Quick mode without repository context"),
+    (
+        "ui.no_project_desc",
+        "Modo rápido sem contexto de repositório",
+        "Quick mode without repository context",
+    ),
     ("ui.add_folder", "Adicionar pasta…", "Add folder…"),
     ("ui.ctx_depth", "Profundidade de Contexto", "Context Depth"),
-    ("ui.ctx_select_hint", "1–5 Selecionar nível · Esc Fechar", "1–5 Select level · Esc Close"),
-    ("ui.ctx_budget", "~{used}k / {budget}k tokens", "~{used}k / {budget}k tokens"),
-    ("ui.ctx_item_rules", "AGENTS.md e regras locais do projeto", "AGENTS.md and the project's local rules"),
-    ("ui.ctx_item_tree", "Árvore de diretórios, stack e README", "Directory tree, stack and README"),
-    ("ui.ctx_item_git", "git status e git log", "git status and git log"),
-    ("ui.ctx_item_diff", "git diff dos arquivos modificados", "git diff of the modified files"),
-    ("ui.ctx_item_files", "Arquivos mais relevantes para o pedido", "Files most relevant to the request"),
-    ("ui.ctx_item_max", "Até 10 arquivos e mais espaço para o diff", "Up to 10 files and a larger diff"),
-    ("ui.secret_filter_on", "Filtro de segredos ativo", "Secret filter on"),
-    ("ui.secret_filter_off", "Filtro de segredos desligado", "Secret filter off"),
-    ("ui.ctx_empty", "Sem contexto de projeto", "No project context"),
+    (
+        "ui.ctx_select_hint",
+        "1–5 Selecionar nível · Esc Fechar",
+        "1–5 Select level · Esc Close",
+    ),
+    (
+        "ui.ctx_budget",
+        "~{used}k / {budget}k tokens",
+        "~{used}k / {budget}k tokens",
+    ),
+    (
+        "ui.ctx_item_rules",
+        "AGENTS.md e regras locais do projeto",
+        "AGENTS.md and the project's local rules",
+    ),
+    (
+        "ui.ctx_item_tree",
+        "Árvore de diretórios, stack e README",
+        "Directory tree, stack and README",
+    ),
+    (
+        "ui.ctx_item_git",
+        "git status e git log",
+        "git status and git log",
+    ),
+    (
+        "ui.ctx_item_diff",
+        "git diff dos arquivos modificados",
+        "git diff of the modified files",
+    ),
+    (
+        "ui.ctx_item_files",
+        "Arquivos mais relevantes para o pedido",
+        "Files most relevant to the request",
+    ),
+    (
+        "ui.ctx_item_max",
+        "Até 10 arquivos e mais espaço para o diff",
+        "Up to 10 files and a larger diff",
+    ),
+    (
+        "ui.secret_filter_on",
+        "Filtro de segredos ativo",
+        "Secret filter on",
+    ),
+    (
+        "ui.secret_filter_off",
+        "Filtro de segredos desligado",
+        "Secret filter off",
+    ),
+    (
+        "ui.ctx_empty",
+        "Sem contexto de projeto",
+        "No project context",
+    ),
     ("ui.ctx_gathering", "Coletando…", "Gathering…"),
     ("ui.git_diff", "git diff", "git diff"),
     ("ui.secrets_n", "{count} segredos", "{count} secrets"),
-    ("ui.secrets_banner", "{count} segredos mascarados antes do envio.", "{count} secrets masked before sending."),
+    (
+        "ui.secrets_banner",
+        "{count} segredos mascarados antes do envio.",
+        "{count} secrets masked before sending.",
+    ),
     ("ui.inspect", "Inspecionar", "Inspect"),
-    ("ui.inspect_none", "Os segredos foram mascarados no pedido ou em itens de contexto.", "Secrets were masked in the request or in context items."),
+    (
+        "ui.inspect_none",
+        "Os segredos foram mascarados no pedido ou em itens de contexto.",
+        "Secrets were masked in the request or in context items.",
+    ),
     ("ui.n_items", "{count} itens", "{count} items"),
     // --- workbench ---
     ("ui.nav_improve", "Melhorar", "Enhance"),
@@ -150,54 +342,146 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.output_en", "Inglês", "English"),
     ("ui.output_pt", "Português", "Portuguese"),
     ("ui.structure_none", "Nenhuma", "None"),
-    ("ui.project_context", "Contexto do Projeto", "Project Context"),
-    ("ui.secrets_masked_n", "Segredos mascarados: {count}", "Masked secrets: {count}"),
+    (
+        "ui.project_context",
+        "Contexto do Projeto",
+        "Project Context",
+    ),
+    (
+        "ui.secrets_masked_n",
+        "Segredos mascarados: {count}",
+        "Masked secrets: {count}",
+    ),
     ("ui.result", "Resultado", "Result"),
-    ("ui.result_empty", "O prompt melhorado aparece aqui.", "The enhanced prompt appears here."),
-    ("ui.result_hint", "Escreva a ideia à esquerda e pressione Melhorar.", "Write the idea on the left and press Enhance."),
+    (
+        "ui.result_empty",
+        "O prompt melhorado aparece aqui.",
+        "The enhanced prompt appears here.",
+    ),
+    (
+        "ui.result_hint",
+        "Escreva a ideia à esquerda e pressione Melhorar.",
+        "Write the idea on the left and press Enhance.",
+    ),
     ("ui.progress_title", "Progresso", "Progress"),
     ("ui.step_context", "Contexto coletado", "Context gathered"),
     ("ui.step_model", "Modelo respondeu", "Model answered"),
     ("ui.options", "Opções", "Options"),
     // --- modelos ---
-    ("ui.models_title", "Modelos & Cadeia de Fallback", "Models & Fallback Chain"),
-    ("ui.models_sub", "Priorize CLIs por assinatura sem API Key e defina provedores secundários para contingência automática.", "Prefer subscription CLIs without an API key and set secondary providers for automatic contingency."),
-    ("ui.cli_section", "CLIs por Assinatura (Sem API Key)", "Subscription CLIs (No API Key)"),
-    ("ui.cli_detect_auto", "Detecção automática no PATH", "Automatic detection on PATH"),
+    (
+        "ui.models_title",
+        "Modelos & Cadeia de Fallback",
+        "Models & Fallback Chain",
+    ),
+    (
+        "ui.models_sub",
+        "Priorize CLIs por assinatura sem API Key e defina provedores secundários para contingência automática.",
+        "Prefer subscription CLIs without an API key and set secondary providers for automatic contingency.",
+    ),
+    (
+        "ui.cli_section",
+        "CLIs por Assinatura (Sem API Key)",
+        "Subscription CLIs (No API Key)",
+    ),
+    (
+        "ui.cli_detect_auto",
+        "Detecção automática no PATH",
+        "Automatic detection on PATH",
+    ),
     ("ui.cli_connected", "Conectado", "Connected"),
     ("ui.cli_detected", "Detectado", "Detected"),
     ("ui.cli_missing", "Não encontrado", "Not found"),
-    ("ui.cli_desc_claude", "Usa a sessão autenticada da CLI claude local.", "Uses the authenticated session of the local claude CLI."),
-    ("ui.cli_desc_codex", "Executa pela assinatura OpenAI na CLI codex.", "Runs through your OpenAI subscription in the codex CLI."),
-    ("ui.cli_desc_agy", "Usa a sessão autenticada da CLI agy local.", "Uses the authenticated session of the local agy CLI."),
+    (
+        "ui.cli_desc_claude",
+        "Usa a sessão autenticada da CLI claude local.",
+        "Uses the authenticated session of the local claude CLI.",
+    ),
+    (
+        "ui.cli_desc_codex",
+        "Executa pela assinatura OpenAI na CLI codex.",
+        "Runs through your OpenAI subscription in the codex CLI.",
+    ),
+    (
+        "ui.cli_desc_agy",
+        "Usa a sessão autenticada da CLI agy local.",
+        "Uses the authenticated session of the local agy CLI.",
+    ),
     ("ui.cli_add_chain", "Adicionar à cadeia", "Add to chain"),
-    ("ui.cli_add_all", "Adicionar todas detectadas", "Add all detected"),
+    (
+        "ui.cli_add_all",
+        "Adicionar todas detectadas",
+        "Add all detected",
+    ),
     ("ui.cli_in_chain", "Na cadeia · #{n}", "In chain · #{n}"),
     ("ui.detect_again", "Detectar novamente", "Detect again"),
-    ("ui.chain_title", "Provedores por API & Locais (Cadeia de Fallback)", "API & Local Providers (Fallback Chain)"),
-    ("ui.chain_empty_list", "A cadeia está vazia. Adicione uma CLI detectada ou um provedor de API.", "The chain is empty. Add a detected CLI or an API provider."),
-    ("ui.auto_fallback", "Fallback automático", "Automatic fallback"),
+    (
+        "ui.chain_title",
+        "Provedores por API & Locais (Cadeia de Fallback)",
+        "API & Local Providers (Fallback Chain)",
+    ),
+    (
+        "ui.chain_empty_list",
+        "A cadeia está vazia. Adicione uma CLI detectada ou um provedor de API.",
+        "The chain is empty. Add a detected CLI or an API provider.",
+    ),
+    (
+        "ui.auto_fallback",
+        "Fallback automático",
+        "Automatic fallback",
+    ),
     ("ui.test", "Testar", "Test"),
     ("ui.testing", "Testando…", "Testing…"),
-    ("ui.conn_ok", "Conexão validada · {ms}ms", "Connection verified · {ms}ms"),
+    (
+        "ui.conn_ok",
+        "Conexão validada · {ms}ms",
+        "Connection verified · {ms}ms",
+    ),
     ("ui.conn_fail", "Falhou: {error}", "Failed: {error}"),
-    ("ui.add_provider_row", "Adicionar provedor (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)", "Add provider (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)"),
+    (
+        "ui.add_provider_row",
+        "Adicionar provedor (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)",
+        "Add provider (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)",
+    ),
     ("ui.move_up", "Subir", "Move up"),
     ("ui.move_down", "Descer", "Move down"),
     ("ui.enabled_on", "Ativo", "On"),
     ("ui.enabled_off", "Inativo", "Off"),
     ("ui.set_first", "Preferido", "Preferred"),
-    ("ui.key_ok", "Windows Credential Manager", "Windows Credential Manager"),
+    (
+        "ui.key_ok",
+        "Windows Credential Manager",
+        "Windows Credential Manager",
+    ),
     ("ui.key_env", "Variável de ambiente", "Environment variable"),
     ("ui.key_none", "Sem chave", "No key"),
     ("ui.key_local", "Local (sem chave)", "Local (no key)"),
-    ("ui.modal_title", "Adicionar Provedor de IA", "Add AI Provider"),
-    ("ui.modal_title_edit", "Editar Provedor de IA", "Edit AI Provider"),
+    (
+        "ui.modal_title",
+        "Adicionar Provedor de IA",
+        "Add AI Provider",
+    ),
+    (
+        "ui.modal_title_edit",
+        "Editar Provedor de IA",
+        "Edit AI Provider",
+    ),
     ("ui.provider", "Provedor", "Provider"),
     ("ui.api_key_for", "API Key ({name})", "API Key ({name})"),
-    ("ui.cred_note", "Nunca gravada em texto claro ou arquivos do repositório.", "Never written in clear text or to repository files."),
-    ("ui.key_saved_hint", "Chave já guardada. Deixe em branco para manter.", "Key already stored. Leave blank to keep it."),
-    ("ui.default_model", "Modelo padrão na cadeia", "Default model in the chain"),
+    (
+        "ui.cred_note",
+        "Nunca gravada em texto claro ou arquivos do repositório.",
+        "Never written in clear text or to repository files.",
+    ),
+    (
+        "ui.key_saved_hint",
+        "Chave já guardada. Deixe em branco para manter.",
+        "Key already stored. Leave blank to keep it.",
+    ),
+    (
+        "ui.default_model",
+        "Modelo padrão na cadeia",
+        "Default model in the chain",
+    ),
     ("ui.base_url", "URL base", "Base URL"),
     ("ui.test_conn", "Testar conexão", "Test connection"),
     ("ui.save_provider", "Salvar provedor", "Save provider"),
@@ -206,41 +490,77 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.custom_command", "Comando da CLI", "CLI command"),
     // --- regras e estruturas ---
     ("ui.tab_rules", "Regras", "Rules"),
-    ("ui.tab_structures", "Estruturas de Prompt", "Prompt Structures"),
+    (
+        "ui.tab_structures",
+        "Estruturas de Prompt",
+        "Prompt Structures",
+    ),
     ("ui.new_rule", "Nova regra", "New rule"),
     ("ui.global_rules", "Regras Globais", "Global Rules"),
     ("ui.all_projects", "Todos os projetos", "All projects"),
     ("ui.project_rules", "Regras de {project}", "{project} rules"),
     ("ui.local_appdata", "%APPDATA% (local)", "%APPDATA% (local)"),
     ("ui.rule_editor", "Editor de Regra", "Rule Editor"),
-    ("ui.saved_locally", "Salvo localmente em %APPDATA%\\PromptLens", "Saved locally in %APPDATA%\\PromptLens"),
+    (
+        "ui.saved_locally",
+        "Salvo localmente em %APPDATA%\\PromptLens",
+        "Saved locally in %APPDATA%\\PromptLens",
+    ),
     ("ui.rule_title", "Título da regra", "Rule title"),
     ("ui.scope", "Escopo", "Scope"),
     ("ui.scope_global", "Global", "Global"),
     ("ui.scope_project", "Este projeto", "This project"),
-    ("ui.rule_body", "Conteúdo Markdown injetado", "Injected Markdown content"),
+    (
+        "ui.rule_body",
+        "Conteúdo Markdown injetado",
+        "Injected Markdown content",
+    ),
     ("ui.save_rule", "Salvar regra", "Save rule"),
     ("ui.no_rules", "Nenhuma regra ainda.", "No rules yet."),
-    ("ui.rule_needs_project", "Escolha um projeto para criar regras só dele.", "Pick a project to create project-only rules."),
-    ("ui.templates_available", "Templates Disponíveis", "Available Templates"),
+    (
+        "ui.rule_needs_project",
+        "Escolha um projeto para criar regras só dele.",
+        "Pick a project to create project-only rules.",
+    ),
+    (
+        "ui.templates_available",
+        "Templates Disponíveis",
+        "Available Templates",
+    ),
     ("ui.n_active", "{count} ativos", "{count} active"),
     ("ui.new_structure", "Nova estrutura", "New structure"),
     ("ui.structure_of", "Estrutura: {name}", "Structure: {name}"),
     ("ui.mode_default", "Padrão do modo", "Mode default"),
     ("ui.restore_default", "Restaurar padrão", "Restore default"),
-    ("ui.sections_label", "Seções (uma por linha, até {max})", "Sections (one per line, up to {max})"),
+    (
+        "ui.sections_label",
+        "Seções (uma por linha, até {max})",
+        "Sections (one per line, up to {max})",
+    ),
     ("ui.save_structure", "Salvar estrutura", "Save structure"),
     ("ui.built_in", "Embutida", "Built-in"),
     ("ui.custom", "Personalizada", "Custom"),
     ("ui.struct_name", "Nome da estrutura", "Structure name"),
-    ("ui.struct_builtin_note", "Estruturas embutidas são somente leitura. Defina como padrão do modo ou crie uma nova.", "Built-in structures are read-only. Set one as the mode default or create a new one."),
+    (
+        "ui.struct_builtin_note",
+        "Estruturas embutidas são somente leitura. Defina como padrão do modo ou crie uma nova.",
+        "Built-in structures are read-only. Set one as the mode default or create a new one.",
+    ),
     // --- histórico ---
     ("ui.search_history", "Buscar no histórico", "Search history"),
     ("ui.all_models", "Todos os modelos", "All models"),
     ("ui.no_project_short", "Sem projeto", "No project"),
     ("ui.reuse", "Reutilizar no Composer", "Reuse in Composer"),
-    ("ui.history_empty", "Ainda não há nada aqui.", "Nothing here yet."),
-    ("ui.history_pick", "Selecione um item para ver o detalhe.", "Select an item to see its details."),
+    (
+        "ui.history_empty",
+        "Ainda não há nada aqui.",
+        "Nothing here yet.",
+    ),
+    (
+        "ui.history_pick",
+        "Selecione um item para ver o detalhe.",
+        "Select an item to see its details.",
+    ),
     ("ui.ago_now", "agora", "now"),
     ("ui.ago_min", "há {n} min", "{n} min ago"),
     ("ui.ago_hour", "há {n} h", "{n} h ago"),
@@ -251,49 +571,189 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.history_count", "{n} itens", "{n} items"),
     ("ui.clear_history", "Limpar histórico", "Clear history"),
     // --- configurações ---
-    ("ui.settings_title", "Configurações & Privacidade", "Settings & Privacy"),
-    ("ui.settings_sub", "Ajuste atalhos globais do Windows, comportamento de Paste-back e proteções locais de dados.", "Tune Windows global shortcuts, Paste-back behavior and local data protections."),
+    (
+        "ui.settings_title",
+        "Configurações & Privacidade",
+        "Settings & Privacy",
+    ),
+    (
+        "ui.settings_sub",
+        "Ajuste atalhos globais do Windows, comportamento de Paste-back e proteções locais de dados.",
+        "Tune Windows global shortcuts, Paste-back behavior and local data protections.",
+    ),
     ("ui.sec_windows", "Windows & Entrega", "Windows & Delivery"),
     ("ui.global_hotkey", "Atalho global", "Global shortcut"),
-    ("ui.hotkey_note", "Clique em Gravar atalho e pressione a combinação, ou escolha um atalho pronto. Vale na hora, sem reiniciar. Precisa de Ctrl, Alt ou Win; teclas A–Z, 0–9, Espaço e F1–F12.", "Click Record shortcut and press the combination, or pick a ready-made one. Applies instantly, no restart. Needs Ctrl, Alt or Win; keys A–Z, 0–9, Space and F1–F12."),
+    (
+        "ui.hotkey_note",
+        "Clique em Gravar atalho e pressione a combinação, ou escolha um atalho pronto. Vale na hora, sem reiniciar. Precisa de Ctrl, Alt ou Win; teclas A–Z, 0–9, Espaço e F1–F12.",
+        "Click Record shortcut and press the combination, or pick a ready-made one. Applies instantly, no restart. Needs Ctrl, Alt or Win; keys A–Z, 0–9, Space and F1–F12.",
+    ),
     ("ui.hotkey_record", "Gravar atalho", "Record shortcut"),
-    ("ui.hotkey_recording", "Pressione o atalho… (Esc cancela)", "Press the shortcut… (Esc cancels)"),
+    (
+        "ui.hotkey_recording",
+        "Pressione o atalho… (Esc cancela)",
+        "Press the shortcut… (Esc cancels)",
+    ),
     ("ui.hotkey_active", "Ativo: {hotkey}", "Active: {hotkey}"),
-    ("ui.hotkey_taken", "{hotkey} está ocupado por outro programa ({error}). Continua ativo: {active}.", "{hotkey} is in use by another program ({error}). Still active: {active}."),
-    ("ui.hotkey_need_modifier", "Use Ctrl, Alt ou Win junto com a tecla.", "Hold Ctrl, Alt or Win together with the key."),
-    ("ui.hotkey_bad_key", "Tecla não suportada ({key}). Use A–Z, 0–9, Espaço ou F1–F12.", "Unsupported key ({key}). Use A–Z, 0–9, Space or F1–F12."),
-    ("ui.hotkey_failed", "Não foi possível registrar o atalho: {error}", "Could not register the shortcut: {error}"),
-    ("ui.hotkey_inactive", "Nenhum atalho global ativo. Use o ícone da bandeja.", "No global shortcut active. Use the tray icon."),
-    ("ui.confirm_again", "Clique de novo para confirmar", "Click again to confirm"),
-    ("ui.confirm_launch", "Clique de novo para disparar", "Click again to launch"),
-    ("ui.confirm_launch_key", "Pressione Ctrl+T de novo para abrir o terminal.", "Press Ctrl+T again to open the terminal."),
-    ("ui.paste_elevated", "A janela de destino roda como administrador e o Windows bloqueia a colagem automática. O texto está na área de transferência: cole com Ctrl+V.", "The target window runs as administrator and Windows blocks automatic pasting. The text is on the clipboard: paste with Ctrl+V."),
-    ("ui.autostart_error", "Não foi possível alterar \"Iniciar com o Windows\": {error}", "Could not change \"Start with Windows\": {error}"),
-    ("ui.open_file_error", "Não foi possível abrir o arquivo: {error}", "Could not open the file: {error}"),
-    ("ui.cli_template", "Template de CLI personalizado", "Custom CLI template"),
-    ("ui.cli_template_note", "Comando PowerShell para \"Abrir no Windows Terminal\". Use {{prompt}} e {{dir}}. Vazio = só abre o terminal.", "PowerShell command for \"Open in Windows Terminal\". Use {{prompt}} and {{dir}}. Empty = just opens the terminal."),
-    ("ui.sec_sync", "Sync entre máquinas (JSON)", "Multi-machine sync (JSON)"),
-    ("ui.sync_file", "Arquivo de sync compartilhado", "Shared sync file"),
-    ("ui.sync_note", "Regras e estruturas, por data de alteração. Chaves de API nunca são sincronizadas.", "Rules and structures, newest change wins. API keys are never synced."),
+    (
+        "ui.hotkey_taken",
+        "{hotkey} está ocupado por outro programa ({error}). Continua ativo: {active}.",
+        "{hotkey} is in use by another program ({error}). Still active: {active}.",
+    ),
+    (
+        "ui.hotkey_need_modifier",
+        "Use Ctrl, Alt ou Win junto com a tecla.",
+        "Hold Ctrl, Alt or Win together with the key.",
+    ),
+    (
+        "ui.hotkey_bad_key",
+        "Tecla não suportada ({key}). Use A–Z, 0–9, Espaço ou F1–F12.",
+        "Unsupported key ({key}). Use A–Z, 0–9, Space or F1–F12.",
+    ),
+    (
+        "ui.hotkey_failed",
+        "Não foi possível registrar o atalho: {error}",
+        "Could not register the shortcut: {error}",
+    ),
+    (
+        "ui.hotkey_inactive",
+        "Nenhum atalho global ativo. Use o ícone da bandeja.",
+        "No global shortcut active. Use the tray icon.",
+    ),
+    (
+        "ui.confirm_again",
+        "Clique de novo para confirmar",
+        "Click again to confirm",
+    ),
+    (
+        "ui.confirm_launch",
+        "Clique de novo para disparar",
+        "Click again to launch",
+    ),
+    (
+        "ui.confirm_launch_key",
+        "Pressione Ctrl+T de novo para abrir o terminal.",
+        "Press Ctrl+T again to open the terminal.",
+    ),
+    (
+        "ui.paste_elevated",
+        "A janela de destino roda como administrador e o Windows bloqueia a colagem automática. O texto está na área de transferência: cole com Ctrl+V.",
+        "The target window runs as administrator and Windows blocks automatic pasting. The text is on the clipboard: paste with Ctrl+V.",
+    ),
+    (
+        "ui.autostart_error",
+        "Não foi possível alterar \"Iniciar com o Windows\": {error}",
+        "Could not change \"Start with Windows\": {error}",
+    ),
+    (
+        "ui.open_file_error",
+        "Não foi possível abrir o arquivo: {error}",
+        "Could not open the file: {error}",
+    ),
+    (
+        "ui.cli_template",
+        "Template de CLI personalizado",
+        "Custom CLI template",
+    ),
+    (
+        "ui.cli_template_note",
+        "Comando PowerShell para \"Abrir no Windows Terminal\". Use {{prompt}} e {{dir}}. Vazio = só abre o terminal.",
+        "PowerShell command for \"Open in Windows Terminal\". Use {{prompt}} and {{dir}}. Empty = just opens the terminal.",
+    ),
+    (
+        "ui.sec_sync",
+        "Sync entre máquinas (JSON)",
+        "Multi-machine sync (JSON)",
+    ),
+    (
+        "ui.sync_file",
+        "Arquivo de sync compartilhado",
+        "Shared sync file",
+    ),
+    (
+        "ui.sync_note",
+        "Regras e estruturas, por data de alteração. Chaves de API nunca são sincronizadas.",
+        "Rules and structures, newest change wins. API keys are never synced.",
+    ),
     ("ui.sync_now", "Sincronizar agora", "Sync now"),
     ("ui.sync_export", "Exportar JSON…", "Export JSON…"),
     ("ui.sync_import", "Importar JSON…", "Import JSON…"),
-    ("ui.sync_no_path", "Informe o arquivo de sync (ex.: numa pasta do OneDrive) e clique em Aplicar.", "Enter the sync file (e.g. in a OneDrive folder) and click Apply."),
-    ("ui.sync_done", "Sync concluído: {pulled} recebidos, {pushed} enviados, {skipped} ignorados por conter chave.", "Sync done: {pulled} pulled, {pushed} pushed, {skipped} skipped for containing a key."),
-    ("ui.sync_error", "Falha no sync: {error}", "Sync failed: {error}"),
-    ("ui.paste_shortcut", "Atalho de Paste-back", "Paste-back shortcut"),
-    ("ui.capture_selection", "Capturar texto selecionado ao abrir", "Capture selected text on open"),
+    (
+        "ui.sync_no_path",
+        "Informe o arquivo de sync (ex.: numa pasta do OneDrive) e clique em Aplicar.",
+        "Enter the sync file (e.g. in a OneDrive folder) and click Apply.",
+    ),
+    (
+        "ui.sync_done",
+        "Sync concluído: {pulled} recebidos, {pushed} enviados, {skipped} ignorados por conter chave.",
+        "Sync done: {pulled} pulled, {pushed} pushed, {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.sync_error",
+        "Falha no sync: {error}",
+        "Sync failed: {error}",
+    ),
+    (
+        "ui.paste_shortcut",
+        "Atalho de Paste-back",
+        "Paste-back shortcut",
+    ),
+    (
+        "ui.capture_selection",
+        "Capturar texto selecionado ao abrir",
+        "Capture selected text on open",
+    ),
     ("ui.auto_enhance", "Modo Auto-enhance", "Auto-enhance mode"),
-    ("ui.external_terminal", "Terminal externo", "External terminal"),
-    ("ui.editor", "Editor ao abrir arquivo", "Editor to open files"),
-    ("ui.start_windows", "Iniciar com o Windows", "Start with Windows"),
-    ("ui.sec_privacy", "Privacidade & Segurança", "Privacy & Security"),
-    ("ui.mask_secrets", "Mascarar segredos antes de enviar", "Mask secrets before sending"),
-    ("ui.save_history", "Salvar histórico local em SQLite", "Save local history in SQLite"),
-    ("ui.use_env", "Usar variáveis de ambiente quando sem chave salva", "Use environment variables when no key is saved"),
-    ("ui.online_models", "Buscar listas de modelos online", "Fetch model lists online"),
-    ("ui.privacy_footer", "100% local · Chaves no Windows Credential Manager", "100% local · Keys in Windows Credential Manager"),
-    ("ui.sec_appearance", "Aparência & Idioma", "Appearance & Language"),
+    (
+        "ui.external_terminal",
+        "Terminal externo",
+        "External terminal",
+    ),
+    (
+        "ui.editor",
+        "Editor ao abrir arquivo",
+        "Editor to open files",
+    ),
+    (
+        "ui.start_windows",
+        "Iniciar com o Windows",
+        "Start with Windows",
+    ),
+    (
+        "ui.sec_privacy",
+        "Privacidade & Segurança",
+        "Privacy & Security",
+    ),
+    (
+        "ui.mask_secrets",
+        "Mascarar segredos antes de enviar",
+        "Mask secrets before sending",
+    ),
+    (
+        "ui.save_history",
+        "Salvar histórico local em SQLite",
+        "Save local history in SQLite",
+    ),
+    (
+        "ui.use_env",
+        "Usar variáveis de ambiente quando sem chave salva",
+        "Use environment variables when no key is saved",
+    ),
+    (
+        "ui.online_models",
+        "Buscar listas de modelos online",
+        "Fetch model lists online",
+    ),
+    (
+        "ui.privacy_footer",
+        "100% local · Chaves no Windows Credential Manager",
+        "100% local · Keys in Windows Credential Manager",
+    ),
+    (
+        "ui.sec_appearance",
+        "Aparência & Idioma",
+        "Appearance & Language",
+    ),
     ("ui.theme_label", "Tema", "Theme"),
     ("ui.theme_dark", "Escuro", "Dark"),
     ("ui.theme_light", "Claro", "Light"),
@@ -305,14 +765,26 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     // --- Quick Prompts (P5) ---
     ("ui.nav_quick", "Quick Prompts", "Quick Prompts"),
     ("ui.quick_title", "Quick Prompts", "Quick Prompts"),
-    ("ui.quick_sub", "Snippets prontos disparados na hora, sem LLM e sem rede. Variáveis: {{branch}}, {{workspace}}, {{clipboard}}.", "Ready-made snippets fired instantly, no LLM and no network. Variables: {{branch}}, {{workspace}}, {{clipboard}}."),
+    (
+        "ui.quick_sub",
+        "Snippets prontos disparados na hora, sem LLM e sem rede. Variáveis: {{branch}}, {{workspace}}, {{clipboard}}.",
+        "Ready-made snippets fired instantly, no LLM and no network. Variables: {{branch}}, {{workspace}}, {{clipboard}}.",
+    ),
     ("ui.quick_new", "Novo snippet", "New snippet"),
     ("ui.quick_new_folder", "Nova pasta", "New folder"),
-    ("ui.quick_empty", "Nenhum snippet ainda. Crie o primeiro e fixe-o num slot 1–8.", "No snippets yet. Create the first one and pin it to a slot 1–8."),
+    (
+        "ui.quick_empty",
+        "Nenhum snippet ainda. Crie o primeiro e fixe-o num slot 1–8.",
+        "No snippets yet. Create the first one and pin it to a slot 1–8.",
+    ),
     ("ui.quick_grid", "Grade", "Grid"),
     ("ui.quick_list", "Lista", "List"),
     ("ui.quick_append", "Append", "Append"),
-    ("ui.quick_append_hint", "Anexa ao rascunho (Shift+Clique)", "Appends to the draft (Shift+Click)"),
+    (
+        "ui.quick_append_hint",
+        "Anexa ao rascunho (Shift+Clique)",
+        "Appends to the draft (Shift+Click)",
+    ),
     ("ui.quick_run", "Usar", "Use"),
     ("ui.quick_root", "Sem pasta", "No folder"),
     ("ui.quick_folder_none", "Sem pasta", "No folder"),
@@ -320,14 +792,26 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_folder_name", "Nome da pasta", "Folder name"),
     ("ui.quick_title_label", "Título", "Title"),
     ("ui.quick_text_label", "Texto do snippet", "Snippet text"),
-    ("ui.quick_slot_label", "Slot fixo (Ctrl+1…8)", "Pinned slot (Ctrl+1…8)"),
+    (
+        "ui.quick_slot_label",
+        "Slot fixo (Ctrl+1…8)",
+        "Pinned slot (Ctrl+1…8)",
+    ),
     ("ui.quick_slot_none", "Nenhum", "None"),
     ("ui.quick_slot_empty", "vazio", "empty"),
-    ("ui.quick_scope_project", "Só neste projeto", "This project only"),
+    (
+        "ui.quick_scope_project",
+        "Só neste projeto",
+        "This project only",
+    ),
     ("ui.quick_scope_badge_project", "Projeto", "Project"),
     ("ui.quick_confirm_2", "Exigir 2 cliques", "Require 2 clicks"),
     ("ui.quick_confirm_2_badge", "2 cliques", "2 clicks"),
-    ("ui.quick_confirm_hint", "Clique de novo (ou repita o atalho) para disparar o Quick Prompt.", "Click again (or repeat the shortcut) to fire the Quick Prompt."),
+    (
+        "ui.quick_confirm_hint",
+        "Clique de novo (ou repita o atalho) para disparar o Quick Prompt.",
+        "Click again (or repeat the shortcut) to fire the Quick Prompt.",
+    ),
     ("ui.quick_mode_send", "Enviar direto", "Send directly"),
     ("ui.quick_badge_send", "Envia", "Sends"),
     ("ui.quick_icon_label", "Ícone", "Icon"),
@@ -336,16 +820,48 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_color_ok", "Verde", "Green"),
     ("ui.quick_color_warn", "Âmbar", "Amber"),
     ("ui.quick_color_muted", "Neutro", "Neutral"),
-    ("ui.quick_appended", "Anexado ao rascunho.", "Appended to the draft."),
+    (
+        "ui.quick_appended",
+        "Anexado ao rascunho.",
+        "Appended to the draft.",
+    ),
     ("ui.quick_slots_bar", "Slots", "Slots"),
-    ("ui.quick_no_project", "Abra um projeto para criar snippets só dele.", "Open a project to create project-only snippets."),
+    (
+        "ui.quick_no_project",
+        "Abra um projeto para criar snippets só dele.",
+        "Open a project to create project-only snippets.",
+    ),
     // --- validação inline e tooltips ---
-    ("ui.err_rule_body_required", "O conteúdo da regra é obrigatório.", "Rule content is required."),
-    ("ui.err_struct_name_required", "O nome da estrutura é obrigatório.", "Structure name is required."),
-    ("ui.err_struct_sections_required", "Informe ao menos uma seção.", "Enter at least one section."),
-    ("ui.err_quick_text_required", "O texto do snippet é obrigatório.", "Snippet text is required."),
-    ("ui.err_folder_name_required", "O nome da pasta é obrigatório.", "Folder name is required."),
-    ("ui.err_field_required", "Preencha este campo.", "This field is required."),
+    (
+        "ui.err_rule_body_required",
+        "O conteúdo da regra é obrigatório.",
+        "Rule content is required.",
+    ),
+    (
+        "ui.err_struct_name_required",
+        "O nome da estrutura é obrigatório.",
+        "Structure name is required.",
+    ),
+    (
+        "ui.err_struct_sections_required",
+        "Informe ao menos uma seção.",
+        "Enter at least one section.",
+    ),
+    (
+        "ui.err_quick_text_required",
+        "O texto do snippet é obrigatório.",
+        "Snippet text is required.",
+    ),
+    (
+        "ui.err_folder_name_required",
+        "O nome da pasta é obrigatório.",
+        "Folder name is required.",
+    ),
+    (
+        "ui.err_field_required",
+        "Preencha este campo.",
+        "This field is required.",
+    ),
     ("ui.remove_attachment", "Remover anexo", "Remove attachment"),
     ("ui.pin_project", "Fixar projeto", "Pin project"),
     ("ui.unpin_project", "Desafixar projeto", "Unpin project"),
@@ -403,7 +919,9 @@ mod tests {
         let mut out = BTreeSet::new();
         let mut rest = text;
         while let Some(start) = rest.find('{') {
-            let Some(len) = rest[start..].find('}') else { break };
+            let Some(len) = rest[start..].find('}') else {
+                break;
+            };
             out.insert(rest[start + 1..start + len].to_string());
             rest = &rest[start + len + 1..];
         }
@@ -427,7 +945,10 @@ mod tests {
         assert_eq!(tx(Lang::En, "ui.copy"), "Copy");
         // cai no dicionário do núcleo
         assert_eq!(tx(Lang::PtBr, "improve.button"), "Melhorar");
-        assert_eq!(trx(Lang::En, "ui.secrets_n", &[("count", "3")]), "3 secrets");
+        assert_eq!(
+            trx(Lang::En, "ui.secrets_n", &[("count", "3")]),
+            "3 secrets"
+        );
     }
 
     #[test]
@@ -442,7 +963,9 @@ mod tests {
                     stack.push(p);
                     continue;
                 }
-                if p.extension().is_none_or(|e| e != "rs") || p.file_name().is_some_and(|n| n == "i18n.rs") {
+                if p.extension().is_none_or(|e| e != "rs")
+                    || p.file_name().is_some_and(|n| n == "i18n.rs")
+                {
                     continue;
                 }
                 let text = std::fs::read_to_string(&p).unwrap();
@@ -451,8 +974,9 @@ mod tests {
                     let after = &rest[i + 1..];
                     let end = after.find('"').unwrap_or(after.len());
                     let key = &after[..end];
-                    if key.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit())
-                        && find(key).is_none()
+                    if key.chars().all(|c| {
+                        c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit()
+                    }) && find(key).is_none()
                     {
                         missing.push(format!("{}: {key}", p.display()));
                     }
@@ -466,7 +990,10 @@ mod tests {
 
 #[test]
 fn rules_have_localized_labels() {
-    for token in include_str!("views/rules.rs").split('"').filter(|s| s.starts_with("rules.")) {
+    for token in include_str!("views/rules.rs")
+        .split('"')
+        .filter(|s| s.starts_with("rules."))
+    {
         for lang in [Lang::PtBr, Lang::En] {
             assert_ne!(tx(lang, token), token);
         }

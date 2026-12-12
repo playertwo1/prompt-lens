@@ -43,7 +43,11 @@ pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
             let room = budget - used - TRIMMED.chars().count() - 1;
             let content = if item.kind == "terminal" || item.kind == "session" {
                 let total = item.content.chars().count();
-                let newest: String = item.content.chars().skip(total.saturating_sub(room)).collect();
+                let newest: String = item
+                    .content
+                    .chars()
+                    .skip(total.saturating_sub(room))
+                    .collect();
                 let rest = match newest.find('\n') {
                     Some(i) => &newest[i + 1..],
                     None => newest.as_str(),
@@ -65,7 +69,10 @@ pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
 
 /// Escapa um valor de atributo XML.
 pub fn escape_attr(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 static STRUCT_TAG: LazyLock<Regex> =
@@ -97,7 +104,10 @@ pub fn format_project_context(items: &[Item]) -> String {
             )
         })
         .collect();
-    format!("<project_context>\n{}\n</project_context>", blocks.join("\n\n"))
+    format!(
+        "<project_context>\n{}\n</project_context>",
+        blocks.join("\n\n")
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -130,14 +140,31 @@ pub fn build_user_message(
         let lines: Vec<String> = images
             .iter()
             .enumerate()
-            .map(|(i, im)| format!("{}. {} ({}, {})", i + 1, im.path, im.name, megabytes(im.bytes)))
+            .map(|(i, im)| {
+                format!(
+                    "{}. {} ({}, {})",
+                    i + 1,
+                    im.path,
+                    im.name,
+                    megabytes(im.bytes)
+                )
+            })
             .collect();
-        sections.push(format!("<attached_images>\n{}\n</attached_images>", lines.join("\n")));
+        sections.push(format!(
+            "<attached_images>\n{}\n</attached_images>",
+            lines.join("\n")
+        ));
     }
     if !other_files.is_empty() {
-        let lines: Vec<String> =
-            other_files.iter().enumerate().map(|(i, p)| format!("{}. {p}", i + 1)).collect();
-        sections.push(format!("<attached_files>\n{}\n</attached_files>", lines.join("\n")));
+        let lines: Vec<String> = other_files
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!("{}. {p}", i + 1))
+            .collect();
+        sections.push(format!(
+            "<attached_files>\n{}\n</attached_files>",
+            lines.join("\n")
+        ));
     }
     sections.join("\n\n")
 }

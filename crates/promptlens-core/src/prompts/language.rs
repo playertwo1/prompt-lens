@@ -6,25 +6,28 @@ use std::sync::LazyLock;
 
 const CJK: &str = r"\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{f900}-\x{faff}";
 
-static WORD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"[\p{{L}}\p{{M}}&&[^{CJK}]]+|[{CJK}]")).unwrap()
-});
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"[\p{{L}}\p{{M}}&&[^{CJK}]]+|[{CJK}]")).unwrap());
 static FENCED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?```").unwrap());
 static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]*`").unwrap());
-static DOUBLE_QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\n]*"|“[^”\n]*”"#).unwrap());
+static DOUBLE_QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""[^"\n]*"|“[^”\n]*”"#).unwrap());
 static GLUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)^(?:the|of|and|or|is|are|was|were|this|that|these|those|it|its|for|with|from|into|on|at|by|as|if|then|when|why|how|what|which|should|would|could|not|but|please|my|your|we|you)$",
     )
     .unwrap()
 });
-static HIRA_KATA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Hiragana}\p{Katakana}]").unwrap());
+static HIRA_KATA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Hiragana}\p{Katakana}]").unwrap());
 static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 static HANGUL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Hangul}").unwrap());
 static CYRILLIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cyrillic}").unwrap());
 /// Letras que só existem em vietnamita (as de tom empilhado e `ăơưđ`; `â ê ô` são comuns ao português/francês).
-static VIETNAMESE_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ăơưđĂƠƯĐ\x{1ea0}-\x{1ef9}]").unwrap());
-static ACCENTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\x{00c0}-\x{024f}\x{1e00}-\x{1eff}]").unwrap());
+static VIETNAMESE_ONLY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[ăơưđĂƠƯĐ\x{1ea0}-\x{1ef9}]").unwrap());
+static ACCENTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\x{00c0}-\x{024f}\x{1e00}-\x{1eff}]").unwrap());
 
 #[derive(Debug, Clone)]
 struct Word {
@@ -69,12 +72,20 @@ fn strip_non_prose(text: &str) -> String {
 }
 
 fn words_of(stripped: &str) -> Vec<Word> {
-    WORD.find_iter(stripped).map(|m| Word { text: m.as_str().to_string(), start: m.start() }).collect()
+    WORD.find_iter(stripped)
+        .map(|m| Word {
+            text: m.as_str().to_string(),
+            start: m.start(),
+        })
+        .collect()
 }
 
 /// `proseWords`: as palavras do texto "falado", sem código nem trechos citados.
 pub fn prose_words(text: &str) -> Vec<String> {
-    words_of(&strip_non_prose(text)).into_iter().map(|w| w.text).collect()
+    words_of(&strip_non_prose(text))
+        .into_iter()
+        .map(|w| w.text)
+        .collect()
 }
 
 fn share_at_least(count: usize, total: usize, num: usize, den: usize) -> bool {
@@ -127,7 +138,12 @@ fn without_labels(stripped: &str, words: &[Word]) -> Vec<String> {
         }
         i += 1;
     }
-    words.iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, w)| w.text.clone()).collect()
+    words
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.contains(i))
+        .map(|(_, w)| w.text.clone())
+        .collect()
 }
 
 fn names_labels_only(stripped: &str, words: &[Word]) -> bool {
@@ -135,7 +151,10 @@ fn names_labels_only(stripped: &str, words: &[Word]) -> bool {
         return false;
     }
     let rest = without_labels(stripped, words);
-    rest.len() >= 2 && rest.iter().all(|w| w.bytes().all(|b| b.is_ascii_alphabetic()))
+    rest.len() >= 2
+        && rest
+            .iter()
+            .all(|w| w.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
 struct LatinLang {
@@ -148,38 +167,42 @@ const LATIN: &[LatinLang] = &[
     LatinLang {
         code: "es",
         words: &[
-            "el", "la", "los", "las", "un", "una", "unos", "unas", "del", "de", "que", "en", "y", "es", "por", "para",
-            "con", "se", "su", "al", "lo", "como", "pero", "más", "muy", "sin", "sobre", "también", "hasta", "hay",
-            "donde", "cuando", "esta", "este", "esto", "ese", "eso", "nos", "les", "todo", "todos", "otro", "otra",
-            "mi", "tu", "ya", "fue", "son", "está", "están", "ser",
+            "el", "la", "los", "las", "un", "una", "unos", "unas", "del", "de", "que", "en", "y",
+            "es", "por", "para", "con", "se", "su", "al", "lo", "como", "pero", "más", "muy",
+            "sin", "sobre", "también", "hasta", "hay", "donde", "cuando", "esta", "este", "esto",
+            "ese", "eso", "nos", "les", "todo", "todos", "otro", "otra", "mi", "tu", "ya", "fue",
+            "son", "está", "están", "ser",
         ],
         letters: "ñ¿¡",
     },
     LatinLang {
         code: "pt",
         words: &[
-            "o", "os", "as", "um", "uma", "uns", "umas", "do", "da", "dos", "das", "de", "em", "no", "na", "nos",
-            "nas", "que", "não", "por", "para", "com", "se", "seu", "sua", "ao", "como", "mas", "mais", "muito",
-            "sem", "sobre", "também", "até", "há", "onde", "quando", "esta", "este", "isto", "esse", "isso", "você",
-            "pode", "está", "são", "ser", "foi",
+            "o", "os", "as", "um", "uma", "uns", "umas", "do", "da", "dos", "das", "de", "em",
+            "no", "na", "nos", "nas", "que", "não", "por", "para", "com", "se", "seu", "sua", "ao",
+            "como", "mas", "mais", "muito", "sem", "sobre", "também", "até", "há", "onde",
+            "quando", "esta", "este", "isto", "esse", "isso", "você", "pode", "está", "são", "ser",
+            "foi",
         ],
         letters: "ãõ",
     },
     LatinLang {
         code: "fr",
         words: &[
-            "le", "la", "les", "un", "une", "des", "du", "de", "et", "est", "en", "que", "qui", "ne", "pas", "pour",
-            "dans", "sur", "avec", "ce", "cette", "il", "elle", "nous", "vous", "ils", "au", "aux", "mais", "ou",
-            "où", "si", "plus", "très", "sont", "être", "fait", "mon", "ma", "mes",
+            "le", "la", "les", "un", "une", "des", "du", "de", "et", "est", "en", "que", "qui",
+            "ne", "pas", "pour", "dans", "sur", "avec", "ce", "cette", "il", "elle", "nous",
+            "vous", "ils", "au", "aux", "mais", "ou", "où", "si", "plus", "très", "sont", "être",
+            "fait", "mon", "ma", "mes",
         ],
         letters: "èëîïûùœ",
     },
     LatinLang {
         code: "de",
         words: &[
-            "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "ist", "nicht",
-            "mit", "für", "auf", "von", "zu", "im", "in", "es", "auch", "wie", "bitte", "oder", "aber", "wenn",
-            "dass", "sich", "nach", "bei", "aus", "wird", "sind", "noch", "nur", "kann",
+            "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
+            "und", "ist", "nicht", "mit", "für", "auf", "von", "zu", "im", "in", "es", "auch",
+            "wie", "bitte", "oder", "aber", "wenn", "dass", "sich", "nach", "bei", "aus", "wird",
+            "sind", "noch", "nur", "kann",
         ],
         letters: "äöüß",
     },
@@ -198,24 +221,38 @@ fn latin_language(words: &[Word]) -> Option<&'static str> {
             let mut kinds: HashSet<String> = HashSet::new();
             let mut hits = 0;
             for (i, w) in words.iter().enumerate() {
-                let probe = if i == 0 { w.text.to_lowercase() } else { w.text.clone() };
+                let probe = if i == 0 {
+                    w.text.to_lowercase()
+                } else {
+                    w.text.clone()
+                };
                 let mut hit = false;
                 if probe == probe.to_lowercase() && lang.words.contains(&probe.as_str()) {
                     kinds.insert(probe);
                     hit = true;
                 }
-                if w.text.to_lowercase().chars().any(|c| lang.letters.contains(c)) {
+                if w.text
+                    .to_lowercase()
+                    .chars()
+                    .any(|c| lang.letters.contains(c))
+                {
                     kinds.insert("<letters>".to_string());
                     hit = true;
                 }
                 hits += usize::from(hit);
             }
-            Cues { code: lang.code, kinds: kinds.len(), hits }
+            Cues {
+                code: lang.code,
+                kinds: kinds.len(),
+                hits,
+            }
         })
         .collect();
     scored.sort_by(|a, b| b.kinds.cmp(&a.kinds).then(b.hits.cmp(&a.hits)));
     let (best, next) = (&scored[0], &scored[1]);
-    (best.kinds >= 2 && share_at_least(best.hits, words.len(), 1, 12) && best.kinds >= 2 * next.kinds)
+    (best.kinds >= 2
+        && share_at_least(best.hits, words.len(), 1, 12)
+        && best.kinds >= 2 * next.kinds)
         .then_some(best.code)
 }
 
@@ -259,9 +296,14 @@ pub fn detect_language(text: &str) -> Option<&'static str> {
     if words.iter().any(|w| VIETNAMESE_ONLY.is_match(&w.text)) {
         let rest: Vec<Word> = {
             let kept = without_labels(&stripped, &words);
-            kept.into_iter().map(|text| Word { text, start: 0 }).collect()
+            kept.into_iter()
+                .map(|text| Word { text, start: 0 })
+                .collect()
         };
-        let marked = rest.iter().filter(|w| VIETNAMESE_ONLY.is_match(&w.text) || ACCENTED.is_match(&w.text)).count();
+        let marked = rest
+            .iter()
+            .filter(|w| VIETNAMESE_ONLY.is_match(&w.text) || ACCENTED.is_match(&w.text))
+            .count();
         if share_at_least(marked, rest.len(), 3, 10) {
             return Some("vi");
         }
@@ -306,14 +348,32 @@ mod tests {
             ("履歴タブの名前を変えて", Some("ja")),
             ("설정에 다크 모드 추가", Some("ko")),
             ("добавь тёмную тему в настройки", Some("ru")),
-            ("añade un botón para exportar el historial a un archivo CSV", Some("es")),
-            ("Você pode corrigir o botão de português que não aparece?", Some("pt")),
-            ("Corrige le bogue: la fenêtre ne s'ouvre pas après la mise à jour", Some("fr")),
-            ("Bitte füge einen dunklen Modus in den Einstellungen hinzu", Some("de")),
+            (
+                "añade un botón para exportar el historial a un archivo CSV",
+                Some("es"),
+            ),
+            (
+                "Você pode corrigir o botão de português que não aparece?",
+                Some("pt"),
+            ),
+            (
+                "Corrige le bogue: la fenêtre ne s'ouvre pas après la mise à jour",
+                Some("fr"),
+            ),
+            (
+                "Bitte füge einen dunklen Modus in den Einstellungen hinzu",
+                Some("de"),
+            ),
             ("add a dark mode toggle", None),
             ("Rename tab Lịch sử to Nhật ký", Some("en")),
-            ("rename the Save button to \"Lưu lại\" in the vi translation", None),
-            ("sửa lỗi Cannot read properties of undefined khi mở tab Lịch sử", Some("vi")),
+            (
+                "rename the Save button to \"Lưu lại\" in the vi translation",
+                None,
+            ),
+            (
+                "sửa lỗi Cannot read properties of undefined khi mở tab Lịch sử",
+                Some("vi"),
+            ),
         ];
         for (input, expected) in cases {
             assert_eq!(detect_language(input), *expected, "input: {input}");
@@ -324,7 +384,10 @@ mod tests {
     fn prose_words_skip_code_and_quotes() {
         let t = "fix `src/auth.ts` and \"Lưu lại\" and 'đã xong' don't ```\nlet x = 1\n``` ok";
         assert_eq!(prose_words(t), ["fix", "and", "and", "don", "t", "ok"]);
-        assert_eq!(prose_words("修复validateSession函数"), ["修", "复", "validateSession", "函", "数"]);
+        assert_eq!(
+            prose_words("修复validateSession函数"),
+            ["修", "复", "validateSession", "函", "数"]
+        );
     }
 
     #[test]
