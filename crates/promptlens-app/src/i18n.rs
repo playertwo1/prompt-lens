@@ -389,8 +389,45 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Automatic detection on PATH",
     ),
     ("ui.cli_connected", "Conectado", "Connected"),
+    ("ui.cli_installed", "Instalado", "Installed"),
+    (
+        "ui.cli_sign_in_required",
+        "Login necessário",
+        "Sign-in required",
+    ),
+    (
+        "ui.cli_sign_in_cmd",
+        "Execute `{cmd}` no terminal para autenticar.",
+        "Run `{cmd}` in your terminal to sign in.",
+    ),
     ("ui.cli_detected", "Detectado", "Detected"),
     ("ui.cli_missing", "Não encontrado", "Not found"),
+    (
+        "ui.setup_title",
+        "Configure um provedor para começar",
+        "Configure a provider to get started",
+    ),
+    (
+        "ui.setup_desc",
+        "Adicione uma CLI por assinatura ou uma chave de API para melhorar prompts.",
+        "Add a subscription CLI or an API key to enhance prompts.",
+    ),
+    (
+        "ui.setup_configure",
+        "Configurar provedor",
+        "Configure provider",
+    ),
+    (
+        "ui.modal_title_cli",
+        "Configurar {name}",
+        "Configure {name}",
+    ),
+    (
+        "ui.cli_model_id",
+        "ID do modelo (vazio = padrão da CLI)",
+        "Model ID (empty = CLI default)",
+    ),
+    ("ui.custom_args", "Argumentos extras", "Extra arguments"),
     (
         "ui.cli_desc_claude",
         "Usa a sessão autenticada da CLI claude local.",

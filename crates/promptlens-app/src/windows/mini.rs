@@ -4,7 +4,7 @@
 
 use crate::app::PromptLens;
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Mode, Phase};
+use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{drag_region, model_indicator, window_close};
 use crate::widgets::{KeyboardControl as _, Ui};
@@ -37,7 +37,7 @@ pub fn render(
         .bg(p.surface())
         .child(header(this, ui, s, cx))
         .child(body(this, ui, s, busy, has_result, cx))
-        .child(footer(this, ui, has_result, busy, has_delivery_text, cx));
+        .child(footer(this, ui, s, has_result, busy, has_delivery_text, cx));
 
     div()
         .size_full()
@@ -201,8 +201,17 @@ fn body(
         )
     } else if let Phase::Failed(message) = &s.phase {
         Some(
-            ui.micro(message.clone())
-                .text_color(p.danger())
+            div()
+                .id("mini-error")
+                .max_h(px(96.))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.danger())
+                .bg(p.danger_tint())
+                .px(px(10.))
+                .py(px(6.))
+                .child(ui.body_sm(message.clone()).text_color(p.text()))
                 .into_any_element(),
         )
     } else {
@@ -266,35 +275,14 @@ fn body(
 fn footer(
     this: &PromptLens,
     ui: &Ui,
+    s: &AppState,
     has_result: bool,
     busy: bool,
     has_delivery_text: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
-    let can_enhance = !busy;
-    let can_deliver = !busy && has_delivery_text;
-    let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
-    let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
-    let enhance_focus = this.focus.get("mini-enhance", cx);
-    let enhance = if has_result || busy {
-        ui.btn_secondary_state("mini-enhance", enhance_label, can_enhance, enhance_focus)
-    } else {
-        ui.btn_primary_state(
-            "mini-enhance",
-            enhance_label,
-            None,
-            can_enhance,
-            enhance_focus,
-        )
-    };
-    let paste_focus = this.focus.get("mini-paste", cx);
-    let paste = if has_result {
-        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver, paste_focus)
-    } else {
-        ui.btn_secondary_state("mini-paste", paste_label, can_deliver, paste_focus)
-    };
-    div()
+    let bar = div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -303,26 +291,81 @@ fn footer(
         .px(px(10.))
         .py(px(8.))
         .border_t_1()
-        .border_color(p.border())
-        .child(enhance.flex_none().when(can_enhance, |d| {
-            d.on_activate(cx, |this, _window, cx| this.enhance(cx))
-        }))
-        .child(paste.flex_none().when(can_deliver, |d| {
-            d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
-        }))
-        .child(
-            ui.btn_ghost_state(
-                "mini-copy",
-                ui.l.t("ui.copy"),
-                can_deliver,
-                this.focus.get("mini-copy", cx),
+        .border_color(p.border());
+    if busy {
+        return bar.child(
+            ui.btn_secondary(
+                "mini-cancel",
+                ui.l.t("improve.cancel"),
+                this.focus.get("mini-cancel", cx),
             )
+            .child(ui.kbd("Esc"))
             .flex_none()
-            .when(can_deliver, |d| {
-                d.on_activate(cx, |this, _window, cx| {
-                    let text = this.delivery_text(cx);
-                    this.copy_text(text, cx);
-                })
+            .on_activate(cx, |this, _window, cx| {
+                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
             }),
+        );
+    }
+    if matches!(s.phase, Phase::Failed(_)) {
+        return bar
+            .child(
+                ui.btn_primary(
+                    "mini-retry",
+                    ui.l.t("common.retry"),
+                    None,
+                    this.focus.get("mini-retry", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+            )
+            .child(
+                ui.btn_secondary(
+                    "mini-configure",
+                    ui.l.t("ui.configure_models"),
+                    this.focus.get("mini-configure", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| {
+                    this.open_workbench_at(Tab::Models, window, cx)
+                }),
+            );
+    }
+    let can_deliver = has_delivery_text;
+    let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
+    let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
+    let enhance_focus = this.focus.get("mini-enhance", cx);
+    let enhance = if has_result {
+        ui.btn_secondary("mini-enhance", enhance_label, enhance_focus)
+    } else {
+        ui.btn_primary("mini-enhance", enhance_label, None, enhance_focus)
+    };
+    let paste_focus = this.focus.get("mini-paste", cx);
+    let paste = if has_result {
+        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver, paste_focus)
+    } else {
+        ui.btn_secondary_state("mini-paste", paste_label, can_deliver, paste_focus)
+    };
+    bar.child(
+        enhance
+            .flex_none()
+            .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+    )
+    .child(paste.flex_none().when(can_deliver, |d| {
+        d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
+    }))
+    .child(
+        ui.btn_ghost_state(
+            "mini-copy",
+            ui.l.t("ui.copy"),
+            can_deliver,
+            this.focus.get("mini-copy", cx),
         )
+        .flex_none()
+        .when(can_deliver, |d| {
+            d.on_activate(cx, |this, _window, cx| {
+                let text = this.delivery_text(cx);
+                this.copy_text(text, cx);
+            })
+        }),
+    )
 }

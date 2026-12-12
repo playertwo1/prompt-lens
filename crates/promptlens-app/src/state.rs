@@ -134,6 +134,7 @@ impl Phase {
 pub enum Conn {
     Testing,
     Ok(u64),
+    AuthRequired(String),
     Failed(String),
 }
 
@@ -181,6 +182,7 @@ pub struct UndoEntry {
 pub struct ProviderDraft {
     pub editing: Option<String>,
     pub preset: String,
+    pub effort: Option<String>,
     pub conn: Option<Conn>,
     pub models: Vec<ModelInfo>,
 }
@@ -232,6 +234,7 @@ pub struct AppState {
     pub phase: Phase,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
+    enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<Entry>,
@@ -247,6 +250,7 @@ pub struct AppState {
     pub draft: Option<ProviderDraft>,
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
+    live_vars_gen: u64,
 }
 
 /// O que o botão de sync faz.
@@ -362,6 +366,7 @@ impl AppState {
             phase: Phase::Idle,
             result: None,
             undo: Vec::new(),
+            enhance_gen: 0,
             cancel: None,
             history: Vec::new(),
             history_query: String::new(),
@@ -374,6 +379,7 @@ impl AppState {
             conn: HashMap::new(),
             draft: None,
             live_vars: Variables::default(),
+            live_vars_gen: 0,
         }
     }
 
@@ -608,6 +614,8 @@ impl AppState {
 
     /// Relê branch e workspace do projeto atual em segundo plano.
     pub fn refresh_live_vars(&mut self, cx: &mut Context<Self>) {
+        self.live_vars_gen = self.live_vars_gen.wrapping_add(1);
+        let generation = self.live_vars_gen;
         let root = self.project_path();
         let name = self.project_name_raw();
         cx.spawn(async move |this, cx| {
@@ -616,11 +624,20 @@ impl AppState {
                 .spawn(async move { Variables::from_project(root.as_deref(), &name, None) })
                 .await;
             let _ = this.update(cx, |state, cx| {
-                state.live_vars = vars;
-                cx.notify();
+                if state.apply_live_vars(generation, vars) {
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    fn apply_live_vars(&mut self, generation: u64, vars: Variables) -> bool {
+        if self.live_vars_gen != generation {
+            return false;
+        }
+        self.live_vars = vars;
+        true
     }
 
     fn project_name_raw(&self) -> String {
@@ -759,6 +776,7 @@ impl AppState {
         prompt: String,
         cx: &mut Context<Self>,
     ) {
+        self.live_vars_gen = self.live_vars_gen.wrapping_add(1);
         self.live_vars = Variables::default();
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project.clone();
@@ -1042,20 +1060,56 @@ impl AppState {
     // ------------------------------------------------------------------------------------
 
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
-        if let Some(token) = &self.cancel {
-            token.cancel();
-        }
-        self.finish_cancelled(cx);
+        self.begin_cancel_enhance();
+        cx.notify();
     }
 
-    fn finish_cancelled(&mut self, cx: &mut Context<Self>) {
+    fn begin_cancel_enhance(&mut self) {
+        self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        if let Some(token) = self.cancel.take() {
+            token.cancel();
+        }
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
                 self.result = entry.result;
             }
         }
-        cx.notify();
+    }
+
+    fn finish_cancelled_for_gen(&mut self, generation: u64) -> bool {
+        if self.enhance_gen != generation {
+            return false;
+        }
+        self.cancel = None;
+        if self.phase.busy() {
+            self.phase = Phase::Cancelled;
+            if let Some(entry) = self.undo.pop() {
+                self.result = entry.result;
+            }
+        }
+        true
+    }
+
+    fn advance_gathered_for_gen(&mut self, generation: u64, block: &ContextBlock) -> bool {
+        if self.enhance_gen != generation || self.phase != Phase::Gathering {
+            return false;
+        }
+        self.apply_block(block);
+        self.phase = Phase::Calling;
+        true
+    }
+
+    fn apply_join_error_for_gen(&mut self, generation: u64, error: String) -> bool {
+        if self.enhance_gen != generation {
+            return false;
+        }
+        self.cancel = None;
+        self.phase = Phase::Failed(error);
+        if let Some(entry) = self.undo.pop() {
+            self.result = entry.result;
+        }
+        true
     }
 
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
@@ -1072,6 +1126,9 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         };
+        self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        let generation = self.enhance_gen;
+        let live_vars_gen = self.live_vars_gen;
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         self.undo.push(UndoEntry {
@@ -1109,7 +1166,6 @@ impl AppState {
             self.clis.clone(),
             self.attachments.clone(),
         );
-        let lang = self.lang;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let gathered = match preview {
@@ -1117,21 +1173,23 @@ impl AppState {
                 None => backend.engine.gather_async(request, cancel.clone()).await,
             };
             let Ok(mut block) = gathered else {
-                let _ = this.update(cx, |state, cx| state.finish_cancelled(cx));
+                let _ = this.update(cx, |state, cx| {
+                    if state.finish_cancelled_for_gen(generation) {
+                        cx.notify();
+                    }
+                });
                 return;
             };
-            let cancelled = this
+            let active = this
                 .update(cx, |state, cx| {
-                    if state.phase != Phase::Gathering {
-                        return true;
+                    if !state.advance_gathered_for_gen(generation, &block) {
+                        return false;
                     }
-                    state.apply_block(&block);
-                    state.phase = Phase::Calling;
                     cx.notify();
-                    false
+                    true
                 })
-                .unwrap_or(true);
-            if cancelled {
+                .unwrap_or(false);
+            if !active {
                 return;
             }
             // Excluir depois do orçamento evita enviar material que ficou fora da prévia.
@@ -1161,7 +1219,18 @@ impl AppState {
                 clipboard: None,
                 ..vars.clone()
             };
-            let _ = this.update(cx, |state, _| state.live_vars = live);
+            let still_active = this
+                .update(cx, |state, _| {
+                    if state.enhance_gen != generation {
+                        return false;
+                    }
+                    state.apply_live_vars(live_vars_gen, live);
+                    true
+                })
+                .unwrap_or(false);
+            if !still_active {
+                return;
+            }
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
             let job = RunJob {
@@ -1187,37 +1256,39 @@ impl AppState {
             let handle = promptlens_core::runtime::shared().spawn(run_job(job, cancel.clone()));
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| match outcome {
-                Ok(outcome) => state.finish_enhance(outcome, block, prompt, quick, lang, cx),
+                Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
                 Err(error) => {
-                    state.phase = Phase::Failed(error.to_string());
-                    if let Some(entry) = state.undo.pop() {
-                        state.result = entry.result;
+                    if state.apply_join_error_for_gen(generation, error.to_string()) {
+                        cx.notify();
                     }
-                    cx.notify();
                 }
             });
         })
         .detach();
     }
 
-    fn finish_enhance(
+    fn apply_enhance_outcome(
         &mut self,
-        outcome: RunOutcome,
-        block: ContextBlock,
+        generation: u64,
+        outcome: &RunOutcome,
+        block: &ContextBlock,
         original: String,
         quick: QuickSel,
         lang: Lang,
-        cx: &mut Context<Self>,
-    ) {
-        if self.phase == Phase::Cancelled {
-            return;
+    ) -> Option<EnhanceOutput> {
+        if self.enhance_gen != generation || self.phase == Phase::Cancelled {
+            return None;
         }
+        self.cancel = None;
         match &outcome.result {
             Ok(out) => {
-                let enhanced = self.build_enhanced(out, &block, &outcome, original, quick, lang);
-                self.save_history_entry(out, &outcome.sent_prompt, cx);
+                if let Some(pid) = &out.profile_id {
+                    self.conn.insert(pid.clone(), Conn::Ok(out.ms));
+                }
+                let enhanced = self.build_enhanced(out, block, outcome, original, quick, lang);
                 self.result = Some(enhanced);
                 self.phase = Phase::Done;
+                Some(out.clone())
             }
             Err(error) => {
                 let mut text = promptlens_core::i18n::error_text(lang, &error.error);
@@ -1239,7 +1310,27 @@ impl AppState {
                 if let Some(entry) = self.undo.pop() {
                     self.result = entry.result;
                 }
+                None
             }
+        }
+    }
+
+    fn finish_enhance(
+        &mut self,
+        generation: u64,
+        outcome: RunOutcome,
+        block: ContextBlock,
+        original: String,
+        quick: QuickSel,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enhance_gen != generation || self.phase == Phase::Cancelled {
+            return;
+        }
+        if let Some(out) =
+            self.apply_enhance_outcome(generation, &outcome, &block, original, quick, self.lang)
+        {
+            self.save_history_entry(&out, &outcome.sent_prompt, cx);
         }
         cx.notify();
     }
@@ -1884,6 +1975,9 @@ impl AppState {
             let _ = this.update(cx, |state, cx| {
                 let conn = match &outcome {
                     Ok(Ok((ms, _))) => Conn::Ok(*ms),
+                    Ok(Err(e)) if e.message == "error.cli_sign_in" => {
+                        Conn::AuthRequired(promptlens_core::i18n::error_text(lang, e))
+                    }
                     Ok(Err(e)) => Conn::Failed(promptlens_core::i18n::error_text(lang, e)),
                     Err(e) => Conn::Failed(e.to_string()),
                 };
@@ -2086,6 +2180,135 @@ mod tests {
         assert_eq!(state.tab, Tab::Improve);
         assert_eq!(state.quick, QuickSel::Auto);
         assert!(state.result.is_none() && state.undo.is_empty());
+    }
+
+    #[test]
+    fn stale_enhance_events_are_ignored_across_generations() {
+        let mut state = AppState::new();
+        // Run 1 starts
+        state.enhance_gen = 1;
+        state.cancel = Some(CancellationToken::new());
+        state.undo.push(UndoEntry {
+            text: "first".into(),
+            result: None,
+        });
+        state.phase = Phase::Gathering;
+
+        // User cancels Run 1 -> gen becomes 2, token is taken & cancelled, undo restored
+        let tok1 = state.cancel.clone().unwrap();
+        state.begin_cancel_enhance();
+        assert!(tok1.is_cancelled());
+        assert!(state.cancel.is_none());
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert!(state.undo.is_empty());
+
+        // Run 2 starts immediately -> gen becomes 3
+        state.enhance_gen = 3;
+        state.cancel = Some(CancellationToken::new());
+        state.undo.push(UndoEntry {
+            text: "second".into(),
+            result: None,
+        });
+        state.phase = Phase::Gathering;
+
+        // Stale gather failure from Run 1 must not cancel Run 2 or pop its undo
+        assert!(!state.finish_cancelled_for_gen(1));
+        assert_eq!(state.phase, Phase::Gathering);
+        assert_eq!(state.undo.len(), 1);
+
+        // Stale gather completion from Run 1 must not advance Run 2
+        assert!(!state.advance_gathered_for_gen(1, &ContextBlock::default()));
+        assert_eq!(state.phase, Phase::Gathering);
+
+        // Stale JoinError from Run 1 must not fail Run 2 or pop its undo
+        assert!(!state.apply_join_error_for_gen(1, "boom".into()));
+        assert_eq!(state.phase, Phase::Gathering);
+        assert_eq!(state.undo.len(), 1);
+
+        // Stale RunOutcome from Run 1 must not overwrite Run 2 result or phase
+        let stale_outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "stale result".into(),
+                profile_id: Some("p1".into()),
+                model: Some("m1".into()),
+                ms: 42,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "first".into(),
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    1,
+                    &stale_outcome,
+                    &ContextBlock::default(),
+                    "first".into(),
+                    QuickSel::Auto,
+                    Lang::En
+                )
+                .is_none()
+        );
+        assert_eq!(state.phase, Phase::Gathering);
+        assert!(state.result.is_none());
+
+        // Current generation (3) succeeds and records Conn::Ok
+        assert!(state.advance_gathered_for_gen(3, &ContextBlock::default()));
+        assert_eq!(state.phase, Phase::Calling);
+        let fresh_outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "fresh result".into(),
+                profile_id: Some("p2".into()),
+                model: Some("m2".into()),
+                ms: 120,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "second".into(),
+        };
+        let out = state.apply_enhance_outcome(
+            3,
+            &fresh_outcome,
+            &ContextBlock::default(),
+            "second".into(),
+            QuickSel::Auto,
+            Lang::En,
+        );
+        assert!(out.is_some());
+        assert_eq!(state.phase, Phase::Done);
+        assert_eq!(state.result.as_ref().unwrap().text, "fresh result");
+        assert_eq!(state.conn.get("p2"), Some(&Conn::Ok(120)));
+    }
+
+    #[test]
+    fn out_of_order_live_vars_are_dropped() {
+        let mut state = AppState::new();
+        state.live_vars_gen = 1;
+        let gen1 = state.live_vars_gen;
+        // Project switched -> gen advances to 2
+        state.live_vars_gen = 2;
+        let gen2 = state.live_vars_gen;
+
+        let vars2 = Variables {
+            branch: Some("main".into()),
+            workspace: Some("repo-b".into()),
+            clipboard: None,
+        };
+        assert!(state.apply_live_vars(gen2, vars2.clone()));
+        assert_eq!(state.live_vars, vars2);
+
+        // Stale gen1 delivery arrives late -> ignored
+        let vars1 = Variables {
+            branch: Some("old".into()),
+            workspace: Some("repo-a".into()),
+            clipboard: None,
+        };
+        assert!(!state.apply_live_vars(gen1, vars1));
+        assert_eq!(state.live_vars, vars2);
     }
 }
 

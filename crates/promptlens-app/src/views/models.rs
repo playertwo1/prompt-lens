@@ -38,15 +38,32 @@ fn cli_rows() -> [(CliKind, &'static str, &'static str); 3] {
     ]
 }
 
-fn chain_position(s: &AppState, kind: CliKind) -> Option<usize> {
-    s.profiles
-        .iter()
-        .position(|p| p.preset == kind.preset_id())
-        .map(|i| i + 1)
-}
-
 fn detected(s: &AppState, kind: CliKind) -> Option<&DetectedCli> {
     s.clis.iter().find(|c| c.kind == kind)
+}
+
+fn cli_login_command(kind: CliKind) -> &'static str {
+    match kind {
+        CliKind::ClaudeCode => "claude login",
+        CliKind::Codex => "codex login",
+        CliKind::AgyCli => "agy login",
+        CliKind::CustomCli => "",
+    }
+}
+
+fn cli_profile(s: &AppState, kind: CliKind) -> Option<(usize, &Profile)> {
+    s.profiles
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.preset == kind.preset_id())
+        .map(|(i, p)| (i + 1, p))
+}
+
+fn cli_verified(s: &AppState, profile: &Profile) -> bool {
+    matches!(s.conn.get(&profile.id), Some(Conn::Ok(_)))
+        || s.telemetry
+            .stats(&profile.id)
+            .is_some_and(|st| st.runs > st.failures)
 }
 
 fn cli_section(
@@ -117,22 +134,44 @@ fn cli_section(
                         .enumerate()
                         .map(|(i, (kind, name, desc))| {
                             let found = detected(s, kind);
-                            let pos = chain_position(s, kind);
-                            let status: AnyElement = match (found, pos) {
-                                (Some(_), Some(n)) => ui
+                            let linked = cli_profile(s, kind);
+                            let pos = linked.map(|(n, _)| n);
+                            let conn = linked.and_then(|(_, prof)| s.conn.get(&prof.id));
+                            let sign_in_needed = matches!(conn, Some(Conn::AuthRequired(_)));
+                            let verified = linked.is_some_and(|(_, prof)| cli_verified(s, prof));
+                            let status: AnyElement = match (found, pos, conn, verified) {
+                                (None, _, _, _) => ui
+                                    .status_badge(p.muted(), p.hover(), ui.l.t("ui.cli_missing"))
+                                    .into_any_element(),
+                                (Some(_), _, Some(Conn::AuthRequired(_)), _) => ui
+                                    .status_badge(
+                                        p.warning(),
+                                        p.warning_tint(),
+                                        ui.l.t("ui.cli_sign_in_required"),
+                                    )
+                                    .into_any_element(),
+                                (Some(_), _, Some(Conn::Testing), _) => ui
+                                    .status_badge(p.text2(), p.hover(), ui.l.t("ui.testing"))
+                                    .into_any_element(),
+                                (Some(_), Some(n), _, true) => ui
                                     .status_badge(
                                         p.success(),
                                         p.success_tint(),
                                         format!("{} · #{n}", ui.l.t("ui.cli_connected")),
                                     )
                                     .into_any_element(),
-                                (Some(_), None) => ui
-                                    .status_badge(p.text2(), p.hover(), ui.l.t("ui.cli_detected"))
+                                (Some(_), Some(n), _, false) => ui
+                                    .status_badge(
+                                        p.text2(),
+                                        p.hover(),
+                                        format!("{} · #{n}", ui.l.t("ui.cli_installed")),
+                                    )
                                     .into_any_element(),
-                                (None, _) => ui
-                                    .status_badge(p.muted(), p.hover(), ui.l.t("ui.cli_missing"))
+                                (Some(_), None, _, _) => ui
+                                    .status_badge(p.text2(), p.hover(), ui.l.t("ui.cli_installed"))
                                     .into_any_element(),
                             };
+                            let login_cmd = cli_login_command(kind);
                             div()
                                 .flex()
                                 .items_center()
@@ -157,7 +196,16 @@ fn cli_section(
                                                         .truncate(),
                                                 )
                                             },
-                                        ),
+                                        )
+                                        .when(sign_in_needed && !login_cmd.is_empty(), |d| {
+                                            d.child(
+                                                ui.micro(ui.l.f(
+                                                    "ui.cli_sign_in_cmd",
+                                                    &[("cmd", login_cmd)],
+                                                ))
+                                                .text_color(p.warning()),
+                                            )
+                                        }),
                                 )
                                 .child(div().flex().items_center().gap(px(8.)).child(status).when(
                                     found.is_some() && pos.is_none(),
@@ -657,12 +705,14 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (preset, model, url, cmd) = match &editing {
+        let (preset, model, url, cmd, custom_args, effort) = match &editing {
             Some(p) => (
                 p.preset.clone(),
                 p.model.clone(),
                 p.base_url.clone(),
                 p.command.clone(),
+                p.custom_args.clone(),
+                p.effort.clone(),
             ),
             None => {
                 let preset = preset_or_custom("anthropic");
@@ -671,13 +721,17 @@ impl PromptLens {
                     preset.model.to_string(),
                     String::new(),
                     String::new(),
+                    String::new(),
+                    None,
                 )
             }
         };
+        let is_cli = preset_or_custom(&preset).provider == ProviderKind::Cli;
         self.st.update(cx, |s, cx| {
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
                 preset,
+                effort,
                 conn: None,
                 models: Vec::new(),
             });
@@ -695,8 +749,15 @@ impl PromptLens {
         self.inp
             .prov_cmd
             .update(cx, |i, cx| i.set_value(cmd, window, cx));
+        self.inp
+            .prov_args
+            .update(cx, |i, cx| i.set_value(custom_args, window, cx));
         self.pop = None;
-        self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+        if is_cli {
+            self.inp.prov_model.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -719,6 +780,7 @@ impl PromptLens {
         self.st.update(cx, |s, cx| {
             if let Some(d) = &mut s.draft {
                 d.preset = id;
+                d.effort = None;
                 d.conn = None;
                 d.models.clear();
             }
@@ -750,15 +812,18 @@ impl PromptLens {
         profile.model = self.inp.prov_model.read(cx).value().trim().to_string();
         profile.base_url = self.inp.prov_url.read(cx).value().trim().to_string();
         profile.command = self.inp.prov_cmd.read(cx).value().trim().to_string();
+        profile.custom_args = self.inp.prov_args.read(cx).value().trim().to_string();
+        profile.effort = draft.effort.clone();
         Some(profile)
     }
     pub fn save_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(profile) = self.draft_profile(cx) else {
             return;
         };
-        let key = self.inp.prov_key.read(cx).value().to_string();
+        let key = (profile.provider != ProviderKind::Cli)
+            .then(|| self.inp.prov_key.read(cx).value().to_string());
         self.st
-            .update(cx, |s, cx| s.save_provider(profile, Some(key), cx));
+            .update(cx, |s, cx| s.save_provider(profile, key, cx));
         self.refocus(window, cx);
     }
 }
@@ -773,16 +838,19 @@ pub fn provider_modal(
     let draft = s.draft.as_ref()?;
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
+    let is_cli = preset.provider == ProviderKind::Cli;
     let local = matches!(preset.id, "ollama" | "lmstudio" | "custom");
     let show_url = !local || preset.id == "custom";
     let editing_key = draft
         .editing
         .as_ref()
         .is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Secret));
-    let title = if draft.editing.is_some() {
-        ui.l.t("ui.modal_title_edit")
+    let title = if is_cli {
+        ui.l.f("ui.modal_title_cli", &[("name", preset.label)])
+    } else if draft.editing.is_some() {
+        ui.l.t("ui.modal_title_edit").to_string()
     } else {
-        ui.l.t("ui.modal_title")
+        ui.l.t("ui.modal_title").to_string()
     };
 
     let modal_focus = this.focus.get_non_tab("provider-modal", cx);
@@ -813,7 +881,12 @@ pub fn provider_modal(
                 })
             }));
 
-    let suggestions: Vec<String> = if draft.models.is_empty() {
+    let suggestions: Vec<String> = if is_cli {
+        suggested_models(preset.id)
+            .iter()
+            .map(|m| (*m).to_string())
+            .collect()
+    } else if draft.models.is_empty() {
         vec![preset.model.to_string()]
             .into_iter()
             .filter(|m| !m.is_empty())
@@ -831,21 +904,35 @@ pub fn provider_modal(
 
     let url_focus = this.inp.prov_url.read(cx).focus_handle(cx);
     let key_focus = this.inp.prov_key.read(cx).focus_handle(cx);
+    let cmd_focus = this.inp.prov_cmd.read(cx).focus_handle(cx);
+    let args_focus = this.inp.prov_args.read(cx).focus_handle(cx);
     let model_focus = this.inp.prov_model.read(cx).focus_handle(cx);
+    let has_effort = is_cli && supports_effort(preset.id);
+    let effort_handles: Vec<FocusHandle> = (0..if has_effort { 4 } else { 0 })
+        .map(|j| this.focus.get(format!("modal-eff:{j}"), cx))
+        .collect();
 
     let mut input_handles = Vec::new();
     let mut tab_order = Vec::new();
     tab_order.push(close_focus.clone());
-    tab_order.extend(preset_handles.iter().cloned());
-    if show_url {
-        input_handles.push(url_focus.clone());
-        tab_order.push(url_focus);
+    if !is_cli {
+        tab_order.extend(preset_handles.iter().cloned());
+        if show_url {
+            input_handles.push(url_focus.clone());
+            tab_order.push(url_focus);
+        }
+        input_handles.push(key_focus.clone());
+        tab_order.push(key_focus);
+    } else if preset.id == "custom-cli" {
+        for focus in [cmd_focus, args_focus] {
+            input_handles.push(focus.clone());
+            tab_order.push(focus);
+        }
     }
-    input_handles.push(key_focus.clone());
-    tab_order.push(key_focus);
     input_handles.push(model_focus.clone());
     tab_order.push(model_focus);
     tab_order.extend(suggest_handles.iter().cloned());
+    tab_order.extend(effort_handles.iter().cloned());
     if !testing {
         tab_order.push(test_focus.clone());
     }
@@ -859,6 +946,43 @@ pub fn provider_modal(
         700.0,
         promptlens_platform::geometry::MODAL_MARGIN,
     );
+
+    let effort_row = if has_effort {
+        let options: [(Option<&'static str>, &'static str); 4] = [
+            (None, "ui.effort_auto"),
+            (Some("low"), "ui.effort_low"),
+            (Some("medium"), "ui.effort_medium"),
+            (Some("high"), "ui.effort_high"),
+        ];
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(ui.field_label(ui.l.t("ui.effort_label")))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(
+                    options.into_iter().enumerate().map(|(j, (value, key))| {
+                        let active = draft.effort.as_deref() == value;
+                        ui.pill(
+                            ("modal-eff", j),
+                            ui.l.t(key),
+                            active,
+                            effort_handles[j].clone(),
+                        )
+                        .on_activate(cx, move |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                if let Some(d) = &mut s.draft {
+                                    d.effort = value.map(str::to_string);
+                                }
+                                cx.notify();
+                            });
+                        })
+                    }),
+                )),
+        )
+    } else {
+        None
+    };
 
     let panel = div()
         .w(px(modal_w))
@@ -898,74 +1022,101 @@ pub fn provider_modal(
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(ui.field_label(ui.l.t("ui.provider")))
-                        .child(chips),
-                )
-                .when(show_url, |d| {
+                .when(!is_cli, |d| {
                     d.child(
                         div()
                             .flex()
                             .flex_col()
-                            .child(ui.field_label(ui.l.t("ui.base_url")))
-                            .child(framed_input(ui, &this.inp.prov_url)),
+                            .child(ui.field_label(ui.l.t("ui.provider")))
+                            .child(chips),
+                    )
+                    .when(!local || preset.id == "custom", |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(ui.field_label(ui.l.t("ui.base_url")))
+                                .child(framed_input(ui, &this.inp.prov_url)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                ui.field_label(ui.l.f("ui.api_key_for", &[("name", preset.label)])),
+                            )
+                            .child(framed_input(ui, &this.inp.prov_key))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(ui.micro("🔒").text_color(p.success()))
+                                    .child(ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()))
+                                    .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
+                            )
+                            .when(editing_key, |d| {
+                                d.child(
+                                    ui.micro(ui.l.t("ui.key_saved_hint"))
+                                        .text_color(p.success()),
+                                )
+                            }),
+                    )
+                })
+                .when(is_cli && preset.id == "custom-cli", |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(ui.field_label(ui.l.t("ui.custom_command")))
+                            .child(framed_input(ui, &this.inp.prov_cmd)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(ui.field_label(ui.l.t("ui.custom_args")))
+                            .child(framed_input(ui, &this.inp.prov_args)),
                     )
                 })
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
-                        .child(ui.field_label(ui.l.f("ui.api_key_for", &[("name", preset.label)])))
-                        .child(framed_input(ui, &this.inp.prov_key))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(ui.micro("🔒").text_color(p.success()))
-                                .child(ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()))
-                                .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
-                        )
-                        .when(editing_key, |d| {
-                            d.child(
-                                ui.micro(ui.l.t("ui.key_saved_hint"))
-                                    .text_color(p.success()),
-                            )
+                        .child(ui.field_label(ui.l.t(if is_cli {
+                            "ui.cli_model_id"
+                        } else {
+                            "ui.default_model"
+                        })))
+                        .child(framed_input(ui, &this.inp.prov_model))
+                        .when(!suggestions.is_empty(), |d| {
+                            d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
+                                suggestions.into_iter().enumerate().map(|(i, m)| {
+                                    let value = m.clone();
+                                    div()
+                                        .id(("suggest", i))
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .border_color(p.border())
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(p.hover()))
+                                        .focusable_ring(suggest_handles[i].clone(), p)
+                                        .child(ui.mono(m, TEXT_MICRO))
+                                        .on_activate(cx, move |this, window, cx| {
+                                            let value = value.clone();
+                                            this.inp
+                                                .prov_model
+                                                .update(cx, |i, cx| i.set_value(value, window, cx));
+                                        })
+                                }),
+                            ))
                         }),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(ui.field_label(ui.l.t("ui.default_model")))
-                        .child(framed_input(ui, &this.inp.prov_model))
-                        .child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
-                            suggestions.into_iter().enumerate().map(|(i, m)| {
-                                let value = m.clone();
-                                div()
-                                    .id(("suggest", i))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(px(RADIUS_SM))
-                                    .border_1()
-                                    .border_color(p.border())
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(p.hover()))
-                                    .focusable_ring(suggest_handles[i].clone(), p)
-                                    .child(ui.mono(m, TEXT_MICRO))
-                                    .on_activate(cx, move |this, window, cx| {
-                                        let value = value.clone();
-                                        this.inp
-                                            .prov_model
-                                            .update(cx, |i, cx| i.set_value(value, window, cx));
-                                    })
-                            }),
-                        )),
-                )
+                .children(effort_row)
                 .child({
                     div()
                         .flex()
@@ -983,10 +1134,10 @@ pub fn provider_modal(
                                     let Some(profile) = this.draft_profile(cx) else {
                                         return;
                                     };
-                                    let key = this.inp.prov_key.read(cx).value().to_string();
-                                    this.st.update(cx, |s, cx| {
-                                        s.test_profile(profile, Some(key), true, cx)
-                                    });
+                                    let key = (profile.provider != ProviderKind::Cli)
+                                        .then(|| this.inp.prov_key.read(cx).value().to_string());
+                                    this.st
+                                        .update(cx, |s, cx| s.test_profile(profile, key, true, cx));
                                 })
                             }),
                         )

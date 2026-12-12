@@ -191,6 +191,22 @@ impl SavedAttachment {
             base64: STANDARD.encode(bytes),
         })
     }
+
+    /// Versão assíncrona de [`image_data`](Self::image_data): lê o arquivo e codifica em base64 no
+    /// pool bloqueante do Tokio para não travar os workers de I/O.
+    pub async fn image_data_async(&self) -> Result<ImageData, AttachmentError> {
+        let path = self.path.clone();
+        let media_type = self.mime().to_string();
+        tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&path)?;
+            Ok(ImageData {
+                media_type,
+                base64: STANDARD.encode(bytes),
+            })
+        })
+        .await
+        .map_err(|e| AttachmentError::Io(std::io::Error::other(e.to_string())))?
+    }
 }
 
 /// Pasta `attachments/` do diretório de dados.

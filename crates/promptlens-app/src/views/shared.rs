@@ -1967,6 +1967,10 @@ pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
             .micro(ui.l.f("ui.conn_ok", &[("ms", &ms.to_string())]))
             .text_color(p.success())
             .into_any_element(),
+        Conn::AuthRequired(error) => ui
+            .micro(error.clone())
+            .text_color(p.warning())
+            .into_any_element(),
         Conn::Failed(error) => ui
             .micro(ui.l.f("ui.conn_fail", &[("error", error)]))
             .text_color(p.danger())
