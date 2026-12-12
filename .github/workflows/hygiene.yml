@@ -1,0 +1,63 @@
+name: Repository Hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hygiene:
+    name: Repository Hygiene Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tracked file sizes and disallowed binary extensions
+        shell: bash
+        run: |
+          set -euo pipefail
+          max_bytes=512000
+          failed=0
+
+          is_allowlisted() {
+            local file="$1"
+            if [[ -f .hygiene-allowlist ]]; then
+              grep -Fxq "$file" .hygiene-allowlist
+              return $?
+            fi
+            return 1
+          }
+
+          while IFS= read -r -d '' file; do
+            if is_allowlisted "$file"; then
+              continue
+            fi
+
+            case "${file,,}" in
+              *.exe|*.zip|*.dll|*.docx)
+                echo "::error file=${file}::Disallowed binary file tracked in Git: ${file}. Publish release binaries as GitHub Release assets instead."
+                failed=1
+                ;;
+            esac
+
+            size=$(stat -c '%s' "$file")
+            if (( size > max_bytes )); then
+              echo "::error file=${file}::Tracked file exceeds 500 KB (${size} bytes): ${file}. Attach large assets to GitHub Releases or add an explicit allowlist entry."
+              failed=1
+            fi
+          done < <(git ls-files -z)
+
+          if grep -Eq '^[[:space:]]*#!\[allow\(dead_code\)\]' crates/promptlens-app/src/main.rs; then
+            echo "::error file=crates/promptlens-app/src/main.rs::Crate-wide #![allow(dead_code)] is disallowed."
+            failed=1
+          fi
+
+          exit "$failed"

@@ -5,29 +5,30 @@
 //! T9–T12: popovers de skills, CLI, projetos e nível de contexto (`views::shared::overlay`).
 
 use crate::app::PromptLens;
-use crate::state::{AppState, Mode, Phase};
-use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
+use crate::state::{AppState, Mode, Phase, Tab};
+use crate::theme::{RADIUS_LG, RADIUS_SM, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, drag_region, expand_button, failure_view,
     fallback_log, level_pill, model_indicator, overlay, progress_view, project_pill, quick_pills,
     result_badge, result_card, secrets_banner, settings_button, shortcut_hint, window_controls,
 };
-use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use crate::widgets::{KeyboardControl as _, Ui};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 pub fn render(
     this: &PromptLens,
     ui: &Ui,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let s = this.st.read(cx);
     let p = ui.p;
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
     let busy = s.phase.busy();
 
     let header = div()
         .flex()
+        .flex_none()
         .items_center()
         .pl(px(14.))
         .h(px(TITLEBAR_HEIGHT + 4.))
@@ -41,9 +42,10 @@ pub fn render(
                 .child(brand(ui))
                 .child(project_pill(this, ui, s, cx))
                 .child(if has_result {
-                    result_badge(ui, s).unwrap_or_else(|| level_pill(ui, s, cx).into_any_element())
+                    result_badge(ui, s)
+                        .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
                 } else {
-                    level_pill(ui, s, cx).into_any_element()
+                    level_pill(this, ui, s, cx).into_any_element()
                 }),
         )
         .child(drag_region())
@@ -52,25 +54,26 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(settings_button(ui, cx))
-                .child(expand_button(ui, Mode::Floating, cx)),
+                .child(settings_button(this, ui, cx))
+                .child(expand_button(this, ui, Mode::Floating, cx)),
         )
-        .child(window_controls(ui, None, cx));
+        .child(window_controls(this, ui, None, cx));
 
     let (body, footer): (AnyElement, AnyElement) = if busy {
         (
-            progress_view(ui, s, cx),
-            footer_input(ui, s, cx).into_any_element(),
+            progress_view(this, ui, s, cx),
+            footer_input(this, ui, s, cx).into_any_element(),
         )
     } else if has_result {
+        let can_deliver = !busy && this.has_delivery_text(cx);
         (
             result_body(this, ui, s, cx),
-            footer_result(ui, cx).into_any_element(),
+            footer_result(this, ui, can_deliver, cx).into_any_element(),
         )
     } else {
         (
             input_body(this, ui, s, cx),
-            footer_input(ui, s, cx).into_any_element(),
+            footer_input(this, ui, s, cx).into_any_element(),
         )
     };
 
@@ -99,22 +102,83 @@ pub fn render(
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(this, ui, s, Mode::Floating, cx))
+        .children(overlay(
+            this,
+            ui,
+            s,
+            Mode::Floating,
+            window.viewport_size(),
+            cx,
+        ))
+        .into_any_element()
+}
+
+fn setup_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let has_clis = !s.clis.is_empty();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.primary_tint())
+        .child(ui.title_md(ui.l.t("ui.setup_title")))
+        .child(ui.body_sm(ui.l.t("ui.setup_desc")).text_color(p.text2()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    ui.btn_primary(
+                        "floating-setup-configure",
+                        ui.l.t("ui.setup_configure"),
+                        None,
+                        this.focus.get("floating-setup-configure", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.open_workbench_at(Tab::Models, window, cx)
+                    }),
+                )
+                .when(has_clis, |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            "floating-setup-add-clis",
+                            ui.l.t("ui.cli_add_all"),
+                            this.focus.get("floating-setup-add-clis", cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.add_detected_clis(None, cx);
+                            });
+                        }),
+                    )
+                }),
+        )
         .into_any_element()
 }
 
 fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
+        .id("floating-input-scroll")
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
+        .overflow_y_scroll()
         .gap(px(10.))
         .child(composer_card(this, ui, s, cx))
         .child(quick_pills(this, ui, s, cx))
         .child(crate::views::quick::slots_bar(this, ui, s, cx))
         .child(match &s.phase {
-            Phase::Failed(message) => failure_view(ui, message, cx),
+            Phase::Failed(message) => failure_view(this, ui, message, cx),
+            _ if unconfigured => setup_card(this, ui, s, cx),
             _ => context_strip(this, ui, s, cx, 8).into_any_element(),
         })
         .into_any_element()
@@ -133,29 +197,42 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .into_any_element()
 }
 
-fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer_input(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
         .px(px(14.))
         .py(px(8.))
         .border_t_1()
         .border_color(ui.p.border())
-        .child(model_indicator(ui, s, cx))
+        .child(model_indicator(this, ui, s, cx))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(16.))
+                .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
                 .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
                 .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
         )
 }
 
-fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer_result(
+    this: &PromptLens,
+    ui: &Ui,
+    can_deliver: bool,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
         .px(px(14.))
@@ -169,7 +246,7 @@ fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
                 .flex_col()
                 .items_end()
                 .gap(px(2.))
-                .child(delivery_bar(ui, cx))
+                .child(delivery_bar(this, ui, can_deliver, cx))
                 .child(
                     ui.micro(ui.l.t("ui.paste_hint"))
                         .text_size(px(TEXT_MICRO))

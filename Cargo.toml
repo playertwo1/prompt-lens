@@ -20,6 +20,10 @@ gpui-component = "=0.13.0"
 [workspace.lints.rust]
 dead_code = "warn"
 unsafe_op_in_unsafe_fn = "warn"
+unused_imports = "warn"
+unused_variables = "warn"
+unused_mut = "warn"
+unreachable_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

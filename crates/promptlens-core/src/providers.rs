@@ -5,6 +5,7 @@
 //! - `https` obrigatório, salvo `localhost`/`127.0.0.1`/`::1`;
 //! - chave nunca na URL; `max_completion_tokens` só para `api.openai.com`.
 
+use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::presets::Profile;
 use crate::presets::{ProviderKind, effective_base_url, effective_model, preset_or_custom};
@@ -307,6 +308,31 @@ pub async fn complete(
 ) -> Result<String, LlmError> {
     let req = build_request(cfg, system, user, images)?;
     let (status, reason, body) = send(client, reqwest::Method::POST, &req, timeout, true).await?;
+    parse_response(cfg.provider, status, &reason, &body)
+}
+
+/// Igual a [`complete`], mas aborta imediatamente a requisição HTTP quando `cancel` é disparado.
+pub async fn complete_cancellable(
+    client: &reqwest::Client,
+    cfg: &ApiConfig,
+    system: &str,
+    user: &str,
+    images: &[ImageData],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<String, LlmError> {
+    if cancel.is_cancelled() {
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
+    let req = build_request(cfg, system, user, images)?;
+    let (status, reason, body) = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled")),
+        res = send(client, reqwest::Method::POST, &req, timeout, true) => res?,
+    };
+    if cancel.is_cancelled() {
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
     parse_response(cfg.provider, status, &reason, &body)
 }
 
@@ -905,6 +931,35 @@ mod tests {
             ["llama3", "qwen2.5-coder"]
         );
         assert!(server.requests.lock().unwrap()[0].starts_with("GET /v1/models"));
+    }
+
+    #[tokio::test]
+    async fn complete_cancellable_aborts_slow_http_request_promptly() {
+        let slow = serve(vec![Canned::slow(Duration::from_secs(10))]);
+        let c = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", slow.base),
+            model: "m".into(),
+            api_key: None,
+            max_tokens: 100,
+        };
+        let client = build_client().unwrap();
+        let token = CancellationToken::new();
+        let trigger = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            trigger.cancel();
+        });
+        let started = std::time::Instant::now();
+        let err = complete_cancellable(&client, &c, "S", "U", &[], Duration::from_secs(60), &token)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

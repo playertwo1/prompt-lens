@@ -93,6 +93,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Não foi possível salvar: {error}",
         "Could not save: {error}",
     ),
+    (
+        "ui.warnings_summary",
+        "{first} (+{more} avisos)",
+        "{first} (+{more} more warnings)",
+    ),
     // --- entrega ---
     (
         "ui.paste_prev",
@@ -404,8 +409,45 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Automatic detection on PATH",
     ),
     ("ui.cli_connected", "Conectado", "Connected"),
+    ("ui.cli_installed", "Instalado", "Installed"),
+    (
+        "ui.cli_sign_in_required",
+        "Login necessário",
+        "Sign-in required",
+    ),
+    (
+        "ui.cli_sign_in_cmd",
+        "Execute `{cmd}` no terminal para autenticar.",
+        "Run `{cmd}` in your terminal to sign in.",
+    ),
     ("ui.cli_detected", "Detectado", "Detected"),
     ("ui.cli_missing", "Não encontrado", "Not found"),
+    (
+        "ui.setup_title",
+        "Configure um provedor para começar",
+        "Configure a provider to get started",
+    ),
+    (
+        "ui.setup_desc",
+        "Adicione uma CLI por assinatura ou uma chave de API para melhorar prompts.",
+        "Add a subscription CLI or an API key to enhance prompts.",
+    ),
+    (
+        "ui.setup_configure",
+        "Configurar provedor",
+        "Configure provider",
+    ),
+    (
+        "ui.modal_title_cli",
+        "Configurar {name}",
+        "Configure {name}",
+    ),
+    (
+        "ui.cli_model_id",
+        "ID do modelo (vazio = padrão da CLI)",
+        "Model ID (empty = CLI default)",
+    ),
+    ("ui.custom_args", "Argumentos extras", "Extra arguments"),
     (
         "ui.cli_desc_claude",
         "Usa a sessão autenticada da CLI claude local.",
@@ -651,6 +693,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Press Ctrl+T again to open the terminal.",
     ),
     (
+        "ui.confirm_discard_draft",
+        "Alterações não salvas no rascunho. Pressione Esc de novo para descartar.",
+        "Unsaved draft edits. Press Esc again to discard.",
+    ),
+    (
         "ui.paste_elevated",
         "A janela de destino roda como administrador e o Windows bloqueia a colagem automática. O texto está na área de transferência: cole com Ctrl+V.",
         "The target window runs as administrator and Windows blocks automatic pasting. The text is on the clipboard: paste with Ctrl+V.",
@@ -846,6 +893,79 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Abra um projeto para criar snippets só dele.",
         "Open a project to create project-only snippets.",
     ),
+    // --- validação inline e tooltips ---
+    (
+        "ui.err_rule_body_required",
+        "O conteúdo da regra é obrigatório.",
+        "Rule content is required.",
+    ),
+    (
+        "ui.err_struct_name_required",
+        "O nome da estrutura é obrigatório.",
+        "Structure name is required.",
+    ),
+    (
+        "ui.err_struct_sections_required",
+        "Informe ao menos uma seção.",
+        "Enter at least one section.",
+    ),
+    (
+        "ui.err_quick_text_required",
+        "O texto do snippet é obrigatório.",
+        "Snippet text is required.",
+    ),
+    (
+        "ui.err_folder_name_required",
+        "O nome da pasta é obrigatório.",
+        "Folder name is required.",
+    ),
+    (
+        "ui.err_field_required",
+        "Preencha este campo.",
+        "This field is required.",
+    ),
+    ("ui.remove_attachment", "Remover anexo", "Remove attachment"),
+    ("ui.pin_project", "Fixar projeto", "Pin project"),
+    ("ui.unpin_project", "Desafixar projeto", "Unpin project"),
+    ("ui.open_file", "Abrir arquivo", "Open file"),
+    // --- navegação, validação, histórico e revisão ---
+    ("ui.tab_navigate", "Navegar", "Navigate"),
+    (
+        "ui.style_empty",
+        "Nenhum estilo encontrado para \"{query}\".",
+        "No styles match \"{query}\".",
+    ),
+    (
+        "ui.base_url_required",
+        "Informe a URL base do provedor.",
+        "Enter the provider base URL.",
+    ),
+    (
+        "ui.model_required",
+        "Informe o modelo padrão.",
+        "Enter the default model.",
+    ),
+    (
+        "ui.command_required",
+        "Informe o comando da CLI.",
+        "Enter the CLI command.",
+    ),
+    ("ui.clear_filters", "Limpar filtros", "Clear filters"),
+    ("ui.load_more", "Carregar mais", "Load more"),
+    ("ui.loading_more", "Carregando…", "Loading…"),
+    ("ui.history_loaded", "{n} carregados", "{n} loaded"),
+    (
+        "ui.large_diff_notice",
+        "Texto muito longo para comparação palavra a palavra. Exibindo diferença simplificada.",
+        "Text is too large for word-by-word diff. Showing a simplified comparison.",
+    ),
+    ("ui.hunk_revert_title", "Reverter trechos", "Revert hunks"),
+    (
+        "ui.hunk_overflow",
+        "+{n} alterações ocultas",
+        "+{n} more changes hidden",
+    ),
+    ("ui.quick_choice_group", "Opções {n}", "Options {n}"),
 ];
 
 fn find(key: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {

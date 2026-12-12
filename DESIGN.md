@@ -2,7 +2,7 @@
 
 > **Estrela-guia:** *"Raycast / Spotlight Moderno encontra Precision Workbench"* — comando instantâneo em qualquer janela do Windows, superfícies planas de alto contraste, foco de teclado inequívoco e zero ruído decorativo.
 
-**Fonte oficial da verdade:** o UI Kit do Google Stitch aprovado em [`docs/design/stitch/stitch_promptlens_desktop_ui_kit/`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/) — tokens em [`promptlens_design_system.md`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/promptlens_design_system.md) e 16 telas em `code.html`. Em caso de conflito, o UI Kit vence este arquivo. As 3 imagens antigas (`docs/design/0*.png`, acento `#38BDF8`) estão **obsoletas** e não devem ser usadas.
+**Fonte oficial da verdade:** o UI Kit do Google Stitch aprovado em [`docs/design/stitch/stitch_promptlens_desktop_ui_kit/`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/) — tokens em [`promptlens_design_system.md`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/promptlens_design_system.md) e 16 telas em `code.html`. Em caso de conflito, o UI Kit vence este arquivo. As 3 imagens antigas (`docs/design/0*.png`, acento `#38BDF8`) eram obsoletas e foram removidas do repositório.
 
 Baseado nas decisões [D1, D3, D6, D7, D10, D12](docs/questionario/2026-12-10-prompt-lens.md) e na evolução do `DESIGN.md` do fork [`playertwo1/orca-enhance-prompt`](https://github.com/playertwo1/orca-enhance-prompt).
 
@@ -68,7 +68,7 @@ Superfícies neutras **carbono/grafite** sem tom azulado, separadas por hairline
 
 | Papel | Dark (Padrão) | Light | Uso |
 |---|---|---|---|
-| `primary` | `#FB923C` | `#C2410C` | Foco de teclado, item ativo, CTA primário, ícone da lente |
+| `primary` | `#FB923C` | `#9A3412` | Foco de teclado, item ativo, CTA primário, ícone da lente |
 | `on-primary` | `#0B0B0D` | `#FFFFFF` | Texto sobre botão primário sólido |
 | `surface` | `#0B0B0D` | `#FAFAFA` | Fundo principal da janela |
 | `sidebar` | `#111114` | `#F4F4F5` | Barra lateral do Workbench |
@@ -77,10 +77,14 @@ Superfícies neutras **carbono/grafite** sem tom azulado, separadas por hairline
 | `border` | `#27272F` | `#E4E4E7` | Bordas `1px` e divisórias hairline |
 | `on-surface` / `on-card` / `on-sidebar` | `#F4F4F5` | `#18181B` | Texto principal e títulos |
 | `text-secondary` | `#A1A1AA` | `#52525B` | Labels, metadados, atalhos |
-| `text-muted` | `#71717A` | `#A1A1AA` | Placeholders e texto desabilitado |
+| `text-muted` | `#8E8E99` | `#63636D` | Metadados discretos, placeholders e texto desabilitado |
+| `success` | `#34D399` | `#065F46` | CLI conectada, colado/copiado |
+| `warning` | `#FBBF24` | `#92400E` | Fallback acionado, segredos mascarados |
+| `danger` | `#F87171` | `#B91C1C` | Erro de provedor, ação destrutiva |
+| `on-semantic` | `#0B0B0D` | `#FFFFFF` | Texto sobre botões semânticos sólidos (`success`/`warning`/`danger`) |
 
 - **Tint do acento:** `primary/12`–`primary/15` para pill ativa e item selecionado; `ring-primary/25` para o brilho sutil da borda da command bar.
-- **Semânticas (iguais nos dois temas):** `success` `#34D399` (CLI conectada, colado/copiado), `warning` `#FBBF24` (fallback acionado, segredos mascarados), `danger` `#F87171` (erro de provedor, ação destrutiva); `on-success/warning/danger` = `#0B0B0D`.
+- **Semânticas (recalibradas para WCAG 2.1 AA >= 4.5:1 em ambos os temas):** Dark usa `success` `#34D399`, `warning` `#FBBF24`, `danger` `#F87171` com `on-semantic` `#0B0B0D`; Light usa `success` `#065F46`, `warning` `#92400E`, `danger` `#B91C1C` com `on-semantic` `#FFFFFF`.
 
 ---
 

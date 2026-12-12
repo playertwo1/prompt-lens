@@ -494,6 +494,47 @@ pub fn resolve_executable(kind: CliKind, command: &str) -> Option<PathBuf> {
     }
 }
 
+/// Versão assíncrona de [`search_path`] executada no pool bloqueante do Tokio.
+pub async fn search_path_async() -> OsString {
+    tokio::task::spawn_blocking(search_path)
+        .await
+        .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// Versão assíncrona de [`resolve_executable`] executada no pool bloqueante do Tokio.
+pub async fn resolve_executable_async(kind: CliKind, command: String) -> Option<PathBuf> {
+    tokio::task::spawn_blocking(move || resolve_executable(kind, &command))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Tempo limite rígido do teste de autenticação de CLI (10 segundos).
+pub const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Executa uma verificação headless mínima para confirmar que a CLI está autenticada.
+/// Falhas de login são classificadas por [`classify_failure`] como `error.cli_sign_in`.
+pub async fn probe_cli_auth(
+    kind: CliKind,
+    executable: PathBuf,
+    model: String,
+    custom_args: String,
+    cancel: &CancellationToken,
+) -> Result<(), LlmError> {
+    let cfg = CliRunConfig {
+        kind,
+        executable,
+        model,
+        effort: None,
+        custom_args,
+        image_paths: Vec::new(),
+        timeout: AUTH_PROBE_TIMEOUT,
+    };
+    run_cli(&cfg, "Reply with OK.", "ping", cancel)
+        .await
+        .map(|_| ())
+}
+
 // ---------------------------------------------------------------------------
 // Execução
 // ---------------------------------------------------------------------------
@@ -557,30 +598,101 @@ fn is_cmd_shim(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
-/// Pasta temporária vazia (`enhance-prompt-*`), removida ao sair do escopo.
-struct ScratchDir(PathBuf);
+/// Pasta temporária vazia (`enhance-prompt-*`), removida de forma assíncrona ao terminar ou no
+/// pool bloqueante ao cair fora de escopo.
+struct ScratchDir(Option<PathBuf>);
 
 static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 impl ScratchDir {
-    fn create() -> std::io::Result<Self> {
+    fn next_path() -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
+        std::env::temp_dir().join(format!(
             "enhance-prompt-{}-{:x}-{}",
             std::process::id(),
             nanos,
             SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        ))
+    }
+
+    async fn create_async() -> std::io::Result<Self> {
+        let dir = Self::next_path();
+        tokio::fs::create_dir_all(&dir).await?;
+        Ok(Self(Some(dir)))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("ScratchDir still active")
+    }
+
+    async fn cleanup(mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
     }
 }
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(dir) = self.0.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(dir);
+                });
+            } else {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// Guarda RAII síncrona que encerra a árvore de processos caso `run_cli` seja descartado antes da
+/// saída normal ou da limpeza explícita. Declarada depois de `ScratchDir` para rodar antes do
+/// `ScratchDir::drop`.
+struct ChildTreeGuard {
+    pid: Option<u32>,
+}
+
+impl ChildTreeGuard {
+    fn new(pid: Option<u32>) -> Self {
+        Self { pid }
+    }
+
+    fn disarm(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for ChildTreeGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_tree_sync(pid);
+        }
+    }
+}
+
+fn kill_tree_sync(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        if pid > 0 {
+            let _ = std::process::Command::new("kill")
+                .args(["-s", "TERM", "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
@@ -588,6 +700,7 @@ fn build_command(
     executable: &Path,
     args: &[String],
     cwd: &Path,
+    path_env: &OsStr,
 ) -> Result<tokio::process::Command, LlmError> {
     let mut cmd;
     if cfg!(windows) && is_cmd_shim(executable) {
@@ -617,7 +730,7 @@ fn build_command(
     }
     // Um app aberto pelo Menu Iniciar herda um `PATH` antigo: o shim `.cmd` do npm precisa achar o
     // `node` (e a CLI as ferramentas dela), então o filho recebe o mesmo `PATH` da detecção.
-    cmd.env("PATH", search_path());
+    cmd.env("PATH", path_env);
     cmd.current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -644,12 +757,14 @@ async fn kill_tree(pid: Option<u32>) {
     }
     #[cfg(unix)]
     {
-        let _ = tokio::process::Command::new("kill")
-            .args(["-TERM", &format!("-{pid}")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        if pid > 0 {
+            let _ = tokio::process::Command::new("kill")
+                .args(["-s", "TERM", "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
     }
 }
 
@@ -657,12 +772,6 @@ async fn read_all<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> Vec<u8> {
     let mut buf = Vec::new();
     let _ = r.read_to_end(&mut buf).await;
     buf
-}
-
-async fn wait_cancelled(cancel: &CancellationToken) {
-    while !cancel.is_cancelled() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 /// Executa o CLI uma vez e devolve o prompt melhorado.
@@ -675,10 +784,18 @@ pub async fn run_cli(
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
-    let scratch = ScratchDir::create().map_err(|e| {
+    let path_env = search_path_async().await;
+    if cancel.is_cancelled() {
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
+    let scratch = ScratchDir::create_async().await.map_err(|e| {
         LlmError::new(ErrorCode::ActionFailed, "error.cli_failed").with_detail(e.to_string())
     })?;
-    let out_file = (cfg.kind == CliKind::Codex).then(|| scratch.0.join("last-message.txt"));
+    if cancel.is_cancelled() {
+        scratch.cleanup().await;
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
+    let out_file = (cfg.kind == CliKind::Codex).then(|| scratch.path().join("last-message.txt"));
     let args = cli_args(
         cfg.kind,
         &cfg.model,
@@ -690,12 +807,25 @@ pub async fn run_cli(
         &cfg.image_paths,
         &cfg.custom_args,
     );
-    let mut command = build_command(&cfg.executable, &args, &scratch.0)?;
-    let mut child = command.spawn().map_err(|e| {
-        LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
-            .with_detail(format!("{}: {e}", cfg.executable.display()))
-    })?;
+    let mut command = match build_command(&cfg.executable, &args, scratch.path(), &path_env) {
+        Ok(c) => c,
+        Err(e) => {
+            scratch.cleanup().await;
+            return Err(e);
+        }
+    };
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            scratch.cleanup().await;
+            return Err(
+                LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
+                    .with_detail(format!("{}: {e}", cfg.executable.display())),
+            );
+        }
+    };
     let pid = child.id();
+    let mut tree_guard = ChildTreeGuard::new(pid);
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
@@ -714,28 +844,42 @@ pub async fn run_cli(
     };
 
     let (status, out, err) = tokio::select! {
-        r = work => r,
-        () = wait_cancelled(cancel) => {
+        r = work => {
+            tree_guard.disarm();
+            r
+        }
+        () = cancel.cancelled() => {
             kill_tree(pid).await;
+            tree_guard.disarm();
+            scratch.cleanup().await;
             return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
         }
         () = tokio::time::sleep(cfg.timeout) => {
             kill_tree(pid).await;
+            tree_guard.disarm();
+            scratch.cleanup().await;
             return Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout"));
         }
     };
     let stdout = String::from_utf8_lossy(&out).to_string();
     let stderr = String::from_utf8_lossy(&err).to_string();
-    let status = status.map_err(|e| {
-        LlmError::new(ErrorCode::ActionFailed, "error.cli_failed").with_detail(e.to_string())
-    })?;
+    let status = match status {
+        Ok(s) => s,
+        Err(e) => {
+            scratch.cleanup().await;
+            return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_failed")
+                .with_detail(e.to_string()));
+        }
+    };
     if !status.success() {
+        scratch.cleanup().await;
         return Err(classify_failure(&stdout, &stderr));
     }
     let raw = match &out_file {
-        Some(p) => std::fs::read_to_string(p).unwrap_or(stdout),
+        Some(p) => tokio::fs::read_to_string(p).await.unwrap_or(stdout),
         None => stdout,
     };
+    scratch.cleanup().await;
     let text = strip_think(&raw);
     if text.is_empty() {
         return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_empty"));
@@ -1436,6 +1580,196 @@ mod tests {
             assert_eq!(
                 run_cli(&cfg, "S", "U", &token).await.unwrap_err().code,
                 ErrorCode::Cancelled
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    mod unix_run {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        }
+
+        fn cfg(kind: CliKind, exe: PathBuf) -> CliRunConfig {
+            CliRunConfig {
+                kind,
+                executable: exe,
+                model: String::new(),
+                effort: None,
+                custom_args: String::new(),
+                image_paths: vec![],
+                timeout: Duration::from_secs(10),
+            }
+        }
+
+        fn pid_alive(pid: u32) -> bool {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        }
+
+        #[tokio::test]
+        async fn timeout_kills_process_tree_and_removes_scratch_dir() {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("grandchild.pid");
+            let cwd_file = dir.path().join("scratch.path");
+            let exe = script(
+                dir.path(),
+                "hang",
+                &format!(
+                    "pwd > \"{}\"\nsleep 30 &\necho $! > \"{}\"\nwait",
+                    cwd_file.display(),
+                    pid_file.display()
+                ),
+            );
+            let mut c = cfg(CliKind::ClaudeCode, exe);
+            c.timeout = Duration::from_millis(250);
+            let err = run_cli(&c, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Timeout);
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked: {}",
+                scratch_path.display()
+            );
+            if let Ok(pid_str) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = pid_str.trim().parse::<u32>()
+            {
+                assert!(
+                    !pid_alive(pid),
+                    "grandchild process {pid} still alive after timeout"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn dropping_run_cli_future_triggers_drop_guard_and_cleans_scratch() {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("grandchild.pid");
+            let cwd_file = dir.path().join("scratch.path");
+            let exe = script(
+                dir.path(),
+                "hang-drop",
+                &format!(
+                    "pwd > \"{}\"\nsleep 30 &\necho $! > \"{}\"\nwait",
+                    cwd_file.display(),
+                    pid_file.display()
+                ),
+            );
+            let c = cfg(CliKind::ClaudeCode, exe);
+            let token = CancellationToken::new();
+            {
+                let fut = run_cli(&c, "S", "U", &token);
+                tokio::pin!(fut);
+                // Poll until the script has written its pid file, then drop the future.
+                let wait_ready = async {
+                    for _ in 0..40 {
+                        if pid_file.exists()
+                            && std::fs::read_to_string(&pid_file)
+                                .is_ok_and(|s| !s.trim().is_empty())
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                };
+                tokio::select! {
+                    _ = &mut fut => panic!("run_cli exited unexpectedly"),
+                    () = wait_ready => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked on drop: {}",
+                scratch_path.display()
+            );
+            let pid: u32 = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                !pid_alive(pid),
+                "grandchild process {pid} still alive after drop"
+            );
+        }
+
+        #[tokio::test]
+        async fn cancellation_stops_running_cli_and_cleans_scratch() {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd_file = dir.path().join("scratch.path");
+            let exe = script(
+                dir.path(),
+                "hang-cancel",
+                &format!("pwd > \"{}\"\nsleep 30", cwd_file.display()),
+            );
+            let token = CancellationToken::new();
+            let trigger = token.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                trigger.cancel();
+            });
+            let started = std::time::Instant::now();
+            let err = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &token)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Cancelled);
+            assert!(started.elapsed() < Duration::from_secs(2));
+            let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked on cancel: {}",
+                scratch_path.display()
+            );
+        }
+
+        #[tokio::test]
+        async fn probe_cli_auth_classifies_sign_in_and_success() {
+            let dir = tempfile::tempdir().unwrap();
+            let signed_out = script(
+                dir.path(),
+                "cli-out",
+                "echo 'Please log in first' >&2\nexit 1",
+            );
+            let err = probe_cli_auth(
+                CliKind::ClaudeCode,
+                signed_out,
+                String::new(),
+                String::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.message, "error.cli_sign_in");
+
+            let signed_in = script(dir.path(), "cli-ok", "cat >/dev/null\necho OK");
+            assert!(
+                probe_cli_auth(
+                    CliKind::ClaudeCode,
+                    signed_in,
+                    String::new(),
+                    String::new(),
+                    &CancellationToken::new()
+                )
+                .await
+                .is_ok()
             );
         }
     }

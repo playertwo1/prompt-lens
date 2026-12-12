@@ -3,11 +3,11 @@
 //! O `Completer` é um trait para que a cadeia seja testável sem rede nem processos:
 //! [`DefaultCompleter`] fala HTTP (`providers`) ou executa o CLI (`cli_runner`).
 
-use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable, run_cli};
+use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable_async, run_cli};
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::presets::{Profile, ProviderKind, needs_key};
-use crate::providers::{ApiConfig, ImageData, build_client, complete};
+use crate::providers::{ApiConfig, ImageData, build_client, complete_cancellable};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -20,6 +20,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 60;
 /// Abaixo disso não vale mais iniciar outro modelo.
 pub const MIN_REMAINING_MS: u64 = 50;
+/// Janela extra no timeout externo de `run_chain` para que `run_cli` atinja seu timeout interno
+/// e conclua `kill_tree` antes que o future seja descartado.
+const CLEANUP_GRACE: Duration = Duration::from_millis(1500);
 
 /// O que mandar ao modelo.
 #[derive(Debug, Clone, Default)]
@@ -67,14 +70,22 @@ impl Completer for DefaultCompleter {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<String, LlmError>> {
         Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+            }
             if profile.provider == ProviderKind::Cli {
                 let kind = CliKind::from_preset(&profile.preset).ok_or_else(|| {
                     LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile")
                 })?;
-                let executable = resolve_executable(kind, &profile.command).ok_or_else(|| {
-                    LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
-                        .with_detail(profile.preset.clone())
-                })?;
+                let executable = resolve_executable_async(kind, profile.command.clone())
+                    .await
+                    .ok_or_else(|| {
+                        LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
+                            .with_detail(profile.preset.clone())
+                    })?;
+                if cancel.is_cancelled() {
+                    return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+                }
                 let cfg = CliRunConfig {
                     kind,
                     executable,
@@ -87,13 +98,14 @@ impl Completer for DefaultCompleter {
                 return run_cli(&cfg, &req.system, &req.user, cancel).await;
             }
             let cfg = ApiConfig::from_profile(profile, key.map(str::to_string));
-            complete(
+            complete_cancellable(
                 &self.client,
                 &cfg,
                 &req.system,
                 &req.user,
                 &req.images,
                 limit,
+                cancel,
             )
             .await
         })
@@ -297,15 +309,20 @@ pub async fn run_chain(
             None => opts.timeout,
         };
         let t0 = Instant::now();
+        let outer_limit = limit.saturating_add(CLEANUP_GRACE);
         let outcome = tokio::time::timeout(
-            limit,
+            outer_limit,
             completer.complete(profile, entry.key.as_deref(), req, limit, cancel),
         )
         .await;
         let ms = as_ms(t0.elapsed());
-        let result = match outcome {
-            Ok(r) => r,
-            Err(_) => Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout")),
+        let result = if cancel.is_cancelled() {
+            Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"))
+        } else {
+            match outcome {
+                Ok(r) => r,
+                Err(_) => Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout")),
+            }
         };
         match result {
             Ok(text) => {
@@ -888,6 +905,155 @@ mod tests {
         assert!(req.starts_with("POST /v1/messages"), "{req}");
         assert!(req.to_lowercase().contains("x-api-key: sk-ant-test"));
         assert!(req.contains("anthropic-version: 2023-06-01"));
+    }
+
+    #[test]
+    fn http_cancellation_aborts_promptly_and_skips_fallback() {
+        let slow = serve(vec![Canned::slow(Duration::from_secs(10))]);
+        let backup = serve(vec![Canned::ok(OK_BODY)]);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let completer = DefaultCompleter::new().unwrap();
+        let req = CompletionRequest {
+            system: "SYS".into(),
+            user: "USR".into(),
+            ..Default::default()
+        };
+        let token = CancellationToken::new();
+        let trigger = token.clone();
+        let t = Mutex::new(Telemetry::default());
+        let list = vec![
+            api_profile("one", "custom", &slow.base, "m1"),
+            api_profile("two", "custom", &backup.base, "m2"),
+        ];
+        let started = Instant::now();
+        let out = rt.block_on(async {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                trigger.cancel();
+            });
+            run_chain(&list, &completer, &req, &opts(60_000), &token, Some(&t)).await
+        });
+        assert_eq!(out.result.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            backup.requests.lock().unwrap().is_empty(),
+            "backup profile must not be called"
+        );
+        assert!(
+            t.lock().unwrap().stats("one").is_none(),
+            "cancelled attempt must not record failure telemetry"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_timeout_in_run_chain_cleans_up_and_falls_back() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cwd_file = dir.path().join("scratch.path");
+        let exe = dir.path().join("hang-cli");
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\npwd > \"{}\"\nsleep 30\n", cwd_file.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&exe).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&exe, perms).unwrap();
+
+        let mut cli = Profile::from_preset("cli1", "custom-cli");
+        cli.command = exe.to_string_lossy().into_owned();
+        let good = serve(vec![Canned::ok(OK_BODY)]);
+
+        let out = real(
+            vec![
+                ChainProfile {
+                    profile: cli,
+                    key: None,
+                },
+                api_profile("two", "custom", &good.base, "m2"),
+            ],
+            ChainOptions {
+                timeout: Duration::from_millis(250),
+                ..opts(0)
+            },
+        );
+        assert_eq!(out.result.unwrap().profile_id, "two");
+        assert_eq!(out.attempts[0].class, Some(ErrorClass::Timeout));
+        let scratch_path =
+            std::path::PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+        assert!(
+            !scratch_path.exists(),
+            "scratch dir leaked: {}",
+            scratch_path.display()
+        );
+    }
+
+    #[test]
+    fn two_worker_runtime_timer_stays_responsive_under_concurrent_blocking_offloads() {
+        use crate::attachments::{AttachmentStore, SavedAttachment};
+        use crate::cli_runner::resolve_executable_async;
+        use crate::storage::Storage;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path().to_path_buf()).unwrap();
+        let store = AttachmentStore::new(&storage);
+        // Minimal valid 1x1 PNG header + data
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend(vec![0u8; 64 * 1024]);
+        let saved: SavedAttachment = store.save("shot.png", &png).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async move {
+            let max_jitter = Arc::new(Mutex::new(Duration::ZERO));
+            let jitter_ref = max_jitter.clone();
+            let timer = tokio::spawn(async move {
+                for _ in 0..10 {
+                    let t0 = Instant::now();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    let jitter = t0.elapsed().saturating_sub(Duration::from_millis(10));
+                    let mut m = jitter_ref.lock().unwrap();
+                    if jitter > *m {
+                        *m = jitter;
+                    }
+                }
+            });
+
+            let mut jobs = Vec::new();
+            for _ in 0..4 {
+                let s = saved.clone();
+                jobs.push(tokio::spawn(async move {
+                    let _ = s.image_data_async().await;
+                    let _ = resolve_executable_async(CliKind::ClaudeCode, String::new()).await;
+                    let _ = tokio::task::spawn_blocking(|| {
+                        std::thread::sleep(Duration::from_millis(60))
+                    })
+                    .await;
+                }));
+            }
+            for j in jobs {
+                j.await.unwrap();
+            }
+            timer.await.unwrap();
+            let peak = *max_jitter.lock().unwrap();
+            assert!(
+                peak < Duration::from_millis(80),
+                "2-thread worker starvation detected: peak jitter {peak:?}"
+            );
+        });
     }
 
     #[allow(dead_code)]
