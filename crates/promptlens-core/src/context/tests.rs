@@ -14,8 +14,10 @@ use std::time::Instant;
 // ---------------------------------------------------------------------------
 
 fn fixtures() -> Value {
-    serde_json::from_str(include_str!("../../../../docs/fork-reference/fixtures-eval.json"))
-        .expect("fixtures-eval.json válido")
+    serde_json::from_str(include_str!(
+        "../../../../docs/fork-reference/fixtures-eval.json"
+    ))
+    .expect("fixtures-eval.json válido")
 }
 
 fn fixture(id: &str) -> Value {
@@ -29,7 +31,11 @@ fn fixture(id: &str) -> Value {
 }
 
 fn strs(v: &Value) -> Vec<String> {
-    v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
 }
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -64,8 +70,14 @@ const SESSION_TS: &str = "import { db } from '../db';\n\n// Valida a sessão do 
 
 fn sample_project() -> TempDir {
     let d = TempDir::new("sample");
-    d.write("AGENTS.md", "# Rules\nAlways run cargo test before finishing.\n");
-    d.write("README.md", "# Demo\n\nA demo project.\n\n## Usage\nrun the thing\n\n## License\nMIT\n");
+    d.write(
+        "AGENTS.md",
+        "# Rules\nAlways run cargo test before finishing.\n",
+    );
+    d.write(
+        "README.md",
+        "# Demo\n\nA demo project.\n\n## Usage\nrun the thing\n\n## License\nMIT\n",
+    );
     d.write(
         "package.json",
         r#"{"name":"demo","scripts":{"test":"vitest"},"dependencies":{"react":"1.0.0"}}"#,
@@ -74,8 +86,14 @@ fn sample_project() -> TempDir {
     d.write("src/ui/button.tsx", "export const Button = () => null;\n");
     d.write(".env", &format!("OPENAI_API_KEY={FAKE_OPENAI}\n"));
     d.write(".claude/skills/tdd/SKILL.md", "---\nname: tdd\ndescription: Test-driven development loop\n---\nWrite the failing test first.\n");
-    d.write(".mcp.json", r#"{"mcpServers":{"github":{"command":"x","env":{"TOKEN":"supersecret123"}}}}"#);
-    d.write("CLAUDE.local.md", "private notes sk-zzzzzzzzzzzzzzzzzzzzzz1\n");
+    d.write(
+        ".mcp.json",
+        r#"{"mcpServers":{"github":{"command":"x","env":{"TOKEN":"supersecret123"}}}}"#,
+    );
+    d.write(
+        "CLAUDE.local.md",
+        "private notes sk-zzzzzzzzzzzzzzzzzzzzzz1\n",
+    );
     d.write("dist/bundle.js", "var validateSession = 1;\n");
     d.write(".gitignore", "node_modules/\n*.log\n");
     d.write("debug.log", "validateSession noise\n");
@@ -118,12 +136,23 @@ fn git_available() -> bool {
 
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .current_dir(dir)
         .output()
         .expect("git");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -158,16 +187,36 @@ fn fit_budget_fixture_priority_order_and_tree_trim() {
         .iter()
         .map(|i| {
             let id = i["id"].as_str().unwrap();
-            Item::new(id, i["kind"].as_str().unwrap(), id, "x".repeat(i["chars"].as_u64().unwrap() as usize))
+            Item::new(
+                id,
+                i["kind"].as_str().unwrap(),
+                id,
+                "x".repeat(i["chars"].as_u64().unwrap() as usize),
+            )
         })
         .collect();
     let fitted = fit_budget(items, case["budget"].as_u64().unwrap() as usize);
     let order: Vec<&str> = fitted.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(order, strs(&case["expectedOrder"]).iter().map(String::as_str).collect::<Vec<_>>());
-    let trimmed: Vec<&str> =
-        fitted.iter().filter(|i| i.note.as_deref() == Some("trimmed")).map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        order,
+        strs(&case["expectedOrder"])
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+    let trimmed: Vec<&str> = fitted
+        .iter()
+        .filter(|i| i.note.as_deref() == Some("trimmed"))
+        .map(|i| i.id.as_str())
+        .collect();
     assert_eq!(trimmed, vec![case["expectedTrimmedId"].as_str().unwrap()]);
-    assert!(fitted.last().unwrap().content.ends_with("\n…(trimmed to fit)"));
+    assert!(
+        fitted
+            .last()
+            .unwrap()
+            .content
+            .ends_with("\n…(trimmed to fit)")
+    );
 }
 
 #[test]
@@ -180,13 +229,27 @@ fn fit_budget_fixture_terminal_keeps_newest_lines() {
         .collect();
     lines.push(last.to_string());
     let items = vec![
-        Item::new("rules", "rules", "rules", "r".repeat(case["rulesChars"].as_u64().unwrap() as usize)),
+        Item::new(
+            "rules",
+            "rules",
+            "rules",
+            "r".repeat(case["rulesChars"].as_u64().unwrap() as usize),
+        ),
         Item::new("terminal", "terminal", "Recent output", lines.join("\n")),
     ];
     let fitted = fit_budget(items, case["budget"].as_u64().unwrap() as usize);
-    let term = fitted.iter().find(|i| i.kind == "terminal").expect("terminal mantido");
-    assert!(term.content.starts_with(case["expectedPrefix"].as_str().unwrap()));
-    assert!(term.content.ends_with(last), "o terminal deve terminar na linha mais nova");
+    let term = fitted
+        .iter()
+        .find(|i| i.kind == "terminal")
+        .expect("terminal mantido");
+    assert!(
+        term.content
+            .starts_with(case["expectedPrefix"].as_str().unwrap())
+    );
+    assert!(
+        term.content.ends_with(last),
+        "o terminal deve terminar na linha mais nova"
+    );
     assert_eq!(term.note.as_deref(), Some("trimmed"));
 }
 
@@ -215,7 +278,11 @@ fn xml_fixture_blocks_prompt_injection_in_content() {
     )];
     let msg = build_user_message(&items, case["prompt"].as_str().unwrap(), &[], &[]);
     for (tag, n) in case["expectedTagCounts"].as_object().unwrap() {
-        assert_eq!(msg.matches(tag.as_str()).count() as u64, n.as_u64().unwrap(), "tag {tag}");
+        assert_eq!(
+            msg.matches(tag.as_str()).count() as u64,
+            n.as_u64().unwrap(),
+            "tag {tag}"
+        );
     }
     assert!(msg.contains(case["mustContain"].as_str().unwrap()));
 }
@@ -229,7 +296,11 @@ fn xml_wire_format_is_exact() {
     let msg = build_user_message(
         &items,
         "  fix it  ",
-        &[AttachedImage { path: "/tmp/a.png".into(), name: "a.png".into(), bytes: 1_048_576 }],
+        &[AttachedImage {
+            path: "/tmp/a.png".into(),
+            name: "a.png".into(),
+            bytes: 1_048_576,
+        }],
         &["/tmp/notes.txt".to_string()],
     );
     let expected = "<project_context>\n<item kind=\"rules\" label=\"AGENTS.md\" note=\"why &quot;x&quot;\">\nDo <T> things\n</item>\n\n<item kind=\"file\" label=\"a&amp;b&lt;c&gt;.rs\">\nbody\n</item>\n</project_context>\n\n<request>\nfix it\n</request>\n\nRewrite the request above into the final prompt.\n\n<attached_images>\n1. /tmp/a.png (a.png, 1.0 MB)\n</attached_images>\n\n<attached_files>\n1. /tmp/notes.txt\n</attached_files>";
@@ -250,13 +321,18 @@ fn keywords_fixture_en_vi_zh() {
     let fx = fixture("ctx-keywords-en-vi-zh");
     for case in fx["cases"].as_array().unwrap() {
         let input = case["input"].as_str().unwrap();
-        let words: Vec<String> =
-            relevance::weighted_keywords(input, 12).into_iter().map(|w| w.word).collect();
+        let words: Vec<String> = relevance::weighted_keywords(input, 12)
+            .into_iter()
+            .map(|w| w.word)
+            .collect();
         for w in case.get("mustInclude").map(strs).unwrap_or_default() {
             assert!(words.contains(&w), "`{input}`: falta `{w}` em {words:?}");
         }
         for w in case.get("mustExclude").map(strs).unwrap_or_default() {
-            assert!(!words.contains(&w), "`{input}`: `{w}` não deveria estar em {words:?}");
+            assert!(
+                !words.contains(&w),
+                "`{input}`: `{w}` não deveria estar em {words:?}"
+            );
         }
         for key in ["expectedExact", "expectedSorted"] {
             if let Some(expected) = case.get(key) {
@@ -275,8 +351,10 @@ fn score_files_fixture_ranking() {
     let fx = fixture("ctx-score-files-ranking");
     let input = &fx["input"];
     let files = strs(&input["files"]);
-    let keywords: Vec<relevance::Weighted> =
-        strs(&input["keywords"]).iter().map(|w| relevance::Weighted::new(w, 5)).collect();
+    let keywords: Vec<relevance::Weighted> = strs(&input["keywords"])
+        .iter()
+        .map(|w| relevance::Weighted::new(w, 5))
+        .collect();
     let content: HashMap<String, f64> = input["contentScores"]
         .as_object()
         .unwrap()
@@ -292,11 +370,21 @@ fn score_files_fixture_ranking() {
         input["promptMentionsTests"].as_bool().unwrap(),
     );
     let order: Vec<&str> = scored.iter().map(|s| s.path.as_str()).collect();
-    assert_eq!(order[0], fx["expectedFirst"].as_str().unwrap(), "{scored:?}");
+    assert_eq!(
+        order[0],
+        fx["expectedFirst"].as_str().unwrap(),
+        "{scored:?}"
+    );
     for c in fx["expectedOrderConstraints"].as_array().unwrap() {
         if let (Some(before), Some(after)) = (c["before"].as_str(), c["after"].as_str()) {
-            let b = order.iter().position(|p| *p == before).expect("before presente");
-            let a = order.iter().position(|p| *p == after).expect("after presente");
+            let b = order
+                .iter()
+                .position(|p| *p == before)
+                .expect("before presente");
+            let a = order
+                .iter()
+                .position(|p| *p == after)
+                .expect("after presente");
             assert!(b < a, "{before} deve vir antes de {after}: {order:?}");
         }
         if let Some(path) = c["mustContain"].as_str() {
@@ -307,7 +395,10 @@ fn score_files_fixture_ranking() {
     let by = |p: &str| scored.iter().find(|s| s.path == p).unwrap().score;
     assert!((by("test-fixtures/session.ts") - 8.0 * 0.4).abs() < 1e-9);
     assert!((by("src/auth/session.test.ts") - 4.0 * 0.6).abs() < 1e-9);
-    assert!((by("docs/session-notes.md") - 8.0).abs() < 1e-9, "stem 4 + changed 4");
+    assert!(
+        (by("docs/session-notes.md") - 8.0).abs() < 1e-9,
+        "stem 4 + changed 4"
+    );
 }
 
 #[test]
@@ -368,7 +459,12 @@ fn secrets_fixture_parity() {
         for s in case.get("preserveExact").map(strs).unwrap_or_default() {
             assert_eq!(apply(func, &s), s, "{func} não pode alterar `{s}`");
         }
-        for rc in case.get("redactCases").and_then(Value::as_array).into_iter().flatten() {
+        for rc in case
+            .get("redactCases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let input = rc["input"].as_str().unwrap();
             let out = apply(func, input);
             if let Some(expected) = rc.get("expected").and_then(Value::as_str) {
@@ -390,13 +486,22 @@ fn secrets_fixture_parity() {
 #[test]
 fn secrets_zero_leaks_for_common_credentials() {
     let samples = [
-        ("openai", format!("OPENAI_API_KEY={FAKE_OPENAI}"), FAKE_OPENAI.to_string()),
+        (
+            "openai",
+            format!("OPENAI_API_KEY={FAKE_OPENAI}"),
+            FAKE_OPENAI.to_string(),
+        ),
         (
             "anthropic",
-            "export ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGH".to_string(),
+            "export ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGH"
+                .to_string(),
             "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGH".to_string(),
         ),
-        ("aws", "aws_access_key_id = AKIAIOSFODNN7EXAMPLE".to_string(), "AKIAIOSFODNN7EXAMPLE".to_string()),
+        (
+            "aws",
+            "aws_access_key_id = AKIAIOSFODNN7EXAMPLE".to_string(),
+            "AKIAIOSFODNN7EXAMPLE".to_string(),
+        ),
         (
             "bearer-header",
             "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
@@ -426,10 +531,16 @@ fn secrets_zero_leaks_for_common_credentials() {
     for (name, text, secret) in &samples {
         let out = secrets::redact_secrets(text);
         assert!(!out.contains(secret.as_str()), "{name}: vazou em {out:?}");
-        assert!(out.contains("[redacted]"), "{name}: nada mascarado em {out:?}");
+        assert!(
+            out.contains("[redacted]"),
+            "{name}: nada mascarado em {out:?}"
+        );
         // Como arquivo `.env` (sensível, mas mascarado mesmo assim por defesa em profundidade).
         let env = secrets::redact_file(".env", text);
-        assert!(!env.contains(secret.as_str()), "{name} (.env): vazou em {env:?}");
+        assert!(
+            !env.contains(secret.as_str()),
+            "{name} (.env): vazou em {env:?}"
+        );
     }
     let dotenv = "OPENAI_API_KEY=sk-abc123def456ghi789jkl012\nDB_PASSWORD=hunter2hunter2\nSECRET_TOKEN=abc123xyz789\nPORT=8080\n";
     let out = secrets::redact_file(".env", dotenv);
@@ -479,7 +590,10 @@ fn sensitive_agent_config_and_personal_notes_fixture() {
         assert!(!files::is_sensitive(&p), "{p} não deveria ser sensível");
     }
     for p in strs(&fx["agentConfigPaths"]) {
-        assert!(files::is_agent_config(&p), "{p} deveria ser config de agente");
+        assert!(
+            files::is_agent_config(&p),
+            "{p} deveria ser config de agente"
+        );
     }
     for p in strs(&fx["personalNotesPaths"]) {
         assert!(files::is_personal_notes(&p), "{p} deveria ser nota pessoal");
@@ -500,7 +614,8 @@ fn layered_ignored(
     for i in 1..comps.len() {
         let parent = comps[..i].join("/");
         for (base, g) in layers {
-            let under = base.is_empty() || (parent.starts_with(base.as_str()) && parent.len() > base.len());
+            let under =
+                base.is_empty() || (parent.starts_with(base.as_str()) && parent.len() > base.len());
             if under && g.matched(&parent, true).is_ignore() {
                 return true;
             }
@@ -530,12 +645,19 @@ fn gitignore_fixture_semantics() {
     for line in g["rootIgnore"].as_str().unwrap().lines() {
         root.add_line(None, line).unwrap();
     }
-    let base = g["nested"]["base"].as_str().unwrap().trim_end_matches('/').to_string();
+    let base = g["nested"]["base"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
     let mut nested = GitignoreBuilder::new(&base);
     for line in g["nested"]["content"].as_str().unwrap().lines() {
         nested.add_line(None, line).unwrap();
     }
-    let layers = vec![(base, nested.build().unwrap()), (String::new(), root.build().unwrap())];
+    let layers = vec![
+        (base, nested.build().unwrap()),
+        (String::new(), root.build().unwrap()),
+    ];
     for a in g["assertions"].as_array().unwrap() {
         let path = a["path"].as_str().unwrap();
         let folder = a["folder"].as_bool().unwrap();
@@ -550,14 +672,20 @@ fn gitignore_fixture_semantics() {
 #[test]
 fn walk_honours_nested_gitignore_and_skip_lists() {
     let d = TempDir::new("walk");
-    d.write(".gitignore", "*.log\n!keep.log\nexports/\n/TODO\nprivate/\n!private/open.txt\n");
+    d.write(
+        ".gitignore",
+        "*.log\n!keep.log\nexports/\n/TODO\nprivate/\n!private/open.txt\n",
+    );
     d.write("debug.log", "x");
     d.write("keep.log", "x");
     d.write("exports/billing.ts", "x");
     d.write("TODO", "x");
     d.write("docs/TODO", "x");
     d.write("private/open.txt", "x");
-    d.write("packages/app/.gitignore", "*.tmp\n/local.json\n!debug.log\n");
+    d.write(
+        "packages/app/.gitignore",
+        "*.tmp\n/local.json\n!debug.log\n",
+    );
     d.write("packages/app/debug.log", "x");
     d.write("packages/app/local.json", "x");
     d.write("packages/app/src/local.json", "x");
@@ -566,18 +694,35 @@ fn walk_honours_nested_gitignore_and_skip_lists() {
     d.write(".hidden/secret.txt", "x");
     d.write(".claude/worktrees/w1/file.md", "x");
     d.write(".claude/skills/a/SKILL.md", "x");
-    let listed =
-        files::walk_files(&d.0, files::MAX_WALK_FILES, files::MAX_WALK_DEPTH, &CancellationToken::new())
-            .unwrap();
+    let listed = files::walk_files(
+        &d.0,
+        files::MAX_WALK_FILES,
+        files::MAX_WALK_DEPTH,
+        &CancellationToken::new(),
+    )
+    .unwrap();
     let has = |p: &str| listed.iter().any(|f| f == p);
     assert!(!has("debug.log") && has("keep.log") && !has("exports/billing.ts"));
     assert!(!has("TODO") && has("docs/TODO"));
-    assert!(!has("private/open.txt"), "nada dentro de pasta ignorada volta com `!`");
-    assert!(has("packages/app/debug.log"), "o !debug.log do filho vence: {listed:?}");
+    assert!(
+        !has("private/open.txt"),
+        "nada dentro de pasta ignorada volta com `!`"
+    );
+    assert!(
+        has("packages/app/debug.log"),
+        "o !debug.log do filho vence: {listed:?}"
+    );
     assert!(!has("packages/app/local.json") && has("packages/app/src/local.json"));
     assert!(!has("packages/app/a.tmp"));
-    assert!(!listed.iter().any(|f| f.starts_with("node_modules/") || f.starts_with(".hidden/")));
-    assert!(!listed.iter().any(|f| f.contains("worktrees")), "{listed:?}");
+    assert!(
+        !listed
+            .iter()
+            .any(|f| f.starts_with("node_modules/") || f.starts_with(".hidden/"))
+    );
+    assert!(
+        !listed.iter().any(|f| f.contains("worktrees")),
+        "{listed:?}"
+    );
     assert!(has(".claude/skills/a/SKILL.md"));
 }
 
@@ -585,7 +730,11 @@ fn walk_honours_nested_gitignore_and_skip_lists() {
 fn exclude_patterns_keep_agent_dirs_even_for_output_folders() {
     let ex = files::Excludes::compile(&DEFAULT_EXCLUDES.lines().collect::<Vec<_>>());
     assert!(ex.is_excluded("dist/app.js") && ex.is_excluded("packages/a/build/x.js"));
-    assert!(ex.is_excluded("Cargo.lock") && ex.is_excluded("web/app.min.js") && ex.is_excluded("a/b.map"));
+    assert!(
+        ex.is_excluded("Cargo.lock")
+            && ex.is_excluded("web/app.min.js")
+            && ex.is_excluded("a/b.map")
+    );
     assert!(!ex.is_excluded(".claude/skills/build/SKILL.md"));
     assert!(!ex.is_excluded("src/main.rs"));
 }
@@ -637,7 +786,10 @@ fn tree_summary_and_snippet_follow_the_spec() {
     assert!(s.starts_with("1: line 1"));
     let s = files::snippet(&text, &[10, 50], 10_000);
     // Cada acerto (1-based) mantém 4 linhas acima, a própria linha e 2 abaixo.
-    assert_eq!(s, "6: line 6\n7: line 7\n8: line 8\n9: line 9\n10: line 10\n11: line 11\n12: line 12\n…\n46: line 46\n47: line 47\n48: line 48\n49: line 49\n50: line 50\n51: line 51\n52: line 52");
+    assert_eq!(
+        s,
+        "6: line 6\n7: line 7\n8: line 8\n9: line 9\n10: line 10\n11: line 11\n12: line 12\n…\n46: line 46\n47: line 47\n48: line 48\n49: line 49\n50: line 50\n51: line 51\n52: line 52"
+    );
     let s = files::snippet(&text, &[], 30);
     assert!(s.ends_with('…'));
 }
@@ -650,9 +802,14 @@ fn tree_summary_and_snippet_follow_the_spec() {
 fn off_gathers_nothing() {
     let d = sample_project();
     let b = ContextEngine::new()
-        .gather(&request(&d.0, "validateSession", Level::Off), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "validateSession", Level::Off),
+            &CancellationToken::new(),
+        )
         .unwrap();
-    assert!(b.items.is_empty() && b.notes.is_empty() && b.root.is_none() && b.capabilities.is_empty());
+    assert!(
+        b.items.is_empty() && b.notes.is_empty() && b.root.is_none() && b.capabilities.is_empty()
+    );
     assert!(b.invoked_capability.is_none());
     assert_eq!(b.to_xml(), "");
 }
@@ -661,7 +818,10 @@ fn off_gathers_nothing() {
 fn basic_only_has_workspace_and_agent() {
     let d = sample_project();
     let b = ContextEngine::new()
-        .gather(&request(&d.0, "fix validateSession", Level::Basic), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "fix validateSession", Level::Basic),
+            &CancellationToken::new(),
+        )
         .unwrap();
     let kinds: Vec<&str> = b.items.iter().map(|i| i.kind.as_str()).collect();
     assert_eq!(kinds, vec!["workspace", "agent"]);
@@ -672,21 +832,52 @@ fn basic_only_has_workspace_and_agent() {
 fn standard_adds_rules_stack_tree_and_catalog_without_files() {
     let d = sample_project();
     let b = ContextEngine::new()
-        .gather(&request(&d.0, "fix validateSession", Level::Standard), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "fix validateSession", Level::Standard),
+            &CancellationToken::new(),
+        )
         .unwrap();
     let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
-    for want in ["workspace", "agent", "rules:AGENTS.md", "stack", "tree", "skills", "readme"] {
+    for want in [
+        "workspace",
+        "agent",
+        "rules:AGENTS.md",
+        "stack",
+        "tree",
+        "skills",
+        "readme",
+    ] {
         assert!(ids.contains(&want), "falta {want} em {ids:?}");
     }
-    assert!(!ids.iter().any(|i| i.starts_with("file:") || i.starts_with("git:")), "{ids:?}");
+    assert!(
+        !ids.iter()
+            .any(|i| i.starts_with("file:") || i.starts_with("git:")),
+        "{ids:?}"
+    );
     let stack = b.items.iter().find(|i| i.id == "stack").unwrap();
-    assert!(stack.content.contains("Node.js project demo"), "{}", stack.content);
-    assert!(stack.content.contains("MCP servers configured: github"), "{}", stack.content);
+    assert!(
+        stack.content.contains("Node.js project demo"),
+        "{}",
+        stack.content
+    );
+    assert!(
+        stack.content.contains("MCP servers configured: github"),
+        "{}",
+        stack.content
+    );
     let tree = b.items.iter().find(|i| i.id == "tree").unwrap();
     assert!(tree.content.contains("src/"), "{}", tree.content);
-    assert!(!tree.content.contains("dist") && !tree.content.contains(".env"), "{}", tree.content);
+    assert!(
+        !tree.content.contains("dist") && !tree.content.contains(".env"),
+        "{}",
+        tree.content
+    );
     assert!(!tree.content.contains("debug.log") && !tree.content.contains("CLAUDE.local.md"));
-    assert!(b.capabilities.iter().any(|c| c.trigger == "/tdd" && c.description.contains("Test-driven")));
+    assert!(
+        b.capabilities
+            .iter()
+            .any(|c| c.trigger == "/tdd" && c.description.contains("Test-driven"))
+    );
     assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Standard.budget());
 }
 
@@ -695,7 +886,10 @@ fn deep_selects_relevant_files_and_never_leaks_secrets() {
     let d = sample_project();
     let prompt = "fix validateSession in `src/auth/session.ts` when the token is empty";
     let b = ContextEngine::new()
-        .gather(&request(&d.0, prompt, Level::Deep), &CancellationToken::new())
+        .gather(
+            &request(&d.0, prompt, Level::Deep),
+            &CancellationToken::new(),
+        )
         .unwrap();
     let file = b
         .items
@@ -707,11 +901,25 @@ fn deep_selects_relevant_files_and_never_leaks_secrets() {
     assert!(file.content.contains("[redacted]"), "{}", file.content);
     assert!(b.secrets_masked >= 1);
     let xml = b.to_xml();
-    for leak in ["a1b2c3d4e5f6g7h8i9j0", "sk-proj-abcdef", "supersecret123", "private notes", "sk-zzzz"] {
+    for leak in [
+        "a1b2c3d4e5f6g7h8i9j0",
+        "sk-proj-abcdef",
+        "supersecret123",
+        "private notes",
+        "sk-zzzz",
+    ] {
         assert!(!xml.contains(leak), "vazou {leak}");
     }
-    assert!(!b.items.iter().any(|i| i.label.contains(".env") || i.label.contains("dist/")));
-    assert!(!b.items.iter().any(|i| i.id == "file:debug.log" || i.id == "file:dist/bundle.js"));
+    assert!(
+        !b.items
+            .iter()
+            .any(|i| i.label.contains(".env") || i.label.contains("dist/"))
+    );
+    assert!(
+        !b.items
+            .iter()
+            .any(|i| i.id == "file:debug.log" || i.id == "file:dist/bundle.js")
+    );
     assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Deep.budget());
     let n_files = b.items.iter().filter(|i| i.id.starts_with("file:")).count();
     assert!(n_files <= Level::Deep.relevant_files());
@@ -724,11 +932,21 @@ fn selectable_items_can_be_toggled_off() {
     let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
     let before = engine.gather(&req, &CancellationToken::new()).unwrap();
     let sel = before.selectable();
-    assert!(sel.iter().any(|s| s.id == "tree") && sel.iter().any(|s| s.id == "file:src/auth/session.ts"));
+    assert!(
+        sel.iter().any(|s| s.id == "tree")
+            && sel.iter().any(|s| s.id == "file:src/auth/session.ts")
+    );
     req.options.exclude_ids.insert("tree".into());
-    req.options.exclude_ids.insert("file:src/auth/session.ts".into());
+    req.options
+        .exclude_ids
+        .insert("file:src/auth/session.ts".into());
     let after = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(!after.items.iter().any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts"));
+    assert!(
+        !after
+            .items
+            .iter()
+            .any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts")
+    );
     assert!(after.items.iter().any(|i| i.id == "workspace"));
 }
 
@@ -736,14 +954,27 @@ fn selectable_items_can_be_toggled_off() {
 fn invoked_capability_is_expanded_with_progressive_disclosure() {
     let d = sample_project();
     let b = ContextEngine::new()
-        .gather(&request(&d.0, "/tdd fix the login", Level::Standard), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "/tdd fix the login", Level::Standard),
+            &CancellationToken::new(),
+        )
         .unwrap();
-    let item = b.items.iter().find(|i| i.kind == "skill").expect("skill invocada");
+    let item = b
+        .items
+        .iter()
+        .find(|i| i.kind == "skill")
+        .expect("skill invocada");
     assert_eq!(item.note.as_deref(), Some("active command/skill"));
     assert!(item.content.contains("Write the failing test first."));
-    assert_eq!(b.invoked_capability.as_deref(), Some(".claude/skills/tdd/SKILL.md"));
+    assert_eq!(
+        b.invoked_capability.as_deref(),
+        Some(".claude/skills/tdd/SKILL.md")
+    );
     let other = ContextEngine::new()
-        .gather(&request(&d.0, "fix the login", Level::Standard), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "fix the login", Level::Standard),
+            &CancellationToken::new(),
+        )
         .unwrap();
     assert!(other.items.iter().all(|i| i.kind != "skill") && other.invoked_capability.is_none());
 }
@@ -752,7 +983,9 @@ fn invoked_capability_is_expanded_with_progressive_disclosure() {
 fn no_project_mode_gathers_only_workspace_and_agent() {
     let mut req = Request::new("explain closures in rust", Level::Max);
     req.agent = Some("codex".into());
-    let b = ContextEngine::new().gather(&req, &CancellationToken::new()).unwrap();
+    let b = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
     assert!(b.root.is_none());
     assert!(b.notes.contains(&"note.no_project".to_string()));
     let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
@@ -765,10 +998,16 @@ fn project_files_off_downgrades_to_basic_with_a_note() {
     let d = sample_project();
     let mut req = request(&d.0, "fix validateSession", Level::Deep);
     req.options.allow_project_files = false;
-    let b = ContextEngine::new().gather(&req, &CancellationToken::new()).unwrap();
+    let b = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
     assert_eq!(b.level, Some(Level::Basic));
     assert!(b.notes.contains(&"note.project_files_off".to_string()));
-    assert!(b.items.iter().all(|i| i.kind == "workspace" || i.kind == "agent"));
+    assert!(
+        b.items
+            .iter()
+            .all(|i| i.kind == "workspace" || i.kind == "agent")
+    );
 }
 
 #[test]
@@ -799,13 +1038,21 @@ fn max_adds_terminal_and_other_agents_with_masking_before_slicing() {
             output: "done\n".into(),
         },
     ]);
-    let b = ContextEngine::new().gather(&req, &CancellationToken::new()).unwrap();
+    let b = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
     let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
     for want in ["terminal", "agents", "session:t2", "session:t3"] {
         assert!(ids.contains(&want), "falta {want}: {ids:?}");
     }
     let agents = b.items.iter().find(|i| i.id == "agents").unwrap();
-    assert!(agents.content.starts_with("- codex · codex · working for 1m"), "{}", agents.content);
+    assert!(
+        agents
+            .content
+            .starts_with("- codex · codex · working for 1m"),
+        "{}",
+        agents.content
+    );
     assert!(!b.to_xml().contains("sk-proj-abcdef"));
     assert!(b.secrets_masked >= 2);
 }
@@ -814,12 +1061,18 @@ fn max_adds_terminal_and_other_agents_with_masking_before_slicing() {
 fn xml_output_of_a_real_gather_is_wellformed() {
     let d = sample_project();
     let b = ContextEngine::new()
-        .gather(&request(&d.0, "fix validateSession", Level::Deep), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "fix validateSession", Level::Deep),
+            &CancellationToken::new(),
+        )
         .unwrap();
     let xml = b.to_xml();
     assert!(xml.starts_with("<project_context>\n<item kind=\"workspace\" label=\"Workspace\">"));
     assert!(xml.ends_with("</item>\n</project_context>"));
-    assert_eq!(xml.matches("<item ").count(), xml.matches("</item>").count());
+    assert_eq!(
+        xml.matches("<item ").count(),
+        xml.matches("</item>").count()
+    );
 }
 
 #[test]
@@ -844,7 +1097,10 @@ fn engine_never_writes_inside_the_target_repo() {
     let d = sample_project();
     let before = snapshot(&d.0);
     ContextEngine::new()
-        .gather(&request(&d.0, "fix validateSession", Level::Max), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "fix validateSession", Level::Max),
+            &CancellationToken::new(),
+        )
         .unwrap();
     assert_eq!(before, snapshot(&d.0));
 }
@@ -857,8 +1113,19 @@ fn static_parts_are_cached_between_gathers() {
     let a = engine.gather(&req, &CancellationToken::new()).unwrap();
     d.write("AGENTS.md", "# changed\n");
     let b = engine.gather(&req, &CancellationToken::new()).unwrap();
-    let rules = |blk: &ContextBlock| blk.items.iter().find(|i| i.id == "rules:AGENTS.md").unwrap().content.clone();
-    assert_eq!(rules(&a), rules(&b), "dentro do TTL o resultado vem do cache");
+    let rules = |blk: &ContextBlock| {
+        blk.items
+            .iter()
+            .find(|i| i.id == "rules:AGENTS.md")
+            .unwrap()
+            .content
+            .clone()
+    };
+    assert_eq!(
+        rules(&a),
+        rules(&b),
+        "dentro do TTL o resultado vem do cache"
+    );
     engine.clear_cache();
     let c = engine.gather(&req, &CancellationToken::new()).unwrap();
     assert!(rules(&c).contains("changed"));
@@ -886,8 +1153,13 @@ fn cancellation_is_respected_everywhere() {
     assert!(git::git_files(&d.0, &cancelled).is_err());
     assert!(git::git_log(&d.0, &cancelled).is_err());
     assert!(
-        ecosystem::discover_capabilities(&d.0, &[".claude/skills/tdd/SKILL.md".into()], false, &cancelled)
-            .is_err()
+        ecosystem::discover_capabilities(
+            &d.0,
+            &[".claude/skills/tdd/SKILL.md".into()],
+            false,
+            &cancelled
+        )
+        .is_err()
     );
 }
 
@@ -895,7 +1167,10 @@ fn cancellation_is_respected_everywhere() {
 fn cancelling_midway_from_another_thread_stops_the_gather() {
     let d = TempDir::new("midway");
     for i in 0..3000 {
-        d.write(&format!("src/m{}/f{i}.ts", i % 50), &format!("export const v{i} = {i};\n"));
+        d.write(
+            &format!("src/m{}/f{i}.ts", i % 50),
+            &format!("export const v{i} = {i};\n"),
+        );
     }
     let token = CancellationToken::new();
     let t = token.clone();
@@ -904,7 +1179,10 @@ fn cancelling_midway_from_another_thread_stops_the_gather() {
         t.cancel();
     });
     let started = Instant::now();
-    let r = ContextEngine::new().gather(&request(&d.0, "refactor v1 v2 v3 constants", Level::Deep), &token);
+    let r = ContextEngine::new().gather(
+        &request(&d.0, "refactor v1 v2 v3 constants", Level::Deep),
+        &token,
+    );
     handle.join().unwrap();
     // Ou terminou antes do cancelamento (máquina rápida) ou foi interrompido; nunca trava.
     assert!(r.is_ok() || r.unwrap_err() == Cancelled);
@@ -915,9 +1193,17 @@ fn cancelling_midway_from_another_thread_stops_the_gather() {
 fn gather_async_resolves_without_a_runtime() {
     let d = sample_project();
     let engine = Arc::new(ContextEngine::new());
-    let fut = engine.gather_async(request(&d.0, "fix validateSession", Level::Deep), CancellationToken::new());
+    let fut = engine.gather_async(
+        request(&d.0, "fix validateSession", Level::Deep),
+        CancellationToken::new(),
+    );
     let block = block_on(fut).unwrap();
-    assert!(block.items.iter().any(|i| i.id == "file:src/auth/session.ts"));
+    assert!(
+        block
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/auth/session.ts")
+    );
 
     let token = CancellationToken::new();
     token.cancel();
@@ -948,9 +1234,17 @@ fn git_status_log_and_diff_are_collected_and_masked() {
     d.write("src/new_file.ts", "export const fresh = 1;\n");
 
     let b = ContextEngine::new()
-        .gather(&request(&d.0, "fix validateSession", Level::Deep), &CancellationToken::new())
+        .gather(
+            &request(&d.0, "fix validateSession", Level::Deep),
+            &CancellationToken::new(),
+        )
         .unwrap();
-    let get = |id: &str| b.items.iter().find(|i| i.id == id).map(|i| i.content.clone());
+    let get = |id: &str| {
+        b.items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.content.clone())
+    };
     let status = get("git:status").expect("git:status");
     assert!(status.starts_with("## feature/login"), "{status}");
     assert!(status.contains("src/auth/session.ts") && status.contains("src/new_file.ts"));
@@ -958,10 +1252,21 @@ fn git_status_log_and_diff_are_collected_and_masked() {
     assert!(get("git:log").expect("git:log").contains("initial"));
     let diff = get("git:diff").expect("git:diff");
     assert!(diff.contains("session.ts"));
-    assert!(!diff.contains("sk-proj-abcdef") && !diff.contains("changed-secret-value"), "{diff}");
-    assert!(b.items.iter().any(|i| i.id == "workspace" && i.content.contains("branch feature/login")));
+    assert!(
+        !diff.contains("sk-proj-abcdef") && !diff.contains("changed-secret-value"),
+        "{diff}"
+    );
+    assert!(
+        b.items
+            .iter()
+            .any(|i| i.id == "workspace" && i.content.contains("branch feature/login"))
+    );
     // Arquivo alterado ganha o boost de `changed` e entra nos relevantes.
-    assert!(b.items.iter().any(|i| i.id == "file:src/new_file.ts" || i.id == "file:src/auth/session.ts"));
+    assert!(
+        b.items
+            .iter()
+            .any(|i| i.id == "file:src/new_file.ts" || i.id == "file:src/auth/session.ts")
+    );
     // git ls-files respeita o .gitignore.
     assert!(!b.items.iter().any(|i| i.id == "file:debug.log"));
 }
@@ -975,61 +1280,118 @@ fn deep_level_on_500_files_takes_under_500ms() {
     let d = TempDir::new("perf");
     d.write("AGENTS.md", "# Rules\nBe nice.\n");
     d.write("README.md", "# Perf\n\n## Usage\nrun\n");
-    d.write("package.json", r#"{"name":"perf","scripts":{"test":"vitest"}}"#);
+    d.write(
+        "package.json",
+        r#"{"name":"perf","scripts":{"test":"vitest"}}"#,
+    );
     for i in 0..500 {
         let body: String = (0..40)
-            .map(|l| format!("export const value_{i}_{l} = compute({i}, {l}); // session handling {l}\n"))
+            .map(|l| {
+                format!("export const value_{i}_{l} = compute({i}, {l}); // session handling {l}\n")
+            })
             .collect();
         d.write(&format!("src/mod{}/file{i}.ts", i % 25), &body);
     }
     d.write("src/auth/session.ts", SESSION_TS);
-    let req = request(&d.0, "fix validateSession in `src/auth/session.ts` when token is empty", Level::Deep);
+    let req = request(
+        &d.0,
+        "fix validateSession in `src/auth/session.ts` when token is empty",
+        Level::Deep,
+    );
     let engine = ContextEngine::new();
     let started = Instant::now();
     let block = engine.gather(&req, &CancellationToken::new()).unwrap();
     let elapsed = started.elapsed();
     eprintln!("PERF deep/500 arquivos: {} ms", elapsed.as_millis());
-    assert!(block.items.iter().any(|i| i.id == "file:src/auth/session.ts"));
-    assert!(elapsed < Duration::from_millis(500), "Deep levou {elapsed:?}");
+    assert!(
+        block
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/auth/session.ts")
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "Deep levou {elapsed:?}"
+    );
 }
-
 
 #[test]
 fn sensitive_name_matcher_edge_cases() {
     for p in [
-        "a/.env.production", "x/prod.env", "k/server.KEY", "terraform.tfstate.backup", "tf/a.tfstate",
-        "my-secrets.txt", "secret", "credentials", "aws_credentials", "src/credentials.json",
-        "id_ed25519.pub", "Password-list.TXT", "src/passwordless.txt" /* `password*.txt` da spec */, "gcp-service-account-prod.json", "a/b/.pgpass",
+        "a/.env.production",
+        "x/prod.env",
+        "k/server.KEY",
+        "terraform.tfstate.backup",
+        "tf/a.tfstate",
+        "my-secrets.txt",
+        "secret",
+        "credentials",
+        "aws_credentials",
+        "src/credentials.json",
+        "id_ed25519.pub",
+        "Password-list.TXT",
+        "src/passwordless.txt", /* `password*.txt` da spec */
+        "gcp-service-account-prod.json",
+        "a/b/.pgpass",
     ] {
         assert!(files::is_sensitive(p), "{p} deveria ser sensível");
     }
     for p in [
-        "src/secretary.ts", "docs/notsecret.md", "src/credentialed.rs", "src/environment.ts",
-        "keys.md", "password.rs", "src/service-account.ts", "src/monkey.ts",
+        "src/secretary.ts",
+        "docs/notsecret.md",
+        "src/credentialed.rs",
+        "src/environment.ts",
+        "keys.md",
+        "password.rs",
+        "src/service-account.ts",
+        "src/monkey.ts",
     ] {
         assert!(!files::is_sensitive(p), "{p} não deveria ser sensível");
     }
     // Pastas sensíveis valem só como pasta-pai, e sem diferenciar maiúsculas.
-    assert!(files::is_sensitive("deploy/Secrets/prod.yaml") && files::is_sensitive("home/.SSH/known_hosts"));
+    assert!(
+        files::is_sensitive("deploy/Secrets/prod.yaml")
+            && files::is_sensitive("home/.SSH/known_hosts")
+    );
 
     assert!(files::is_agent_config("mcp-servers.json") && files::is_agent_config("a/.mcp.json"));
-    assert!(files::is_agent_config(".CLAUDE/settings.json") && files::is_agent_config("x/.cursor/config.toml"));
+    assert!(
+        files::is_agent_config(".CLAUDE/settings.json")
+            && files::is_agent_config("x/.cursor/config.toml")
+    );
     assert!(!files::is_agent_config("src/mcp.ts") && !files::is_agent_config("settings.json"));
 }
 
 #[test]
 fn exclude_rules_cover_globs_anchors_and_folders() {
-    let ex = files::Excludes::compile(&["# c", "", "/rootonly.txt", "docs/**/*.tmp", "gen/", "*.snap", "a?.txt"]);
+    let ex = files::Excludes::compile(&[
+        "# c",
+        "",
+        "/rootonly.txt",
+        "docs/**/*.tmp",
+        "gen/",
+        "*.snap",
+        "a?.txt",
+    ]);
     assert!(ex.is_excluded("rootonly.txt") && !ex.is_excluded("sub/rootonly.txt"));
     assert!(ex.is_excluded("docs/a/b/x.tmp") && !ex.is_excluded("other/x.tmp"));
-    assert!(ex.is_excluded("gen/a.rs") && ex.is_excluded("pkg/gen/a.rs") && !ex.is_excluded("generator.rs"));
-    assert!(ex.is_excluded("t/__X__.SNAP") && ex.is_excluded("ab.txt") && !ex.is_excluded("abc.txt"));
+    assert!(
+        ex.is_excluded("gen/a.rs")
+            && ex.is_excluded("pkg/gen/a.rs")
+            && !ex.is_excluded("generator.rs")
+    );
+    assert!(
+        ex.is_excluded("t/__X__.SNAP") && ex.is_excluded("ab.txt") && !ex.is_excluded("abc.txt")
+    );
 }
 
 #[test]
 fn trimmed_markers_fit_inside_budget() {
     for kind in ["terminal", "file"] {
-        let items = fit_budget(vec![Item::new("example", kind, "label", "ç".repeat(1300))], 1000);
+        let items = fit_budget(
+            vec![Item::new("example", kind, "label", "ç".repeat(1300))],
+            1000,
+        );
         assert_eq!(items[0].chars, 1000);
         assert_eq!(items[0].note.as_deref(), Some("trimmed"));
     }
@@ -1057,7 +1419,10 @@ fn rewritten_regex_edge_cases_match_and_respect_boundaries() {
     assert!(red_tg.contains("[redacted]"));
     let too_long_tg = format!("bot=123456789:AA{}Z", "B".repeat(33));
     let (_, n_tg_long) = secrets::redact_secrets_counted(&too_long_tg);
-    assert_eq!(n_tg_long, 0, "Telegram token followed by extra key char must not match");
+    assert_eq!(
+        n_tg_long, 0,
+        "Telegram token followed by extra key char must not match"
+    );
 
     // 3. URL_PASSWORD boundaries
     let url = "postgres://admin:supersecretpass@db.internal:5432/app";
@@ -1084,7 +1449,10 @@ fn rewritten_regex_edge_cases_match_and_respect_boundaries() {
 
     let mismatched_lit = "const api_key = \"super_secret_value_12345';";
     let (_, n_mis) = secrets::redact_code_counted(mismatched_lit);
-    assert_eq!(n_mis, 0, "mismatched quotes should not match SECRET_LITERAL");
+    assert_eq!(
+        n_mis, 0,
+        "mismatched quotes should not match SECRET_LITERAL"
+    );
 }
 
 #[test]
@@ -1121,17 +1489,56 @@ fn redact_secrets_detailed_emits_typed_placeholders_and_preserves_newlines() {
     let expected_lines = input.bytes().filter(|&b| b == b'\n').count();
     let report = secrets::redact_secrets_detailed(&input);
     assert_eq!(report.count, 4);
-    assert!(report.text.contains("[REDACTED_OPENAI_API_KEY]"), "{}", report.text);
-    assert!(report.text.contains("[REDACTED_GITHUB_TOKEN_1]"), "{}", report.text);
-    assert!(report.text.contains("[REDACTED_BEARER_TOKEN_1]"), "{}", report.text);
-    assert!(report.text.contains("[REDACTED_PRIVATE_KEY_1]"), "{}", report.text);
+    assert!(
+        report.text.contains("[REDACTED_OPENAI_API_KEY]"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("[REDACTED_GITHUB_TOKEN_1]"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("[REDACTED_BEARER_TOKEN_1]"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("[REDACTED_PRIVATE_KEY_1]"),
+        "{}",
+        report.text
+    );
     assert!(!report.text.contains("sk-proj-abcdef"));
     assert!(!report.text.contains("MIIEpAIBAAKCAQEA"));
-    assert_eq!(report.text.bytes().filter(|&b| b == b'\n').count(), expected_lines);
-    assert!(report.entries.iter().any(|e| e.placeholder == "[REDACTED_OPENAI_API_KEY]" && e.count == 1));
-    assert!(report.entries.iter().any(|e| e.placeholder == "[REDACTED_GITHUB_TOKEN_1]" && e.count == 1));
-    assert!(report.entries.iter().any(|e| e.placeholder == "[REDACTED_BEARER_TOKEN_1]" && e.count == 1));
-    assert!(report.entries.iter().any(|e| e.placeholder == "[REDACTED_PRIVATE_KEY_1]" && e.count == 1));
+    assert_eq!(
+        report.text.bytes().filter(|&b| b == b'\n').count(),
+        expected_lines
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_OPENAI_API_KEY]" && e.count == 1)
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_GITHUB_TOKEN_1]" && e.count == 1)
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_BEARER_TOKEN_1]" && e.count == 1)
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_PRIVATE_KEY_1]" && e.count == 1)
+    );
 }
 
 #[test]
@@ -1139,7 +1546,11 @@ fn git_safe_pathspecs_matches_shared_sensitive_rules() {
     let specs = git::safe_pathspecs();
     // No duplicates
     let unique: std::collections::HashSet<&String> = specs.iter().collect();
-    assert_eq!(unique.len(), specs.len(), "safe_pathspecs must not contain duplicates");
+    assert_eq!(
+        unique.len(),
+        specs.len(),
+        "safe_pathspecs must not contain duplicates"
+    );
 
     // 28 filename globs (5 prefixes + 12 suffixes + 7 exact + 4 compound), 16 word globs, 2 folder globs, lockfiles & minified/maps
     for expected in [
@@ -1188,7 +1599,10 @@ fn git_safe_pathspecs_matches_shared_sensitive_rules() {
         ":(exclude,glob)**/*.min.*",
         ":(exclude,glob)**/*.map",
     ] {
-        assert!(specs.iter().any(|s| s == expected), "missing pathspec {expected}");
+        assert!(
+            specs.iter().any(|s| s == expected),
+            "missing pathspec {expected}"
+        );
     }
 }
 
@@ -1205,30 +1619,53 @@ fn git_diff_short_circuits_clean_repo_and_redacts_dirty_boundary_secrets() {
 
     let cancel = CancellationToken::new();
     let excludes = files::Excludes::default();
-    let clean_status = git::git_status(&d.0, &excludes, &cancel).unwrap().expect("clean status");
+    let clean_status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("clean status");
     assert!(!clean_status.has_tracked_changes);
-    assert!(git::git_diff(&d.0, 5000, &excludes, &cancel).unwrap().is_none(), "clean repo must return None");
+    assert!(
+        git::git_diff(&d.0, 5000, &excludes, &cancel)
+            .unwrap()
+            .is_none(),
+        "clean repo must return None"
+    );
 
     // Dirty repo with a secret right near the 5000-char boundary
     let mut big = String::new();
     for i in 0..120 {
-        big.push_str(&format!("export const filler_{i} = \"{}\";\n", "x".repeat(38)));
+        big.push_str(&format!(
+            "export const filler_{i} = \"{}\";\n",
+            "x".repeat(38)
+        ));
     }
-    big.push_str(&format!("export const boundary_secret = \"{FAKE_OPENAI}\";\n"));
+    big.push_str(&format!(
+        "export const boundary_secret = \"{FAKE_OPENAI}\";\n"
+    ));
     d.write("src/auth/session.ts", &big);
 
-    let dirty_status = git::git_status(&d.0, &excludes, &cancel).unwrap().expect("dirty status");
+    let dirty_status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("dirty status");
     assert!(dirty_status.has_tracked_changes);
-    let diff = git::git_diff(&d.0, 5000, &excludes, &cancel).unwrap().expect("dirty diff");
+    let diff = git::git_diff(&d.0, 5000, &excludes, &cancel)
+        .unwrap()
+        .expect("dirty diff");
     assert!(diff.text.contains("session.ts"));
-    assert!(!diff.text.contains("sk-proj-abcdef"), "secret near boundary must not leak");
+    assert!(
+        !diff.text.contains("sk-proj-abcdef"),
+        "secret near boundary must not leak"
+    );
 }
 
 #[test]
 fn mask_secrets_false_skips_redaction_and_distinguishes_cache_key() {
     let d = sample_project();
     let engine = ContextEngine::new();
-    let mut req = request(&d.0, "fix validateSession in `src/auth/session.ts`", Level::Deep);
+    let mut req = request(
+        &d.0,
+        "fix validateSession in `src/auth/session.ts`",
+        Level::Deep,
+    );
 
     // Default: mask_secrets = true
     let masked = engine.gather(&req, &CancellationToken::new()).unwrap();
@@ -1239,8 +1676,15 @@ fn mask_secrets_false_skips_redaction_and_distinguishes_cache_key() {
     req.options.mask_secrets = false;
     let unmasked = engine.gather(&req, &CancellationToken::new()).unwrap();
     assert_eq!(unmasked.secrets_masked, 0);
-    let file = unmasked.items.iter().find(|i| i.id == "file:src/auth/session.ts").unwrap();
-    assert!(file.content.contains("a1b2c3d4e5f6g7h8i9j0"), "unmasked gather should preserve raw value");
+    let file = unmasked
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/auth/session.ts")
+        .unwrap();
+    assert!(
+        file.content.contains("a1b2c3d4e5f6g7h8i9j0"),
+        "unmasked gather should preserve raw value"
+    );
 }
 
 #[test]
@@ -1254,19 +1698,34 @@ fn trigram_index_handles_edits_deletes_symlinks_and_clear_cache() {
     let cancel = CancellationToken::new();
 
     // 1. Cold gather finds alpha.rs
-    let b1 = engine.gather(&request(&d.0, "fix alpha_unique_symbol", Level::Deep), &cancel).unwrap();
+    let b1 = engine
+        .gather(
+            &request(&d.0, "fix alpha_unique_symbol", Level::Deep),
+            &cancel,
+        )
+        .unwrap();
     assert!(b1.items.iter().any(|i| i.id == "file:src/alpha.rs"));
 
     // 2. Edit beta.rs to contain gamma_fresh_token (sleep briefly so mtime changes on coarse FS)
     std::thread::sleep(Duration::from_millis(20));
     d.write("src/beta.rs", "pub fn gamma_fresh_token() {}\n");
-    let b2 = engine.gather(&request(&d.0, "fix gamma_fresh_token", Level::Deep), &cancel).unwrap();
+    let b2 = engine
+        .gather(
+            &request(&d.0, "fix gamma_fresh_token", Level::Deep),
+            &cancel,
+        )
+        .unwrap();
     assert!(b2.items.iter().any(|i| i.id == "file:src/beta.rs"));
 
     // 3. Delete alpha.rs and verify it is no longer returned
     let _ = fs::remove_file(d.0.join("src/alpha.rs"));
     engine.clear_cache();
-    let b3 = engine.gather(&request(&d.0, "fix alpha_unique_symbol", Level::Deep), &cancel).unwrap();
+    let b3 = engine
+        .gather(
+            &request(&d.0, "fix alpha_unique_symbol", Level::Deep),
+            &cancel,
+        )
+        .unwrap();
     assert!(!b3.items.iter().any(|i| i.id == "file:src/alpha.rs"));
 
     // 4. Replace beta.rs with a symlink to .env -> must never leak .env content
@@ -1275,8 +1734,16 @@ fn trigram_index_handles_edits_deletes_symlinks_and_clear_cache() {
         let _ = fs::remove_file(d.0.join("src/beta.rs"));
         std::os::unix::fs::symlink(d.0.join(".env"), d.0.join("src/beta.rs")).unwrap();
         engine.clear_cache();
-        let b4 = engine.gather(&request(&d.0, "check beta.rs API_KEY", Level::Deep), &cancel).unwrap();
-        assert!(!b4.to_xml().contains("sk-proj-abcdef"), "symlink to .env must not leak");
+        let b4 = engine
+            .gather(
+                &request(&d.0, "check beta.rs API_KEY", Level::Deep),
+                &cancel,
+            )
+            .unwrap();
+        assert!(
+            !b4.to_xml().contains("sk-proj-abcdef"),
+            "symlink to .env must not leak"
+        );
     }
 }
 
@@ -1307,14 +1774,31 @@ fn windowed_redaction_covers_line_clip_snippet_boundary_and_pem_blocks() {
 
     for (prompt, file_id) in [
         ("inspect `src/long_line.rs`", "file:src/long_line.rs"),
-        ("inspect target_pem_marker in `src/pem_holder.rs`", "file:src/pem_holder.rs"),
-        ("inspect boundary_marker in `src/edge.rs`", "file:src/edge.rs"),
+        (
+            "inspect target_pem_marker in `src/pem_holder.rs`",
+            "file:src/pem_holder.rs",
+        ),
+        (
+            "inspect boundary_marker in `src/edge.rs`",
+            "file:src/edge.rs",
+        ),
     ] {
-        let b = engine.gather(&request(&d.0, prompt, Level::Deep), &cancel).unwrap();
+        let b = engine
+            .gather(&request(&d.0, prompt, Level::Deep), &cancel)
+            .unwrap();
         let xml = b.to_xml();
-        assert!(b.items.iter().any(|i| i.id == file_id), "expected {file_id}");
-        assert!(!xml.contains("sk-proj-abcdef"), "leaked OpenAI key in {file_id}");
-        assert!(!xml.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"), "leaked PEM in {file_id}");
+        assert!(
+            b.items.iter().any(|i| i.id == file_id),
+            "expected {file_id}"
+        );
+        assert!(
+            !xml.contains("sk-proj-abcdef"),
+            "leaked OpenAI key in {file_id}"
+        );
+        assert!(
+            !xml.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"),
+            "leaked PEM in {file_id}"
+        );
     }
 }
 
@@ -1375,7 +1859,11 @@ fn bench_context_gather_repo_and_2000_files() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let engine = ContextEngine::new();
     let cancel = CancellationToken::new();
-    let req = request(&repo_root, "optimize ContextEngine gather and git_diff secret redaction", Level::Deep);
+    let req = request(
+        &repo_root,
+        "optimize ContextEngine gather and git_diff secret redaction",
+        Level::Deep,
+    );
     let t0 = Instant::now();
     let b_cold = engine.gather(&req, &cancel).unwrap();
     let cold_repo = t0.elapsed();
@@ -1393,7 +1881,10 @@ fn bench_context_gather_repo_and_2000_files() {
     let d = TempDir::new("bench_2000");
     d.write("AGENTS.md", "# Rules\nBe concise.\n");
     d.write("README.md", "# Bench\n");
-    d.write("package.json", r#"{"name":"bench","scripts":{"test":"vitest"}}"#);
+    d.write(
+        "package.json",
+        r#"{"name":"bench","scripts":{"test":"vitest"}}"#,
+    );
     for i in 0..2000 {
         let body: String = (0..30)
             .map(|l| format!("export const item_{i}_{l} = compute({i}, {l}); // worker module\n"))
@@ -1402,7 +1893,11 @@ fn bench_context_gather_repo_and_2000_files() {
     }
     d.write("src/auth/session.ts", SESSION_TS);
     let syn_engine = ContextEngine::new();
-    let syn_req = request(&d.0, "fix validateSession in `src/auth/session.ts`", Level::Deep);
+    let syn_req = request(
+        &d.0,
+        "fix validateSession in `src/auth/session.ts`",
+        Level::Deep,
+    );
     let s0 = Instant::now();
     let sb_cold = syn_engine.gather(&syn_req, &cancel).unwrap();
     let syn_cold = s0.elapsed();

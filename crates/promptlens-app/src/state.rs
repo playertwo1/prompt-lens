@@ -6,7 +6,9 @@
 //! sempre com `CancellationToken`, e a UI nunca espera por eles.
 
 use crate::backend::{Backend, Snapshot, level_from_str};
-use crate::engine::{RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job, test_connection};
+use crate::engine::{
+    RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job, test_connection,
+};
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
@@ -19,8 +21,11 @@ use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{KeySource, Profile, secret_key_name};
 use promptlens_core::prompts::Style;
-use promptlens_core::quick::{QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, resolve_slots, sanitize_library};
 use promptlens_core::providers::ModelInfo;
+use promptlens_core::quick::{
+    QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, resolve_slots,
+    sanitize_library,
+};
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
 use promptlens_core::storage::{Project, Settings, canonical_project_key, new_id, now_ms};
@@ -53,7 +58,14 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Improve, Tab::Quick, Tab::Models, Tab::Rules, Tab::History, Tab::Settings];
+    pub const ALL: [Tab; 6] = [
+        Tab::Improve,
+        Tab::Quick,
+        Tab::Models,
+        Tab::Rules,
+        Tab::History,
+        Tab::Settings,
+    ];
 
     pub fn label_key(self) -> &'static str {
         match self {
@@ -266,17 +278,34 @@ pub enum SeedPlan {
     Seed,
 }
 
-pub fn seed_plan(has_profiles: bool, has_clis: bool, already_seeded: bool, user_emptied: bool) -> SeedPlan {
+pub fn seed_plan(
+    has_profiles: bool,
+    has_clis: bool,
+    already_seeded: bool,
+    user_emptied: bool,
+) -> SeedPlan {
     if has_profiles {
-        return if already_seeded { SeedPlan::Skip } else { SeedPlan::MarkSeeded };
+        return if already_seeded {
+            SeedPlan::Skip
+        } else {
+            SeedPlan::MarkSeeded
+        };
     }
     // `already_seeded` sozinho não basta para pular: pode ter sido gravado por uma execução que
     // não achou nenhuma CLI.
-    if has_clis && !user_emptied { SeedPlan::Seed } else { SeedPlan::Skip }
+    if has_clis && !user_emptied {
+        SeedPlan::Seed
+    } else {
+        SeedPlan::Skip
+    }
 }
 
 pub fn mentions_clipboard(text: &str) -> bool {
-    text.contains("{{") && text.to_ascii_lowercase().replace(' ', "").contains("{{clipboard}}")
+    text.contains("{{")
+        && text
+            .to_ascii_lowercase()
+            .replace(' ', "")
+            .contains("{{clipboard}}")
 }
 
 /// Eventos para a view raiz (efeitos que precisam de `Window`).
@@ -359,9 +388,10 @@ impl AppState {
     }
 
     pub fn project_name(&self) -> String {
-        self.project
-            .as_ref()
-            .map_or_else(|| tx(self.lang, "context.no_project").to_string(), |p| p.name.clone())
+        self.project.as_ref().map_or_else(
+            || tx(self.lang, "context.no_project").to_string(),
+            |p| p.name.clone(),
+        )
     }
 
     pub fn project_path(&self) -> Option<PathBuf> {
@@ -383,9 +413,14 @@ impl AppState {
         work: impl FnOnce(Arc<Backend>) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
-        let Some(backend) = self.backend.clone() else { return };
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
-            let out = cx.background_executor().spawn(async move { work(backend) }).await;
+            let out = cx
+                .background_executor()
+                .spawn(async move { work(backend) })
+                .await;
             let _ = this.update(cx, |state, cx| done(state, out, cx));
         })
         .detach();
@@ -422,7 +457,10 @@ impl AppState {
 
     pub fn load(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let opened = cx.background_executor().spawn(async move { Backend::open() }).await;
+            let opened = cx
+                .background_executor()
+                .spawn(async move { Backend::open() })
+                .await;
             let _ = this.update(cx, |state, cx| match opened {
                 Ok((backend, snapshot)) => {
                     state.backend = Some(backend);
@@ -448,8 +486,13 @@ impl AppState {
         self.lang = Lang::from_tag(&snap.settings.ui_language);
         self.theme = ThemePref::parse(&snap.prefs.theme);
         self.level = level_from_str(&snap.settings.context_level);
-        self.quick = match (&snap.settings.structure_id, Style::parse(&snap.settings.style)) {
-            (Some(id), _) if find_structure(id, &snap.structures).is_some() => QuickSel::Structure(id.clone()),
+        self.quick = match (
+            &snap.settings.structure_id,
+            Style::parse(&snap.settings.style),
+        ) {
+            (Some(id), _) if find_structure(id, &snap.structures).is_some() => {
+                QuickSel::Structure(id.clone())
+            }
             (_, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => QuickSel::Style(s),
             _ => QuickSel::Auto,
         };
@@ -520,7 +563,11 @@ impl AppState {
         let settings = self.settings.clone();
         self.run_bg(
             cx,
-            move |b| b.storage.save_settings(&settings).map_err(|e| e.to_string()),
+            move |b| {
+                b.storage
+                    .save_settings(&settings)
+                    .map_err(|e| e.to_string())
+            },
             |state, result, cx| state.report_save(result, cx),
         );
     }
@@ -583,7 +630,10 @@ impl AppState {
     }
 
     fn project_name_raw(&self) -> String {
-        self.project.as_ref().map(|p| p.name.clone()).unwrap_or_default()
+        self.project
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
     }
 
     /// Expande `{{branch}}`, `{{workspace}}` e `{{clipboard}}` no texto que vai ser entregue.
@@ -609,14 +659,23 @@ impl AppState {
 
     /// Sync ao abrir: puxa o que as outras máquinas mudaram (silencioso se nada mudou).
     fn startup_sync(&mut self, cx: &mut Context<Self>) {
-        if self.settings.sync_file_path.as_deref().is_none_or(|p| p.trim().is_empty()) {
+        if self
+            .settings
+            .sync_file_path
+            .as_deref()
+            .is_none_or(|p| p.trim().is_empty())
+        {
             return;
         }
         self.run_sync(SyncAction::Now, false, cx);
     }
 
     pub fn run_sync(&mut self, action: SyncAction, announce: bool, cx: &mut Context<Self>) {
-        let configured = self.settings.sync_file_path.clone().filter(|p| !p.trim().is_empty());
+        let configured = self
+            .settings
+            .sync_file_path
+            .clone()
+            .filter(|p| !p.trim().is_empty());
         if matches!(action, SyncAction::Now) && configured.is_none() {
             let text = tx(self.lang, "ui.sync_no_path").to_string();
             self.notify_user(text, cx);
@@ -662,16 +721,29 @@ impl AppState {
     pub fn open_context_file(&mut self, relative: String, cx: &mut Context<Self>) {
         let rel = Path::new(&relative);
         let unsafe_path = rel.components().any(|c| {
-            matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
         });
-        let Some(root) = self.project_path().filter(|_| !unsafe_path) else { return };
+        let Some(root) = self.project_path().filter(|_| !unsafe_path) else {
+            return;
+        };
         let path = root.join(rel);
         let editor = self.prefs.editor.clone();
         let lang = self.lang;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { WindowsFileOpener.open(&OpenRequest { path, line: None, editor }) })
+                .spawn(async move {
+                    WindowsFileOpener.open(&OpenRequest {
+                        path,
+                        line: None,
+                        editor,
+                    })
+                })
                 .await;
             if let Err(error) = result {
                 let _ = this.update(cx, |state, cx| {
@@ -687,7 +759,12 @@ impl AppState {
     // Projeto, nível e modo rápido
     // ------------------------------------------------------------------------------------
 
-    pub fn select_project(&mut self, project: Option<Project>, prompt: String, cx: &mut Context<Self>) {
+    pub fn select_project(
+        &mut self,
+        project: Option<Project>,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
         self.live_vars = Variables::default();
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project.clone();
@@ -763,7 +840,11 @@ impl AppState {
 
     pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
         self.set_quick(
-            if style == Style::Balanced { QuickSel::Auto } else { QuickSel::Style(style) },
+            if style == Style::Balanced {
+                QuickSel::Auto
+            } else {
+                QuickSel::Style(style)
+            },
             cx,
         );
     }
@@ -779,7 +860,11 @@ impl AppState {
         let source: Vec<Profile> = if self.profiles.is_empty() {
             crate::backend::profiles_from_clis(&self.clis)
         } else {
-            self.profiles.iter().filter(|p| p.enabled).cloned().collect()
+            self.profiles
+                .iter()
+                .filter(|p| p.enabled)
+                .cloned()
+                .collect()
         };
         source.into_iter().map(|p| p.label).collect()
     }
@@ -791,7 +876,11 @@ impl AppState {
     fn context_request(&self, prompt: &str) -> Request {
         let mut req = Request::new(prompt, self.level);
         req.root = self.project_path();
-        req.workspace_name = self.project.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        req.workspace_name = self
+            .project
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
         req.agent = self.settings.agent.clone();
         req.options.mask_secrets = self.prefs.mask_secrets;
 
@@ -810,7 +899,9 @@ impl AppState {
 
     /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
     pub fn refresh_context(&mut self, prompt: String, cx: &mut Context<Self>) {
-        let Some(backend) = self.backend.clone() else { return };
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
         if let Some(old) = self.ctx_cancel.take() {
             old.cancel();
         }
@@ -824,8 +915,12 @@ impl AppState {
         cx.notify();
         cx.spawn(async move |this, cx| {
             // Pequena espera: digitar rápido não dispara uma coleta por tecla.
-            cx.background_executor().timer(Duration::from_millis(350)).await;
-            let alive = this.update(cx, |state, _| state.ctx_gen == generation).unwrap_or(false);
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let alive = this
+                .update(cx, |state, _| state.ctx_gen == generation)
+                .unwrap_or(false);
             if !alive || cancel.is_cancelled() {
                 return;
             }
@@ -853,9 +948,16 @@ impl AppState {
                 id: i.id.clone(),
                 kind: i.kind.clone(),
                 label: i.label.clone(),
-                note: if i.content.ends_with("…(diff truncated)") || i.content.lines().any(|line| line == "…") { Some("trimmed".into()) } else { i.note.clone() },
+                note: if i.content.ends_with("…(diff truncated)")
+                    || i.content.lines().any(|line| line == "…")
+                {
+                    Some("trimmed".into())
+                } else {
+                    i.note.clone()
+                },
                 chars: i.chars,
-                masked: i.secrets_masked > 0 || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
+                masked: i.secrets_masked > 0
+                    || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
                 secrets_masked: i.secrets_masked,
                 masked_secrets: i.masked_secrets.clone(),
             })
@@ -865,7 +967,9 @@ impl AppState {
     }
 
     pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.phase.busy() { return; }
+        if self.phase.busy() {
+            return;
+        }
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
@@ -873,7 +977,11 @@ impl AppState {
     }
 
     pub fn context_chars(&self) -> usize {
-        self.context.iter().filter(|c| !self.excluded.contains(&c.id)).map(|c| c.chars).sum()
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .map(|c| c.chars)
+            .sum()
     }
 
     // ------------------------------------------------------------------------------------
@@ -895,8 +1003,10 @@ impl AppState {
                         Err(e) => return Err(e.to_string()),
                     }
                 }
-                let refs: Vec<(&str, &[u8])> =
-                    files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+                let refs: Vec<(&str, &[u8])> = files
+                    .iter()
+                    .map(|(n, b)| (n.as_str(), b.as_slice()))
+                    .collect();
                 store.save_all(&refs).map_err(|e| e.to_string())
             },
             |state, result, cx| state.finish_attach(result, cx),
@@ -916,7 +1026,11 @@ impl AppState {
         );
     }
 
-    fn finish_attach(&mut self, result: Result<Vec<SavedAttachment>, String>, cx: &mut Context<Self>) {
+    fn finish_attach(
+        &mut self,
+        result: Result<Vec<SavedAttachment>, String>,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(saved) => {
                 self.attachments.extend(saved);
@@ -978,13 +1092,21 @@ impl AppState {
         };
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
-        self.undo.push(UndoEntry { text: prompt.clone(), result: self.result.take() });
+        self.undo.push(UndoEntry {
+            text: prompt.clone(),
+            result: self.result.take(),
+        });
         self.phase = Phase::Gathering;
         let request = self.context_request(&prompt);
-        let preview = self.preview.as_ref().filter(|(text, block)| {
-            text == &prompt && block.level == Some(self.level)
-                && block.root == request.root.as_ref().map(|p| p.display().to_string())
-        }).map(|(_,block)| block.clone());
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|(text, block)| {
+                text == &prompt
+                    && block.level == Some(self.level)
+                    && block.root == request.root.as_ref().map(|p| p.display().to_string())
+            })
+            .map(|(_, block)| block.clone());
         let excluded = self.excluded.clone();
         let quick = self.quick.clone();
         let structure = match &quick {
@@ -1039,15 +1161,24 @@ impl AppState {
                     mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
                 });
             let clipboard = if wants_clipboard {
-                this.update(cx, |_, cx| cx.read_from_clipboard().and_then(|item| item.text())).ok().flatten()
+                this.update(cx, |_, cx| {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                })
+                .ok()
+                .flatten()
             } else {
                 None
             };
             let vars = cx
                 .background_executor()
-                .spawn(async move { Variables::from_project(var_root.as_deref(), &var_workspace, clipboard) })
+                .spawn(async move {
+                    Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
+                })
                 .await;
-            let live = Variables { clipboard: None, ..vars.clone() };
+            let live = Variables {
+                clipboard: None,
+                ..vars.clone()
+            };
             let _ = this.update(cx, |state, _| state.live_vars = live);
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
@@ -1140,19 +1271,29 @@ impl AppState {
         quick: QuickSel,
         lang: Lang,
     ) -> Enhanced {
-        let label_of =
-            |id: &str| outcome.labels.get(id).cloned().unwrap_or_else(|| id.to_string());
+        let label_of = |id: &str| {
+            outcome
+                .labels
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.to_string())
+        };
         let failed: Vec<FallbackLine> = out
             .attempts
             .iter()
             .filter(|a| !a.ok)
             .map(|a| FallbackLine {
                 from: label_of(&a.profile_id),
-                reason: a.error.as_deref().map(|e| attempt_reason(lang, a, e)).unwrap_or_default(),
+                reason: a
+                    .error
+                    .as_deref()
+                    .map(|e| attempt_reason(lang, a, e))
+                    .unwrap_or_default(),
             })
             .collect();
         let model = out.profile_id.as_deref().map(label_of).unwrap_or_default();
-        let fell_back = (!failed.is_empty() && out.profile_id.is_some()).then(|| (failed, model.clone()));
+        let fell_back =
+            (!failed.is_empty() && out.profile_id.is_some()).then(|| (failed, model.clone()));
         let masked_labels: Vec<String> = self
             .context
             .iter()
@@ -1184,7 +1325,12 @@ impl AppState {
         }
     }
 
-    fn save_history_entry(&mut self, out: &EnhanceOutput, sent_prompt: &str, cx: &mut Context<Self>) {
+    fn save_history_entry(
+        &mut self,
+        out: &EnhanceOutput,
+        sent_prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
         if !self.prefs.save_history || out.bypassed {
             return;
         }
@@ -1213,7 +1359,11 @@ impl AppState {
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.undo.pop() {
             self.result = entry.result;
-            self.phase = if self.result.is_some() { Phase::Done } else { Phase::Idle };
+            self.phase = if self.result.is_some() {
+                Phase::Done
+            } else {
+                Phase::Idle
+            };
             cx.emit(StateEvent::SetComposer(entry.text));
             cx.notify();
         }
@@ -1236,7 +1386,9 @@ impl AppState {
     }
 
     pub fn secrets_total(&self) -> usize {
-        self.result.as_ref().map_or_else(|| self.active_context_secrets(), |r| r.secrets)
+        self.result
+            .as_ref()
+            .map_or_else(|| self.active_context_secrets(), |r| r.secrets)
     }
 
     // ------------------------------------------------------------------------------------
@@ -1270,7 +1422,10 @@ impl AppState {
                     state.history = list;
                     state.history_projects = projects;
                     state.history_models = models;
-                    if state.history_selected.is_none_or(|id| !state.history.iter().any(|e| e.id == id)) {
+                    if state
+                        .history_selected
+                        .is_none_or(|id| !state.history.iter().any(|e| e.id == id))
+                    {
                         state.history_selected = state.history.first().map(|e| e.id);
                     }
                 }
@@ -1299,7 +1454,11 @@ impl AppState {
         self.history.clear();
         self.history_selected = None;
         self.history_count = 0;
-        self.run_bg(cx, |b| b.storage.history().and_then(|h| h.clear()).ok(), |_, _, _| {});
+        self.run_bg(
+            cx,
+            |b| b.storage.history().and_then(|h| h.clear()).ok(),
+            |_, _, _| {},
+        );
         cx.notify();
     }
 
@@ -1308,19 +1467,35 @@ impl AppState {
     // ------------------------------------------------------------------------------------
 
     /// Grava uma regra (nova ou existente). `project_only` vale só para o projeto atual.
-    pub fn save_rule(&mut self, id: Option<String>, text: String, project_only: bool, cx: &mut Context<Self>) {
+    pub fn save_rule(
+        &mut self,
+        id: Option<String>,
+        text: String,
+        project_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         let scope = if project_only {
-            self.project_key().map(|k| project_scope(&k)).unwrap_or_default()
+            self.project_key()
+                .map(|k| project_scope(&k))
+                .unwrap_or_default()
         } else {
             String::new()
         };
         let mut rules = self.rules.clone();
-        match id.as_ref().and_then(|id| rules.iter_mut().find(|r| &r.id == id)) {
+        match id
+            .as_ref()
+            .and_then(|id| rules.iter_mut().find(|r| &r.id == id))
+        {
             Some(rule) => {
                 rule.text = text;
                 rule.scope = scope;
             }
-            None => rules.push(Rule { id: new_id(), text, scope, enabled: true }),
+            None => rules.push(Rule {
+                id: new_id(),
+                text,
+                scope,
+                enabled: true,
+            }),
         }
         self.persist_rules(rules, cx);
     }
@@ -1355,20 +1530,38 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn save_structure(&mut self, id: Option<String>, label: String, sections: Vec<String>, cx: &mut Context<Self>) {
+    pub fn save_structure(
+        &mut self,
+        id: Option<String>,
+        label: String,
+        sections: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let mut list = self.structures.clone();
-        match id.as_ref().and_then(|id| list.iter_mut().find(|s| &s.id == id)) {
+        match id
+            .as_ref()
+            .and_then(|id| list.iter_mut().find(|s| &s.id == id))
+        {
             Some(s) => {
                 s.label = label;
                 s.sections = sections;
             }
-            None => list.push(Structure { id: format!("custom-{}", new_id()), label, sections }),
+            None => list.push(Structure {
+                id: format!("custom-{}", new_id()),
+                label,
+                sections,
+            }),
         }
         self.persist_structures(list, cx);
     }
 
     pub fn delete_structure(&mut self, id: &str, cx: &mut Context<Self>) {
-        let list: Vec<Structure> = self.structures.iter().filter(|s| s.id != id).cloned().collect();
+        let list: Vec<Structure> = self
+            .structures
+            .iter()
+            .filter(|s| s.id != id)
+            .cloned()
+            .collect();
         if self.settings.structure_id.as_deref() == Some(id) {
             self.settings.structure_id = None;
             self.quick = QuickSel::Auto;
@@ -1426,8 +1619,16 @@ impl AppState {
     /// Variáveis vivas para disparar um Quick Prompt: sem processos, sem rede (`.git/HEAD` +
     /// clipboard só se o texto o mencionar).
     pub fn quick_vars(&self, text: &str, cx: &gpui::App) -> Variables {
-        let clipboard = if mentions_clipboard(text) { cx.read_from_clipboard().and_then(|item| item.text()) } else { None };
-        Variables::from_project_fast(self.project_path().as_deref(), &self.project_name_raw(), clipboard)
+        let clipboard = if mentions_clipboard(text) {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        Variables::from_project_fast(
+            self.project_path().as_deref(),
+            &self.project_name_raw(),
+            clipboard,
+        )
     }
 
     /// Cria ou atualiza um snippet. Pedir um slot ocupado (no mesmo escopo) desafixa o ocupante.
@@ -1453,14 +1654,6 @@ impl AppState {
         self.persist_quick(lib, cx);
     }
 
-    /// Fixa/desafixa um snippet num slot. Só mexe no slot pedido (e no ocupante dele).
-    pub fn set_quick_slot(&mut self, id: &str, slot: Option<u8>, cx: &mut Context<Self>) {
-        let mut lib = self.quick_lib.clone();
-        if assign_slot(&mut lib.prompts, id, slot, now_ms()) {
-            self.persist_quick(lib, cx);
-        }
-    }
-
     pub fn save_quick_folder(&mut self, mut folder: QuickFolder, cx: &mut Context<Self>) {
         if folder.id.is_empty() {
             folder.id = new_id();
@@ -1479,7 +1672,11 @@ impl AppState {
         let now = now_ms();
         let mut lib = self.quick_lib.clone();
         lib.folders.retain(|f| f.id != id);
-        for p in lib.prompts.iter_mut().filter(|p| p.folder_id.as_deref() == Some(id)) {
+        for p in lib
+            .prompts
+            .iter_mut()
+            .filter(|p| p.folder_id.as_deref() == Some(id))
+        {
             p.folder_id = None;
             p.updated_at = now;
         }
@@ -1498,7 +1695,9 @@ impl AppState {
     /// Reordena uma pasta (`delta` = -1 sobe, +1 desce) entre as pastas.
     pub fn move_quick_folder(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
         let mut lib = self.quick_lib.clone();
-        let Some(from) = lib.folders.iter().position(|f| f.id == id) else { return };
+        let Some(from) = lib.folders.iter().position(|f| f.id == id) else {
+            return;
+        };
         let to = from.saturating_add_signed(delta).min(lib.folders.len() - 1);
         if to != from {
             let folder = lib.folders.remove(from);
@@ -1568,7 +1767,11 @@ impl AppState {
         let source: Vec<Profile> = if self.profiles.is_empty() {
             crate::backend::profiles_from_clis(&self.clis)
         } else {
-            self.profiles.iter().filter(|p| p.enabled).cloned().collect()
+            self.profiles
+                .iter()
+                .filter(|p| p.enabled)
+                .cloned()
+                .collect()
         };
         let first = source.first()?;
         Some(model_line(lang, first))
@@ -1579,7 +1782,9 @@ impl AppState {
         let mut profiles = self.profiles.clone();
         let before = profiles.len();
         for cli in &self.clis {
-            if only.is_some_and(|k| k != cli.kind) || profiles.iter().any(|p| p.preset == cli.kind.preset_id()) {
+            if only.is_some_and(|k| k != cli.kind)
+                || profiles.iter().any(|p| p.preset == cli.kind.preset_id())
+            {
                 continue;
             }
             profiles.push(Profile::from_preset(&new_id(), cli.kind.preset_id()));
@@ -1628,7 +1833,12 @@ impl AppState {
     }
 
     pub fn remove_profile(&mut self, id: &str, cx: &mut Context<Self>) {
-        let profiles: Vec<Profile> = self.profiles.iter().filter(|p| p.id != id).cloned().collect();
+        let profiles: Vec<Profile> = self
+            .profiles
+            .iter()
+            .filter(|p| p.id != id)
+            .cloned()
+            .collect();
         let key = secret_key_name(id);
         self.run_bg(cx, move |b| b.secrets.delete(&key).ok(), |_, _, _| {});
         self.persist_profiles(profiles, cx);
@@ -1646,7 +1856,9 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage.save_profiles(profiles.clone()).map_err(|e| e.to_string())?;
+                b.storage
+                    .save_profiles(profiles.clone())
+                    .map_err(|e| e.to_string())?;
                 Ok::<_, String>(b.key_sources(&profiles, allow_env))
             },
             |state, result, cx| {
@@ -1682,8 +1894,16 @@ impl AppState {
         self.persist_profiles(profiles, cx);
     }
 
-    pub fn test_profile(&mut self, profile: Profile, key: Option<String>, for_draft: bool, cx: &mut Context<Self>) {
-        let Some(backend) = self.backend.clone() else { return };
+    pub fn test_profile(
+        &mut self,
+        profile: Profile,
+        key: Option<String>,
+        for_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
         let id = profile.id.clone();
         self.conn.insert(id.clone(), Conn::Testing);
         if for_draft && let Some(d) = &mut self.draft {
@@ -1694,8 +1914,8 @@ impl AppState {
         let lang = self.lang;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let handle =
-                promptlens_core::runtime::shared().spawn(test_connection(backend, profile, key, allow_env));
+            let handle = promptlens_core::runtime::shared()
+                .spawn(test_connection(backend, profile, key, allow_env));
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
                 let conn = match &outcome {
@@ -1717,7 +1937,10 @@ impl AppState {
     }
 
     pub fn average_ms(&self, profile_id: &str) -> Option<u64> {
-        self.telemetry.stats(profile_id).filter(|s| s.runs > 0).map(|s| s.average_ms())
+        self.telemetry
+            .stats(profile_id)
+            .filter(|s| s.runs > 0)
+            .map(|s| s.average_ms())
     }
 
     pub fn set_fallback_on(&mut self, on: FallbackOn, cx: &mut Context<Self>) {
@@ -1744,7 +1967,9 @@ impl AppState {
 fn attempt_reason(lang: Lang, attempt: &Attempt, raw: &str) -> String {
     match promptlens_core::i18n::keys().find(|k| *k == raw) {
         Some(key) => tx(lang, key).to_string(),
-        None => attempt.class.map_or_else(|| raw.to_string(), |c| format!("{c:?}").to_lowercase()),
+        None => attempt
+            .class
+            .map_or_else(|| raw.to_string(), |c| format!("{c:?}").to_lowercase()),
     }
 }
 
@@ -1752,7 +1977,11 @@ fn attempt_reason(lang: Lang, attempt: &Attempt, raw: &str) -> String {
 /// `<agente> · <modelo> · <esforço>` de um perfil (`—`/`Auto` quando não definido).
 pub fn model_line(lang: Lang, profile: &Profile) -> String {
     let model = promptlens_core::presets::effective_model(profile);
-    let model = if model.is_empty() { trx(lang, "ui.model_default", &[]) } else { model };
+    let model = if model.is_empty() {
+        trx(lang, "ui.model_default", &[])
+    } else {
+        model
+    };
     let effort = match profile.effort.as_deref() {
         Some("low") => "Low",
         Some("medium") => "Medium",
@@ -1784,7 +2013,13 @@ mod tests {
         let labels: Vec<_> = quick_choices().iter().map(QuickSel::label_key).collect();
         assert_eq!(
             labels,
-            ["ui.mode_auto", "ui.mode_bugfix", "ui.mode_sdd", "ui.mode_refactor", "ui.mode_review"]
+            [
+                "ui.mode_auto",
+                "ui.mode_bugfix",
+                "ui.mode_sdd",
+                "ui.mode_refactor",
+                "ui.mode_review"
+            ]
         );
     }
 
@@ -1829,7 +2064,10 @@ mod tests {
         let mut state = AppState::new();
         assert_eq!(state.primary_model_line(Lang::En), None);
         state.profiles = vec![cc];
-        assert_eq!(state.primary_model_line(Lang::En).as_deref(), Some("Claude Code · sonnet · High"));
+        assert_eq!(
+            state.primary_model_line(Lang::En).as_deref(),
+            Some("Claude Code · sonnet · High")
+        );
     }
 
     #[test]
@@ -1848,16 +2086,33 @@ mod tests {
         assert_eq!(Tab::Quick.label_key(), "ui.nav_quick");
 
         let mut state = AppState::new();
-        let pin = |id: &str, slot: u8, scope: QuickScope| QuickPrompt { pin_slot: Some(slot), scope, ..QuickPrompt::new(id, id, "x", 1) };
+        let pin = |id: &str, slot: u8, scope: QuickScope| QuickPrompt {
+            pin_slot: Some(slot),
+            scope,
+            ..QuickPrompt::new(id, id, "x", 1)
+        };
         state.quick_lib.prompts = vec![
             pin("g4", 4, QuickScope::Global),
             pin("g5", 5, QuickScope::Global),
             pin("other", 1, QuickScope::project("c:/other")),
         ];
-        let ids = |s: &AppState| s.quick_slots().iter().map(|p| p.as_ref().map_or("-".to_string(), |p| p.id.clone())).collect::<Vec<_>>();
-        assert_eq!(ids(&state), ["-", "-", "-", "g4", "g5", "-", "-", "-"], "projeto alheio não aparece");
+        let ids = |s: &AppState| {
+            s.quick_slots()
+                .iter()
+                .map(|p| p.as_ref().map_or("-".to_string(), |p| p.id.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&state),
+            ["-", "-", "-", "g4", "g5", "-", "-", "-"],
+            "projeto alheio não aparece"
+        );
         state.quick_lib.prompts.retain(|p| p.id != "g4");
-        assert_eq!(ids(&state), ["-", "-", "-", "-", "g5", "-", "-", "-"], "desfixar o 4 não desloca o 5");
+        assert_eq!(
+            ids(&state),
+            ["-", "-", "-", "-", "g5", "-", "-", "-"],
+            "desfixar o 4 não desloca o 5"
+        );
     }
 
     #[test]
@@ -1880,8 +2135,13 @@ fn preview_matches_selected_payload_after_exclusion() {
     use promptlens_core::context::Item;
     let mut block = ContextBlock {
         items: vec![
-            Item::new("git:diff", "git", "Diff", "x".repeat(4000) + "…(diff truncated)")
-                .with_redactions(2, Vec::new()),
+            Item::new(
+                "git:diff",
+                "git",
+                "Diff",
+                "x".repeat(4000) + "…(diff truncated)",
+            )
+            .with_redactions(2, Vec::new()),
             Item::new("file:a", "file", "a", "ação".into()),
         ],
         secrets_masked: 2,
@@ -1896,7 +2156,10 @@ fn preview_matches_selected_payload_after_exclusion() {
     filter_preview(&mut block, &state.excluded);
     assert_eq!(block.secrets_masked, 0);
     assert_eq!(state.context_chars(), 4);
-    assert_eq!(state.context_chars(), block.items.iter().map(|item| item.chars).sum::<usize>());
+    assert_eq!(
+        state.context_chars(),
+        block.items.iter().map(|item| item.chars).sum::<usize>()
+    );
     assert!(!block.to_xml().contains("truncated"));
     assert!(block.to_xml().contains("ação"));
 }

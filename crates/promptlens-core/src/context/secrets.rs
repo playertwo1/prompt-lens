@@ -78,7 +78,10 @@ fn preceding_var_name(text: &str, start: usize) -> Option<&str> {
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let prefix = text[line_start..start].trim_end();
     let prefix = prefix.trim_end_matches(['"', '\'', '`']).trim_end();
-    let prefix = prefix.strip_suffix('=').or_else(|| prefix.strip_suffix(':'))?.trim_end();
+    let prefix = prefix
+        .strip_suffix('=')
+        .or_else(|| prefix.strip_suffix(':'))?
+        .trim_end();
     let prefix = prefix.trim_end_matches(['"', '\'']).trim_end();
     let name_start = prefix
         .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
@@ -100,7 +103,12 @@ struct Tracker {
 
 impl Tracker {
     fn new(typed: bool) -> Self {
-        Self { typed, count: 0, entries: Vec::new(), kind_seq: HashMap::new() }
+        Self {
+            typed,
+            count: 0,
+            entries: Vec::new(),
+            kind_seq: HashMap::new(),
+        }
     }
 
     /// Registra uma redação e devolve o token substituto (preservando `\n` de `matched`).
@@ -109,22 +117,36 @@ impl Tracker {
         let norm = normalize_label(label);
         let typed_placeholder = if named {
             let ph = format!("[REDACTED_{norm}]");
-            if let Some(existing) =
-                self.entries.iter_mut().find(|e| e.label == norm && e.placeholder == ph)
+            if let Some(existing) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.label == norm && e.placeholder == ph)
             {
                 existing.count += 1;
             } else {
-                self.entries.push(RedactionEntry { label: norm, placeholder: ph.clone(), count: 1 });
+                self.entries.push(RedactionEntry {
+                    label: norm,
+                    placeholder: ph.clone(),
+                    count: 1,
+                });
             }
             ph
         } else {
             let seq = self.kind_seq.entry(norm.clone()).or_insert(0);
             *seq += 1;
             let ph = format!("[REDACTED_{norm}_{seq}]");
-            self.entries.push(RedactionEntry { label: norm, placeholder: ph.clone(), count: 1 });
+            self.entries.push(RedactionEntry {
+                label: norm,
+                placeholder: ph.clone(),
+                count: 1,
+            });
             ph
         };
-        let token = if self.typed { typed_placeholder.as_str() } else { REDACTED };
+        let token = if self.typed {
+            typed_placeholder.as_str()
+        } else {
+            REDACTED
+        };
         let newlines = matched.bytes().filter(|&b| b == b'\n').count();
         if newlines == 0 {
             token.to_string()
@@ -181,28 +203,51 @@ static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
 });
 static KEY_END: LazyLock<Regex> =
     LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*-----END [A-Z ]*PRIVATE KEY-----"));
-static KEY_LINE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*[A-Za-z0-9+/=]+\s*$"));
+static KEY_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*[A-Za-z0-9+/=]+\s*$"));
 static DASHED_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}"));
 
 const SECRET_PATTERN_SPECS: &[(&str, &str, bool)] = &[
-    (r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}", "STRIPE_KEY", false),
+    (
+        r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",
+        "STRIPE_KEY",
+        false,
+    ),
     (r"\bgh[pousr]_[A-Za-z0-9]{20,}", "GITHUB_TOKEN", false),
     (r"\bgithub_pat_[A-Za-z0-9_]{20,}", "GITHUB_TOKEN", false),
     (r"\bglpat-[A-Za-z0-9_-]{20,}", "GITLAB_TOKEN", false),
     (r"\bnpm_[A-Za-z0-9]{36}\b", "NPM_TOKEN", false),
     (r"\bAIza[0-9A-Za-z_-]{35}", "GOOGLE_API_KEY", true),
     (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "AWS_ACCESS_KEY", false),
-    (r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}", "SLACK_TOKEN", false),
-    (r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "JWT_TOKEN", false),
+    (
+        r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}",
+        "SLACK_TOKEN",
+        false,
+    ),
+    (
+        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        "JWT_TOKEN",
+        false,
+    ),
     (r"\bhf_[A-Za-z0-9]{30,}\b", "HF_TOKEN", false),
     (r"\bxai-[A-Za-z0-9]{32,}", "XAI_API_KEY", false),
     (r"\bgsk_[A-Za-z0-9]{32,}", "GROQ_API_KEY", false),
-    (r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}", "SENDGRID_KEY", false),
+    (
+        r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}",
+        "SENDGRID_KEY",
+        false,
+    ),
     (r"\bwhsec_[A-Za-z0-9+/=]{24,}", "WEBHOOK_SECRET", false),
     (r"\bdo[por]_v1_[a-f0-9]{64}\b", "DIGITALOCEAN_TOKEN", false),
-    (r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}", "TELEGRAM_BOT_TOKEN", true),
-    (r"\bhooks\.slack\.com/services/[A-Za-z0-9_/-]{20,}", "SLACK_WEBHOOK", false),
+    (
+        r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}",
+        "TELEGRAM_BOT_TOKEN",
+        true,
+    ),
+    (
+        r"\bhooks\.slack\.com/services/[A-Za-z0-9_/-]{20,}",
+        "SLACK_WEBHOOK",
+        false,
+    ),
 ];
 
 static SECRET_PATTERNS: LazyLock<Vec<Regex>> =
@@ -213,8 +258,7 @@ static SECRET_PATTERNS_SET: LazyLock<RegexSet> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("RegexSet inválido em SECRET_PATTERNS: {e}"))
 });
 
-const SECRET_WORD: &str =
-    r"(?:(?:api|private|access|auth|encryption|signing)[_-]?key|token|secret|passw(?:or)?d|credential)";
+const SECRET_WORD: &str = r"(?:(?:api|private|access|auth|encryption|signing)[_-]?key|token|secret|passw(?:or)?d|credential)";
 
 fn secret_name() -> String {
     format!("[A-Za-z0-9_]{{0,80}}{SECRET_WORD}[A-Za-z0-9_]{{0,80}}")
@@ -234,16 +278,14 @@ static SECRET_ONLY_GATE: LazyLock<RegexSet> = LazyLock::new(|| {
 
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| re_i(r"\b([a-z][a-z0-9+.-]{1,20}://[^\s:@/]*:)([^\s@/]+)@"));
-static BEARER: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})"));
+static BEARER: LazyLock<Regex> = LazyLock::new(|| re(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})"));
 static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     re_i(r#"\b(authorization["']?[ \t]*[:=][ \t]*["']?(?:[A-Za-z]+[ \t]+)?)([^\s"',;]{6,})"#)
 });
 static ACCOUNT_KEY: LazyLock<Regex> =
     LazyLock::new(|| re_i(r#"\b(AccountKey[ \t]*=[ \t]*)([^\s"',;]{6,})"#));
-static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"((?:^|\s)(?:-u|--user|--proxy-user)[ =]+["']?[^\s:"']+:)([^\s"']+)"#)
-});
+static USER_FLAG: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"((?:^|\s)(?:-u|--user|--proxy-user)[ =]+["']?[^\s:"']+:)([^\s"']+)"#));
 static SECRET_FLAG: LazyLock<Regex> = LazyLock::new(|| {
     re_i(&format!(
         r#"(^|\s)(--?[A-Za-z0-9_-]{{0,80}}{SECRET_WORD}[A-Za-z0-9_-]{{0,80}}[ \t]+)("[^"\n]{{6,}}"|'[^'\n]{{6,}}'|[^\s-]\S{{5,}})"#
@@ -256,7 +298,10 @@ static SECRET_QUOTED: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    re_i(&format!(r#"\b({})(["']?\s*[:=]\s*["']?)([^\s"',;]{{6,}})"#, secret_name()))
+    re_i(&format!(
+        r#"\b({})(["']?\s*[:=]\s*["']?)([^\s"',;]{{6,}})"#,
+        secret_name()
+    ))
 });
 
 const GIVEN: &str = r#"(?:["']?\]?\s*(?::\s*[A-Za-z_][A-Za-z0-9_.<>\[\]|? ]{0,40}?\s*=|:=|=>|[:=])|["']\s*,|["']?[\])]{0,2}\s*(?:\?\?|\|\||\bor\b))\s*"#;
@@ -431,10 +476,12 @@ fn mask_contextual_secrets<'a>(mut out: Cow<'a, str>, tracker: &mut Tracker) -> 
             let name = group(c, 1);
             let value = group(c, 3);
             // Valores que são chamadas de função (`readPassword()`) são código, não segredo.
-            (!is_count(name, value) && !is_already_redacted(value) && !value.contains('(')).then(|| {
-                let token = tracker.mask(value, name, true);
-                format!("{name}{}{token}", group(c, 2))
-            })
+            (!is_count(name, value) && !is_already_redacted(value) && !value.contains('(')).then(
+                || {
+                    let token = tracker.mask(value, name, true);
+                    format!("{name}{}{token}", group(c, 2))
+                },
+            )
         });
     }
     out
@@ -459,7 +506,9 @@ fn redact_secrets_cow<'a>(text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> 
 /// `-sk-…` precedido de nome (`my-sk-card`, `--rk-colors-…`) é identificador, não chave.
 fn continues_name(text: &str, offset: usize) -> bool {
     let mut before = text[..offset].chars().rev();
-    let Some(prev) = before.next() else { return false };
+    let Some(prev) = before.next() else {
+        return false;
+    };
     let earlier = before.next();
     if prev == '-' && earlier != Some('\n') && earlier != Some(':') {
         return true;
@@ -490,10 +539,9 @@ fn redact_code_cow<'a>(text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> {
                 (m.as_str(), '"')
             } else if let Some(m) = c.get(3) {
                 (m.as_str(), '\'')
-            } else if let Some(m) = c.get(4) {
-                (m.as_str(), '`')
             } else {
-                return None;
+                let m = c.get(4)?;
+                (m.as_str(), '`')
             };
             let plausible = value.chars().any(|ch| ch.is_ascii_alphabetic())
                 && value.chars().any(|ch| ch.is_ascii_digit())
@@ -551,14 +599,22 @@ pub fn redact_secrets_counted(text: &str) -> (String, usize) {
 pub fn redact_secrets_detailed(text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(true);
     let out = redact_secrets_cow(text, &mut tracker);
-    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
 }
 
 /// Como [`redact_secrets_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
 pub fn redact_secrets_with_entries(text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(false);
     let out = redact_secrets_cow(text, &mut tracker);
-    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
 }
 
 /// Para código-fonte: bem mais conservadora, para não destruir identificadores.
@@ -576,14 +632,22 @@ pub fn redact_code_counted(text: &str) -> (String, usize) {
 pub fn redact_code_detailed(text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(true);
     let out = redact_code_cow(text, &mut tracker);
-    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
 }
 
 /// Como [`redact_code_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
 pub fn redact_code_with_entries(text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(false);
     let out = redact_code_cow(text, &mut tracker);
-    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
 }
 
 fn basename(path: &str) -> &str {
@@ -611,14 +675,22 @@ pub fn redact_file_counted(path: &str, text: &str) -> (String, usize) {
 pub fn redact_file_detailed(path: &str, text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(true);
     let out = redact_file_cow(path, text, &mut tracker);
-    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
 }
 
 /// Como [`redact_file_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
 pub fn redact_file_with_entries(path: &str, text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(false);
     let out = redact_file_cow(path, text, &mut tracker);
-    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
 }
 
 /// Verifica se o texto contém alguma marca de segredo já mascarado (`[redacted]` ou `[REDACTED_*]`).
@@ -638,11 +710,17 @@ mod zero_copy_tests {
         assert_eq!(t1.count, 0);
 
         let mut t2 = Tracker::new(false);
-        assert!(matches!(redact_secrets_cow(clean, &mut t2), Cow::Borrowed(_)));
+        assert!(matches!(
+            redact_secrets_cow(clean, &mut t2),
+            Cow::Borrowed(_)
+        ));
         assert_eq!(t2.count, 0);
 
         let mut t3 = Tracker::new(false);
-        assert!(matches!(redact_file_cow("config.toml", clean, &mut t3), Cow::Borrowed(_)));
+        assert!(matches!(
+            redact_file_cow("config.toml", clean, &mut t3),
+            Cow::Borrowed(_)
+        ));
         assert_eq!(t3.count, 0);
     }
 }

@@ -3,7 +3,7 @@
 //! Todo `git` roda sem shell, sem janela de console no Windows, com timeout e
 //! cancelamento cooperativo (o processo filho é morto ao cancelar).
 
-use super::cancel::{Cancelled, CancellationToken};
+use super::cancel::{CancellationToken, Cancelled};
 use super::files::{
     Excludes, is_agent_config, is_personal_notes, is_sensitive, sensitive_pathspecs,
 };
@@ -22,8 +22,16 @@ use std::time::{Duration, Instant};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const LOCKFILES: &[&str] = &[
-    "*.lock", "*.lockb", "*.lockfile", "*-lock.json", "*-lock.yaml", "*-lock.yml", "*.lock.json",
-    "*.lock.hcl", "npm-shrinkwrap.json", "go.sum",
+    "*.lock",
+    "*.lockb",
+    "*.lockfile",
+    "*-lock.json",
+    "*-lock.yaml",
+    "*-lock.yml",
+    "*.lock.json",
+    "*.lock.hcl",
+    "npm-shrinkwrap.json",
+    "go.sum",
 ];
 pub const MAX_DIFF_EXCLUSIONS: usize = 300;
 pub const MAX_STATUS_LINES: usize = 60;
@@ -38,20 +46,29 @@ fn run_git(
 ) -> Result<Option<String>, Cancelled> {
     cancel.check()?;
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=never", "-c", "core.fsmonitor=false"])
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.args([
+        "-c",
+        "core.quotepath=off",
+        "-c",
+        "color.ui=never",
+        "-c",
+        "core.fsmonitor=false",
+    ])
+    .args(args)
+    .current_dir(root)
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let Ok(mut child) = cmd.spawn() else { return Ok(None) };
+    let Ok(mut child) = cmd.spawn() else {
+        return Ok(None);
+    };
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
         return Ok(None);
@@ -69,7 +86,9 @@ fn run_git(
     // limite o cano é fechado e o git termina com SIGPIPE/EPIPE.
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = (&mut stdout).take(max_bytes as u64 + 1).read_to_end(&mut buf);
+        let _ = (&mut stdout)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut buf);
         reader_done_flag.store(true, Ordering::Release);
         let mut done = reader_signal.0.lock().unwrap_or_else(|e| e.into_inner());
         *done = true;
@@ -87,7 +106,10 @@ fn run_git(
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
-            let (g, wait_res) = signal.1.wait_timeout(guard, remaining).unwrap_or_else(|e| e.into_inner());
+            let (g, wait_res) = signal
+                .1
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
             guard = g;
             if wait_res.timed_out() {
                 break;
@@ -181,7 +203,10 @@ pub fn is_git_repo(root: &Path, cancel: &CancellationToken) -> Result<bool, Canc
     Ok(out.is_some_and(|s| s.trim() == "true"))
 }
 
-pub fn current_branch(root: &Path, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
+pub fn current_branch(
+    root: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, Cancelled> {
     cancel.check()?;
     if std::env::var_os("GIT_DIR").is_none() && std::env::var_os("GIT_WORK_TREE").is_none() {
         return Ok(crate::variables::read_branch_fast(root));
@@ -197,7 +222,10 @@ pub fn current_branch(root: &Path, cancel: &CancellationToken) -> Result<Option<
 }
 
 /// `ls-files -co --exclude-standard` (rastreados + novos não ignorados).
-pub fn git_files(root: &Path, cancel: &CancellationToken) -> Result<Option<Vec<String>>, Cancelled> {
+pub fn git_files(
+    root: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<String>>, Cancelled> {
     let out = run_git(
         root,
         &args(&["ls-files", "-co", "--exclude-standard", "-z"]),
@@ -206,7 +234,11 @@ pub fn git_files(root: &Path, cancel: &CancellationToken) -> Result<Option<Vec<S
         cancel,
     )?;
     Ok(out.map(|s| {
-        s.split('\0').filter(|p| !p.is_empty()).take(50_000).map(str::to_string).collect()
+        s.split('\0')
+            .filter(|p| !p.is_empty())
+            .take(50_000)
+            .map(str::to_string)
+            .collect()
     }))
 }
 
@@ -253,7 +285,9 @@ pub fn git_status(
         if !line.is_empty() && !line.starts_with("?? ") {
             has_tracked_changes = true;
         }
-        let Some(path) = porcelain_path(line) else { continue };
+        let Some(path) = porcelain_path(line) else {
+            continue;
+        };
         if is_sensitive(&path) || is_personal_notes(&path) || excludes.is_excluded(&path) {
             continue;
         }
@@ -269,7 +303,11 @@ pub fn git_status(
         }
         text.push_str(&l);
     }
-    Ok(Some(GitStatus { text, changed, has_tracked_changes }))
+    Ok(Some(GitStatus {
+        text,
+        changed,
+        has_tracked_changes,
+    }))
 }
 
 pub fn git_log(root: &Path, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
@@ -391,7 +429,11 @@ pub(super) fn git_diff_with_mask(
     let mut kept_entries = 0usize;
     let mut tokens = names.split('\0').filter(|t| !t.is_empty());
     while let Some(status) = tokens.next() {
-        let n_paths = if status.starts_with('R') || status.starts_with('C') { 2 } else { 1 };
+        let n_paths = if status.starts_with('R') || status.starts_with('C') {
+            2
+        } else {
+            1
+        };
         let paths: Vec<&str> = tokens.by_ref().take(n_paths).collect();
         if paths.is_empty() {
             continue;
@@ -417,8 +459,24 @@ pub(super) fn git_diff_with_mask(
     patch_args.extend(specs);
 
     let (stat_res, patch_res) = std::thread::scope(|s| {
-        let h_stat = s.spawn(|| run_git(root, &stat_args, Duration::from_millis(4000), 4_000_000, cancel));
-        let h_patch = s.spawn(|| run_git(root, &patch_args, Duration::from_millis(4000), 4_000_000, cancel));
+        let h_stat = s.spawn(|| {
+            run_git(
+                root,
+                &stat_args,
+                Duration::from_millis(4000),
+                4_000_000,
+                cancel,
+            )
+        });
+        let h_patch = s.spawn(|| {
+            run_git(
+                root,
+                &patch_args,
+                Duration::from_millis(4000),
+                4_000_000,
+                cancel,
+            )
+        });
         let stat_res = h_stat.join().unwrap_or(Err(Cancelled));
         let patch_res = h_patch.join().unwrap_or(Err(Cancelled));
         (stat_res, patch_res)
@@ -487,7 +545,11 @@ pub(super) fn git_diff_with_mask(
     } else {
         text.push_str(redacted.trim_end());
     }
-    Ok(Some(GitDiff { text, masked, entries }))
+    Ok(Some(GitDiff {
+        text,
+        masked,
+        entries,
+    }))
 }
 
 /// Divide o patch em blocos que começam em `diff --git `.

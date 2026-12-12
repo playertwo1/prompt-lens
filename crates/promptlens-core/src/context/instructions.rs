@@ -2,7 +2,7 @@
 //! `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, specs, regras modulares e README.
 
 use super::Item;
-use super::cancel::{Cancelled, CancellationToken};
+use super::cancel::{CancellationToken, Cancelled};
 use super::files::{basename, read_text};
 use super::secrets::{RedactionEntry, redact_file_with_entries};
 use fancy_regex::Regex;
@@ -48,12 +48,16 @@ fn re_i(p: &str) -> Regex {
 }
 
 static MODULAR: LazyLock<Regex> = LazyLock::new(|| {
-    re_i(r"^(?:\.claude/rules/[^/]+\.md|\.cursor/rules/[^/]+\.mdc?|\.github/instructions/[^/]+\.instructions\.md)$")
+    re_i(
+        r"^(?:\.claude/rules/[^/]+\.md|\.cursor/rules/[^/]+\.mdc?|\.github/instructions/[^/]+\.instructions\.md)$",
+    )
 });
 static README_NAME: LazyLock<Regex> = LazyLock::new(|| re_i(r"^readme(\.md|\.rst|\.txt)?$"));
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,4})\s+(.*)$").unwrap());
 static WANTED_HEADING: LazyLock<Regex> = LazyLock::new(|| {
-    re_i(r"install|setup|getting started|usage|develop|test|build|run|contribut|architecture|structure|overview|stack|scripts|commands")
+    re_i(
+        r"install|setup|getting started|usage|develop|test|build|run|contribut|architecture|structure|overview|stack|scripts|commands",
+    )
 });
 static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static MD_IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
@@ -77,11 +81,19 @@ fn unquote(s: &str) -> String {
 /// Lê o frontmatter YAML mínimo (`alwaysApply`, `globs`, `paths`, `description`).
 pub fn parse_frontmatter(text: &str) -> Frontmatter {
     let text = text.trim_start_matches('\u{feff}');
-    let mut fm = Frontmatter { body: text.to_string(), ..Default::default() };
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+    let mut fm = Frontmatter {
+        body: text.to_string(),
+        ..Default::default()
+    };
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
         return fm;
     };
-    let Some(end) = rest.find("\n---") else { return fm };
+    let Some(end) = rest.find("\n---") else {
+        return fm;
+    };
     let header = &rest[..end];
     let after = &rest[end + 4..];
     fm.body = after.trim_start_matches(['\r', '\n']).to_string();
@@ -95,7 +107,9 @@ pub fn parse_frontmatter(text: &str) -> Frontmatter {
             }
             in_list = false;
         }
-        let Some((key, value)) = trimmed.split_once(':') else { continue };
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
         let value = value.trim();
         match key.trim() {
             "alwaysApply" => fm.always_apply = value.eq_ignore_ascii_case("true"),
@@ -105,7 +119,8 @@ pub fn parse_frontmatter(text: &str) -> Frontmatter {
                     in_list = true;
                 } else {
                     let inner = value.trim_start_matches('[').trim_end_matches(']');
-                    fm.globs.extend(inner.split(',').map(unquote).filter(|g| !g.is_empty()));
+                    fm.globs
+                        .extend(inner.split(',').map(unquote).filter(|g| !g.is_empty()));
                 }
             }
             _ => {}
@@ -117,7 +132,10 @@ pub fn parse_frontmatter(text: &str) -> Frontmatter {
 fn is_unconditional(fm: &Frontmatter) -> bool {
     fm.always_apply
         || fm.globs.is_empty()
-        || fm.globs.iter().any(|g| g == "*" || g == "**" || g == "**/*")
+        || fm
+            .globs
+            .iter()
+            .any(|g| g == "*" || g == "**" || g == "**/*")
 }
 
 #[derive(Debug, Clone)]
@@ -268,10 +286,15 @@ pub(super) fn read_project_rules_with_mask(
         if used >= budget {
             break;
         }
-        if let Some((text, n, entries)) = read_masked(root, rel, 200_000, mask_secrets, &mut out.masked) {
+        if let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
             let content = cap(&text, MAX_RULE_CHARS.min(budget - used));
             used += content.chars().count();
-            out.extras.push(Item::new(&format!("extra:{rel}"), "file", rel, content).with_redactions(n, entries));
+            out.extras.push(
+                Item::new(&format!("extra:{rel}"), "file", rel, content)
+                    .with_redactions(n, entries),
+            );
         }
     }
 
@@ -284,7 +307,9 @@ pub(super) fn read_project_rules_with_mask(
         if spec_used >= half {
             break;
         }
-        if let Some((text, n, entries)) = read_masked(root, rel, 200_000, mask_secrets, &mut out.masked) {
+        if let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
             let content = cap(&text, MAX_RULE_CHARS.min(half - spec_used));
             spec_used += content.chars().count();
             out.specs.push(
@@ -302,7 +327,11 @@ pub(super) fn read_project_rules_with_mask(
     let mut unconditional = 0usize;
     for rel in modular.into_iter().take(MAX_MODULAR_READS) {
         cancel.check()?;
-        let Some((text, n, entries)) = read_masked(root, rel, 200_000, mask_secrets, &mut out.masked) else { continue };
+        let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        else {
+            continue;
+        };
         let fm = parse_frontmatter(&text);
         if is_unconditional(&fm) {
             if unconditional >= MAX_UNCONDITIONAL_MODULAR || modular_used >= modular_cap {
@@ -311,7 +340,10 @@ pub(super) fn read_project_rules_with_mask(
             let content = cap(&fm.body, MAX_MODULAR_CHARS.min(modular_cap - modular_used));
             modular_used += content.chars().count();
             unconditional += 1;
-            out.rules.push(Item::new(&format!("rules:{rel}"), "rules", rel, content).with_redactions(n, entries));
+            out.rules.push(
+                Item::new(&format!("rules:{rel}"), "rules", rel, content)
+                    .with_redactions(n, entries),
+            );
         } else {
             out.scoped.push(ScopedRule {
                 path: rel.clone(),
@@ -329,12 +361,18 @@ pub(super) fn read_project_rules_with_mask(
         if used >= budget {
             break;
         }
-        if let Some((text, n, entries)) = read_masked(root, rel, 200_000, mask_secrets, &mut out.masked) {
+        if let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
             let content = cap(&text, MAX_RULE_CHARS.min(budget - used));
             used += content.chars().count();
             out.rules.insert(
-                out.rules.iter().take_while(|i| RULE_FILES.contains(&i.label.as_str())).count(),
-                Item::new(&format!("rules:{rel}"), "rules", rel, content).with_redactions(n, entries),
+                out.rules
+                    .iter()
+                    .take_while(|i| RULE_FILES.contains(&i.label.as_str()))
+                    .count(),
+                Item::new(&format!("rules:{rel}"), "rules", rel, content)
+                    .with_redactions(n, entries),
             );
         }
     }
@@ -344,16 +382,17 @@ pub(super) fn read_project_rules_with_mask(
             .iter()
             .filter(|f| !f.contains('/'))
             .find(|f| README_NAME.is_match(basename(f)).unwrap_or(false));
-        if let Some(rel) = readme {
-            if let Some((text, n, entries)) = read_masked(root, rel, 200_000, mask_secrets, &mut out.masked) {
-                let digest = readme_digest(&text, 3500.min(budget - used));
-                if !digest.is_empty() {
-                    out.readme = Some(
-                        Item::new("readme", "file", rel, digest)
-                            .with_note("README digest")
-                            .with_redactions(n, entries),
-                    );
-                }
+        if let Some(rel) = readme
+            && let Some((text, n, entries)) =
+                read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
+            let digest = readme_digest(&text, 3500.min(budget - used));
+            if !digest.is_empty() {
+                out.readme = Some(
+                    Item::new("readme", "file", rel, digest)
+                        .with_note("README digest")
+                        .with_redactions(n, entries),
+                );
             }
         }
     }

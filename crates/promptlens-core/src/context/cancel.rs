@@ -3,10 +3,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+type CancelSignal = Arc<(Mutex<bool>, Condvar)>;
+
 #[derive(Debug, Default)]
 struct CancelState {
     cancelled: AtomicBool,
-    waiters: Mutex<Vec<Arc<(Mutex<bool>, Condvar)>>>,
+    waiters: Mutex<Vec<CancelSignal>>,
 }
 
 /// Token compartilhável; clonar não duplica o estado.
@@ -15,7 +17,7 @@ pub struct CancellationToken(Arc<CancelState>);
 
 pub(crate) struct CancelGuard {
     state: Arc<CancelState>,
-    signal: Arc<(Mutex<bool>, Condvar)>,
+    signal: CancelSignal,
 }
 
 impl Drop for CancelGuard {
@@ -47,7 +49,11 @@ impl CancellationToken {
 
     /// `Err(Cancelled)` se o cancelamento foi pedido (para uso com `?`).
     pub fn check(&self) -> Result<(), Cancelled> {
-        if self.is_cancelled() { Err(Cancelled) } else { Ok(()) }
+        if self.is_cancelled() {
+            Err(Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
     /// Registra uma variável de condição para acordar imediatamente ao cancelar.
@@ -62,7 +68,10 @@ impl CancellationToken {
                 waiters.push(Arc::clone(&signal));
             }
         }
-        CancelGuard { state: Arc::clone(&self.0), signal }
+        CancelGuard {
+            state: Arc::clone(&self.0),
+            signal,
+        }
     }
 }
 

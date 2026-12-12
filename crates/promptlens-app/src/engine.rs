@@ -1,12 +1,16 @@
 //! Coleta de contexto + "Melhorar" + teste de conexão, prontos para rodar fora da thread de UI.
 
 use crate::backend::{Backend, profiles_from_clis};
-use promptlens_core::attachments::{ImageSupport, RedactedAttachment, SavedAttachment, image_support};
+use promptlens_core::attachments::{
+    ImageSupport, RedactedAttachment, SavedAttachment, image_support,
+};
 use promptlens_core::cli_runner::{CliKind, DetectedCli, resolve_executable};
 use promptlens_core::context::secrets::{RedactionEntry, redact_secrets_detailed};
 use promptlens_core::context::{AttachedImage, CancellationToken, ContextBlock};
 use promptlens_core::error::LlmError;
-use promptlens_core::fallback::{ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry};
+use promptlens_core::fallback::{
+    ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry,
+};
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
 use promptlens_core::presets::{Profile, ProviderKind, candidates, env_profiles, resolve_key};
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
@@ -56,8 +60,13 @@ impl RedactionSource {
             Self::Prompt => crate::i18n::tx(lang, "ui.redact_src_prompt").to_string(),
             Self::Rules => crate::i18n::tx(lang, "ui.redact_src_rules").to_string(),
             Self::Structure => crate::i18n::tx(lang, "ui.redact_src_structure").to_string(),
-            Self::CustomInstructions => crate::i18n::tx(lang, "ui.redact_src_instructions").to_string(),
-            Self::Attachment(name) => format!("{}: {name}", crate::i18n::tx(lang, "ui.redact_src_attachments")),
+            Self::CustomInstructions => {
+                crate::i18n::tx(lang, "ui.redact_src_instructions").to_string()
+            }
+            Self::Attachment(name) => format!(
+                "{}: {name}",
+                crate::i18n::tx(lang, "ui.redact_src_attachments")
+            ),
             Self::Context(label) => label.clone(),
         }
     }
@@ -80,7 +89,10 @@ pub struct RunOutcome {
 
 fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>) {
     for entry in incoming {
-        if let Some(existing) = target.iter_mut().find(|e| e.placeholder == entry.placeholder && e.label == entry.label) {
+        if let Some(existing) = target
+            .iter_mut()
+            .find(|e| e.placeholder == entry.placeholder && e.label == entry.label)
+        {
             existing.count += entry.count;
         } else {
             target.push(entry);
@@ -132,7 +144,10 @@ fn prepare_inputs(
     let prompt_rep = redact_secrets_detailed(prompt);
     if prompt_rep.count > 0 {
         total_secrets += prompt_rep.count;
-        redactions.push(RedactionGroup { source: RedactionSource::Prompt, entries: prompt_rep.entries });
+        redactions.push(RedactionGroup {
+            source: RedactionSource::Prompt,
+            entries: prompt_rep.entries,
+        });
     }
 
     let mut sent_rules = Vec::with_capacity(rules.len());
@@ -144,7 +159,10 @@ fn prepare_inputs(
         sent_rules.push(rep.text);
     }
     if !rule_entries.is_empty() {
-        redactions.push(RedactionGroup { source: RedactionSource::Rules, entries: rule_entries });
+        redactions.push(RedactionGroup {
+            source: RedactionSource::Rules,
+            entries: rule_entries,
+        });
     }
 
     let sent_structure = structure.map(|st| {
@@ -160,15 +178,25 @@ fn prepare_inputs(
             sections.push(sec_rep.text);
         }
         if !struct_entries.is_empty() {
-            redactions.push(RedactionGroup { source: RedactionSource::Structure, entries: struct_entries });
+            redactions.push(RedactionGroup {
+                source: RedactionSource::Structure,
+                entries: struct_entries,
+            });
         }
-        Structure { label: label_rep.text, sections, ..st.clone() }
+        Structure {
+            label: label_rep.text,
+            sections,
+            ..st.clone()
+        }
     });
 
     let instr_rep = redact_secrets_detailed(custom_instructions);
     if instr_rep.count > 0 {
         total_secrets += instr_rep.count;
-        redactions.push(RedactionGroup { source: RedactionSource::CustomInstructions, entries: instr_rep.entries });
+        redactions.push(RedactionGroup {
+            source: RedactionSource::CustomInstructions,
+            entries: instr_rep.entries,
+        });
     }
 
     let mut other_files = Vec::new();
@@ -221,28 +249,47 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     if profiles.is_empty() {
         profiles = env_profiles(0, job.allow_env, |v| env.get(v));
     }
-    let labels: HashMap<String, String> = profiles.iter().map(|p| (p.id.clone(), p.label.clone())).collect();
+    let labels: HashMap<String, String> = profiles
+        .iter()
+        .map(|p| (p.id.clone(), p.label.clone()))
+        .collect();
     let chain: Vec<ChainProfile> = candidates(&profiles, job.preferred.as_deref(), job.fallback)
         .into_iter()
         .map(|profile| {
-            let key = resolve_key(&profile, |k| job.backend.secrets.get(k).ok().flatten(), |v| env.get(v), job.allow_env).key;
+            let key = resolve_key(
+                &profile,
+                |k| job.backend.secrets.get(k).ok().flatten(),
+                |v| env.get(v),
+                job.allow_env,
+            )
+            .key;
             ChainProfile { profile, key }
         })
         .collect();
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
-    let wants_data = chain.iter().any(|c| image_support(&c.profile) == ImageSupport::Data);
-    let wants_files = chain.iter().any(|c| image_support(&c.profile) == ImageSupport::File);
+    let wants_data = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::Data);
+    let wants_files = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::File);
     let mut attached = Attachments::default();
     let mut images = Vec::new();
     for a in &job.attachments {
         if a.is_image() {
-            images.push(AttachedImage { path: a.path.to_string_lossy().into_owned(), name: a.name.clone(), bytes: a.bytes });
+            images.push(AttachedImage {
+                path: a.path.to_string_lossy().into_owned(),
+                name: a.name.clone(),
+                bytes: a.bytes,
+            });
             if wants_data && let Ok(data) = a.image_data() {
                 attached.images.push(data);
             }
             if wants_files {
-                attached.image_paths.push(a.path.to_string_lossy().into_owned());
+                attached
+                    .image_paths
+                    .push(a.path.to_string_lossy().into_owned());
             }
         }
     }
@@ -261,16 +308,43 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let result = match DefaultCompleter::new() {
         Ok(completer) => {
             let telemetry = Mutex::new(job.backend.storage.telemetry().unwrap_or_default());
-            let opts = ChainOptions { timeout: Duration::from_secs(job.timeout_s.max(5)), total: None, fallback_on: job.fallback_on };
-            let result = run_enhance(&input, &chain, &completer, &attached, &opts, &cancel, Some(&telemetry)).await;
+            let opts = ChainOptions {
+                timeout: Duration::from_secs(job.timeout_s.max(5)),
+                total: None,
+                fallback_on: job.fallback_on,
+            };
+            let result = run_enhance(
+                &input,
+                &chain,
+                &completer,
+                &attached,
+                &opts,
+                &cancel,
+                Some(&telemetry),
+            )
+            .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
             let _ = job.backend.storage.save_telemetry(&snapshot);
             result
         }
-        Err(error) => Err(EnhanceError { error, attempts: Vec::new() }),
+        Err(error) => Err(EnhanceError {
+            error,
+            attempts: Vec::new(),
+        }),
     };
-    let PreparedInputs { prompt: sent_prompt, redactions, total_secrets: prompt_secrets, .. } = prepared;
-    RunOutcome { result, labels, prompt_secrets, sent_prompt, redactions }
+    let PreparedInputs {
+        prompt: sent_prompt,
+        redactions,
+        total_secrets: prompt_secrets,
+        ..
+    } = prepared;
+    RunOutcome {
+        result,
+        labels,
+        prompt_secrets,
+        sent_prompt,
+        redactions,
+    }
 }
 
 /// `Testar conexão`: CLIs só precisam existir no PATH; APIs listam os modelos do provedor.
@@ -282,15 +356,30 @@ pub async fn test_connection(
 ) -> Result<(u64, Vec<ModelInfo>), LlmError> {
     let started = Instant::now();
     if profile.provider == ProviderKind::Cli {
-        let kind = CliKind::from_preset(&profile.preset)
-            .ok_or_else(|| LlmError::new(promptlens_core::error::ErrorCode::InvalidParams, "error.not_cli_profile"))?;
+        let kind = CliKind::from_preset(&profile.preset).ok_or_else(|| {
+            LlmError::new(
+                promptlens_core::error::ErrorCode::InvalidParams,
+                "error.not_cli_profile",
+            )
+        })?;
         return resolve_executable(kind, &profile.command)
             .map(|_| (started.elapsed().as_millis() as u64, Vec::new()))
-            .ok_or_else(|| LlmError::new(promptlens_core::error::ErrorCode::ActionFailed, "error.cli_not_found"));
+            .ok_or_else(|| {
+                LlmError::new(
+                    promptlens_core::error::ErrorCode::ActionFailed,
+                    "error.cli_not_found",
+                )
+            });
     }
     let env = EnvKeyFallback::new(allow_env);
     let key = key_override.filter(|k| !k.trim().is_empty()).or_else(|| {
-        resolve_key(&profile, |k| backend.secrets.get(k).ok().flatten(), |v| env.get(v), allow_env).key
+        resolve_key(
+            &profile,
+            |k| backend.secrets.get(k).ok().flatten(),
+            |v| env.get(v),
+            allow_env,
+        )
+        .key
     });
     let cfg = ApiConfig::from_profile(&profile, key);
     let client = build_client()?;
@@ -350,7 +439,14 @@ mod tests {
         assert_eq!(prepared.redactions.len(), 5);
 
         // When mask_secrets is false, inputs pass through unmodified
-        let unmasked = prepare_inputs(prompt, &rules, Some(&structure), custom, &attachments, false);
+        let unmasked = prepare_inputs(
+            prompt,
+            &rules,
+            Some(&structure),
+            custom,
+            &attachments,
+            false,
+        );
         assert_eq!(unmasked.prompt, prompt);
         assert_eq!(unmasked.rules, rules);
         assert_eq!(unmasked.custom_instructions, custom);

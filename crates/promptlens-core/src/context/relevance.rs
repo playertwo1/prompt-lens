@@ -14,7 +14,10 @@ pub struct Weighted {
 
 impl Weighted {
     pub fn new(word: &str, weight: u8) -> Self {
-        Self { word: word.to_string(), weight }
+        Self {
+            word: word.to_string(),
+            weight,
+        }
     }
 }
 
@@ -33,23 +36,187 @@ pub fn keyword_factor(weight: u8) -> f64 {
 static STOP: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         // EN
-        "the", "and", "for", "with", "that", "this", "from", "into", "have", "has", "was", "were",
-        "are", "but", "not", "you", "your", "all", "any", "can", "could", "would", "should", "will",
-        "just", "also", "than", "then", "them", "they", "their", "there", "here", "when", "what",
-        "which", "who", "how", "why", "where", "does", "did", "doing", "done", "been", "being",
-        "its", "our", "out", "off", "too", "very", "some", "more", "most", "such", "only", "own",
-        "same", "make", "made", "want", "need", "needs", "like", "let", "lets", "get", "got", "use",
-        "using", "used", "please", "fix", "add", "change", "update", "remove", "show", "see",
-        "look", "check", "try", "help", "now", "still", "again", "about", "after", "before", "over",
-        "under", "does", "dont", "cant", "wont", "isnt", "thing", "things", "something", "stuff",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "have",
+        "has",
+        "was",
+        "were",
+        "are",
+        "but",
+        "not",
+        "you",
+        "your",
+        "all",
+        "any",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "just",
+        "also",
+        "than",
+        "then",
+        "them",
+        "they",
+        "their",
+        "there",
+        "here",
+        "when",
+        "what",
+        "which",
+        "who",
+        "how",
+        "why",
+        "where",
+        "does",
+        "did",
+        "doing",
+        "done",
+        "been",
+        "being",
+        "its",
+        "our",
+        "out",
+        "off",
+        "too",
+        "very",
+        "some",
+        "more",
+        "most",
+        "such",
+        "only",
+        "own",
+        "same",
+        "make",
+        "made",
+        "want",
+        "need",
+        "needs",
+        "like",
+        "let",
+        "lets",
+        "get",
+        "got",
+        "use",
+        "using",
+        "used",
+        "please",
+        "fix",
+        "add",
+        "change",
+        "update",
+        "remove",
+        "show",
+        "see",
+        "look",
+        "check",
+        "try",
+        "help",
+        "now",
+        "still",
+        "again",
+        "about",
+        "after",
+        "before",
+        "over",
+        "under",
+        "does",
+        "dont",
+        "cant",
+        "wont",
+        "isnt",
+        "thing",
+        "things",
+        "something",
+        "stuff",
         // VI
-        "của", "và", "các", "những", "một", "được", "không", "trong", "cho", "khi", "với", "này",
-        "đó", "để", "thì", "là", "có", "bị", "đã", "đang", "sẽ", "rồi", "nhé", "giúp", "mình",
-        "tôi", "bạn", "xoá", "xóa", "sửa", "lỗi", "kiểm", "tra", "lại", "trang", "hãy", "vào",
-        "ra", "lên", "xuống", "nhưng", "nếu", "vì", "nên", "cũng", "còn", "thêm", "bớt", "đổi",
-        "làm", "cần", "muốn", "thử", "xem", "nào", "gì", "sao", "đây", "kia", "ơi", "thôi", "luôn",
-        "hết", "từ", "tới", "theo", "bằng", "hay", "hoặc", "mà", "ở", "trên", "dưới", "sau",
-        "trước", "qua", "nữa", "vẫn", "chưa",
+        "của",
+        "và",
+        "các",
+        "những",
+        "một",
+        "được",
+        "không",
+        "trong",
+        "cho",
+        "khi",
+        "với",
+        "này",
+        "đó",
+        "để",
+        "thì",
+        "là",
+        "có",
+        "bị",
+        "đã",
+        "đang",
+        "sẽ",
+        "rồi",
+        "nhé",
+        "giúp",
+        "mình",
+        "tôi",
+        "bạn",
+        "xoá",
+        "xóa",
+        "sửa",
+        "lỗi",
+        "kiểm",
+        "tra",
+        "lại",
+        "trang",
+        "hãy",
+        "vào",
+        "ra",
+        "lên",
+        "xuống",
+        "nhưng",
+        "nếu",
+        "vì",
+        "nên",
+        "cũng",
+        "còn",
+        "thêm",
+        "bớt",
+        "đổi",
+        "làm",
+        "cần",
+        "muốn",
+        "thử",
+        "xem",
+        "nào",
+        "gì",
+        "sao",
+        "đây",
+        "kia",
+        "ơi",
+        "thôi",
+        "luôn",
+        "hết",
+        "từ",
+        "tới",
+        "theo",
+        "bằng",
+        "hay",
+        "hoặc",
+        "mà",
+        "ở",
+        "trên",
+        "dưới",
+        "sau",
+        "trước",
+        "qua",
+        "nữa",
+        "vẫn",
+        "chưa",
     ]
     .into_iter()
     .collect()
@@ -60,15 +227,17 @@ fn re(p: &str) -> Regex {
 }
 
 static BACKTICK: LazyLock<Regex> = LazyLock::new(|| re(r"`([^`]{2,80})`"));
-static PATH_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"[\p{L}@.\-]*[/\\][\p{L}@./\\\-]+"));
+static PATH_RE: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}@.\-]*[/\\][\p{L}@./\\\-]+"));
 static FILE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b[\p{L}\d_-]+(?:\.[\p{L}\d_-]+)*\.(?:ts|tsx|js|jsx|py|go|rs|java|kt|rb|php|cs|vue|svelte|css|scss|md|json|yaml|yml|toml|sql)\b")
+    re(
+        r"(?i)\b[\p{L}\d_-]+(?:\.[\p{L}\d_-]+)*\.(?:ts|tsx|js|jsx|py|go|rs|java|kt|rb|php|cs|vue|svelte|css|scss|md|json|yaml|yml|toml|sql)\b",
+    )
 });
-static DOTTED: LazyLock<Regex> =
-    LazyLock::new(|| re(r"[\p{L}_$][\w$]*(?:\.[\w$]+){1,4}"));
+static DOTTED: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}_$][\w$]*(?:\.[\w$]+){1,4}"));
 static EXT_END: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\.(?:ts|tsx|js|jsx|py|go|rs|java|kt|rb|php|cs|vue|svelte|css|scss|md|json|yaml|yml|toml|sql)$")
+    re(
+        r"(?i)\.(?:ts|tsx|js|jsx|py|go|rs|java|kt|rb|php|cs|vue|svelte|css|scss|md|json|yaml|yml|toml|sql)$",
+    )
 });
 static IDENT_SHAPE: LazyLock<Regex> = LazyLock::new(|| re(r"[a-z][A-Z]|_|^[A-Z][a-z]+[A-Z]"));
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| re(r"^\d+$"));
@@ -139,7 +308,10 @@ impl Acc {
 pub fn weighted_keywords(prompt: &str, max: usize) -> Vec<Weighted> {
     let text: String = prompt.nfc().collect();
     // Caminhos e arquivos não podem "vazar" para dentro de texto CJK colado a eles.
-    let flat: String = text.chars().map(|c| if is_cjk(c) { ' ' } else { c }).collect();
+    let flat: String = text
+        .chars()
+        .map(|c| if is_cjk(c) { ' ' } else { c })
+        .collect();
     let mut acc = Acc(HashMap::new());
 
     for c in BACKTICK.captures_iter(&text).flatten() {
@@ -186,8 +358,11 @@ pub fn weighted_keywords(prompt: &str, max: usize) -> Vec<Weighted> {
             acc.add(&tok, 1);
         }
     }
-    let mut list: Vec<Weighted> =
-        acc.0.into_iter().map(|(word, weight)| Weighted { word, weight }).collect();
+    let mut list: Vec<Weighted> = acc
+        .0
+        .into_iter()
+        .map(|(word, weight)| Weighted { word, weight })
+        .collect();
     list.sort_by(|a, b| {
         b.weight
             .cmp(&a.weight)
@@ -200,7 +375,12 @@ pub fn weighted_keywords(prompt: &str, max: usize) -> Vec<Weighted> {
 
 /// Alvos de grep: palavras com 4+ letras, no máximo 8.
 pub fn grep_targets(keywords: &[Weighted]) -> Vec<Weighted> {
-    keywords.iter().filter(|k| k.word.chars().count() >= 4).take(8).cloned().collect()
+    keywords
+        .iter()
+        .filter(|k| k.word.chars().count() >= 4)
+        .take(8)
+        .cloned()
+        .collect()
 }
 
 /// Pontuação por conteúdo (TF-IDF simplificado): `per_word` traz, para cada
@@ -226,14 +406,14 @@ pub fn content_scores(
 }
 
 static LOW_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)(^|/)(test-fixtures|fixtures|__snapshots__|snapshots|migrations|generated|locales?|i18n)/")
+    re(
+        r"(?i)(^|/)(test-fixtures|fixtures|__snapshots__|snapshots|migrations|generated|locales?|i18n)/",
+    )
 });
-static TEST_FILE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)(\.|_)(test|spec)\.|(^|/)tests?/"));
+static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(\.|_)(test|spec)\.|(^|/)tests?/"));
 static PROSE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\.(md|mdx|rst|txt)$"));
-static SPEC_OR_DOC: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)^(?:docs|specs|openspec|\.openspec|\.specify/memory|_bmad-output)/")
-});
+static SPEC_OR_DOC: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)^(?:docs|specs|openspec|\.openspec|\.specify/memory|_bmad-output)/"));
 static TESTS_IN_PROMPT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\btest|spec|kiểm thử"));
 
 pub fn prompt_mentions_tests(prompt: &str) -> bool {
@@ -242,8 +422,7 @@ pub fn prompt_mentions_tests(prompt: &str) -> bool {
 
 /// Arquivos de prosa só entram no pool quando estão em pastas de docs/specs.
 pub fn is_candidate(path: &str) -> bool {
-    !super::files::is_binary_path(path)
-        && (!is_match(&PROSE, path) || is_match(&SPEC_OR_DOC, path))
+    !super::files::is_binary_path(path) && (!is_match(&PROSE, path) || is_match(&SPEC_OR_DOC, path))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -304,7 +483,10 @@ pub fn score_files(
         if is_match(&TEST_FILE, path) && !prompt_mentions_tests {
             score *= 0.6;
         }
-        out.push(Scored { path: path.clone(), score });
+        out.push(Scored {
+            path: path.clone(),
+            score,
+        });
     }
     out.sort_by(|a, b| {
         b.score
