@@ -3,7 +3,7 @@
 //! Todo `git` roda sem shell, sem janela de console no Windows, com timeout e
 //! cancelamento cooperativo (o processo filho é morto ao cancelar).
 
-use super::cancel::{Cancelled, CancellationToken};
+use super::cancel::{CancellationToken, Cancelled};
 use super::files::{Excludes, is_agent_config, is_personal_notes, is_sensitive};
 use super::secrets::{redact_file_counted, redact_secrets_counted};
 use std::collections::HashSet;
@@ -16,16 +16,48 @@ use std::time::{Duration, Instant};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const LOCKFILES: &[&str] = &[
-    "*.lock", "*.lockb", "*.lockfile", "*-lock.json", "*-lock.yaml", "*-lock.yml", "*.lock.json",
-    "*.lock.hcl", "npm-shrinkwrap.json", "go.sum",
+    "*.lock",
+    "*.lockb",
+    "*.lockfile",
+    "*-lock.json",
+    "*-lock.yaml",
+    "*-lock.yml",
+    "*.lock.json",
+    "*.lock.hcl",
+    "npm-shrinkwrap.json",
+    "go.sum",
 ];
 pub const MAX_DIFF_EXCLUSIONS: usize = 300;
 pub const MAX_STATUS_LINES: usize = 60;
 const SENSITIVE_GLOB_NAMES: &[&str] = &[
-    ".env*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.ppk", "*.keystore", "*.jks",
-    "keystore.properties", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".netrc",
-    ".pgpass", ".pypirc", ".htpasswd", "kubeconfig", "*.tfvars", "*.tfvars.json", "*.tfstate",
-    "*.tfstate.*", "*service*account*.json", "password*.txt", "password*.csv",
+    ".env*",
+    "*.env",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.p8",
+    "*.ppk",
+    "*.keystore",
+    "*.jks",
+    "keystore.properties",
+    "id_rsa*",
+    "id_dsa*",
+    "id_ecdsa*",
+    "id_ed25519*",
+    ".npmrc",
+    ".netrc",
+    ".pgpass",
+    ".pypirc",
+    ".htpasswd",
+    "kubeconfig",
+    "*.tfvars",
+    "*.tfvars.json",
+    "*.tfstate",
+    "*.tfstate.*",
+    "*service*account*.json",
+    "password*.txt",
+    "password*.csv",
 ];
 
 /// Resultado de um `git`: `Ok(None)` em erro/timeout; `Err` só se cancelado.
@@ -38,20 +70,29 @@ fn run_git(
 ) -> Result<Option<String>, Cancelled> {
     cancel.check()?;
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=never", "-c", "core.fsmonitor=false"])
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.args([
+        "-c",
+        "core.quotepath=off",
+        "-c",
+        "color.ui=never",
+        "-c",
+        "core.fsmonitor=false",
+    ])
+    .args(args)
+    .current_dir(root)
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let Ok(mut child) = cmd.spawn() else { return Ok(None) };
+    let Ok(mut child) = cmd.spawn() else {
+        return Ok(None);
+    };
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
         return Ok(None);
@@ -60,7 +101,9 @@ fn run_git(
     // limite o cano é fechado e o git termina com SIGPIPE/EPIPE.
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = (&mut stdout).take(max_bytes as u64 + 1).read_to_end(&mut buf);
+        let _ = (&mut stdout)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut buf);
         buf
     });
     let started = Instant::now();
@@ -120,7 +163,10 @@ pub fn is_git_repo(root: &Path, cancel: &CancellationToken) -> Result<bool, Canc
     Ok(out.is_some_and(|s| s.trim() == "true"))
 }
 
-pub fn current_branch(root: &Path, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
+pub fn current_branch(
+    root: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, Cancelled> {
     let out = run_git(
         root,
         &args(&["branch", "--show-current"]),
@@ -132,7 +178,10 @@ pub fn current_branch(root: &Path, cancel: &CancellationToken) -> Result<Option<
 }
 
 /// `ls-files -co --exclude-standard` (rastreados + novos não ignorados).
-pub fn git_files(root: &Path, cancel: &CancellationToken) -> Result<Option<Vec<String>>, Cancelled> {
+pub fn git_files(
+    root: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<String>>, Cancelled> {
     let out = run_git(
         root,
         &args(&["ls-files", "-co", "--exclude-standard", "-z"]),
@@ -141,7 +190,11 @@ pub fn git_files(root: &Path, cancel: &CancellationToken) -> Result<Option<Vec<S
         cancel,
     )?;
     Ok(out.map(|s| {
-        s.split('\0').filter(|p| !p.is_empty()).take(50_000).map(str::to_string).collect()
+        s.split('\0')
+            .filter(|p| !p.is_empty())
+            .take(50_000)
+            .map(str::to_string)
+            .collect()
     }))
 }
 
@@ -182,7 +235,9 @@ pub fn git_status(
             header = format!("## {branch}");
             continue;
         }
-        let Some(path) = porcelain_path(line) else { continue };
+        let Some(path) = porcelain_path(line) else {
+            continue;
+        };
         if is_sensitive(&path) || is_personal_notes(&path) || excludes.is_excluded(&path) {
             continue;
         }
@@ -281,7 +336,11 @@ pub fn git_diff(
     let mut refused: HashSet<String> = HashSet::new();
     let mut tokens = names.split('\0').filter(|t| !t.is_empty());
     while let Some(status) = tokens.next() {
-        let n_paths = if status.starts_with('R') || status.starts_with('C') { 2 } else { 1 };
+        let n_paths = if status.starts_with('R') || status.starts_with('C') {
+            2
+        } else {
+            1
+        };
         let paths: Vec<&str> = tokens.by_ref().take(n_paths).collect();
         let any_refused = paths
             .iter()
@@ -298,10 +357,22 @@ pub fn git_diff(
 
     let mut stat_args = args(&["diff", "HEAD", "-M", "--stat=100", "--"]);
     stat_args.extend(specs.iter().cloned());
-    let stat = run_git(root, &stat_args, Duration::from_millis(4000), 4_000_000, cancel)?;
+    let stat = run_git(
+        root,
+        &stat_args,
+        Duration::from_millis(4000),
+        4_000_000,
+        cancel,
+    )?;
     let mut patch_args = args(&["diff", "HEAD", "-M", "-U2", "--no-ext-diff", "--"]);
     patch_args.extend(specs);
-    let Some(patch) = run_git(root, &patch_args, Duration::from_millis(4000), 4_000_000, cancel)?
+    let Some(patch) = run_git(
+        root,
+        &patch_args,
+        Duration::from_millis(4000),
+        4_000_000,
+        cancel,
+    )?
     else {
         return Ok(None);
     };

@@ -3,7 +3,10 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     // --- app / navegação ---
     ("app.name", "PromptLens"),
-    ("app.tagline", "Transforme ideias soltas em prompts que o seu agente de código executa"),
+    (
+        "app.tagline",
+        "Transforme ideias soltas em prompts que o seu agente de código executa",
+    ),
     ("nav.improve", "Melhorar"),
     ("nav.models", "Modelos e fallback"),
     ("nav.rules", "Regras e estruturas"),
@@ -13,7 +16,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tray.toggle_mode", "Alternar modo"),
     ("tray.exit", "Sair"),
     // --- melhorar ---
-    ("improve.placeholder", "Descreva o que você quer que o agente faça…"),
+    (
+        "improve.placeholder",
+        "Descreva o que você quer que o agente faça…",
+    ),
     ("improve.button", "Melhorar"),
     ("improve.improving", "Melhorando…"),
     ("improve.cancel", "Cancelar"),
@@ -23,7 +29,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("improve.result", "Prompt melhorado"),
     ("improve.original", "Pedido original"),
     ("improve.used_model", "Modelo: {model} ({ms} ms)"),
-    ("improve.fallback_used", "{from} falhou ({reason}); respondeu {to}"),
+    (
+        "improve.fallback_used",
+        "{from} falhou ({reason}); respondeu {to}",
+    ),
     ("improve.copied", "Copiado para a área de transferência"),
     ("improve.pasted", "Colado na janela anterior"),
     // --- modos rápidos / estilos ---
@@ -55,7 +64,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("context.pin", "Fixar projeto"),
     ("context.unpin", "Desafixar projeto"),
     ("context.items", "{count} itens de contexto"),
-    ("context.secrets_masked", "{count} segredos mascarados antes do envio"),
+    (
+        "context.secrets_masked",
+        "{count} segredos mascarados antes do envio",
+    ),
     ("context.skills", "Skills e comandos"),
     ("context.attach", "Anexar imagem ou arquivo"),
     ("context.attach_limit", "Até {max} imagens, {mb} MB cada"),
@@ -68,7 +80,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("models.preferred", "Preferido"),
     ("models.fallback", "Cadeia de fallback"),
     ("models.fallback_on", "Trocar de modelo quando"),
-    ("models.fallback_transient", "Houver timeout, limite de uso ou erro do servidor"),
+    (
+        "models.fallback_transient",
+        "Houver timeout, limite de uso ou erro do servidor",
+    ),
     ("models.fallback_any", "Houver qualquer erro"),
     ("models.timeout", "Tempo limite por modelo (segundos)"),
     ("models.refresh_catalog", "Atualizar lista de modelos"),
@@ -76,11 +91,20 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("models.cli_found", "{name} encontrado em {path}"),
     ("models.cli_missing", "{name} não encontrado no PATH"),
     ("models.latency", "Latência média: {ms} ms"),
-    ("models.key_stored", "Chave de API guardada no Gerenciador de Credenciais do Windows"),
+    (
+        "models.key_stored",
+        "Chave de API guardada no Gerenciador de Credenciais do Windows",
+    ),
     ("models.key_env", "Usando a variável de ambiente {var}"),
     ("models.key_missing", "Sem chave de API"),
-    ("models.key_subscription", "Usa a sua assinatura (sem chave)"),
-    ("models.allow_env", "Permitir chaves de API vindas de variáveis de ambiente"),
+    (
+        "models.key_subscription",
+        "Usa a sua assinatura (sem chave)",
+    ),
+    (
+        "models.allow_env",
+        "Permitir chaves de API vindas de variáveis de ambiente",
+    ),
     ("models.test", "Testar conexão"),
     // --- regras e estruturas ---
     ("rules.tab_rules", "Regras"),
@@ -102,7 +126,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.global", "Regras globais"),
     ("rules.project", "Regras deste projeto"),
     ("rules.add", "Adicionar regra"),
-    ("rules.placeholder", "Uma regra que o prompt melhorado deve sempre seguir"),
+    (
+        "rules.placeholder",
+        "Uma regra que o prompt melhorado deve sempre seguir",
+    ),
     ("rules.limit", "Até {max} caracteres"),
     ("structures.title", "Estruturas de prompt"),
     ("structures.add", "Nova estrutura"),
@@ -125,7 +152,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.hotkey", "Atalho global"),
     ("settings.theme", "Tema"),
     ("settings.privacy", "Privacidade"),
-    ("settings.privacy_note", "Tudo fica neste computador. As chaves ficam no Gerenciador de Credenciais do Windows e nunca em arquivos."),
+    (
+        "settings.privacy_note",
+        "Tudo fica neste computador. As chaves ficam no Gerenciador de Credenciais do Windows e nunca em arquivos.",
+    ),
     ("settings.data_folder", "Pasta de dados"),
     ("settings.open_folder", "Abrir pasta"),
     ("settings.export", "Exportar histórico"),
@@ -138,29 +168,86 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("common.retry", "Tentar de novo"),
     ("common.loading", "Carregando…"),
     // --- avisos ---
-    ("note.command_only", "O prompt é só um comando, então foi mantido como está."),
-    ("note.project_files_off", "Os arquivos do projeto estão desligados; só o seu pedido foi usado."),
-    ("note.no_project", "Nenhum projeto selecionado; o prompt foi melhorado sem contexto de projeto."),
+    (
+        "note.command_only",
+        "O prompt é só um comando, então foi mantido como está.",
+    ),
+    (
+        "note.project_files_off",
+        "Os arquivos do projeto estão desligados; só o seu pedido foi usado.",
+    ),
+    (
+        "note.no_project",
+        "Nenhum projeto selecionado; o prompt foi melhorado sem contexto de projeto.",
+    ),
     // --- erros ---
-    ("error.https_only", "Só endereços https:// são permitidos (http:// vale apenas para localhost)."),
-    ("error.key_in_url", "Coloque a chave de API no campo de chave, não no endereço."),
+    (
+        "error.https_only",
+        "Só endereços https:// são permitidos (http:// vale apenas para localhost).",
+    ),
+    (
+        "error.key_in_url",
+        "Coloque a chave de API no campo de chave, não no endereço.",
+    ),
     ("error.invalid_url", "O endereço não é uma URL válida."),
     ("error.no_key", "Este modelo precisa de uma chave de API."),
-    ("error.no_key_env", "Nenhuma chave de API encontrada. Adicione uma ou permita a variável de ambiente {var}."),
-    ("error.refused", "O modelo se recusou a responder a este pedido."),
-    ("error.cut_off", "A resposta foi cortada no limite de tokens. Aumente o limite ou encurte o pedido."),
-    ("error.empty_answer", "O modelo devolveu uma resposta vazia."),
+    (
+        "error.no_key_env",
+        "Nenhuma chave de API encontrada. Adicione uma ou permita a variável de ambiente {var}.",
+    ),
+    (
+        "error.refused",
+        "O modelo se recusou a responder a este pedido.",
+    ),
+    (
+        "error.cut_off",
+        "A resposta foi cortada no limite de tokens. Aumente o limite ou encurte o pedido.",
+    ),
+    (
+        "error.empty_answer",
+        "O modelo devolveu uma resposta vazia.",
+    ),
     ("error.http", "O provedor devolveu um erro."),
     ("error.network", "Não foi possível falar com o provedor."),
-    ("error.bad_response", "O provedor enviou uma resposta inesperada."),
-    ("error.model_timeout", "O modelo demorou demais para responder."),
+    (
+        "error.bad_response",
+        "O provedor enviou uma resposta inesperada.",
+    ),
+    (
+        "error.model_timeout",
+        "O modelo demorou demais para responder.",
+    ),
     ("error.cancelled", "Cancelado."),
-    ("error.no_model_ran", "Nenhum modelo estava disponível. Confira os modelos ativados."),
-    ("error.not_api_profile", "Este perfil não é um provedor de API."),
-    ("error.not_cli_profile", "Este perfil não é uma ferramenta de linha de comando."),
-    ("error.cli_empty", "A ferramenta de linha de comando não devolveu nada."),
-    ("error.cli_sign_in", "Entre na ferramenta de linha de comando primeiro e tente de novo."),
-    ("error.cli_failed", "A ferramenta de linha de comando falhou."),
-    ("error.cli_not_found", "A ferramenta de linha de comando não foi encontrada. Instale-a ou adicione ao PATH."),
-    ("error.cli_unsafe_arg", "Um argumento contém caracteres que não são permitidos."),
+    (
+        "error.no_model_ran",
+        "Nenhum modelo estava disponível. Confira os modelos ativados.",
+    ),
+    (
+        "error.not_api_profile",
+        "Este perfil não é um provedor de API.",
+    ),
+    (
+        "error.not_cli_profile",
+        "Este perfil não é uma ferramenta de linha de comando.",
+    ),
+    (
+        "error.cli_empty",
+        "A ferramenta de linha de comando não devolveu nada.",
+    ),
+    (
+        "error.cli_sign_in",
+        "Entre na ferramenta de linha de comando primeiro e tente de novo.",
+    ),
+    (
+        "error.cli_failed",
+        "A ferramenta de linha de comando falhou.",
+    ),
+    (
+        "error.cli_not_found",
+        "A ferramenta de linha de comando não foi encontrada. Instale-a ou adicione ao PATH.",
+    ),
+    (
+        "error.cli_unsafe_arg",
+        "Um argumento contém caracteres que não são permitidos.",
+    ),
 ];

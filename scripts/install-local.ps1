@@ -20,7 +20,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $appName = 'PromptLens'
-$appVersion = '0.1.2'
 $target = Join-Path $InstallDir 'promptlens.exe'
 $icoTarget = Join-Path $InstallDir 'promptlens.ico'
 $uninstaller = Join-Path $InstallDir 'uninstall.ps1'
@@ -62,7 +61,42 @@ $source = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $source) {
     throw "promptlens.exe nao encontrado. Rode 'cargo build --release' primeiro."
 }
+function Get-AppVersion {
+    param(
+        [Parameter(Mandatory)]
+        [string]$BinaryPath
+    )
+
+    $productVersion = (Get-Item -LiteralPath $BinaryPath).VersionInfo.ProductVersion
+    if (-not [string]::IsNullOrWhiteSpace($productVersion)) {
+        return $productVersion.Trim()
+    }
+
+    $cargoCandidates = @(
+        (Join-Path $PSScriptRoot '..\Cargo.toml'),
+        (Join-Path $PSScriptRoot 'Cargo.toml')
+    )
+    foreach ($cargoPath in $cargoCandidates) {
+        if (Test-Path -LiteralPath $cargoPath) {
+            $inWorkspacePackage = $false
+            foreach ($line in Get-Content -LiteralPath $cargoPath) {
+                $trimmed = $line.Trim()
+                if ($trimmed -match '^\[(.+)\]$') {
+                    $inWorkspacePackage = ($Matches[1].Trim() -eq 'workspace.package')
+                    continue
+                }
+                if ($inWorkspacePackage -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
+                    return $Matches[1].Trim()
+                }
+            }
+        }
+    }
+
+    throw "Nao foi possivel determinar a versao do PromptLens a partir de '$BinaryPath' ou de Cargo.toml."
+}
+
 $source = (Resolve-Path $source).Path
+$appVersion = Get-AppVersion -BinaryPath $source
 
 $icoCandidates = @(
     (Join-Path $PSScriptRoot 'promptlens.ico'),

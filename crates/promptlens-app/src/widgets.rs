@@ -3,11 +3,11 @@
 
 use crate::i18n::L;
 use crate::theme::{
-    Fonts, Palette, RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
+    Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
 };
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Rgba, SharedString, Stateful, Styled, Window, div, point, prelude::*, px,
+    App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ParentElement,
+    Rgba, SharedString, Stateful, Styled, Window, div, point, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -96,12 +96,14 @@ pub trait KeyboardControl: Sized {
 impl KeyboardControl for Stateful<Div> {
     fn focusable_ring(self, focus: FocusHandle, p: &'static Palette) -> Self {
         let focus = focus.tab_stop(true);
-        self.track_focus(&focus).focus(move |s| s.border_color(p.primary()).shadow(focus_ring(p)))
+        self.track_focus(&focus)
+            .focus(move |s| s.border_color(p.primary()).shadow(focus_ring(p)))
     }
 
     fn focusable_primary_ring(self, focus: FocusHandle, p: &'static Palette) -> Self {
         let focus = focus.tab_stop(true);
-        self.track_focus(&focus).focus(move |s| s.shadow(focus_ring_primary(p)))
+        self.track_focus(&focus)
+            .focus(move |s| s.shadow(focus_ring_primary(p)))
     }
 
     fn on_activate<V: 'static>(
@@ -111,14 +113,13 @@ impl KeyboardControl for Stateful<Div> {
     ) -> Self {
         let handler = Rc::new(handler);
         let on_click_fn = handler.clone();
-        self.on_click(cx.listener(move |this, _, window, cx| on_click_fn(this, window, cx))).on_key_down(
-            cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+        self.on_click(cx.listener(move |this, _, window, cx| on_click_fn(this, window, cx)))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if is_activate_key(event) {
                     cx.stop_propagation();
                     handler(this, window, cx);
                 }
-            }),
-        )
+            }))
     }
 
     fn on_activate_shift<V: 'static>(
@@ -150,11 +151,19 @@ pub struct Ui {
 
 impl Ui {
     pub fn text(&self, s: impl Into<SharedString>) -> Div {
-        div().text_size(px(TEXT_BODY)).line_height(px(20.)).text_color(self.p.text()).child(s.into())
+        div()
+            .text_size(px(TEXT_BODY))
+            .line_height(px(20.))
+            .text_color(self.p.text())
+            .child(s.into())
     }
 
     pub fn body_sm(&self, s: impl Into<SharedString>) -> Div {
-        div().text_size(px(TEXT_SMALL)).line_height(px(18.)).text_color(self.p.text2()).child(s.into())
+        div()
+            .text_size(px(TEXT_SMALL))
+            .line_height(px(18.))
+            .text_color(self.p.text2())
+            .child(s.into())
     }
 
     /// `label-md`: 12px / 500.
@@ -233,15 +242,15 @@ impl Ui {
 
     /// Cartão `10px` com hairline `1px`.
     pub fn card(&self) -> Div {
-        div().rounded(px(RADIUS_MD)).border_1().border_color(self.p.border()).bg(self.p.card())
+        div()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(self.p.border())
+            .bg(self.p.card())
     }
 
     pub fn divider(&self) -> Div {
         div().h(px(1.)).w_full().bg(self.p.border())
-    }
-
-    pub fn vdivider(&self) -> Div {
-        div().w(px(1.)).h_full().bg(self.p.border())
     }
 
     /// Pill de modo rápido; ativa usa o tint do acento.
@@ -264,7 +273,9 @@ impl Ui {
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
             .when(active, |d| {
-                d.bg(p.primary_tint()).border_color(p.primary()).text_color(p.primary())
+                d.bg(p.primary_tint())
+                    .border_color(p.primary())
+                    .text_color(p.primary())
             })
             .when(!active, |d| {
                 d.border_color(p.border())
@@ -317,7 +328,12 @@ impl Ui {
             .border_1()
             .text_size(px(TEXT_MICRO))
             .line_height(px(12.))
-            .when(checked, |d| d.bg(p.primary()).border_color(p.primary()).text_color(p.on_primary()).child("✓"))
+            .when(checked, |d| {
+                d.bg(p.primary())
+                    .border_color(p.primary())
+                    .text_color(p.on_primary())
+                    .child("✓")
+            })
             .when(!checked, |d| d.border_color(p.border()))
     }
 
@@ -395,7 +411,8 @@ impl Ui {
         focus: FocusHandle,
     ) -> Stateful<Div> {
         let p = self.p;
-        self.ghost_base(id, label, focus).hover(|s| s.bg(p.hover()).text_color(p.text()))
+        self.ghost_base(id, label, focus)
+            .hover(|s| s.bg(p.hover()).text_color(p.text()))
     }
 
     fn ghost_base(
@@ -454,7 +471,12 @@ impl Ui {
     }
 
     /// Interruptor (`Switch`) de `36×20`.
-    pub fn toggle(&self, id: impl Into<gpui::ElementId>, on: bool, focus: FocusHandle) -> Stateful<Div> {
+    pub fn toggle(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        on: bool,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
         let p = self.p;
         div()
             .id(id)
@@ -466,19 +488,27 @@ impl Ui {
             .flex()
             .items_center()
             .px(px(2.))
-            .when(on, |d| d.bg(p.primary()).border_color(p.primary()).justify_end())
-            .when(!on, |d| d.bg(p.hover()).border_color(p.border()).justify_start())
+            .when(on, |d| {
+                d.bg(p.primary()).border_color(p.primary()).justify_end()
+            })
+            .when(!on, |d| {
+                d.bg(p.hover()).border_color(p.border()).justify_start()
+            })
             .focusable_ring(focus, p)
-            .child(
-                div()
-                    .size(px(14.))
-                    .rounded(px(RADIUS_FULL))
-                    .bg(if on { p.on_primary() } else { p.text2() }),
-            )
+            .child(div().size(px(14.)).rounded(px(RADIUS_FULL)).bg(if on {
+                p.on_primary()
+            } else {
+                p.text2()
+            }))
     }
 
     /// Linha de menu/lista (hover e seleção com o tint do acento).
-    pub fn menu_row(&self, id: impl Into<gpui::ElementId>, active: bool, focus: FocusHandle) -> Stateful<Div> {
+    pub fn menu_row(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        active: bool,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
         let p = self.p;
         div()
             .id(id)
@@ -526,17 +556,9 @@ impl Ui {
             .occlude()
     }
 
-    /// Superfície da command bar (`14px` + anel `primary/25`).
-    pub fn command_surface(&self) -> Div {
-        div()
-            .rounded(px(RADIUS_LG))
-            .border_1()
-            .border_color(self.p.primary_ring())
-            .bg(self.p.surface())
-    }
-
     pub fn scroll_hint(&self) -> Div {
-        self.micro(self.l.t("ui.scroll_more")).text_color(self.p.muted())
+        self.micro(self.l.t("ui.scroll_more"))
+            .text_color(self.p.muted())
     }
 
     pub fn field_label(&self, s: impl Into<SharedString>) -> Div {
@@ -545,11 +567,13 @@ impl Ui {
 
     /// Campo de texto com hairline (envolve um `Input`/`Textarea` do gpui-component).
     pub fn field_frame(&self) -> Div {
-        div().rounded(px(RADIUS_SM)).border_1().border_color(self.p.border()).bg(self.p.card()).px(px(8.)).py(px(4.))
-    }
-
-    pub fn boxed(&self, el: impl IntoElement) -> AnyElement {
-        el.into_any_element()
+        div()
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(self.p.border())
+            .bg(self.p.card())
+            .px(px(8.))
+            .py(px(4.))
     }
 }
 

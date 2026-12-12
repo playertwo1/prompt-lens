@@ -4,24 +4,27 @@
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
 use crate::i18n::{L, trx};
-use crate::state::{AppState, Mode, QuickSel, StateEvent, Tab};
 use crate::prefs::MiniCorner;
-use crate::theme::{self, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_SIZE};
+use crate::state::{AppState, Mode, StateEvent, Tab};
+use crate::theme::{
+    self, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_SIZE,
+};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
-    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
-    Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
-    Size, Styled, Subscription, Task, Window, actions, div, prelude::*, px, size,
+    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
+    FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
+    PathPromptOptions, Pixels, Render, SharedString, Size, Styled, Subscription, Task, Window,
+    actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
-use promptlens_platform::terminal::{CliAgent, LaunchRequest};
 use promptlens_platform::geometry::point_in_rect;
+use promptlens_platform::terminal::{CliAgent, LaunchRequest};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
-    WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window, copy_to_clipboard, cursor_pos,
-    paste_keys_released, position_window_corner, trim_working_set, window_rect,
+    WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window, copy_to_clipboard,
+    cursor_pos, paste_keys_released, position_window_corner, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -59,7 +62,11 @@ impl FocusRegistry {
         let key = key.into();
         let mut inner = self.inner.borrow_mut();
         inner.seen.insert(key.clone());
-        inner.handles.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone()
+        inner
+            .handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
     }
 
     /// Obtém ou aloca um `FocusHandle` com `tab_stop(false)` (contêineres de modal/overlay).
@@ -67,7 +74,11 @@ impl FocusRegistry {
         let key = key.into();
         let mut inner = self.inner.borrow_mut();
         inner.seen.insert(key.clone());
-        inner.handles.entry(key).or_insert_with(|| cx.focus_handle().tab_stop(false)).clone()
+        inner
+            .handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(false))
+            .clone()
     }
 
     /// Consulta um handle já registrado sem criar nem marcar como visto.
@@ -81,19 +92,28 @@ impl FocusRegistry {
         let seen = std::mem::take(&mut inner.seen);
         inner.handles.retain(|k, _| seen.contains(k));
     }
-
-    pub fn len(&self) -> usize {
-        self.inner.borrow().handles.len()
-    }
 }
 
 actions!(
     promptlens,
-    [CloseToTray, PasteToPrevious, ToggleSkills, ToggleProjects, ToggleLevel, ToggleStyles, AddFolder, OpenTerminal, ToggleMode]
+    [
+        CloseToTray,
+        PasteToPrevious,
+        ToggleSkills,
+        ToggleProjects,
+        ToggleLevel,
+        ToggleStyles,
+        AddFolder,
+        OpenTerminal,
+        ToggleMode
+    ]
 );
 
 // Slots fixos 1–8 do Quick Prompts (`Ctrl+1..8`).
-actions!(promptlens_quick, [Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7, Slot8]);
+actions!(
+    promptlens_quick,
+    [Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7, Slot8]
+);
 
 // Abas do Workbench (`Alt+1..6`), sem conflito com `Ctrl+1..8`.
 actions!(promptlens_tabs, [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6]);
@@ -191,6 +211,7 @@ pub struct Inputs {
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
     pub history_search: Entity<InputState>,
+    #[expect(dead_code, reason = "input ainda sem campo na tela de regras")]
     pub rule_title: Entity<InputState>,
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
@@ -232,7 +253,11 @@ pub fn set_active_hotkey(text: String) {
 }
 
 pub fn active_hotkey() -> Option<String> {
-    ACTIVE_HOTKEY.lock().ok().map(|s| s.clone()).filter(|s| !s.is_empty())
+    ACTIVE_HOTKEY
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .filter(|s| !s.is_empty())
 }
 
 /// Pedido para trocar o atalho global ao vivo. Quem registra é a tarefa `desktop()` (a thread dona
@@ -242,7 +267,8 @@ pub struct HotkeyRebind {
     pub reply: async_channel::Sender<Result<String, String>>,
 }
 
-static REBIND_TX: std::sync::OnceLock<async_channel::Sender<HotkeyRebind>> = std::sync::OnceLock::new();
+static REBIND_TX: std::sync::OnceLock<async_channel::Sender<HotkeyRebind>> =
+    std::sync::OnceLock::new();
 
 /// Abre o canal de pedidos de troca; chamado uma vez por `desktop()`.
 pub fn install_rebind_channel() -> async_channel::Receiver<HotkeyRebind> {
@@ -252,10 +278,16 @@ pub fn install_rebind_channel() -> async_channel::Receiver<HotkeyRebind> {
 }
 
 /// Pede a troca do atalho global e devolve o canal da resposta.
-pub fn request_rebind(spec: HotkeySpec) -> Result<async_channel::Receiver<Result<String, String>>, String> {
-    let sender = REBIND_TX.get().ok_or_else(|| "o registro de atalhos globais não está disponível".to_string())?;
+pub fn request_rebind(
+    spec: HotkeySpec,
+) -> Result<async_channel::Receiver<Result<String, String>>, String> {
+    let sender = REBIND_TX
+        .get()
+        .ok_or_else(|| "o registro de atalhos globais não está disponível".to_string())?;
     let (reply, answer) = async_channel::bounded(1);
-    sender.try_send(HotkeyRebind { spec, reply }).map_err(|e| e.to_string())?;
+    sender
+        .try_send(HotkeyRebind { spec, reply })
+        .map_err(|e| e.to_string())?;
     Ok(answer)
 }
 
@@ -276,7 +308,11 @@ pub enum HotkeyStatus {
 
 fn take_startup_warning() -> Option<String> {
     let mut list = STARTUP_WARNINGS.lock().ok()?;
-    if list.is_empty() { None } else { Some(list.drain(..).collect::<Vec<_>>().join(" ")) }
+    if list.is_empty() {
+        None
+    } else {
+        Some(list.drain(..).collect::<Vec<_>>().join(" "))
+    }
 }
 
 pub struct PromptLens {
@@ -315,7 +351,11 @@ pub struct PromptLens {
     _subs: Vec<Subscription>,
 }
 
-fn input(window: &mut Window, cx: &mut Context<PromptLens>, placeholder: &str) -> Entity<InputState> {
+fn input(
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+    placeholder: &str,
+) -> Entity<InputState> {
     let placeholder: SharedString = placeholder.to_string().into();
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
@@ -327,11 +367,20 @@ fn textarea(
     rows: (usize, usize),
 ) -> Entity<TextareaState> {
     let placeholder: SharedString = placeholder.to_string().into();
-    cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows.0, rows.1).placeholder(placeholder))
+    cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(rows.0, rows.1)
+            .placeholder(placeholder)
+    })
 }
 
 impl PromptLens {
-    pub fn new(mode: Mode, previous: WindowsPasteBack, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        mode: Mode,
+        previous: WindowsPasteBack,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let st = cx.new(|_| {
             let mut s = AppState::new();
             s.mode = mode;
@@ -368,36 +417,57 @@ impl PromptLens {
         let fonts = Fonts::detect(cx);
         let mut subs = Vec::new();
         subs.push(cx.observe(&st, |_, _, cx| cx.notify()));
-        subs.push(cx.subscribe_in(&st, window, |this, _, event: &StateEvent, window, cx| match event {
-            StateEvent::SetComposer(text) => this.set_composer(text, window, cx),
-            StateEvent::Appearance => this.sync_theme(window, cx),
-            StateEvent::Loaded => this.fill_settings_inputs(window, cx),
-        }));
-        subs.push(cx.subscribe_in(&inp.composer, window, |this, _, event: &InputEvent, _window, cx| match event {
-            InputEvent::Change => {
-                this.last_typed = Some(Instant::now());
-                let text = this.composer_text(cx);
-                this.st.update(cx, |s, cx| s.refresh_context(text, cx));
-            }
-            InputEvent::PressEnter { secondary: false, shift: false } => this.enhance(cx),
-            _ => {}
-        }));
-        subs.push(cx.subscribe_in(&inp.history_search, window, |this, state, event: &InputEvent, _window, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = state.read(cx).value().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.history_query = text;
-                    s.search_history(cx);
-                });
-            }
-        }));
-        subs.push(cx.subscribe_in(&inp.project_filter, window, |this, _, event: &InputEvent, _window, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.pop_sel = 0;
-                cx.notify();
-            }
-        }));
-        subs.push(cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)));
+        subs.push(cx.subscribe_in(
+            &st,
+            window,
+            |this, _, event: &StateEvent, window, cx| match event {
+                StateEvent::SetComposer(text) => this.set_composer(text, window, cx),
+                StateEvent::Appearance => this.sync_theme(window, cx),
+                StateEvent::Loaded => this.fill_settings_inputs(window, cx),
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.composer,
+            window,
+            |this, _, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    this.last_typed = Some(Instant::now());
+                    let text = this.composer_text(cx);
+                    this.st.update(cx, |s, cx| s.refresh_context(text, cx));
+                }
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => this.enhance(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.history_search,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    this.st.update(cx, |s, cx| {
+                        s.history_query = text;
+                        s.search_history(cx);
+                    });
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.project_filter,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(
+            cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)),
+        );
 
         let mut this = Self {
             st: st.clone(),
@@ -447,7 +517,11 @@ impl PromptLens {
     }
 
     pub fn ui(&self, window: &Window, cx: &App) -> Ui {
-        Ui { p: self.palette(window, cx), fonts: self.fonts.clone(), l: self.st.read(cx).l() }
+        Ui {
+            p: self.palette(window, cx),
+            fonts: self.fonts.clone(),
+            l: self.st.read(cx).l(),
+        }
     }
 
     pub fn sync_theme(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,7 +535,9 @@ impl PromptLens {
     // ---------------------------------------------------------------------------------------
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.inp.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.inp
+            .composer
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Devolve o foco ao composer (ou à raiz quando a aba atual não tem composer).
@@ -479,7 +555,11 @@ impl PromptLens {
 
     /// `Ctrl+Shift+E`: Flutuante ⇄ Workbench (do Modo Mini volta para o Flutuante).
     pub fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = if self.st.read(cx).mode == Mode::Floating { Mode::Workbench } else { Mode::Floating };
+        let next = if self.st.read(cx).mode == Mode::Floating {
+            Mode::Workbench
+        } else {
+            Mode::Floating
+        };
         self.set_mode(next, window, cx);
     }
 
@@ -527,7 +607,9 @@ impl PromptLens {
         self.apply_mode_geometry(Mode::Mini, window, cx);
         self.mini_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(80)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
                 let keep = this.update_in(cx, |this, window, cx| {
                     this.mini_tick(window, cx);
                     this.st.read(cx).mode == Mode::Mini
@@ -541,37 +623,39 @@ impl PromptLens {
 
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
         let state = self.st.clone();
-        window.spawn(cx, async move |cx| {
-            let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
-                let state = state.read(cx);
-                if state.mode != mode {
-                    return None;
-                }
-                let size = if mode == Mode::Mini && state.mini_collapsed {
-                    size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
-                } else {
-                    mode_size(mode)
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
+                    let state = state.read(cx);
+                    if state.mode != mode {
+                        return None;
+                    }
+                    let size = if mode == Mode::Mini && state.mini_collapsed {
+                        size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
+                    } else {
+                        mode_size(mode)
+                    };
+                    let corner = (mode == Mode::Mini).then(|| state.prefs.mini_corner.platform());
+                    Some((hwnd_of(window)?, window.scale_factor(), size, corner))
+                }) else {
+                    return;
                 };
-                let corner = (mode == Mode::Mini).then(|| state.prefs.mini_corner.platform());
-                Some((hwnd_of(window)?, window.scale_factor(), size, corner))
-            }) else {
-                return;
-            };
-            let width = (f32::from(size.width) * scale).round() as i32;
-            let height = (f32::from(size.height) * scale).round() as i32;
+                let width = (f32::from(size.width) * scale).round() as i32;
+                let height = (f32::from(size.height) * scale).round() as i32;
 
-            // SetWindowPos chama WM_SIZE/WM_MOVE de forma síncrona. Fora de cx.update, o
-            // callback do GPUI pode acessar a janela e atualizar o viewport antes de desenhar.
-            let result = if let Some(corner) = corner {
-                position_window_corner(hwnd, corner, width, height, 0, true)
-            } else {
-                center_window(hwnd, width, height)
-            };
-            if let Err(error) = result {
-                eprintln!("PromptLens: {error}");
-                let _ = cx.update(|window, _| window.resize(size));
-            }
-        }).detach();
+                // SetWindowPos chama WM_SIZE/WM_MOVE de forma síncrona. Fora de cx.update, o
+                // callback do GPUI pode acessar a janela e atualizar o viewport antes de desenhar.
+                let result = if let Some(corner) = corner {
+                    position_window_corner(hwnd, corner, width, height, 0, true)
+                } else {
+                    center_window(hwnd, width, height)
+                };
+                if let Err(error) = result {
+                    eprintln!("PromptLens: {error}");
+                    let _ = cx.update(|window, _| window.resize(size));
+                }
+            })
+            .detach();
     }
 
     pub fn mini_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,12 +687,19 @@ impl PromptLens {
     fn mini_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (mode, collapsed, auto_hide, busy) = {
             let s = self.st.read(cx);
-            (s.mode, s.mini_collapsed, s.prefs.mini_auto_hide, s.phase.busy())
+            (
+                s.mode,
+                s.mini_collapsed,
+                s.prefs.mini_auto_hide,
+                s.phase.busy(),
+            )
         };
         if mode != Mode::Mini {
             return;
         }
-        let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos()) else { return };
+        let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos()) else {
+            return;
+        };
         let inside = window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect));
         if collapsed {
             if inside || !auto_hide {
@@ -621,13 +712,20 @@ impl PromptLens {
             return;
         }
         let since = *self.mini_outside_since.get_or_insert_with(Instant::now);
-        let typing = self.last_typed.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        let typing = self
+            .last_typed
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
         if since.elapsed() >= Duration::from_millis(400) && !busy && !typing {
             self.mini_collapse(window, cx);
         }
     }
 
-    pub fn set_mini_corner(&mut self, corner: MiniCorner, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_mini_corner(
+        &mut self,
+        corner: MiniCorner,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.st.update(cx, |s, cx| {
             s.prefs.mini_corner = corner;
             s.save_prefs(cx);
@@ -675,7 +773,9 @@ impl PromptLens {
     }
 
     pub fn open_pop(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_form.is_some() { return; }
+        if self.quick_form.is_some() {
+            return;
+        }
         if self.pop == Some(pop) {
             return self.close_pop(window, cx);
         }
@@ -687,7 +787,9 @@ impl PromptLens {
             self.pop_sel = rank;
         }
         if pop == Pop::Projects {
-            self.inp.project_filter.update(cx, |input, cx| input.focus(window, cx));
+            self.inp
+                .project_filter
+                .update(cx, |input, cx| input.focus(window, cx));
         } else {
             self.overlay_focus.focus(window, cx);
         }
@@ -744,7 +846,9 @@ impl PromptLens {
 
     pub fn set_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
-        self.inp.composer.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        self.inp
+            .composer
+            .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         self.st.update(cx, |s, cx| s.refresh_context(text, cx));
     }
 
@@ -769,7 +873,10 @@ impl PromptLens {
     /// Texto que será entregue: o resultado (já editado) ou, sem resultado, o composer.
     pub fn delivery_text(&self, cx: &App) -> String {
         let state = self.st.read(cx);
-        let text = state.result.as_ref().map_or_else(|| self.composer_text(cx), |r| r.text.clone());
+        let text = state
+            .result
+            .as_ref()
+            .map_or_else(|| self.composer_text(cx), |r| r.text.clone());
         state.expand_for_delivery(&text, cx)
     }
 
@@ -826,7 +933,13 @@ impl PromptLens {
     }
 
     pub fn start_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.st.read(cx).result.as_ref().map(|r| r.text.clone()).unwrap_or_default();
+        let text = self
+            .st
+            .read(cx)
+            .result
+            .as_ref()
+            .map(|r| r.text.clone())
+            .unwrap_or_default();
         self.inp.draft.update(cx, |input, cx| {
             input.set_value(text, window, cx);
             input.focus(window, cx);
@@ -878,7 +991,11 @@ impl PromptLens {
             }
             Ok(()) => close_window(window, cx, self.previous, PasteKind::Paste(mode)),
             Err(error) => {
-                let msg = trx(self.st.read(cx).lang, "ui.paste_error", &[("error", &error)]);
+                let msg = trx(
+                    self.st.read(cx).lang,
+                    "ui.paste_error",
+                    &[("error", &error)],
+                );
                 // O texto continua no composer/resultado; só avisamos e deixamos copiar.
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
@@ -893,7 +1010,12 @@ impl PromptLens {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let (dir, lang, terminal, template) = {
             let s = self.st.read(cx);
-            (s.project_path(), s.lang, s.prefs.external_terminal.clone(), s.prefs.cli_template.clone())
+            (
+                s.project_path(),
+                s.lang,
+                s.prefs.external_terminal.clone(),
+                s.prefs.cli_template.clone(),
+            )
         };
         let agent = match binary.as_deref() {
             Some(name) => CliAgent::from_binary(name),
@@ -901,10 +1023,18 @@ impl PromptLens {
         }
         .or_else(|| (!template.trim().is_empty()).then(|| CliAgent::Custom(template.clone())));
         // Sem CLI escolhida e sem template: só abre o terminal (o prompt está no clipboard).
-        let request = LaunchRequest { dir, agent, terminal, prompt: text };
+        let request = LaunchRequest {
+            dir,
+            agent,
+            terminal,
+            prompt: text,
+        };
         self.pop = None;
         cx.spawn(async move |this, cx| {
-            let outcome = cx.background_executor().spawn(async move { WindowsTerminalLauncher.launch(&request) }).await;
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { WindowsTerminalLauncher.launch(&request) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 let msg = match outcome {
                     Ok(()) => L(lang).t("ui.cli_copied_note").to_string(),
@@ -940,17 +1070,30 @@ impl PromptLens {
     }
 
     pub fn pick_attachments(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |this, cx| this.st.update(cx, |s, cx| s.add_attachment_paths(paths, cx)));
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.add_attachment_paths(paths, cx))
+                });
             }
         })
         .detach();
     }
 
     pub fn on_drop_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let list: Vec<_> = paths.paths().iter().filter(|p| p.is_file()).cloned().collect();
+        let list: Vec<_> = paths
+            .paths()
+            .iter()
+            .filter(|p| p.is_file())
+            .cloned()
+            .collect();
         if !list.is_empty() {
             self.st.update(cx, |s, cx| s.add_attachment_paths(list, cx));
         }
@@ -960,13 +1103,19 @@ impl PromptLens {
     // Teclado dos popovers (o foco fica no `overlay_focus` enquanto um popover está aberto)
     // ---------------------------------------------------------------------------------------
 
-    pub fn on_overlay_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn on_overlay_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pop) = self.pop else { return };
         let key = event.keystroke.key.as_str();
         let no_mods = !event.keystroke.modifiers.control
             && !event.keystroke.modifiers.alt
             && !event.keystroke.modifiers.platform;
-        if pop == Pop::Style && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+        if pop == Pop::Style && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt
+        {
             if key == "backspace" {
                 self.style_query.pop();
                 self.pop_sel = 0;
@@ -1050,54 +1199,109 @@ impl Render for PromptLens {
             .text_size(px(theme::TEXT_BODY))
             .key_context("PromptLens")
             .track_focus(&self.root_focus)
-            .capture_action(cx.listener(|this, _: &CloseToTray, window, cx| this.on_escape(window, cx)))
-            .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| if this.quick_form.is_none() { this.paste_back(window, cx) }))
-            .capture_action(cx.listener(|this, _: &ToggleSkills, window, cx| this.open_pop(Pop::Skills, window, cx)))
-            .capture_action(cx.listener(|this, _: &ToggleProjects, window, cx| this.open_pop(Pop::Projects, window, cx)))
-            .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| this.open_pop(Pop::Style, window, cx)))
-            .capture_action(cx.listener(|this, _: &ToggleLevel, window, cx| this.open_pop(Pop::Level, window, cx)))
-            .capture_action(cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder(window, cx)))
+            .capture_action(
+                cx.listener(|this, _: &CloseToTray, window, cx| this.on_escape(window, cx)),
+            )
+            .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| {
+                if this.quick_form.is_none() {
+                    this.paste_back(window, cx)
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleSkills, window, cx| {
+                this.open_pop(Pop::Skills, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleProjects, window, cx| {
+                this.open_pop(Pop::Projects, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| {
+                this.open_pop(Pop::Style, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleLevel, window, cx| {
+                this.open_pop(Pop::Level, window, cx)
+            }))
+            .capture_action(
+                cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder(window, cx)),
+            )
             .capture_action(cx.listener(|this, _: &OpenTerminal, _window, cx| {
                 if this.confirm_click("cli-key", cx) {
                     this.launch_cli(None, cx);
                 } else {
-                    let text = L(this.st.read(cx).lang).t("ui.confirm_launch_key").to_string();
+                    let text = L(this.st.read(cx).lang)
+                        .t("ui.confirm_launch_key")
+                        .to_string();
                     this.st.update(cx, |s, cx| s.notify_user(text, cx));
                 }
             }))
-            .capture_action(cx.listener(|this, _: &ToggleMode, window, cx| this.toggle_mode(window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot1, window, cx| this.run_slot(1, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot2, window, cx| this.run_slot(2, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot3, window, cx| this.run_slot(3, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot4, window, cx| this.run_slot(4, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot5, window, cx| this.run_slot(5, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot6, window, cx| this.run_slot(6, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot7, window, cx| this.run_slot(7, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Slot8, window, cx| this.run_slot(8, false, window, cx)))
-            .capture_action(cx.listener(|this, _: &Tab1, window, cx| this.switch_workbench_tab(Tab::Improve, window, cx)))
-            .capture_action(cx.listener(|this, _: &Tab2, window, cx| this.switch_workbench_tab(Tab::Quick, window, cx)))
-            .capture_action(cx.listener(|this, _: &Tab3, window, cx| this.switch_workbench_tab(Tab::Models, window, cx)))
-            .capture_action(cx.listener(|this, _: &Tab4, window, cx| this.switch_workbench_tab(Tab::Rules, window, cx)))
-            .capture_action(cx.listener(|this, _: &Tab5, window, cx| this.switch_workbench_tab(Tab::History, window, cx)))
-            .capture_action(cx.listener(|this, _: &Tab6, window, cx| this.switch_workbench_tab(Tab::Settings, window, cx)))
+            .capture_action(
+                cx.listener(|this, _: &ToggleMode, window, cx| this.toggle_mode(window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot1, window, cx| this.run_slot(1, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot2, window, cx| this.run_slot(2, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot3, window, cx| this.run_slot(3, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot4, window, cx| this.run_slot(4, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot5, window, cx| this.run_slot(5, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot6, window, cx| this.run_slot(6, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot7, window, cx| this.run_slot(7, false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Slot8, window, cx| this.run_slot(8, false, window, cx)),
+            )
+            .capture_action(cx.listener(|this, _: &Tab1, window, cx| {
+                this.switch_workbench_tab(Tab::Improve, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab2, window, cx| {
+                this.switch_workbench_tab(Tab::Quick, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab3, window, cx| {
+                this.switch_workbench_tab(Tab::Models, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab4, window, cx| {
+                this.switch_workbench_tab(Tab::Rules, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab5, window, cx| {
+                this.switch_workbench_tab(Tab::History, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab6, window, cx| {
+                this.switch_workbench_tab(Tab::Settings, window, cx)
+            }))
             .child(body)
             .children(quick_form)
             .when_some(notice, |root, text| {
                 root.child(
-                    div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(
-                        div()
-                            .max_w(px(560.))
-                            .px(px(12.))
-                            .py(px(7.))
-                            .rounded(px(theme::RADIUS_SM))
-                            .border_1()
-                            .border_color(p.border())
-                            .bg(p.card())
-                            .shadow_lg()
-                            .text_size(px(theme::TEXT_SMALL))
-                            .text_color(p.text())
-                            .child(text),
-                    ),
+                    div()
+                        .absolute()
+                        .bottom(px(14.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(560.))
+                                .px(px(12.))
+                                .py(px(7.))
+                                .rounded(px(theme::RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.card())
+                                .shadow_lg()
+                                .text_size(px(theme::TEXT_SMALL))
+                                .text_color(p.text())
+                                .child(text),
+                        ),
                 )
             })
     }
@@ -1129,7 +1333,12 @@ pub fn focus_editor(window: &Window, cx: &mut App) {
     }
 }
 
-pub fn close_window(window: &mut Window, cx: &mut App, previous: WindowsPasteBack, paste: PasteKind) {
+pub fn close_window(
+    window: &mut Window,
+    cx: &mut App,
+    previous: WindowsPasteBack,
+    paste: PasteKind,
+) {
     window.remove_window();
     cx.spawn(async move |cx| {
         // Resume after GPUI has removed the native window.
@@ -1140,12 +1349,17 @@ pub fn close_window(window: &mut Window, cx: &mut App, previous: WindowsPasteBac
         } else if paste != PasteKind::None {
             // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
             let deadline = Instant::now() + Duration::from_secs(2);
-            while !(previous.is_foreground() && paste_keys_released()) && Instant::now() < deadline {
-                cx.background_executor().timer(Duration::from_millis(10)).await;
+            while !(previous.is_foreground() && paste_keys_released()) && Instant::now() < deadline
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
             }
             // An external GUI thread can receive WM_SETFOCUS after Win32 reports
             // its top-level HWND as foreground. Let activation finish before pasting.
-            cx.background_executor().timer(Duration::from_millis(40)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
             let result = if !previous.is_foreground() {
                 Err("a janela anterior não recebeu foco a tempo".into())
             } else if paste_keys_released() {
@@ -1166,8 +1380,10 @@ pub fn close_window(window: &mut Window, cx: &mut App, previous: WindowsPasteBac
 }
 
 pub async fn trim_when_idle(cx: &mut gpui::AsyncApp) {
-    cx.background_executor().timer(Duration::from_millis(150)).await;
-    let _ = cx.update(|cx| {
+    cx.background_executor()
+        .timer(Duration::from_millis(150))
+        .await;
+    cx.update(|cx| {
         if cx.windows().is_empty() {
             trim_working_set();
         }
@@ -1187,10 +1403,6 @@ pub fn clipboard_image(item: &ClipboardItem) -> Option<(String, Vec<u8>)> {
 
 /// Campo de texto simples com a moldura do tema.
 pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
-    ui.field_frame().child(Input::new(state).appearance(false).bordered(false))
-}
-
-/// Quick mode atual → rótulo curto.
-pub fn quick_label(l: L, quick: &QuickSel) -> SharedString {
-    l.t(quick.label_key())
+    ui.field_frame()
+        .child(Input::new(state).appearance(false).bordered(false))
 }
