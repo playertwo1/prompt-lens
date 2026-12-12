@@ -4,12 +4,18 @@
 //! cancelamento cooperativo (o processo filho é morto ao cancelar).
 
 use super::cancel::{Cancelled, CancellationToken};
-use super::files::{Excludes, is_agent_config, is_personal_notes, is_sensitive};
-use super::secrets::{redact_file_counted, redact_secrets_counted};
+use super::files::{
+    Excludes, is_agent_config, is_personal_notes, is_sensitive, sensitive_pathspecs,
+};
+use super::secrets::{
+    RedactionEntry, redact_file_with_entries, redact_secrets_counted, redact_secrets_with_entries,
+};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -21,12 +27,6 @@ pub const LOCKFILES: &[&str] = &[
 ];
 pub const MAX_DIFF_EXCLUSIONS: usize = 300;
 pub const MAX_STATUS_LINES: usize = 60;
-const SENSITIVE_GLOB_NAMES: &[&str] = &[
-    ".env*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.ppk", "*.keystore", "*.jks",
-    "keystore.properties", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".npmrc", ".netrc",
-    ".pgpass", ".pypirc", ".htpasswd", "kubeconfig", "*.tfvars", "*.tfvars.json", "*.tfstate",
-    "*.tfstate.*", "*service*account*.json", "password*.txt", "password*.csv",
-];
 
 /// Resultado de um `git`: `Ok(None)` em erro/timeout; `Err` só se cancelado.
 fn run_git(
@@ -56,42 +56,103 @@ fn run_git(
         let _ = child.kill();
         return Ok(None);
     };
+
+    // Sinal compartilhado entre a thread leitora de stdout e o CancellationToken:
+    // acorda imediatamente no EOF, ao cancelar ou ao estourar o timeout, sem polling fixo.
+    let signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let _cancel_guard = cancel.subscribe(Arc::clone(&signal));
+    let reader_done = Arc::new(AtomicBool::new(false));
+    let reader_signal = Arc::clone(&signal);
+    let reader_done_flag = Arc::clone(&reader_done);
+
     // Ler em outra thread evita deadlock com saídas grandes; ao atingir o
     // limite o cano é fechado e o git termina com SIGPIPE/EPIPE.
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = (&mut stdout).take(max_bytes as u64 + 1).read_to_end(&mut buf);
+        reader_done_flag.store(true, Ordering::Release);
+        let mut done = reader_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        reader_signal.1.notify_all();
         buf
     });
-    let started = Instant::now();
-    let success = loop {
-        if cancel.is_cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Cancelled);
+
+    let deadline = Instant::now() + timeout;
+    {
+        let mut guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+        while !*guard {
+            if cancel.is_cancelled() || reader_done.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (g, wait_res) = signal.1.wait_timeout(guard, remaining).unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            if wait_res.timed_out() {
+                break;
+            }
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) => {
-                if started.elapsed() > timeout {
+    }
+
+    if cancel.is_cancelled() {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = reader.join();
+        return Err(Cancelled);
+    }
+
+    if !reader_done.load(Ordering::Acquire) {
+        // Estourou o timeout enquanto o filho ainda estava rodando.
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = reader.join();
+        return Ok(None);
+    }
+
+    let buf = reader.join().unwrap_or_default();
+    if buf.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(None);
+    }
+
+    // Stdout já fechou; colhe o status de saída respeitando o prazo restante.
+    let status = match child.try_wait() {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            // Na prática o git encerra imediatamente após fechar stdout; espera sem polling longo.
+            loop {
+                if cancel.is_cancelled() {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Ok(None);
+                    return Err(Cancelled);
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                match child.try_wait() {
+                    Ok(Some(s)) => break s,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Ok(None);
+                        }
+                        std::thread::yield_now();
+                    }
+                    Err(_) => return Ok(None),
+                }
             }
-            Err(_) => return Ok(None),
         }
+        Err(_) => return Ok(None),
     };
-    let buf = reader.join().unwrap_or_default();
-    // Estourar o buffer descarta a saída (o original falha com maxBuffer).
-    if !success && buf.len() <= max_bytes {
+
+    if !status.success() {
         return Ok(None);
     }
-    if buf.len() > max_bytes {
-        return Ok(None);
-    }
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    let text = match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    Ok(Some(text))
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -121,6 +182,10 @@ pub fn is_git_repo(root: &Path, cancel: &CancellationToken) -> Result<bool, Canc
 }
 
 pub fn current_branch(root: &Path, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
+    cancel.check()?;
+    if std::env::var_os("GIT_DIR").is_none() && std::env::var_os("GIT_WORK_TREE").is_none() {
+        return Ok(crate::variables::read_branch_fast(root));
+    }
     let out = run_git(
         root,
         &args(&["branch", "--show-current"]),
@@ -157,6 +222,8 @@ pub struct GitStatus {
     pub text: String,
     /// Caminhos alterados (alimentam o boost de relevância).
     pub changed: HashSet<String>,
+    /// `true` se o porcelain bruto teve qualquer linha não-cabeçalho que não começa com `?? `.
+    pub has_tracked_changes: bool,
 }
 
 pub fn git_status(
@@ -177,10 +244,14 @@ pub fn git_status(
     let mut header = String::new();
     let mut lines = Vec::new();
     let mut changed = HashSet::new();
+    let mut has_tracked_changes = false;
     for line in out.lines() {
         if let Some(branch) = line.strip_prefix("## ") {
             header = format!("## {branch}");
             continue;
+        }
+        if !line.is_empty() && !line.starts_with("?? ") {
+            has_tracked_changes = true;
         }
         let Some(path) = porcelain_path(line) else { continue };
         if is_sensitive(&path) || is_personal_notes(&path) || excludes.is_excluded(&path) {
@@ -198,7 +269,7 @@ pub fn git_status(
         }
         text.push_str(&l);
     }
-    Ok(Some(GitStatus { text, changed }))
+    Ok(Some(GitStatus { text, changed, has_tracked_changes }))
 }
 
 pub fn git_log(root: &Path, cancel: &CancellationToken) -> Result<Option<String>, Cancelled> {
@@ -215,22 +286,7 @@ pub fn git_log(root: &Path, cancel: &CancellationToken) -> Result<Option<String>
 /// Pathspecs que deixam de fora sensíveis, lockfiles, `*.min.*` e `*.map`.
 pub fn safe_pathspecs() -> Vec<String> {
     let mut specs = vec![".".to_string()];
-    for name in SENSITIVE_GLOB_NAMES {
-        specs.push(format!(":(exclude,glob,icase)**/{name}"));
-    }
-    for word in ["secret", "secrets", "credential", "credentials"] {
-        for pat in [
-            word.to_string(),
-            format!("{word}[._-]*"),
-            format!("*[._-]{word}"),
-            format!("*[._-]{word}[._-]*"),
-        ] {
-            specs.push(format!(":(exclude,glob,icase)**/{pat}"));
-        }
-    }
-    for folder in ["secrets", ".ssh"] {
-        specs.push(format!(":(exclude,glob,icase)**/{folder}/**"));
-    }
+    specs.extend(sensitive_pathspecs());
     for lock in LOCKFILES {
         specs.push(format!(":(exclude,glob)**/{lock}"));
     }
@@ -255,17 +311,70 @@ pub fn masked_start(text: &str, max_chars: usize) -> (String, usize) {
     (masked.chars().take(max_chars).collect(), n)
 }
 
+/// Fatia um hunk de diff muito grande mantendo pelo menos `lookahead` chars além de `remaining`,
+/// estendendo até uma fronteira de espaço/linha e até o fim de qualquer bloco PEM aberto.
+fn boundary_slice(part: &str, remaining: usize) -> &str {
+    let target_chars = remaining.saturating_add(2000);
+    let mut cut_byte = part.len();
+    for (i, (byte_idx, _)) in part.char_indices().enumerate() {
+        if i == target_chars {
+            cut_byte = byte_idx;
+            break;
+        }
+    }
+    if cut_byte >= part.len() {
+        return part;
+    }
+    // Estende até a próxima quebra de linha (ou recua para espaço se não houver quebra logo).
+    let mut end = if let Some(nl) = part[cut_byte..].find('\n') {
+        cut_byte + nl + 1
+    } else if let Some(ws) = part[..cut_byte].rfind(char::is_whitespace) {
+        ws
+    } else {
+        cut_byte
+    };
+
+    // Se houver um bloco `-----BEGIN ... PRIVATE KEY-----` aberto antes de `end`,
+    // estende até o `-----END ... PRIVATE KEY-----` correspondente para não vazar metade da chave.
+    let prefix = &part[..end];
+    if let Some(last_begin) = prefix.rfind("-----BEGIN ") {
+        let after_begin = &prefix[last_begin..];
+        if after_begin.contains("PRIVATE KEY-----") && !after_begin.contains("-----END ") {
+            if let Some(end_rel) = part[end..].find("-----END ") {
+                let after_end = end + end_rel;
+                end = part[after_end..]
+                    .find('\n')
+                    .map_or(part.len(), |nl| after_end + nl + 1);
+            } else {
+                end = part.len();
+            }
+        }
+    }
+    &part[..end]
+}
+
 pub struct GitDiff {
     pub text: String,
     pub masked: usize,
+    pub entries: Vec<RedactionEntry>,
 }
 
 /// Diff contra `HEAD` (stat + patch), recusando arquivos sensíveis/excluídos.
-/// Devolve `None` se houver exclusões demais (evita vazar por omissão).
+/// Devolve `None` se houver exclusões demais (evita vazar por omissão) ou árvore limpa.
 pub fn git_diff(
     root: &Path,
     max_chars: usize,
     excludes: &Excludes,
+    cancel: &CancellationToken,
+) -> Result<Option<GitDiff>, Cancelled> {
+    git_diff_with_mask(root, max_chars, excludes, true, cancel)
+}
+
+pub(super) fn git_diff_with_mask(
+    root: &Path,
+    max_chars: usize,
+    excludes: &Excludes,
+    mask_secrets: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<GitDiff>, Cancelled> {
     let Some(names) = run_git(
@@ -279,18 +388,24 @@ pub fn git_diff(
         return Ok(None);
     };
     let mut refused: HashSet<String> = HashSet::new();
+    let mut kept_entries = 0usize;
     let mut tokens = names.split('\0').filter(|t| !t.is_empty());
     while let Some(status) = tokens.next() {
         let n_paths = if status.starts_with('R') || status.starts_with('C') { 2 } else { 1 };
         let paths: Vec<&str> = tokens.by_ref().take(n_paths).collect();
+        if paths.is_empty() {
+            continue;
+        }
         let any_refused = paths
             .iter()
             .any(|p| is_sensitive(p) || is_agent_config(p) || !excludes.allows(p));
         if any_refused {
             refused.extend(paths.iter().map(|p| p.to_string()));
+        } else {
+            kept_entries += 1;
         }
     }
-    if refused.len() > MAX_DIFF_EXCLUSIONS {
+    if kept_entries == 0 || refused.len() > MAX_DIFF_EXCLUSIONS {
         return Ok(None);
     }
     let mut specs = safe_pathspecs();
@@ -298,11 +413,18 @@ pub fn git_diff(
 
     let mut stat_args = args(&["diff", "HEAD", "-M", "--stat=100", "--"]);
     stat_args.extend(specs.iter().cloned());
-    let stat = run_git(root, &stat_args, Duration::from_millis(4000), 4_000_000, cancel)?;
     let mut patch_args = args(&["diff", "HEAD", "-M", "-U2", "--no-ext-diff", "--"]);
     patch_args.extend(specs);
-    let Some(patch) = run_git(root, &patch_args, Duration::from_millis(4000), 4_000_000, cancel)?
-    else {
+
+    let (stat_res, patch_res) = std::thread::scope(|s| {
+        let h_stat = s.spawn(|| run_git(root, &stat_args, Duration::from_millis(4000), 4_000_000, cancel));
+        let h_patch = s.spawn(|| run_git(root, &patch_args, Duration::from_millis(4000), 4_000_000, cancel));
+        let stat_res = h_stat.join().unwrap_or(Err(Cancelled));
+        let patch_res = h_patch.join().unwrap_or(Err(Cancelled));
+        (stat_res, patch_res)
+    });
+    let stat = stat_res?;
+    let Some(patch) = patch_res? else {
         return Ok(None);
     };
     if patch.trim().is_empty() {
@@ -310,29 +432,62 @@ pub fn git_diff(
     }
 
     let mut masked = 0usize;
+    let mut entries: Vec<RedactionEntry> = Vec::new();
     let mut redacted = String::new();
+    let mut acc_chars = 0usize;
+    let mut truncated = false;
+
     for part in split_diff(&patch) {
+        if acc_chars >= max_chars {
+            truncated = true;
+            break;
+        }
+        let remaining = max_chars - acc_chars;
         let path = diff_b_path(part).unwrap_or_default();
-        let (text, n) = redact_file_counted(&path, part);
-        masked += n;
-        redacted.push_str(&text);
+        let slice = if part.chars().count() > remaining + 2000 {
+            truncated = true;
+            boundary_slice(part, remaining)
+        } else {
+            part
+        };
+        let chunk_text = if mask_secrets {
+            let report = redact_file_with_entries(&path, slice);
+            masked += report.count;
+            entries.extend(report.entries);
+            report.text
+        } else {
+            slice.to_string()
+        };
+        let chunk_chars = chunk_text.chars().count();
+        if acc_chars + chunk_chars > max_chars {
+            redacted.extend(chunk_text.chars().take(remaining));
+            truncated = true;
+            break;
+        } else {
+            redacted.push_str(&chunk_text);
+            acc_chars += chunk_chars;
+        }
     }
+
     let mut text = String::new();
     if let Some(stat) = stat.filter(|s| !s.trim().is_empty()) {
-        let (s, n) = redact_secrets_counted(stat.trim_end());
-        masked += n;
-        text.push_str(&s);
+        if mask_secrets {
+            let report = redact_secrets_with_entries(stat.trim_end());
+            masked += report.count;
+            entries.extend(report.entries);
+            text.push_str(&report.text);
+        } else {
+            text.push_str(stat.trim_end());
+        }
         text.push_str("\n\n");
     }
-    if redacted.chars().count() > max_chars {
-        let (cut, n) = masked_start(&redacted, max_chars);
-        masked += n;
-        text.push_str(&cut);
+    if truncated {
+        text.push_str(&redacted);
         text.push_str("\n…(diff truncated)");
     } else {
         text.push_str(redacted.trim_end());
     }
-    Ok(Some(GitDiff { text, masked }))
+    Ok(Some(GitDiff { text, masked, entries }))
 }
 
 /// Divide o patch em blocos que começam em `diff --git `.

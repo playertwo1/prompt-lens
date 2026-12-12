@@ -6,7 +6,9 @@ use crate::app::PromptLens;
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::{drag_region, model_indicator, window_close};
+use crate::views::shared::{
+    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, window_close,
+};
 use crate::widgets::Ui;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
@@ -175,6 +177,10 @@ fn body(
         )
         .child(div().flex().items_center().child(model_indicator(ui, s, cx)))
         .children(status)
+        .when(has_result, |d| {
+            d.children(secrets_banner_compact(this, ui, s, cx))
+                .children(fallback_log_compact(ui, s))
+        })
         .children(s.result.as_ref().filter(|_| has_result).map(|result| {
             div()
                 .id("mini-result")

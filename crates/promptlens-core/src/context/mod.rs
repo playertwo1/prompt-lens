@@ -28,17 +28,19 @@ pub use ecosystem::{CapKind, Capability};
 pub use format::{
     AttachedImage, as_material, build_user_message, escape_attr, fit_budget, format_project_context,
 };
+pub use secrets::{RedactionEntry, RedactionReport};
 
 use files::Excludes;
 use instructions::ScopedRule;
-use secrets::redact_secrets_counted;
+use regex::{Regex, RegexBuilder};
+use secrets::{redact_file_with_entries, redact_secrets_with_entries};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// TTL das partes estáticas (regras, árvore, stack...) e retenção máxima (4x).
 pub const STATIC_TTL: Duration = Duration::from_millis(90_000);
@@ -48,6 +50,8 @@ pub const RULES_BUDGET: usize = 9000;
 /// Exclusões padrão do `orca-plugin.json`.
 pub const DEFAULT_EXCLUDES: &str =
     "dist/\nbuild/\nout/\ncoverage/\n*.lock\npackage-lock.json\npnpm-lock.yaml\n*.min.js\n*.map\n*.snap";
+/// Limite de memória aproximado para o índice incremental de trigramas (32 MB).
+const MAX_TRIGRAM_INDEX_BYTES: usize = 32 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Níveis
@@ -129,16 +133,35 @@ pub struct Item {
     pub note: Option<String>,
     pub content: String,
     pub chars: usize,
+    /// Quantos segredos foram mascarados dentro deste item.
+    pub secrets_masked: usize,
+    /// Metadados nomeados dos segredos mascarados neste item (sem valores brutos).
+    pub masked_secrets: Vec<RedactionEntry>,
 }
 
 impl Item {
     pub fn new(id: &str, kind: &str, label: &str, content: String) -> Self {
         let chars = content.chars().count();
-        Self { id: id.into(), kind: kind.into(), label: label.into(), note: None, content, chars }
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            label: label.into(),
+            note: None,
+            content,
+            chars,
+            secrets_masked: 0,
+            masked_secrets: Vec::new(),
+        }
     }
 
     pub fn with_note(mut self, note: &str) -> Self {
         self.note = Some(note.to_string());
+        self
+    }
+
+    pub fn with_redactions(mut self, count: usize, entries: Vec<RedactionEntry>) -> Self {
+        self.secrets_masked = count;
+        self.masked_secrets = entries;
         self
     }
 }
@@ -206,6 +229,8 @@ pub struct Options {
     pub allow_git: bool,
     pub allow_project_files: bool,
     pub allow_personal_skills: bool,
+    /// Quando `true` (padrão), mascara segredos reconhecidos durante a coleta.
+    pub mask_secrets: bool,
     pub exclude_patterns: Vec<String>,
     /// Ids desmarcados na UI.
     pub exclude_ids: HashSet<String>,
@@ -231,6 +256,7 @@ impl Default for Options {
             allow_git: true,
             allow_project_files: true,
             allow_personal_skills: false,
+            mask_secrets: true,
             exclude_patterns: DEFAULT_EXCLUDES.lines().map(str::to_string).collect(),
             exclude_ids: HashSet::new(),
             always_include: Vec::new(),
@@ -304,13 +330,150 @@ impl ContextBlock {
     pub fn to_xml(&self) -> String {
         format_project_context(&self.items)
     }
+}
 
-    /// Acrescenta itens (ex.: arquivos escolhidos pela IA no `Max`) e reajusta ao orçamento.
-    pub fn append_and_refit(&mut self, extra: Vec<Item>) {
-        let budget = self.level.map_or(0, Level::budget);
-        let mut all = std::mem::take(&mut self.items);
-        all.extend(extra);
-        self.items = fit_budget(all, budget);
+// ---------------------------------------------------------------------------
+// Índice incremental de trigramas (validado por mtime/len, limite de 32 MB)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    is_symlink: bool,
+}
+
+struct DocEntry {
+    path: String,
+    stamp: FileStamp,
+    trigrams: Vec<u64>,
+    approx_bytes: usize,
+}
+
+#[derive(Default)]
+struct FastU64Hasher(u64);
+
+impl std::hash::Hasher for FastU64Hasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ (b as u64)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastU64BuildHasher = std::hash::BuildHasherDefault<FastU64Hasher>;
+
+#[derive(Default)]
+struct TrigramIndex {
+    next_id: u32,
+    path_to_id: HashMap<String, u32>,
+    docs: HashMap<u32, DocEntry>,
+    postings: HashMap<u64, Vec<u32>, FastU64BuildHasher>,
+    approx_bytes: usize,
+}
+
+fn pack_trigram(a: char, b: char, c: char) -> u64 {
+    ((a as u64) << 42) | ((b as u64) << 21) | (c as u64)
+}
+
+fn extract_trigrams(text: &str) -> Vec<u64> {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        if bytes.len() < 3 {
+            return Vec::new();
+        }
+        let mut set: HashSet<u64, FastU64BuildHasher> =
+            HashSet::with_capacity_and_hasher((bytes.len() / 4).clamp(64, 4096), FastU64BuildHasher::default());
+        let mut a = bytes[0].to_ascii_lowercase() as u64;
+        let mut b = bytes[1].to_ascii_lowercase() as u64;
+        for &raw in &bytes[2..] {
+            let c = raw.to_ascii_lowercase() as u64;
+            set.insert((a << 42) | (b << 21) | c);
+            a = b;
+            b = c;
+        }
+        return set.into_iter().collect();
+    }
+    let mut set: HashSet<u64, FastU64BuildHasher> =
+        HashSet::with_capacity_and_hasher(256, FastU64BuildHasher::default());
+    let mut prev2: Option<char> = None;
+    let mut prev1: Option<char> = None;
+    for ch in text.chars() {
+        for lc in ch.to_lowercase() {
+            if let (Some(a), Some(b)) = (prev2, prev1) {
+                set.insert(pack_trigram(a, b, lc));
+            }
+            prev2 = prev1;
+            prev1 = Some(lc);
+        }
+    }
+    set.into_iter().collect()
+}
+
+impl TrigramIndex {
+    fn remove_path(&mut self, path: &str) {
+        let Some(id) = self.path_to_id.remove(path) else { return };
+        let Some(entry) = self.docs.remove(&id) else { return };
+        self.approx_bytes = self.approx_bytes.saturating_sub(entry.approx_bytes);
+        for tri in entry.trigrams {
+            if let Some(list) = self.postings.get_mut(&tri) {
+                if let Ok(pos) = list.binary_search(&id) {
+                    list.remove(pos);
+                }
+                if list.is_empty() {
+                    self.postings.remove(&tri);
+                }
+            }
+        }
+    }
+
+    fn upsert_trigrams(&mut self, path: String, stamp: FileStamp, trigrams: Vec<u64>) -> bool {
+        self.remove_path(&path);
+        let est_bytes = path.len() + trigrams.len() * 16 + 64;
+        if self.approx_bytes + est_bytes > MAX_TRIGRAM_INDEX_BYTES {
+            return false;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        for &tri in &trigrams {
+            self.postings.entry(tri).or_default().push(id);
+        }
+        self.approx_bytes += est_bytes;
+        self.path_to_id.insert(path.clone(), id);
+        self.docs.insert(id, DocEntry { path, stamp, trigrams, approx_bytes: est_bytes });
+        true
+    }
+
+    fn query_candidates(&self, needle: &str) -> Vec<String> {
+        let tris = extract_trigrams(needle);
+        if tris.is_empty() {
+            return Vec::new();
+        }
+        let mut lists: Vec<&[u32]> = Vec::with_capacity(tris.len());
+        for tri in &tris {
+            let Some(list) = self.postings.get(tri) else {
+                return Vec::new();
+            };
+            lists.push(list.as_slice());
+        }
+        lists.sort_by_key(|l| l.len());
+        let mut acc: Vec<u32> = lists[0].to_vec();
+        for list in &lists[1..] {
+            acc.retain(|id| list.binary_search(id).is_ok());
+            if acc.is_empty() {
+                return Vec::new();
+            }
+        }
+        acc.into_iter().filter_map(|id| self.docs.get(&id).map(|d| d.path.clone())).collect()
     }
 }
 
@@ -320,6 +483,8 @@ impl ContextBlock {
 
 struct Static {
     is_git: bool,
+    excludes: Excludes,
+    real_root: Option<PathBuf>,
     files: Vec<String>,
     known: Vec<String>,
     extras: Vec<Item>,
@@ -334,12 +499,13 @@ struct Static {
     masked: usize,
 }
 
-type CacheKey = (PathBuf, bool, String);
+type CacheKey = (PathBuf, bool, bool, String);
 
-/// Mantém o cache das partes estáticas entre coletas.
+/// Mantém o cache das partes estáticas e o índice incremental de trigramas entre coletas.
 #[derive(Default)]
 pub struct ContextEngine {
     cache: Mutex<HashMap<CacheKey, (Instant, Arc<Static>)>>,
+    trigrams: Mutex<HashMap<PathBuf, (Instant, Arc<Mutex<TrigramIndex>>)>>,
 }
 
 fn split_lines(s: &str, n: usize) -> String {
@@ -363,9 +529,10 @@ impl ContextEngine {
         Self::default()
     }
 
-    /// Descarta o cache (use ao detectar mudança grande no projeto).
+    /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.trigrams.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Coleta o contexto de forma bloqueante. Respeita `cancel` em toda etapa
@@ -408,6 +575,7 @@ impl ContextEngine {
         let key: CacheKey = (
             root.to_path_buf(),
             opts.allow_git,
+            opts.mask_secrets,
             format!("{}\u{0}{}", opts.exclude_patterns.join("\n"), opts.always_include.join("\n")),
         );
         {
@@ -425,6 +593,16 @@ impl ContextEngine {
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, (Instant::now(), Arc::clone(&st)));
         Ok(st)
+    }
+
+    fn trigram_index(&self, root: &Path) -> Arc<Mutex<TrigramIndex>> {
+        let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        let entry = map
+            .entry(root.to_path_buf())
+            .or_insert_with(|| (Instant::now(), Arc::new(Mutex::new(TrigramIndex::default()))));
+        entry.0 = Instant::now();
+        Arc::clone(&entry.1)
     }
 
     fn gather_inner(&self, req: &Request, cancel: &CancellationToken) -> Result<ContextBlock, Cancelled> {
@@ -492,7 +670,13 @@ impl ContextEngine {
             match ecosystem::home_dir() {
                 Some(home) => {
                     let files = ecosystem::personal_files(&home, cancel)?;
-                    let (caps, m) = ecosystem::discover_capabilities(&home, &files, true, cancel)?;
+                    let (caps, m) = ecosystem::discover_capabilities_with_mask(
+                        &home,
+                        &files,
+                        true,
+                        opts.mask_secrets,
+                        cancel,
+                    )?;
                     masked += m;
                     Some((home, caps))
                 }
@@ -523,7 +707,9 @@ impl ContextEngine {
                 root.map(Path::to_path_buf)
             };
             if let Some(base) = base {
-                if let Some((item, m)) = ecosystem::read_capability_body(&base, cap_) {
+                if let Some((item, m)) =
+                    ecosystem::read_capability_body_with_mask(&base, cap_, opts.mask_secrets)
+                {
                     masked += m;
                     invoked_capability = Some(cap_.path.clone());
                     items.push(item);
@@ -547,28 +733,74 @@ impl ContextEngine {
 
             // ---- Deep: branch specs, git, arquivos relevantes, regras por escopo, saves, atividade.
             if level.at_least(Level::GIT_CHANGES) {
-                let excludes = Excludes::compile(&opts.exclude_patterns);
+                let excludes = &st.excludes;
                 if let Some(b) = &branch {
-                    let (specs, m) = ecosystem::find_branch_specs(root, b, &st.known, 4);
+                    let (specs, m) = ecosystem::find_branch_specs_with_mask(
+                        root,
+                        b,
+                        &st.known,
+                        4,
+                        opts.mask_secrets,
+                    );
                     masked += m;
                     items.extend(specs);
                 }
                 let mut changed: HashSet<String> = HashSet::new();
                 if is_git && opts.allow_git {
-                    if let Some(status) = git::git_status(root, &excludes, cancel)? {
+                    // Executa `git status` e `git log` em paralelo; só chama `git diff` se houver alterações rastreadas.
+                    let (status_res, log_res) = std::thread::scope(|s| {
+                        let h_status = s.spawn(|| git::git_status(root, excludes, cancel));
+                        let h_log = s.spawn(|| git::git_log(root, cancel));
+                        (
+                            h_status.join().unwrap_or(Err(Cancelled)),
+                            h_log.join().unwrap_or(Err(Cancelled)),
+                        )
+                    });
+                    let status = status_res?;
+                    let log = log_res?;
+                    let has_tracked_changes = status.as_ref().is_some_and(|s| s.has_tracked_changes);
+
+                    if let Some(status) = status {
                         changed.extend(status.changed);
-                        let (text, m) = redact_secrets_counted(&status.text);
+                        let (text, m, entries) = if opts.mask_secrets {
+                            let r = redact_secrets_with_entries(&status.text);
+                            (r.text, r.count, r.entries)
+                        } else {
+                            (status.text, 0, Vec::new())
+                        };
                         masked += m;
-                        items.push(Item::new("git:status", "git", "git:status", text));
+                        items.push(
+                            Item::new("git:status", "git", "git:status", text)
+                                .with_redactions(m, entries),
+                        );
                     }
-                    if let Some(log) = git::git_log(root, cancel)? {
-                        let (text, m) = redact_secrets_counted(&log);
+                    if let Some(log) = log {
+                        let (text, m, entries) = if opts.mask_secrets {
+                            let r = redact_secrets_with_entries(&log);
+                            (r.text, r.count, r.entries)
+                        } else {
+                            (log, 0, Vec::new())
+                        };
                         masked += m;
-                        items.push(Item::new("git:log", "git", "git:log", text));
+                        items.push(
+                            Item::new("git:log", "git", "git:log", text)
+                                .with_redactions(m, entries),
+                        );
                     }
-                    if let Some(diff) = git::git_diff(root, level.diff_chars(), &excludes, cancel)? {
-                        masked += diff.masked;
-                        items.push(Item::new("git:diff", "git", "git:diff", diff.text));
+                    if has_tracked_changes {
+                        if let Some(diff) = git::git_diff_with_mask(
+                            root,
+                            level.diff_chars(),
+                            excludes,
+                            opts.mask_secrets,
+                            cancel,
+                        )? {
+                            masked += diff.masked;
+                            items.push(
+                                Item::new("git:diff", "git", "git:diff", diff.text)
+                                    .with_redactions(diff.masked, diff.entries),
+                            );
+                        }
                     }
                 }
                 if !opts.editor_saves.is_empty() {
@@ -586,18 +818,31 @@ impl ContextEngine {
                 }
                 if !opts.activity.is_empty() {
                     let start = opts.activity.len().saturating_sub(60);
+                    let mut act_masked = 0usize;
+                    let mut act_entries = Vec::new();
                     let rows: Vec<String> = opts.activity[start..]
                         .iter()
                         .map(|a| {
-                            let (t, m) = redact_secrets_counted(a);
-                            masked += m;
+                            let t = if opts.mask_secrets {
+                                let r = redact_secrets_with_entries(a);
+                                act_masked += r.count;
+                                act_entries.extend(r.entries);
+                                r.text
+                            } else {
+                                a.clone()
+                            };
                             format!("- {}", t.chars().take(160).collect::<String>())
                         })
                         .collect();
-                    items.push(Item::new("activity", "activity", "Recent agent activity", rows.join("\n")));
+                    masked += act_masked;
+                    items.push(
+                        Item::new("activity", "activity", "Recent agent activity", rows.join("\n"))
+                            .with_redactions(act_masked, act_entries),
+                    );
                 }
 
-                let (picked, m) = relevant_files(root, st, req, level, &changed, cancel)?;
+                let index = self.trigram_index(root);
+                let (picked, m) = relevant_files(root, st, &index, req, level, &changed, cancel)?;
                 masked += m;
                 let picked_paths: Vec<String> =
                     picked.iter().filter_map(|i| i.id.strip_prefix("file:").map(str::to_string)).collect();
@@ -607,7 +852,8 @@ impl ContextEngine {
                 for rule in instructions::match_scoped_rules(&st.scoped, &scope_paths) {
                     items.push(
                         Item::new(&format!("rules:{}", rule.path), "rules", &rule.path, rule.content.clone())
-                            .with_note("path-scoped rule"),
+                            .with_note("path-scoped rule")
+                            .with_redactions(rule.secrets_masked, rule.masked_secrets.clone()),
                     );
                 }
 
@@ -639,9 +885,17 @@ fn max_extras(opts: &Options, items: &mut Vec<Item>) -> usize {
         let lines = if t.lines == 0 { 100 } else { t.lines.min(400) };
         let joined = split_lines(&t.output, lines);
         if !joined.is_empty() {
-            let (text, m) = redact_secrets_counted(&joined);
+            let (text, m, entries) = if opts.mask_secrets {
+                let r = redact_secrets_with_entries(&joined);
+                (r.text, r.count, r.entries)
+            } else {
+                (joined, 0, Vec::new())
+            };
             masked += m;
-            items.push(Item::new("terminal", "terminal", &format!("Recent output: {}", t.title), text));
+            items.push(
+                Item::new("terminal", "terminal", &format!("Recent output: {}", t.title), text)
+                    .with_redactions(m, entries),
+            );
         }
     }
     if let Some(agents) = &opts.other_agents {
@@ -669,7 +923,12 @@ fn max_extras(opts: &Options, items: &mut Vec<Item>) -> usize {
         let max_chars = if lines <= 80 { 2500 } else { 8000.min(lines * 32) };
         for a in sorted {
             // Mascarar ANTES de fatiar as últimas linhas.
-            let (masked_all, m) = redact_secrets_counted(&a.output);
+            let (masked_all, m, entries) = if opts.mask_secrets {
+                let r = redact_secrets_with_entries(&a.output);
+                (r.text, r.count, r.entries)
+            } else {
+                (a.output.clone(), 0, Vec::new())
+            };
             masked += m;
             let tail = split_lines(&masked_all, lines);
             let tail = if tail.chars().count() > max_chars {
@@ -679,12 +938,15 @@ fn max_extras(opts: &Options, items: &mut Vec<Item>) -> usize {
                 tail
             };
             if !tail.is_empty() {
-                items.push(Item::new(
-                    &format!("session:{}", a.terminal_id),
-                    "session",
-                    &format!("Session: {}", a.title.as_deref().unwrap_or(&a.terminal_id)),
-                    tail,
-                ));
+                items.push(
+                    Item::new(
+                        &format!("session:{}", a.terminal_id),
+                        "session",
+                        &format!("Session: {}", a.title.as_deref().unwrap_or(&a.terminal_id)),
+                        tail,
+                    )
+                    .with_redactions(m, entries),
+                );
             }
         }
     }
@@ -693,6 +955,7 @@ fn max_extras(opts: &Options, items: &mut Vec<Item>) -> usize {
 
 fn build_static(root: &Path, opts: &Options, cancel: &CancellationToken) -> Result<Static, Cancelled> {
     let excludes = Excludes::compile(&opts.exclude_patterns);
+    let real_root = std::fs::canonicalize(root).ok();
     let is_git = opts.allow_git && git::is_git_repo(root, cancel)?;
     let listed = match if is_git { git::git_files(root, cancel)? } else { None } {
         Some(list) => list,
@@ -716,16 +979,30 @@ fn build_static(root: &Path, opts: &Options, cancel: &CancellationToken) -> Resu
     cancel.check()?;
 
     let mcp = ecosystem::discover_mcp_servers(root);
-    let rules = instructions::read_project_rules(root, &known, &opts.always_include, RULES_BUDGET, cancel)?;
-    let stack = stack::detect_stack(root, &known, &mcp);
-    let (capabilities, cap_masked) = ecosystem::discover_capabilities(root, &known, false, cancel)?;
+    let rules = instructions::read_project_rules_with_mask(
+        root,
+        &known,
+        &opts.always_include,
+        RULES_BUDGET,
+        opts.mask_secrets,
+        cancel,
+    )?;
+    let stack = stack::detect_stack_with_mask(root, &known, &mcp, opts.mask_secrets);
+    let (capabilities, cap_masked) =
+        ecosystem::discover_capabilities_with_mask(root, &known, false, opts.mask_secrets, cancel)?;
     let catalog_text = ecosystem::format_capabilities_catalog(&capabilities, ecosystem::CATALOG_MAX_CHARS);
     let catalog = (!catalog_text.is_empty())
         .then(|| Item::new("skills", "skills", "Capabilities catalog", catalog_text));
     let tree = (!file_list.is_empty())
         .then(|| Item::new("tree", "tree", "Repository tree", files::tree_summary(&file_list, 70)));
+    let stack_item = stack.text.map(|t| {
+        Item::new("stack", "stack", "Stack & commands", t)
+            .with_redactions(stack.masked, stack.entries)
+    });
     Ok(Static {
         is_git,
+        excludes,
+        real_root,
         files: file_list,
         known,
         extras: rules.extras,
@@ -733,7 +1010,7 @@ fn build_static(root: &Path, opts: &Options, cancel: &CancellationToken) -> Resu
         specs: rules.specs,
         scoped: rules.scoped,
         readme: rules.readme,
-        stack: stack.text.map(|t| Item::new("stack", "stack", "Stack & commands", t)),
+        stack: stack_item,
         catalog,
         tree,
         capabilities,
@@ -741,10 +1018,187 @@ fn build_static(root: &Path, opts: &Options, cancel: &CancellationToken) -> Resu
     })
 }
 
-/// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com trecho já mascarado.
+/// Constrói um snippet com redação em janela segura (expande sobre blocos PEM
+/// e atribuições multilinha antes de recortar, preservando numeração 1-based).
+fn windowed_redacted_snippet(
+    path: &str,
+    raw: &str,
+    hit_regex: Option<&Regex>,
+    max_chars: usize,
+    mask_secrets: bool,
+) -> (String, usize, Vec<RedactionEntry>) {
+    let lines: Vec<&str> = raw.lines().collect();
+    if lines.is_empty() {
+        return (String::new(), 0, Vec::new());
+    }
+    let hits: Vec<usize> = match hit_regex {
+        Some(re) => lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| re.is_match(l))
+            .map(|(i, _)| i + 1)
+            .take(6)
+            .collect(),
+        None => Vec::new(),
+    };
+
+    let mut keep: Vec<usize> = Vec::new();
+    if hits.is_empty() {
+        keep.extend(0..lines.len().min(40));
+    } else {
+        for &hit in hits.iter().take(6) {
+            let start = hit.saturating_sub(5);
+            let end = lines.len().min(hit + 2);
+            for i in start..end {
+                if !keep.contains(&i) {
+                    keep.push(i);
+                }
+            }
+        }
+        keep.sort_unstable();
+    }
+
+    if !mask_secrets {
+        let selected: Vec<(usize, &str)> = keep.into_iter().map(|i| (i, lines[i])).collect();
+        return (files::snippet_from_lines(&selected, max_chars), 0, Vec::new());
+    }
+
+    // Agrupa `keep` em faixas contíguas [start, end) e expande para cobrir
+    // atribuições multilinha adjacentes e blocos PEM abertos.
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for &i in &keep {
+        if let Some(last) = ranges.last_mut() {
+            if i <= last.1 {
+                last.1 = i + 1;
+                continue;
+            }
+        }
+        ranges.push((i, i + 1));
+    }
+
+    let expanded: Vec<(usize, usize)> = ranges
+        .into_iter()
+        .map(|(s, e)| {
+            let mut exp_s = s.saturating_sub(1);
+            let mut exp_e = (e + 1).min(lines.len());
+            // Se alguma linha da janela cai dentro de um bloco PEM, expande para trás até BEGIN.
+            if (exp_s..exp_e).any(|i| lines[i].contains("PRIVATE KEY-----"))
+                || is_inside_pem_before(&lines, exp_s)
+            {
+                while exp_s > 0 && !lines[exp_s].contains("-----BEGIN ") {
+                    let prev = lines[exp_s - 1].trim();
+                    if prev.contains("-----END ") {
+                        break;
+                    }
+                    exp_s -= 1;
+                    if lines[exp_s].contains("-----BEGIN ") {
+                        break;
+                    }
+                }
+            }
+            // Se há um BEGIN aberto dentro de exp_s..exp_e sem END, expande para frente até END.
+            let mut open_pem = false;
+            for &line in &lines[exp_s..exp_e] {
+                if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+                    open_pem = true;
+                }
+                if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                    open_pem = false;
+                }
+            }
+            if open_pem {
+                while exp_e < lines.len() {
+                    let l = lines[exp_e];
+                    exp_e += 1;
+                    if l.contains("-----END ") && l.contains("PRIVATE KEY-----") {
+                        break;
+                    }
+                }
+            }
+            (exp_s, exp_e)
+        })
+        .collect();
+
+    // Mescla faixas expandidas sobrepostas.
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in expanded {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+
+    let mut total_masked = 0usize;
+    let mut total_entries: Vec<RedactionEntry> = Vec::new();
+    let mut redacted_blocks: Vec<(usize, Vec<String>)> = Vec::with_capacity(merged.len());
+    for (s, e) in merged {
+        let window = lines[s..e].join("\n");
+        let report = redact_file_with_entries(path, &window);
+        total_masked += report.count;
+        total_entries.extend(report.entries);
+        let red_lines: Vec<String> = report.text.split('\n').map(str::to_string).collect();
+        redacted_blocks.push((s, red_lines));
+    }
+
+    let mut selected: Vec<(usize, &str)> = Vec::with_capacity(keep.len());
+    for i in keep {
+        if let Some((s, red_lines)) =
+            redacted_blocks.iter().find(|(s, r)| i >= *s && i < *s + r.len())
+        {
+            selected.push((i, red_lines[i - *s].as_str()));
+        }
+    }
+    let body = files::snippet_from_lines(&selected, max_chars);
+    (body, total_masked, total_entries)
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let n = needle_lower.len();
+    if n == 0 {
+        return true;
+    }
+    if haystack.len() < n {
+        return false;
+    }
+    let first = needle_lower[0];
+    let last = haystack.len() - n;
+    let mut i = 0;
+    while i <= last {
+        if haystack[i].to_ascii_lowercase() == first {
+            let mut k = 1;
+            while k < n && haystack[i + k].to_ascii_lowercase() == needle_lower[k] {
+                k += 1;
+            }
+            if k == n {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_inside_pem_before(lines: &[&str], idx: usize) -> bool {
+    let mut inside = false;
+    for &line in &lines[..idx] {
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            inside = true;
+        } else if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+            inside = false;
+        }
+    }
+    inside
+}
+
+/// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
+/// trigramas e redação em janela segura.
 fn relevant_files(
     root: &Path,
     st: &Static,
+    index_arc: &Arc<Mutex<TrigramIndex>>,
     req: &Request,
     level: Level,
     changed: &HashSet<String>,
@@ -771,55 +1225,230 @@ fn relevant_files(
         .cloned()
         .collect();
 
-    let reader = files::Reader::new(root);
+    let reader = files::Reader::with_real_root(root, st.real_root.clone());
     let targets = relevance::grep_targets(&keywords);
     let mut per_word: Vec<(relevance::Weighted, HashMap<String, usize>)> =
         targets.iter().map(|t| (t.clone(), HashMap::new())).collect();
+
+    // Textos já lidos nesta coleta (evita releitura na extração de snippets).
+    let mut read_cache: HashMap<String, String> = HashMap::new();
+
     if !targets.is_empty() {
-        let lowered: Vec<String> = targets.iter().map(|t| t.word.to_lowercase()).collect();
-        // Quantas linhas de cada arquivo contêm cada palavra (equivale ao `grep -c -F -i`).
-        let scan = |part: &[String]| -> Result<Vec<(String, Vec<usize>)>, Cancelled> {
-            let mut out = Vec::new();
-            for path in part {
+        let mut overflow_paths: Vec<String> = Vec::new();
+        let mut candidate_set: HashSet<String> = HashSet::new();
+
+        // 1. Verifica `symlink_metadata` e descobre apenas arquivos novos, alterados ou symlinks.
+        let mut dirty: Vec<(String, FileStamp)> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        {
+            let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let pool_set: HashSet<&str> = pool.iter().map(String::as_str).collect();
+            let stale: Vec<String> = idx
+                .path_to_id
+                .keys()
+                .filter(|p| !pool_set.contains(p.as_str()))
+                .cloned()
+                .collect();
+            for p in stale {
+                idx.remove_path(&p);
+            }
+
+            for path in &pool {
                 cancel.check()?;
-                let Some(text) = reader.read_text(path, 200_000) else { continue };
-                let text = text.to_lowercase();
-                let counts: Vec<usize> = lowered
-                    .iter()
-                    .map(|w| {
-                        // Avoid searching every line for terms absent from the entire file.
-                        if !text.contains(w.as_str()) { return 0; }
-                        text.lines().filter(|l| l.contains(w.as_str())).count()
-                    })
-                    .collect();
-                if counts.iter().any(|&n| n > 0) {
-                    out.push((path.clone(), counts));
+                let full = root.join(path);
+                let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                    missing.push(path.clone());
+                    continue;
+                };
+                let stamp = FileStamp {
+                    modified: meta.modified().ok(),
+                    len: meta.len(),
+                    is_symlink: meta.file_type().is_symlink(),
+                };
+                let unchanged = !stamp.is_symlink
+                    && idx
+                        .path_to_id
+                        .get(path)
+                        .and_then(|id| idx.docs.get(id))
+                        .is_some_and(|d| d.stamp == stamp);
+                if !unchanged {
+                    dirty.push((path.clone(), stamp));
                 }
             }
-            Ok(out)
-        };
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
-        let results: Vec<Result<Vec<(String, Vec<usize>)>, Cancelled>> =
-            if pool.len() < 64 || threads < 2 {
-                vec![scan(&pool)]
+            for p in missing {
+                idx.remove_path(&p);
+            }
+        }
+
+        // 2. Lê e extrai trigramas dos arquivos alterados em paralelo fora do lock.
+        if !dirty.is_empty() {
+            let process_chunk = |chunk: &[(String, FileStamp)]| -> Result<Vec<(String, FileStamp, Option<(String, Vec<u64>)>)>, Cancelled> {
+                let mut out = Vec::with_capacity(chunk.len());
+                for (path, stamp) in chunk {
+                    cancel.check()?;
+                    match reader.read_text(path, 200_000) {
+                        Some(text) => {
+                            let tris = extract_trigrams(&text);
+                            out.push((path.clone(), *stamp, Some((text, tris))));
+                        }
+                        None => out.push((path.clone(), *stamp, None)),
+                    }
+                }
+                Ok(out)
+            };
+
+            let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+            let batches: Vec<Result<Vec<_>, Cancelled>> = if dirty.len() < 32 || threads < 2 {
+                vec![process_chunk(&dirty)]
             } else {
-                let chunk = pool.len().div_ceil(threads);
+                let chunk_size = dirty.len().div_ceil(threads);
                 std::thread::scope(|scope| {
-                    let handles: Vec<_> =
-                        pool.chunks(chunk).map(|part| scope.spawn(|| scan(part))).collect();
+                    let handles: Vec<_> = dirty
+                        .chunks(chunk_size)
+                        .map(|part| scope.spawn(|| process_chunk(part)))
+                        .collect();
                     handles.into_iter().map(|h| h.join().unwrap_or(Err(Cancelled))).collect()
                 })
             };
-        for r in results {
-            for (path, counts) in r? {
-                for (i, n) in counts.into_iter().enumerate() {
-                    if n > 0 {
-                        per_word[i].1.insert(path.clone(), n);
+
+            let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
+            for batch in batches {
+                for (path, stamp, loaded) in batch? {
+                    match loaded {
+                        Some((text, tris)) => {
+                            if !idx.upsert_trigrams(path.clone(), stamp, tris) {
+                                overflow_paths.push(path.clone());
+                            }
+                            read_cache.insert(path, text);
+                        }
+                        None => idx.remove_path(&path),
+                    }
+                }
+            }
+        }
+
+        {
+            let idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
+            for t in &targets {
+                for cand in idx.query_candidates(&t.word) {
+                    candidate_set.insert(cand);
+                }
+            }
+        }
+        for p in overflow_paths {
+            candidate_set.insert(p);
+        }
+
+        if !candidate_set.is_empty() {
+            enum LineMatcher {
+                Ascii(Vec<u8>),
+                Unicode(Regex),
+            }
+            impl LineMatcher {
+                fn new(word: &str) -> Self {
+                    if word.is_ascii() {
+                        Self::Ascii(word.as_bytes().iter().map(|b| b.to_ascii_lowercase()).collect())
+                    } else {
+                        let re = RegexBuilder::new(&regex::escape(word))
+                            .case_insensitive(true)
+                            .build()
+                            .unwrap_or_else(|e| panic!("Regex inválida em relevant_files: {e}"));
+                        Self::Unicode(re)
+                    }
+                }
+                fn matches(&self, text: &str) -> bool {
+                    match self {
+                        Self::Ascii(needle) => contains_ascii_ci(text.as_bytes(), needle),
+                        Self::Unicode(re) => re.is_match(text),
+                    }
+                }
+            }
+
+            let matchers: Vec<LineMatcher> = targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+            let mut candidates: Vec<String> = candidate_set.into_iter().collect();
+            candidates.sort();
+
+            // Lê quaisquer candidatos que não estavam no `read_cache` (warm refresh).
+            let missing_reads: Vec<String> =
+                candidates.iter().filter(|p| !read_cache.contains_key(*p)).cloned().collect();
+            if !missing_reads.is_empty() {
+                let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+                let load_chunk = |part: &[String]| -> Result<Vec<(String, String)>, Cancelled> {
+                    let mut loaded = Vec::new();
+                    for path in part {
+                        cancel.check()?;
+                        if let Some(text) = reader.read_text(path, 200_000) {
+                            loaded.push((path.clone(), text));
+                        }
+                    }
+                    Ok(loaded)
+                };
+                let batches = if missing_reads.len() < 32 || threads < 2 {
+                    vec![load_chunk(&missing_reads)]
+                } else {
+                    let chunk = missing_reads.len().div_ceil(threads);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = missing_reads
+                            .chunks(chunk)
+                            .map(|part| scope.spawn(|| load_chunk(part)))
+                            .collect();
+                        handles.into_iter().map(|h| h.join().unwrap_or(Err(Cancelled))).collect()
+                    })
+                };
+                for b in batches {
+                    for (p, t) in b? {
+                        read_cache.insert(p, t);
+                    }
+                }
+            }
+
+            let count_chunk = |part: &[String]| -> Result<Vec<(String, Vec<usize>)>, Cancelled> {
+                let mut out = Vec::new();
+                for path in part {
+                    cancel.check()?;
+                    let Some(text) = read_cache.get(path) else { continue };
+                    let counts: Vec<usize> = matchers
+                        .iter()
+                        .map(|m| {
+                            if !m.matches(text) {
+                                return 0;
+                            }
+                            text.lines().filter(|l| m.matches(l)).count()
+                        })
+                        .collect();
+                    if counts.iter().any(|&n| n > 0) {
+                        out.push((path.clone(), counts));
+                    }
+                }
+                Ok(out)
+            };
+
+            let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+            let results = if candidates.len() < 64 || threads < 2 {
+                vec![count_chunk(&candidates)]
+            } else {
+                let chunk = candidates.len().div_ceil(threads);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = candidates
+                        .chunks(chunk)
+                        .map(|part| scope.spawn(|| count_chunk(part)))
+                        .collect();
+                    handles.into_iter().map(|h| h.join().unwrap_or(Err(Cancelled))).collect()
+                })
+            };
+
+            for r in results {
+                for (path, counts) in r? {
+                    for (i, n) in counts.into_iter().enumerate() {
+                        if n > 0 {
+                            per_word[i].1.insert(path.clone(), n);
+                        }
                     }
                 }
             }
         }
     }
+
     let content = relevance::content_scores(&per_word, st.files.len());
     let scored = relevance::score_files(
         &pool,
@@ -830,45 +1459,42 @@ fn relevant_files(
     );
     let mut items = Vec::new();
     let mut masked = 0usize;
-    let words: Vec<String> = keywords.iter().map(|k| k.word.to_lowercase()).collect();
+    let hit_patterns: Vec<String> = keywords
+        .iter()
+        .filter(|k| !k.word.contains('/'))
+        .map(|k| regex::escape(&k.word))
+        .collect();
+    let hit_regex = if hit_patterns.is_empty() {
+        None
+    } else {
+        RegexBuilder::new(&hit_patterns.join("|")).case_insensitive(true).build().ok()
+    };
+
     for s in scored.into_iter().take(cap_n) {
         cancel.check()?;
-        let Some(raw) = reader.read_text(&s.path, 200_000) else { continue };
-        // Mascarar ANTES de recortar o trecho.
-        let (text, m) = secrets::redact_file_counted(&s.path, &raw);
+        let raw = match read_cache.remove(&s.path) {
+            Some(cached) => cached,
+            None => match reader.read_text(&s.path, 200_000) {
+                Some(t) => t,
+                None => continue,
+            },
+        };
+        let (body, m, entries) = windowed_redacted_snippet(
+            &s.path,
+            &raw,
+            hit_regex.as_ref(),
+            level.snippet_chars(),
+            req.options.mask_secrets,
+        );
         masked += m;
-        let hits: Vec<usize> = text
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let l = l.to_lowercase();
-                words.iter().any(|w| !w.contains('/') && l.contains(w.as_str()))
-            })
-            .map(|(i, _)| i + 1)
-            .take(6)
-            .collect();
-        let body = files::snippet(&text, &hits, level.snippet_chars());
         let note = if changed.contains(&s.path) { "changed file" } else { "keyword match" };
-        items.push(Item::new(&format!("file:{}", s.path), "file", &s.path, body).with_note(note));
-    }
-    Ok((items, masked))
-}
-
-/// Cria itens `file` para caminhos escolhidos pelo modelo no nível `Max`
-/// (`relevance::apply_picks` valida a lista antes).
-pub fn picked_file_items(root: &Path, picks: &[String]) -> (Vec<Item>, usize) {
-    let mut items = Vec::new();
-    let mut masked = 0usize;
-    for p in picks {
-        let Some(raw) = files::read_text(root, p, 200_000) else { continue };
-        let (text, m) = secrets::redact_file_counted(p, &raw);
-        masked += m;
         items.push(
-            Item::new(&format!("file:{p}"), "file", p, files::snippet(&text, &[], 1800))
-                .with_note("picked by AI"),
+            Item::new(&format!("file:{}", s.path), "file", &s.path, body)
+                .with_note(note)
+                .with_redactions(m, entries),
         );
     }
-    (items, masked)
+    Ok((items, masked))
 }
 
 // ---------------------------------------------------------------------------

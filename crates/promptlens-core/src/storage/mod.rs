@@ -126,7 +126,6 @@ pub struct Settings {
     /// Opt-in: ler `OPENAI_API_KEY` etc. do ambiente quando não há chave salva.
     pub allow_env_keys: bool,
     pub preferred_profile_id: Option<String>,
-    pub selector_profile_id: Option<String>,
     pub custom_instructions: String,
     /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
     pub sync_file_path: Option<String>,
@@ -146,7 +145,6 @@ impl Default for Settings {
             timeout_seconds: 60,
             allow_env_keys: false,
             preferred_profile_id: None,
-            selector_profile_id: None,
             custom_instructions: String::new(),
             sync_file_path: None,
         }
@@ -739,5 +737,14 @@ mod tests {
     fn ids_are_unique() {
         let ids: std::collections::HashSet<String> = (0..500).map(|_| new_id()).collect();
         assert_eq!(ids.len(), 500);
+    }
+
+    #[test]
+    fn legacy_settings_with_selector_profile_id_deserializes_cleanly() {
+        let raw = r#"{"style":"concise","selectorProfileId":"prof-1","timeoutSeconds":45}"#;
+        let parsed: Settings = serde_json::from_str(raw).expect("legacy selectorProfileId must be ignored");
+        assert_eq!(parsed.style, "concise");
+        assert_eq!(parsed.timeout_seconds, 45);
+        assert_eq!(parsed.context_level, "standard");
     }
 }

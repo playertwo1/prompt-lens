@@ -4,12 +4,35 @@
 //! números de linha dos trechos continuem corretos. Redija sempre ANTES de
 //! truncar, para que um segredo cortado ao meio nunca fique parcialmente à vista.
 //!
-//! Cada função `*_counted` devolve também quantos segredos foram mascarados.
+//! Cada função `*_counted` devolve também quantos segredos foram mascarados;
+//! as variantes `*_detailed` devolvem placeholders tipados (`[REDACTED_*]`) e
+//! metadados estruturados (sem nunca armazenar o valor original).
 
-use fancy_regex::{Captures, Regex};
+use regex::{Captures, Regex, RegexSet};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub const REDACTED: &str = "[redacted]";
+
+/// Um segredo mascarado (sem nunca expor o valor bruto).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactionEntry {
+    /// Nome legível da variável ou categoria (`OPENAI_API_KEY`, `GITHUB_TOKEN`, `PRIVATE_KEY`...).
+    pub label: String,
+    /// Placeholder tipado (`[REDACTED_OPENAI_API_KEY]`, `[REDACTED_GITHUB_TOKEN_1]`...).
+    pub placeholder: String,
+    /// Quantas ocorrências foram mascaradas sob esta entrada.
+    pub count: usize,
+}
+
+/// Resultado detalhado da redação: texto mascarado, contagem total e entradas nomeadas.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RedactionReport {
+    pub text: String,
+    pub count: usize,
+    pub entries: Vec<RedactionEntry>,
+}
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| panic!("regex inválida `{pattern}`: {e}"))
@@ -19,39 +42,138 @@ fn re_i(pattern: &str) -> Regex {
     re(&format!("(?i){pattern}"))
 }
 
-fn is_match(r: &Regex, s: &str) -> bool {
-    r.is_match(s).unwrap_or(false)
-}
-
 fn group<'a>(c: &'a Captures<'_>, i: usize) -> &'a str {
     c.get(i).map_or("", |m| m.as_str())
 }
 
-/// `[redacted]` seguido de tantas quebras de linha quanto o trecho original tinha.
-fn mask_for(m: &str) -> String {
-    format!("{REDACTED}{}", "\n".repeat(m.matches('\n').count()))
+fn is_already_redacted(value: &str) -> bool {
+    value.starts_with(REDACTED) || value.starts_with("[REDACTED_")
 }
 
-/// Substitui cada ocorrência de `r`. `f` devolve `Some(novo)` para mascarar
-/// (contando) ou `None` para manter o trecho original.
-fn sub(
-    r: &Regex,
-    text: &str,
-    masked: &mut usize,
-    mut f: impl FnMut(&Captures<'_>) -> Option<String>,
-) -> String {
-    r.replace_all(text, |c: &Captures<'_>| match f(c) {
-        Some(s) => {
-            *masked += 1;
-            s
+fn normalize_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(48));
+    let mut prev_sep = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
         }
-        None => group(c, 0).to_string(),
-    })
-    .into_owned()
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "SECRET".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Extrai o nome de variável imediatamente antes de `=` ou `:` na mesma linha (ex.: `OPENAI_API_KEY=sk-...`).
+fn preceding_var_name(text: &str, start: usize) -> Option<&str> {
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let prefix = text[line_start..start].trim_end();
+    let prefix = prefix.trim_end_matches(['"', '\'', '`']).trim_end();
+    let prefix = prefix.strip_suffix('=').or_else(|| prefix.strip_suffix(':'))?.trim_end();
+    let prefix = prefix.trim_end_matches(['"', '\'']).trim_end();
+    let name_start = prefix
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map_or(0, |i| i + 1);
+    let candidate = &prefix[name_start..];
+    if candidate.len() >= 3 && candidate.chars().any(|c| c.is_ascii_alphabetic()) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+struct Tracker {
+    typed: bool,
+    count: usize,
+    entries: Vec<RedactionEntry>,
+    kind_seq: HashMap<String, usize>,
+}
+
+impl Tracker {
+    fn new(typed: bool) -> Self {
+        Self { typed, count: 0, entries: Vec::new(), kind_seq: HashMap::new() }
+    }
+
+    /// Registra uma redação e devolve o token substituto (preservando `\n` de `matched`).
+    fn mask(&mut self, matched: &str, label: &str, named: bool) -> String {
+        self.count += 1;
+        let norm = normalize_label(label);
+        let typed_placeholder = if named {
+            let ph = format!("[REDACTED_{norm}]");
+            if let Some(existing) =
+                self.entries.iter_mut().find(|e| e.label == norm && e.placeholder == ph)
+            {
+                existing.count += 1;
+            } else {
+                self.entries.push(RedactionEntry { label: norm, placeholder: ph.clone(), count: 1 });
+            }
+            ph
+        } else {
+            let seq = self.kind_seq.entry(norm.clone()).or_insert(0);
+            *seq += 1;
+            let ph = format!("[REDACTED_{norm}_{seq}]");
+            self.entries.push(RedactionEntry { label: norm, placeholder: ph.clone(), count: 1 });
+            ph
+        };
+        let token = if self.typed { typed_placeholder.as_str() } else { REDACTED };
+        let newlines = matched.bytes().filter(|&b| b == b'\n').count();
+        if newlines == 0 {
+            token.to_string()
+        } else {
+            let mut out = String::with_capacity(token.len() + newlines);
+            out.push_str(token);
+            for _ in 0..newlines {
+                out.push('\n');
+            }
+            out
+        }
+    }
+}
+
+/// Substitui cada ocorrência de `r` sem alocar quando há zero substituições.
+fn sub<'a>(
+    r: &Regex,
+    text: Cow<'a, str>,
+    mut f: impl FnMut(&str, &Captures<'_>) -> Option<String>,
+) -> Cow<'a, str> {
+    let s: &str = text.as_ref();
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    for c in r.captures_iter(s) {
+        let Some(m) = c.get(0) else { continue };
+        if let Some(rep) = f(s, &c) {
+            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+            buf.push_str(&s[last..m.start()]);
+            buf.push_str(&rep);
+            last = m.end();
+        }
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last..]);
+            Cow::Owned(buf)
+        }
+        None => text,
+    }
+}
+
+fn next_is_token_char(text: &str, end: usize) -> bool {
+    text.as_bytes()
+        .get(end)
+        .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 // ---------------------------------------------------------------------------
-// Formatos de credencial
+// Formatos de credencial (todos lineares via `regex`)
 // ---------------------------------------------------------------------------
 
 static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -63,29 +185,32 @@ static KEY_LINE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*[A-Za-z0-9+/=]+\s*$"));
 static DASHED_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}"));
 
-static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",
-        r"\bgh[pousr]_[A-Za-z0-9]{20,}",
-        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
-        r"\bglpat-[A-Za-z0-9_-]{20,}",
-        r"\bnpm_[A-Za-z0-9]{36}\b",
-        r"\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])",
-        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
-        r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}",
-        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-        r"\bhf_[A-Za-z0-9]{30,}\b",
-        r"\bxai-[A-Za-z0-9]{32,}",
-        r"\bgsk_[A-Za-z0-9]{32,}",
-        r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}",
-        r"\bwhsec_[A-Za-z0-9+/=]{24,}",
-        r"\bdo[por]_v1_[a-f0-9]{64}\b",
-        r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])",
-        r"\bhooks\.slack\.com/services/[A-Za-z0-9_/-]{20,}",
-    ]
-    .iter()
-    .map(|p| re(p))
-    .collect()
+const SECRET_PATTERN_SPECS: &[(&str, &str, bool)] = &[
+    (r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}", "STRIPE_KEY", false),
+    (r"\bgh[pousr]_[A-Za-z0-9]{20,}", "GITHUB_TOKEN", false),
+    (r"\bgithub_pat_[A-Za-z0-9_]{20,}", "GITHUB_TOKEN", false),
+    (r"\bglpat-[A-Za-z0-9_-]{20,}", "GITLAB_TOKEN", false),
+    (r"\bnpm_[A-Za-z0-9]{36}\b", "NPM_TOKEN", false),
+    (r"\bAIza[0-9A-Za-z_-]{35}", "GOOGLE_API_KEY", true),
+    (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "AWS_ACCESS_KEY", false),
+    (r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}", "SLACK_TOKEN", false),
+    (r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "JWT_TOKEN", false),
+    (r"\bhf_[A-Za-z0-9]{30,}\b", "HF_TOKEN", false),
+    (r"\bxai-[A-Za-z0-9]{32,}", "XAI_API_KEY", false),
+    (r"\bgsk_[A-Za-z0-9]{32,}", "GROQ_API_KEY", false),
+    (r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}", "SENDGRID_KEY", false),
+    (r"\bwhsec_[A-Za-z0-9+/=]{24,}", "WEBHOOK_SECRET", false),
+    (r"\bdo[por]_v1_[a-f0-9]{64}\b", "DIGITALOCEAN_TOKEN", false),
+    (r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}", "TELEGRAM_BOT_TOKEN", true),
+    (r"\bhooks\.slack\.com/services/[A-Za-z0-9_/-]{20,}", "SLACK_WEBHOOK", false),
+];
+
+static SECRET_PATTERNS: LazyLock<Vec<Regex>> =
+    LazyLock::new(|| SECRET_PATTERN_SPECS.iter().map(|(p, _, _)| re(p)).collect());
+
+static SECRET_PATTERNS_SET: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new(SECRET_PATTERN_SPECS.iter().map(|(p, _, _)| *p))
+        .unwrap_or_else(|e| panic!("RegexSet inválido em SECRET_PATTERNS: {e}"))
 });
 
 const SECRET_WORD: &str =
@@ -95,8 +220,20 @@ fn secret_name() -> String {
     format!("[A-Za-z0-9_]{{0,80}}{SECRET_WORD}[A-Za-z0-9_]{{0,80}}")
 }
 
+static SECRET_WORD_GATE: LazyLock<Regex> = LazyLock::new(|| re_i(SECRET_WORD));
+
+static SECRET_ONLY_GATE: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"(?i)authorization",
+        r"(?i)accountkey",
+        r"(?:-u|--user|--proxy-user)",
+        &format!("(?i){SECRET_WORD}"),
+    ])
+    .unwrap_or_else(|e| panic!("RegexSet inválido em SECRET_ONLY_GATE: {e}"))
+});
+
 static URL_PASSWORD: LazyLock<Regex> =
-    LazyLock::new(|| re_i(r"\b([a-z][a-z0-9+.-]{1,20}://[^\s:@/]*:)([^\s@/]+)(?=@)"));
+    LazyLock::new(|| re_i(r"\b([a-z][a-z0-9+.-]{1,20}://[^\s:@/]*:)([^\s@/]+)@"));
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| re(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})"));
 static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
@@ -109,7 +246,7 @@ static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SECRET_FLAG: LazyLock<Regex> = LazyLock::new(|| {
     re_i(&format!(
-        r#"(^|\s)(--?[A-Za-z0-9_-]{{0,80}}{SECRET_WORD}[A-Za-z0-9_-]{{0,80}}[ \t]+)(?!-)("[^"\n]{{6,}}"|'[^'\n]{{6,}}'|\S{{6,}})"#
+        r#"(^|\s)(--?[A-Za-z0-9_-]{{0,80}}{SECRET_WORD}[A-Za-z0-9_-]{{0,80}}[ \t]+)("[^"\n]{{6,}}"|'[^'\n]{{6,}}'|[^\s-]\S{{5,}})"#
     ))
 });
 static SECRET_QUOTED: LazyLock<Regex> = LazyLock::new(|| {
@@ -125,7 +262,10 @@ static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 const GIVEN: &str = r#"(?:["']?\]?\s*(?::\s*[A-Za-z_][A-Za-z0-9_.<>\[\]|? ]{0,40}?\s*=|:=|=>|[:=])|["']\s*,|["']?[\])]{0,2}\s*(?:\?\?|\|\||\bor\b))\s*"#;
 
 static SECRET_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    re_i(&format!(r#"\b({}{GIVEN})(["'`])([^"'`\s]{{12,}})\2"#, secret_name()))
+    re_i(&format!(
+        r#"\b({}{GIVEN})(?:"([^"'`\s]{{12,}})"|'([^"'`\s]{{12,}})'|`([^"'`\s]{{12,}})`)"#,
+        secret_name()
+    ))
 });
 static PLAIN_URL: LazyLock<Regex> = LazyLock::new(|| re_i(r"^[a-z][a-z0-9+.-]*://[^@]*$"));
 static TOKENS_NAME: LazyLock<Regex> = LazyLock::new(|| re_i(r"tokens\s*$"));
@@ -142,18 +282,63 @@ static CONFIG_NAME: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Contagens como `max_tokens: 200000` não são segredos.
 fn is_count(name: &str, value: &str) -> bool {
-    is_match(&TOKENS_NAME, name) && is_match(&DIGITS_VALUE, value)
+    TOKENS_NAME.is_match(name) && DIGITS_VALUE.is_match(value)
 }
 
-fn mask_formats(text: &str, masked: &mut usize) -> String {
-    let mut out = sub(&KEY_BLOCK, text, masked, |c| Some(mask_for(group(c, 0))));
-    let (tails, n) = mask_key_tails_counted(&out);
-    *masked += n;
-    out = tails;
-    for r in SECRET_PATTERNS.iter() {
-        out = sub(r, &out, masked, |c| Some(mask_for(group(c, 0))));
+fn has_dashed_prefix(text: &str) -> bool {
+    text.contains("sk-") || text.contains("pk-") || text.contains("rk-")
+}
+
+fn mask_formats<'a>(mut out: Cow<'a, str>, tracker: &mut Tracker) -> Cow<'a, str> {
+    if out.contains("PRIVATE KEY-----") {
+        out = sub(&KEY_BLOCK, out, |_, c| {
+            Some(tracker.mask(group(c, 0), "PRIVATE_KEY", false))
+        });
+        out = mask_key_tails_cow(out, tracker);
+    }
+    let matched_indices: Vec<usize> = SECRET_PATTERNS_SET.matches(&out).into_iter().collect();
+    for idx in matched_indices {
+        let (_, kind, check_boundary) = SECRET_PATTERN_SPECS[idx];
+        out = sub(&SECRET_PATTERNS[idx], out, |s, c| {
+            let m = c.get(0)?;
+            if check_boundary && next_is_token_char(s, m.end()) {
+                return None;
+            }
+            if let Some(var_name) = preceding_var_name(s, m.start()) {
+                Some(tracker.mask(m.as_str(), var_name, true))
+            } else {
+                Some(tracker.mask(m.as_str(), kind, false))
+            }
+        });
     }
     out
+}
+
+fn mask_key_tails_cow<'a>(text: Cow<'a, str>, tracker: &mut Tracker) -> Cow<'a, str> {
+    if !text.contains("PRIVATE KEY-----") {
+        return text;
+    }
+    let raw_lines: Vec<&str> = text.split('\n').collect();
+    let has_end = raw_lines.iter().skip(1).any(|l| KEY_END.is_match(l));
+    if !has_end {
+        return text;
+    }
+    let mut lines: Vec<String> = raw_lines.into_iter().map(str::to_string).collect();
+    let mut i = 1;
+    while i < lines.len() {
+        if KEY_END.is_match(&lines[i]) {
+            let mut start = i;
+            while start > 0 && KEY_LINE.is_match(&lines[start - 1]) {
+                start -= 1;
+            }
+            lines[start] = tracker.mask("", "PRIVATE_KEY", false);
+            for line in lines.iter_mut().take(i + 1).skip(start + 1) {
+                line.clear();
+            }
+        }
+        i += 1;
+    }
+    Cow::Owned(lines.join("\n"))
 }
 
 /// Mascara o "rabo" de uma chave privada cujo cabeçalho foi cortado
@@ -163,82 +348,112 @@ pub fn mask_key_tails(text: &str) -> String {
 }
 
 pub fn mask_key_tails_counted(text: &str) -> (String, usize) {
-    if !text.contains("PRIVATE KEY-----") {
-        return (text.to_string(), 0);
-    }
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let mut count = 0;
-    let mut i = 1;
-    while i < lines.len() {
-        if is_match(&KEY_END, &lines[i]) {
-            let mut start = i;
-            while start > 0 && is_match(&KEY_LINE, &lines[start - 1]) {
-                start -= 1;
-            }
-            lines[start] = REDACTED.to_string();
-            for line in lines.iter_mut().take(i + 1).skip(start + 1) {
-                line.clear();
-            }
-            count += 1;
-        }
-        i += 1;
-    }
-    (lines.join("\n"), count)
+    let mut tracker = Tracker::new(false);
+    let out = mask_key_tails_cow(Cow::Borrowed(text), &mut tracker);
+    (out.into_owned(), tracker.count)
 }
 
-// ---------------------------------------------------------------------------
-// redactSecrets / redactCode / redactFile
-// ---------------------------------------------------------------------------
-
-/// Para saída de terminal, logs, linhas de comando e arquivos de configuração.
-pub fn redact_secrets(text: &str) -> String {
-    redact_secrets_counted(text).0
+/// Regras contextuais (usadas em `redact_secrets` e na segunda fase de arquivos de config).
+fn mask_contextual_secrets<'a>(mut out: Cow<'a, str>, tracker: &mut Tracker) -> Cow<'a, str> {
+    if out.contains("://") && out.contains('@') {
+        out = sub(&URL_PASSWORD, out, |_, c| {
+            let value = group(c, 2);
+            (!is_already_redacted(value)).then(|| {
+                let token = tracker.mask(value, "URL_PASSWORD", false);
+                format!("{}{token}@", group(c, 1))
+            })
+        });
+    }
+    if out.contains("Bearer") {
+        out = sub(&BEARER, out, |_, c| {
+            let value = group(c, 2);
+            (!is_already_redacted(value)).then(|| {
+                let token = tracker.mask(value, "BEARER_TOKEN", false);
+                format!("{}{token}", group(c, 1))
+            })
+        });
+    }
+    let gates = SECRET_ONLY_GATE.matches(&out);
+    if !gates.matched_any() {
+        return out;
+    }
+    if gates.matched(0) {
+        out = sub(&AUTH_HEADER, out, |_, c| {
+            let value = group(c, 2);
+            (!is_already_redacted(value)).then(|| {
+                let token = tracker.mask(value, "AUTH_HEADER", false);
+                format!("{}{token}", group(c, 1))
+            })
+        });
+    }
+    if gates.matched(1) {
+        out = sub(&ACCOUNT_KEY, out, |_, c| {
+            let value = group(c, 2);
+            (!is_already_redacted(value)).then(|| {
+                let token = tracker.mask(value, "ACCOUNT_KEY", true);
+                format!("{}{token}", group(c, 1))
+            })
+        });
+    }
+    if gates.matched(2) {
+        out = sub(&USER_FLAG, out, |_, c| {
+            let value = group(c, 2);
+            let numeric = !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
+            (!numeric && !is_already_redacted(value)).then(|| {
+                let token = tracker.mask(value, "USER_PASSWORD", false);
+                format!("{}{token}", group(c, 1))
+            })
+        });
+    }
+    if gates.matched(3) {
+        out = sub(&SECRET_FLAG, out, |_, c| {
+            let flag = group(c, 2);
+            let value = group(c, 3);
+            let bare = value.trim_matches(|ch| ch == '"' || ch == '\'');
+            (!is_count(flag.trim_end(), bare) && !is_already_redacted(bare)).then(|| {
+                let label = flag.trim().trim_start_matches('-');
+                let token = tracker.mask(bare, label, true);
+                format!("{}{flag}{token}", group(c, 1))
+            })
+        });
+        out = sub(&SECRET_QUOTED, out, |_, c| {
+            let name = group(c, 1);
+            let (value, quote) = match c.get(3) {
+                Some(m) => (m.as_str(), '"'),
+                None => (group(c, 4), '\''),
+            };
+            (!is_count(name, value) && !is_already_redacted(value)).then(|| {
+                let token = tracker.mask(value, name, true);
+                format!("{name}{}{quote}{token}{quote}", group(c, 2))
+            })
+        });
+        out = sub(&SECRET_ASSIGNMENT, out, |_, c| {
+            let name = group(c, 1);
+            let value = group(c, 3);
+            // Valores que são chamadas de função (`readPassword()`) são código, não segredo.
+            (!is_count(name, value) && !is_already_redacted(value) && !value.contains('(')).then(|| {
+                let token = tracker.mask(value, name, true);
+                format!("{name}{}{token}", group(c, 2))
+            })
+        });
+    }
+    out
 }
 
-pub fn redact_secrets_counted(text: &str) -> (String, usize) {
-    let mut n = 0usize;
-    let text = sub(&DASHED_KEY, text, &mut n, |_| Some(REDACTED.to_string()));
-    let text = mask_formats(&text, &mut n);
-
-    let text = sub(&URL_PASSWORD, &text, &mut n, |c| {
-        (group(c, 2) != REDACTED).then(|| format!("{}{REDACTED}", group(c, 1)))
-    });
-    let text = sub(&BEARER, &text, &mut n, |c| {
-        (group(c, 2) != REDACTED).then(|| format!("{}{REDACTED}", group(c, 1)))
-    });
-    let text = sub(&AUTH_HEADER, &text, &mut n, |c| {
-        (!group(c, 2).starts_with(REDACTED)).then(|| format!("{}{REDACTED}", group(c, 1)))
-    });
-    let text = sub(&ACCOUNT_KEY, &text, &mut n, |c| {
-        (!group(c, 2).starts_with(REDACTED)).then(|| format!("{}{REDACTED}", group(c, 1)))
-    });
-    let text = sub(&USER_FLAG, &text, &mut n, |c| {
-        let value = group(c, 2);
-        let numeric = !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
-        (!numeric && !value.starts_with(REDACTED)).then(|| format!("{}{REDACTED}", group(c, 1)))
-    });
-    let text = sub(&SECRET_FLAG, &text, &mut n, |c| {
-        let flag = group(c, 2);
-        let value = group(c, 3);
-        let bare = value.trim_matches(|ch| ch == '"' || ch == '\'');
-        (!is_count(flag.trim_end(), bare) && !bare.starts_with(REDACTED))
-            .then(|| format!("{}{flag}{REDACTED}", group(c, 1)))
-    });
-    let text = sub(&SECRET_QUOTED, &text, &mut n, |c| {
-        let (value, quote) = match c.get(3) {
-            Some(m) => (m.as_str(), '"'),
-            None => (group(c, 4), '\''),
-        };
-        (!is_count(group(c, 1), value) && value != REDACTED)
-            .then(|| format!("{}{}{quote}{REDACTED}{quote}", group(c, 1), group(c, 2)))
-    });
-    let text = sub(&SECRET_ASSIGNMENT, &text, &mut n, |c| {
-        let value = group(c, 3);
-        // Valores que são chamadas de função (`readPassword()`) são código, não segredo.
-        (!is_count(group(c, 1), value) && !value.starts_with(REDACTED) && !value.contains('('))
-            .then(|| format!("{}{}{REDACTED}", group(c, 1), group(c, 2)))
-    });
-    (text, n)
+fn redact_secrets_cow<'a>(text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> {
+    let mut out = Cow::Borrowed(text);
+    if has_dashed_prefix(&out) {
+        out = sub(&DASHED_KEY, out, |s, c| {
+            let m = c.get(0)?;
+            if let Some(var_name) = preceding_var_name(s, m.start()) {
+                Some(tracker.mask(m.as_str(), var_name, true))
+            } else {
+                Some(tracker.mask(m.as_str(), "API_KEY", false))
+            }
+        });
+    }
+    out = mask_formats(out, tracker);
+    mask_contextual_secrets(out, tracker)
 }
 
 /// `-sk-…` precedido de nome (`my-sk-card`, `--rk-colors-…`) é identificador, não chave.
@@ -252,29 +467,123 @@ fn continues_name(text: &str, offset: usize) -> bool {
     prev.is_alphanumeric() || prev == '_'
 }
 
+fn redact_code_cow<'a>(text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> {
+    let mut out = Cow::Borrowed(text);
+    if has_dashed_prefix(&out) {
+        out = sub(&DASHED_KEY, out, |s, c| {
+            let m = c.get(0)?;
+            let has_digit = m.as_str().chars().any(|ch| ch.is_ascii_digit());
+            if !(has_digit && !continues_name(s, m.start())) {
+                return None;
+            }
+            if let Some(var_name) = preceding_var_name(s, m.start()) {
+                Some(tracker.mask(m.as_str(), var_name, true))
+            } else {
+                Some(tracker.mask(m.as_str(), "API_KEY", false))
+            }
+        });
+    }
+    out = mask_formats(out, tracker);
+    if SECRET_WORD_GATE.is_match(&out) {
+        out = sub(&SECRET_LITERAL, out, |_, c| {
+            let (value, quote) = if let Some(m) = c.get(2) {
+                (m.as_str(), '"')
+            } else if let Some(m) = c.get(3) {
+                (m.as_str(), '\'')
+            } else if let Some(m) = c.get(4) {
+                (m.as_str(), '`')
+            } else {
+                return None;
+            };
+            let plausible = value.chars().any(|ch| ch.is_ascii_alphabetic())
+                && value.chars().any(|ch| ch.is_ascii_digit())
+                && !PLAIN_URL.is_match(value);
+            plausible.then(|| {
+                let prefix = group(c, 1);
+                let label = prefix
+                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .find(|part| !part.is_empty())
+                    .unwrap_or("SECRET");
+                let token = tracker.mask(value, label, true);
+                format!("{prefix}{quote}{token}{quote}")
+            })
+        });
+    }
+    out
+}
+
+fn redact_file_cow<'a>(path: &str, text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> {
+    let mut out = redact_code_cow(text, tracker);
+    if is_config_file(path) {
+        // Evita reexecutar `mask_formats` (KEY_BLOCK, mask_key_tails, SECRET_PATTERNS) em configs:
+        // apenas `DASHED_KEY` irrestrito e as regras contextuais precisam rodar.
+        if has_dashed_prefix(&out) {
+            out = sub(&DASHED_KEY, out, |s, c| {
+                let m = c.get(0)?;
+                if let Some(var_name) = preceding_var_name(s, m.start()) {
+                    Some(tracker.mask(m.as_str(), var_name, true))
+                } else {
+                    Some(tracker.mask(m.as_str(), "API_KEY", false))
+                }
+            });
+        }
+        out = mask_contextual_secrets(out, tracker);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// API pública
+// ---------------------------------------------------------------------------
+
+/// Para saída de terminal, logs, linhas de comando e arquivos de configuração.
+pub fn redact_secrets(text: &str) -> String {
+    redact_secrets_counted(text).0
+}
+
+pub fn redact_secrets_counted(text: &str) -> (String, usize) {
+    let mut tracker = Tracker::new(false);
+    let out = redact_secrets_cow(text, &mut tracker);
+    (out.into_owned(), tracker.count)
+}
+
+/// Como [`redact_secrets_counted`], mas com placeholders tipados `[REDACTED_*]` e metadados.
+pub fn redact_secrets_detailed(text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(true);
+    let out = redact_secrets_cow(text, &mut tracker);
+    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+}
+
+/// Como [`redact_secrets_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
+pub fn redact_secrets_with_entries(text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(false);
+    let out = redact_secrets_cow(text, &mut tracker);
+    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+}
+
 /// Para código-fonte: bem mais conservadora, para não destruir identificadores.
 pub fn redact_code(text: &str) -> String {
     redact_code_counted(text).0
 }
 
 pub fn redact_code_counted(text: &str) -> (String, usize) {
-    let mut n = 0usize;
-    let original = text;
-    let text = sub(&DASHED_KEY, original, &mut n, |c| {
-        let m = c.get(0)?;
-        let has_digit = m.as_str().chars().any(|ch| ch.is_ascii_digit());
-        (has_digit && !continues_name(original, m.start())).then(|| REDACTED.to_string())
-    });
-    let text = mask_formats(&text, &mut n);
-    let text = sub(&SECRET_LITERAL, &text, &mut n, |c| {
-        let value = group(c, 3);
-        let plausible = value.chars().any(|ch| ch.is_ascii_alphabetic())
-            && value.chars().any(|ch| ch.is_ascii_digit())
-            && !is_match(&PLAIN_URL, value);
-        let quote = group(c, 2);
-        plausible.then(|| format!("{}{quote}{REDACTED}{quote}", group(c, 1)))
-    });
-    (text, n)
+    let mut tracker = Tracker::new(false);
+    let out = redact_code_cow(text, &mut tracker);
+    (out.into_owned(), tracker.count)
+}
+
+/// Como [`redact_code_counted`], mas com placeholders tipados `[REDACTED_*]` e metadados.
+pub fn redact_code_detailed(text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(true);
+    let out = redact_code_cow(text, &mut tracker);
+    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+}
+
+/// Como [`redact_code_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
+pub fn redact_code_with_entries(text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(false);
+    let out = redact_code_cow(text, &mut tracker);
+    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
 }
 
 fn basename(path: &str) -> &str {
@@ -283,7 +592,7 @@ fn basename(path: &str) -> &str {
 
 pub fn is_config_file(path: &str) -> bool {
     let name = basename(path);
-    is_match(&CONFIG_ENDING, name) || is_match(&CONFIG_NAME, name)
+    CONFIG_ENDING.is_match(name) || CONFIG_NAME.is_match(name)
 }
 
 /// Escolhe a máscara pelo tipo do arquivo: código recebe `redact_code`;
@@ -293,11 +602,47 @@ pub fn redact_file(path: &str, text: &str) -> String {
 }
 
 pub fn redact_file_counted(path: &str, text: &str) -> (String, usize) {
-    let (out, mut n) = redact_code_counted(text);
-    if is_config_file(path) {
-        let (out, m) = redact_secrets_counted(&out);
-        n += m;
-        return (out, n);
+    let mut tracker = Tracker::new(false);
+    let out = redact_file_cow(path, text, &mut tracker);
+    (out.into_owned(), tracker.count)
+}
+
+/// Como [`redact_file_counted`], mas com placeholders tipados `[REDACTED_*]` e metadados.
+pub fn redact_file_detailed(path: &str, text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(true);
+    let out = redact_file_cow(path, text, &mut tracker);
+    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+}
+
+/// Como [`redact_file_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
+pub fn redact_file_with_entries(path: &str, text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(false);
+    let out = redact_file_cow(path, text, &mut tracker);
+    RedactionReport { text: out.into_owned(), count: tracker.count, entries: tracker.entries }
+}
+
+/// Verifica se o texto contém alguma marca de segredo já mascarado (`[redacted]` ou `[REDACTED_*]`).
+pub fn contains_redaction_marker(text: &str) -> bool {
+    text.contains(REDACTED) || text.contains("[REDACTED_")
+}
+
+#[cfg(test)]
+mod zero_copy_tests {
+    use super::*;
+
+    #[test]
+    fn clean_inputs_borrow_without_allocating() {
+        let clean = "fn main() { println!(\"hello world\"); }";
+        let mut t1 = Tracker::new(false);
+        assert!(matches!(redact_code_cow(clean, &mut t1), Cow::Borrowed(_)));
+        assert_eq!(t1.count, 0);
+
+        let mut t2 = Tracker::new(false);
+        assert!(matches!(redact_secrets_cow(clean, &mut t2), Cow::Borrowed(_)));
+        assert_eq!(t2.count, 0);
+
+        let mut t3 = Tracker::new(false);
+        assert!(matches!(redact_file_cow("config.toml", clean, &mut t3), Cow::Borrowed(_)));
+        assert_eq!(t3.count, 0);
     }
-    (out, n)
 }

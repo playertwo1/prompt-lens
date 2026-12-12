@@ -315,29 +315,3 @@ pub fn score_files(
     });
     out
 }
-
-/// Lista (até 600 caminhos) a entregar ao seletor por IA do nível `Max`: os 150
-/// melhores pontuados primeiro, depois o restante da árvore.
-pub fn picker_shortlist(scored: &[Scored], files: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    scored
-        .iter()
-        .take(150)
-        .map(|s| s.path.clone())
-        .chain(files.iter().cloned())
-        .filter(|p| seen.insert(p.clone()))
-        .take(600)
-        .collect()
-}
-
-/// Valida as escolhas do modelo: só existentes, ainda não escolhidas, até 8.
-pub fn apply_picks(picks: &[String], files: &[String], already: &[String]) -> Vec<String> {
-    let known: HashSet<&String> = files.iter().collect();
-    let mut seen: HashSet<String> = already.iter().cloned().collect();
-    picks
-        .iter()
-        .filter(|p| known.contains(p) && seen.insert((*p).clone()))
-        .take(8)
-        .cloned()
-        .collect()
-}

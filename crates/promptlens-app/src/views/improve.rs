@@ -67,7 +67,7 @@ fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
 fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
     let used = s.context_chars();
-    let secrets = s.context_secrets;
+    let secrets = s.active_context_secrets();
     div()
         .flex()
         .flex_col()

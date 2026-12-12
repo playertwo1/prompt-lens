@@ -3,7 +3,7 @@
 //! Só lê manifestos da raiz e mascara cada linha antes de truncar.
 
 use super::files::read_text;
-use super::secrets::redact_secrets_counted;
+use super::secrets::{RedactionEntry, redact_secrets_with_entries};
 use fancy_regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -36,18 +36,33 @@ fn toml_section<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 pub struct Stack {
     pub text: Option<String>,
     pub masked: usize,
+    pub entries: Vec<RedactionEntry>,
 }
 
 /// `known` = arquivos conhecidos do projeto; `mcp` = nomes de servidores MCP.
 pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
+    detect_stack_with_mask(root, known, mcp, true)
+}
+
+pub(super) fn detect_stack_with_mask(
+    root: &Path,
+    known: &[String],
+    mcp: &[String],
+    mask_secrets: bool,
+) -> Stack {
     let mut masked = 0usize;
+    let mut entries: Vec<RedactionEntry> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     let root_files: Vec<&String> = known.iter().filter(|f| !f.contains('/')).collect();
     let has = |name: &str| root_files.iter().any(|f| f.as_str() == name);
     let mut mask = |s: &str| -> String {
-        let (t, n) = redact_secrets_counted(s);
-        masked += n;
-        t
+        if !mask_secrets {
+            return s.to_string();
+        }
+        let report = redact_secrets_with_entries(s);
+        masked += report.count;
+        entries.extend(report.entries);
+        report.text
     };
 
     if has("package.json") {
@@ -199,5 +214,5 @@ pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
     if !mcp.is_empty() {
         lines.push(format!("MCP servers configured: {}", mcp.join(", ")));
     }
-    Stack { text: (!lines.is_empty()).then(|| lines.join("\n")), masked }
+    Stack { text: (!lines.is_empty()).then(|| lines.join("\n")), masked, entries }
 }

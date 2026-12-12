@@ -358,10 +358,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let privacy: Vec<AnyElement> = vec![
         toggle_row(ui, "t-mask", "ui.mask_secrets", s.prefs.mask_secrets, |this, _w, cx| {
-            this.st.update(cx, |s, cx| {
-                s.prefs.mask_secrets = !s.prefs.mask_secrets;
-                s.save_prefs(cx);
-            })
+            let on = !this.st.read(cx).prefs.mask_secrets;
+            let prompt = this.composer_text(cx);
+            this.st.update(cx, |s, cx| s.set_mask_secrets(on, prompt, cx));
         }, cx)
         .into_any_element(),
         toggle_row(ui, "t-history", "ui.save_history", s.prefs.save_history, |this, _w, cx| {
