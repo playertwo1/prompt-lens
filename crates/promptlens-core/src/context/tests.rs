@@ -1323,14 +1323,9 @@ fn deep_level_on_500_files_takes_under_500ms() {
             .iter()
             .any(|i| i.id == "file:src/auth/session.ts")
     );
-    let budget = if cfg!(debug_assertions) {
-        Duration::from_millis(2_500)
-    } else {
-        Duration::from_millis(500)
-    };
     assert!(
-        elapsed < budget,
-        "Deep levou {elapsed:?} (limite {budget:?})"
+        elapsed < Duration::from_millis(500),
+        "Deep levou {elapsed:?}"
     );
 }
 
