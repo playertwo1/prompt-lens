@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -99,42 +101,50 @@ fn run_git(
     };
     // Ler em outra thread evita deadlock com saídas grandes; ao atingir o
     // limite o cano é fechado e o git termina com SIGPIPE/EPIPE.
+    let done = Arc::new(AtomicBool::new(false));
+    let reader_done = Arc::clone(&done);
+    let reader_cancel = cancel.clone();
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = (&mut stdout)
             .take(max_bytes as u64 + 1)
             .read_to_end(&mut buf);
+        reader_done.store(true, Ordering::Release);
+        reader_cancel.notify_sync();
         buf
     });
-    let started = Instant::now();
-    let success = loop {
-        if cancel.is_cancelled() {
+    let deadline = Instant::now() + timeout;
+    match cancel.wait_until_or_cancelled(deadline, || done.load(Ordering::Acquire)) {
+        Err(Cancelled) => {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Cancelled);
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) => {
-                if started.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Ok(None);
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            Err(_) => return Ok(None),
+        Ok(false) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
         }
-    };
+        Ok(true) => {}
+    }
     let buf = reader.join().unwrap_or_default();
     // Estourar o buffer descarta a saída (o original falha com maxBuffer).
-    if !success && buf.len() <= max_bytes {
-        return Ok(None);
-    }
     if buf.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
         return Ok(None);
     }
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    let Ok(status) = child.wait() else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Ok(None);
+    }
+    let text = match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    Ok(Some(text))
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -310,6 +320,19 @@ pub fn masked_start(text: &str, max_chars: usize) -> (String, usize) {
     (masked.chars().take(max_chars).collect(), n)
 }
 
+/// Fatia um texto já redigido em até `max_chars` caracteres, preferindo cortar
+/// em fronteira de espaço em branco para não quebrar palavras ou tokens pela metade.
+fn truncate_at_whitespace(text: &str, max_chars: usize) -> &str {
+    let Some((end, _)) = text.char_indices().nth(max_chars) else {
+        return text;
+    };
+    let prefix = &text[..end];
+    match prefix.rfind(char::is_whitespace) {
+        Some(i) if i > 0 => prefix[..i].trim_end(),
+        _ => prefix,
+    }
+}
+
 pub struct GitDiff {
     pub text: String,
     pub masked: usize,
@@ -334,6 +357,7 @@ pub fn git_diff(
         return Ok(None);
     };
     let mut refused: HashSet<String> = HashSet::new();
+    let mut allowed_count = 0usize;
     let mut tokens = names.split('\0').filter(|t| !t.is_empty());
     while let Some(status) = tokens.next() {
         let n_paths = if status.starts_with('R') || status.starts_with('C') {
@@ -347,9 +371,11 @@ pub fn git_diff(
             .any(|p| is_sensitive(p) || is_agent_config(p) || !excludes.allows(p));
         if any_refused {
             refused.extend(paths.iter().map(|p| p.to_string()));
+        } else if !paths.is_empty() {
+            allowed_count += 1;
         }
     }
-    if refused.len() > MAX_DIFF_EXCLUSIONS {
+    if allowed_count == 0 || refused.len() > MAX_DIFF_EXCLUSIONS {
         return Ok(None);
     }
     let mut specs = safe_pathspecs();
@@ -396,9 +422,7 @@ pub fn git_diff(
         text.push_str("\n\n");
     }
     if redacted.chars().count() > max_chars {
-        let (cut, n) = masked_start(&redacted, max_chars);
-        masked += n;
-        text.push_str(&cut);
+        text.push_str(truncate_at_whitespace(&redacted, max_chars));
         text.push_str("\n…(diff truncated)");
     } else {
         text.push_str(redacted.trim_end());
@@ -433,4 +457,66 @@ fn diff_b_path(part: &str) -> Option<String> {
     let rest = first.strip_prefix("diff --git ")?;
     let idx = rest.rfind(" b/")?;
     Some(rest[idx + 3..].to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_at_whitespace_slices_cleanly_without_re_redacting() {
+        let already = "alpha beta [redacted] gamma delta";
+        assert_eq!(truncate_at_whitespace(already, 100), already);
+        assert_eq!(truncate_at_whitespace(already, 12), "alpha beta");
+        assert_eq!(truncate_at_whitespace("abcdefghij", 4), "abcd");
+    }
+
+    #[test]
+    fn masked_start_keeps_public_unredacted_behavior() {
+        let raw = format!(
+            "prefix OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456 {}",
+            "word ".repeat(600)
+        );
+        let (cut, n) = masked_start(&raw, 64);
+        assert_eq!(n, 1);
+        assert!(cut.contains("[redacted]"));
+        assert!(!cut.contains("sk-abcdef"));
+        assert!(cut.chars().count() <= 64);
+    }
+
+    #[test]
+    fn run_git_cancellation_terminates_promptly() {
+        let token = CancellationToken::new();
+        let trigger = token.clone();
+        // Spawn a git command that blocks via a slow config/rev-list or sleep alias.
+        // Using `-c alias.slow=!sleep 5` works on Unix shells; if git is absent, skip.
+        if Command::new("git")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            return;
+        }
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let res = run_git(
+            Path::new("."),
+            &args(&["-c", "alias.slow=!sleep 2", "slow"]),
+            Duration::from_secs(5),
+            1024,
+            &token,
+        );
+        handle.join().unwrap();
+        assert_eq!(res, Err(Cancelled));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "cancellation took {:?}",
+            started.elapsed()
+        );
+    }
 }

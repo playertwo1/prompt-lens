@@ -863,7 +863,11 @@ fn relevant_files(
         .map(|t| (t.clone(), HashMap::new()))
         .collect();
     if !targets.is_empty() {
-        let lowered: Vec<String> = targets.iter().map(|t| t.word.to_lowercase()).collect();
+        let escaped: Vec<String> = targets.iter().map(|t| regex::escape(&t.word)).collect();
+        let matcher = regex::RegexSetBuilder::new(&escaped)
+            .case_insensitive(true)
+            .build()
+            .expect("escaped literal patterns are valid regexes");
         // Quantas linhas de cada arquivo contêm cada palavra (equivale ao `grep -c -F -i`).
         let scan = |part: &[String]| -> Result<Vec<(String, Vec<usize>)>, Cancelled> {
             let mut out = Vec::new();
@@ -872,17 +876,15 @@ fn relevant_files(
                 let Some(text) = reader.read_text(path, 200_000) else {
                     continue;
                 };
-                let text = text.to_lowercase();
-                let counts: Vec<usize> = lowered
-                    .iter()
-                    .map(|w| {
-                        // Avoid searching every line for terms absent from the entire file.
-                        if !text.contains(w.as_str()) {
-                            return 0;
-                        }
-                        text.lines().filter(|l| l.contains(w.as_str())).count()
-                    })
-                    .collect();
+                if !matcher.is_match(&text) {
+                    continue;
+                }
+                let mut counts = vec![0usize; targets.len()];
+                for line in text.lines() {
+                    for idx in matcher.matches(line).iter() {
+                        counts[idx] += 1;
+                    }
+                }
                 if counts.iter().any(|&n| n > 0) {
                     out.push((path.clone(), counts));
                 }
@@ -928,7 +930,17 @@ fn relevant_files(
     );
     let mut items = Vec::new();
     let mut masked = 0usize;
-    let words: Vec<String> = keywords.iter().map(|k| k.word.to_lowercase()).collect();
+    let hit_patterns: Vec<String> = keywords
+        .iter()
+        .filter(|k| !k.word.contains('/'))
+        .map(|k| regex::escape(&k.word))
+        .collect();
+    let hit_matcher = (!hit_patterns.is_empty()).then(|| {
+        regex::RegexSetBuilder::new(&hit_patterns)
+            .case_insensitive(true)
+            .build()
+            .expect("escaped literal patterns are valid regexes")
+    });
     for s in scored.into_iter().take(cap_n) {
         cancel.check()?;
         let Some(raw) = reader.read_text(&s.path, 200_000) else {
@@ -937,18 +949,16 @@ fn relevant_files(
         // Mascarar ANTES de recortar o trecho.
         let (text, m) = secrets::redact_file_counted(&s.path, &raw);
         masked += m;
-        let hits: Vec<usize> = text
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let l = l.to_lowercase();
-                words
-                    .iter()
-                    .any(|w| !w.contains('/') && l.contains(w.as_str()))
-            })
-            .map(|(i, _)| i + 1)
-            .take(6)
-            .collect();
+        let hits: Vec<usize> = match &hit_matcher {
+            Some(m) => text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| m.is_match(l))
+                .map(|(i, _)| i + 1)
+                .take(6)
+                .collect(),
+            None => Vec::new(),
+        };
         let body = files::snippet(&text, &hits, level.snippet_chars());
         let note = if changed.contains(&s.path) {
             "changed file"

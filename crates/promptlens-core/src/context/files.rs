@@ -5,10 +5,11 @@
 
 use super::cancel::{CancellationToken, Cancelled};
 use fancy_regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 pub const WALK_SKIP: &[&str] = &[
     ".git",
@@ -381,27 +382,63 @@ fn refused_name(rel: &str) -> bool {
     is_sensitive(rel) || is_agent_config(rel) || is_personal_notes(rel) || is_binary_path(rel)
 }
 
-/// Leitor confinado a uma raiz. Canonicaliza a raiz uma única vez, o que
-/// importa quando milhares de arquivos são lidos na mesma coleta.
+/// Leitor confinado a uma raiz. Canonicaliza a raiz e os diretórios-pai em
+/// cache thread-safe, o que importa quando milhares de arquivos são lidos na mesma coleta.
 pub struct Reader {
-    root: std::path::PathBuf,
-    real_root: Option<std::path::PathBuf>,
+    root: PathBuf,
+    real_root: Option<PathBuf>,
+    dir_cache: RwLock<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
 impl Reader {
     pub fn new(root: &Path) -> Self {
+        let real_root = std::fs::canonicalize(root).ok();
+        let mut cache = HashMap::new();
+        cache.insert(root.to_path_buf(), real_root.clone());
         Self {
             root: root.to_path_buf(),
-            real_root: std::fs::canonicalize(root).ok(),
+            real_root,
+            dir_cache: RwLock::new(cache),
         }
     }
 
-    fn confined(&self, rel: &str) -> Option<std::path::PathBuf> {
+    fn canonicalize_dir(&self, dir: &Path) -> Option<PathBuf> {
+        let lookup = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        if let Some(cached) = self
+            .dir_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(lookup)
+        {
+            return cached.clone();
+        }
+        let canon = std::fs::canonicalize(lookup).ok();
+        self.dir_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(lookup.to_path_buf(), canon.clone());
+        canon
+    }
+
+    fn confined(&self, rel: &str) -> Option<PathBuf> {
         if rel.contains("..") {
             return None;
         }
         let real_root = self.real_root.as_ref()?;
-        let real = std::fs::canonicalize(self.root.join(rel)).ok()?;
+        let joined = self.root.join(rel);
+        let meta = std::fs::symlink_metadata(&joined).ok()?;
+        let real = if meta.file_type().is_symlink() {
+            std::fs::canonicalize(&joined).ok()?
+        } else {
+            let parent = joined.parent()?;
+            let file_name = joined.file_name()?;
+            let real_parent = self.canonicalize_dir(parent)?;
+            real_parent.join(file_name)
+        };
         let inside = real.strip_prefix(real_root).ok()?;
         // Um link `README.md -> .env` aponta para um nome recusado.
         let target_rel = inside.to_string_lossy().replace('\\', "/");
@@ -431,7 +468,10 @@ fn read_limited(path: &Path, max_bytes: usize) -> Option<String> {
     if buf.contains(&0) {
         return None;
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Some(match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
 }
 
 /// Atalho de [`Reader::read_text`] para leituras avulsas.
@@ -708,4 +748,74 @@ pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
         prev = Some(i);
     }
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_caches_parent_dirs_and_handles_utf8_and_lossy_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("src/nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(sub.join("b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(sub.join("latin1.txt"), b"caf\xe9\n").unwrap();
+
+        let reader = Reader::new(dir.path());
+        assert_eq!(
+            reader.read_text("src/nested/a.rs", 1024).as_deref(),
+            Some("fn a() {}\n")
+        );
+        assert!(
+            reader
+                .dir_cache
+                .read()
+                .unwrap()
+                .contains_key(&dir.path().join("src/nested"))
+        );
+        assert_eq!(
+            reader.read_text("src/nested/b.rs", 1024).as_deref(),
+            Some("fn b() {}\n")
+        );
+        assert_eq!(
+            reader.read_text("src/nested/latin1.txt", 1024).as_deref(),
+            Some("caf\u{FFFD}\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_blocks_symlink_leaves_and_symlink_parents_escaping_or_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), "nope").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), "SECRET=1").unwrap();
+        std::fs::create_dir_all(root.path().join("secrets")).unwrap();
+        std::fs::write(root.path().join("secrets/token.txt"), "topsecret").unwrap();
+        std::fs::write(root.path().join("ok.txt"), "safe").unwrap();
+
+        // Symlink leaf -> refused file
+        std::os::unix::fs::symlink(root.path().join(".env"), root.path().join("README.md"))
+            .unwrap();
+        // Symlink leaf -> outside root
+        std::os::unix::fs::symlink(
+            outside.path().join("outside.txt"),
+            root.path().join("escape.txt"),
+        )
+        .unwrap();
+        // Symlink parent -> secrets dir
+        std::os::unix::fs::symlink(root.path().join("secrets"), root.path().join("docs")).unwrap();
+        // Symlink parent -> outside dir
+        std::os::unix::fs::symlink(outside.path(), root.path().join("ext")).unwrap();
+
+        let reader = Reader::new(root.path());
+        assert_eq!(reader.read_text("ok.txt", 1024).as_deref(), Some("safe"));
+        assert!(reader.read_text("README.md", 1024).is_none());
+        assert!(reader.read_text("escape.txt", 1024).is_none());
+        assert!(reader.read_text("docs/token.txt", 1024).is_none());
+        assert!(reader.read_text("ext/outside.txt", 1024).is_none());
+    }
 }

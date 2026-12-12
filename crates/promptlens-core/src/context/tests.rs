@@ -1415,3 +1415,74 @@ fn trimmed_markers_fit_inside_budget() {
         assert_eq!(items[0].note.as_deref(), Some("trimmed"));
     }
 }
+
+#[test]
+fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_once() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+
+    let excludes = Excludes::compile(&DEFAULT_EXCLUDES.lines().collect::<Vec<_>>());
+    let cancel = CancellationToken::new();
+
+    // Clean tree -> Ok(None) directly after --name-status.
+    assert!(
+        git::git_diff(&d.0, 5000, &excludes, &cancel)
+            .unwrap()
+            .is_none()
+    );
+
+    // Only sensitive/excluded changes -> Ok(None) directly after --name-status.
+    d.write(".env", "OPENAI_API_KEY=changed-secret-value-123\n");
+    d.write("dist/bundle.js", "var validateSession = 2;\n");
+    assert!(
+        git::git_diff(&d.0, 5000, &excludes, &cancel)
+            .unwrap()
+            .is_none()
+    );
+
+    // Large diff with 1 secret -> truncated cleanly and masked count is 1 (not double-counted).
+    let mut big = String::from("const key = '");
+    big.push_str(FAKE_OPENAI);
+    big.push_str("';\n");
+    for i in 0..80 {
+        big.push_str(&format!("export const line_{i} = {i}; // padding text\n"));
+    }
+    d.write("src/ui/button.tsx", &big);
+    let diff = git::git_diff(&d.0, 400, &excludes, &cancel)
+        .unwrap()
+        .expect("diff expected");
+    assert_eq!(diff.masked, 1, "secret must be counted once: {}", diff.text);
+    assert!(!diff.text.contains("sk-proj-abcdef"));
+    assert!(diff.text.ends_with("\n…(diff truncated)"));
+}
+
+#[test]
+fn relevant_files_matches_mixed_case_and_unicode_without_lowercasing_files() {
+    let d = TempDir::new("relevance-case");
+    d.write(
+        "src/alpha.ts",
+        "export function ParseToken() {\n  return 'OK';\n}\n",
+    );
+    d.write(
+        "src/beta.ts",
+        "export function otherHelper() {\n  return 'NO';\n}\n",
+    );
+    let b = ContextEngine::new()
+        .gather(
+            &request(&d.0, "fix parsetoken behavior", Level::Deep),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let file = b
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/alpha.ts")
+        .expect("alpha.ts should match case-insensitively");
+    assert!(file.content.contains("ParseToken"));
+}

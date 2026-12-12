@@ -1,13 +1,16 @@
 //! Cancelamento cooperativo da coleta de contexto.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 use tokio::sync::Notify;
 
 #[derive(Debug, Default)]
 struct CancelInner {
     cancelled: AtomicBool,
     notify: Notify,
+    sync_lock: Mutex<()>,
+    sync_cvar: Condvar,
 }
 
 /// Token compartilhável; clonar não duplica o estado.
@@ -21,12 +24,52 @@ impl CancellationToken {
 
     /// Pede o cancelamento; todos os clones passam a ver `is_cancelled()` e acordam `cancelled()`.
     pub fn cancel(&self) {
-        self.0.cancelled.store(true, Ordering::SeqCst);
+        {
+            let _guard = self.0.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.0.cancelled.store(true, Ordering::SeqCst);
+            self.0.sync_cvar.notify_all();
+        }
         self.0.notify.notify_waiters();
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Acorda threads síncronas aguardando em `wait_until_or_cancelled`.
+    pub(crate) fn notify_sync(&self) {
+        let _guard = self.0.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.sync_cvar.notify_all();
+    }
+
+    /// Aguarda até `pred()` ser verdadeiro, o token ser cancelado, ou `deadline` expirar.
+    /// Devolve `Err(Cancelled)` se cancelado, `Ok(true)` se `pred()` ficou verdadeiro,
+    /// ou `Ok(false)` se atingiu o deadline.
+    pub(crate) fn wait_until_or_cancelled(
+        &self,
+        deadline: Instant,
+        mut pred: impl FnMut() -> bool,
+    ) -> Result<bool, Cancelled> {
+        let mut guard = self.0.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.is_cancelled() {
+                return Err(Cancelled);
+            }
+            if pred() {
+                return Ok(true);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            let remaining = deadline - now;
+            let (new_guard, _) = self
+                .0
+                .sync_cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = new_guard;
+        }
     }
 
     /// Aguarda até o cancelamento ser pedido, sem polling e sem perder notificações.
@@ -96,5 +139,37 @@ mod tests {
         token.cancelled().await;
         assert!(started.elapsed() < Duration::from_millis(200));
         handle.await.unwrap();
+    }
+
+    #[test]
+    fn sync_wait_wakes_promptly_on_cancel_and_notify() {
+        let token = CancellationToken::new();
+        let trigger = token.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let res = token.wait_until_or_cancelled(Instant::now() + Duration::from_secs(5), || false);
+        assert_eq!(res, Err(Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(250));
+        handle.join().unwrap();
+
+        let token2 = CancellationToken::new();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_bg = Arc::clone(&done);
+        let notify_bg = token2.clone();
+        let handle2 = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            done_bg.store(true, Ordering::Release);
+            notify_bg.notify_sync();
+        });
+        let started2 = Instant::now();
+        let res2 = token2.wait_until_or_cancelled(Instant::now() + Duration::from_secs(5), || {
+            done.load(Ordering::Acquire)
+        });
+        assert_eq!(res2, Ok(true));
+        assert!(started2.elapsed() < Duration::from_millis(250));
+        handle2.join().unwrap();
     }
 }
