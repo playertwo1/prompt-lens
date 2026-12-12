@@ -65,7 +65,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.copy", "Copiar", "Copy"),
     ("ui.copied", "Copiado", "Copied"),
     ("ui.delete", "Excluir", "Delete"),
-    ("ui.discard", "Descartar", "Discard"),
     ("ui.apply", "Aplicar", "Apply"),
     ("ui.loading", "Carregando…", "Loading…"),
     (
@@ -99,11 +98,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "{first} (+{more} more warnings)",
     ),
     // --- entrega ---
-    (
-        "ui.paste_prev",
-        "Colar na janela anterior",
-        "Paste into previous window",
-    ),
     ("ui.paste_back", "Colar de volta", "Paste back"),
     (
         "ui.paste_hint",
@@ -144,7 +138,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.improve", "Melhorar", "Enhance"),
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
-    ("ui.cancelled", "Cancelado", "Cancelled"),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (
@@ -204,7 +197,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.effort_high", "High", "High"),
     ("ui.model_custom", "Outro…", "Other…"),
     ("ui.subscription", "Assinatura", "Subscription"),
-    ("ui.footer_enter", "Enter", "Enter"),
     // --- modos rápidos e skills ---
     ("ui.mode_auto", "Auto", "Auto"),
     ("ui.mode_bugfix", "Bug Fix", "Bug Fix"),
@@ -317,7 +309,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "No project context",
     ),
     ("ui.ctx_gathering", "Coletando…", "Gathering…"),
-    ("ui.git_diff", "git diff", "git diff"),
     ("ui.secrets_n", "{count} segredos", "{count} secrets"),
     (
         "ui.secrets_banner",
@@ -368,10 +359,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Escreva a ideia à esquerda e pressione Melhorar.",
         "Write the idea on the left and press Enhance.",
     ),
-    ("ui.progress_title", "Progresso", "Progress"),
-    ("ui.step_context", "Contexto coletado", "Context gathered"),
-    ("ui.step_model", "Modelo respondeu", "Model answered"),
-    ("ui.options", "Opções", "Options"),
     // --- modelos ---
     (
         "ui.models_title",
@@ -405,7 +392,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Execute `{cmd}` no terminal para autenticar.",
         "Run `{cmd}` in your terminal to sign in.",
     ),
-    ("ui.cli_detected", "Detectado", "Detected"),
     ("ui.cli_missing", "Não encontrado", "Not found"),
     (
         "ui.setup_title",
@@ -454,7 +440,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Adicionar todas detectadas",
         "Add all detected",
     ),
-    ("ui.cli_in_chain", "Na cadeia · #{n}", "In chain · #{n}"),
     ("ui.detect_again", "Detectar novamente", "Detect again"),
     (
         "ui.chain_title",
@@ -486,9 +471,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.move_up", "Subir", "Move up"),
     ("ui.move_down", "Descer", "Move down"),
-    ("ui.enabled_on", "Ativo", "On"),
-    ("ui.enabled_off", "Inativo", "Off"),
-    ("ui.set_first", "Preferido", "Preferred"),
     (
         "ui.key_ok",
         "Windows Credential Manager",
@@ -531,63 +513,13 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.edit", "Editar", "Edit"),
     ("ui.custom_command", "Comando da CLI", "CLI command"),
     // --- regras e estruturas ---
-    ("ui.tab_rules", "Regras", "Rules"),
-    (
-        "ui.tab_structures",
-        "Estruturas de Prompt",
-        "Prompt Structures",
-    ),
-    ("ui.new_rule", "Nova regra", "New rule"),
-    ("ui.global_rules", "Regras Globais", "Global Rules"),
     ("ui.all_projects", "Todos os projetos", "All projects"),
-    ("ui.project_rules", "Regras de {project}", "{project} rules"),
-    ("ui.local_appdata", "%APPDATA% (local)", "%APPDATA% (local)"),
-    ("ui.rule_editor", "Editor de Regra", "Rule Editor"),
-    (
-        "ui.saved_locally",
-        "Salvo localmente em %APPDATA%\\PromptLens",
-        "Saved locally in %APPDATA%\\PromptLens",
-    ),
-    ("ui.rule_title", "Título da regra", "Rule title"),
-    ("ui.scope", "Escopo", "Scope"),
-    ("ui.scope_global", "Global", "Global"),
-    ("ui.scope_project", "Este projeto", "This project"),
-    (
-        "ui.rule_body",
-        "Conteúdo Markdown injetado",
-        "Injected Markdown content",
-    ),
-    ("ui.save_rule", "Salvar regra", "Save rule"),
-    ("ui.no_rules", "Nenhuma regra ainda.", "No rules yet."),
     (
         "ui.rule_needs_project",
         "Escolha um projeto para criar regras só dele.",
         "Pick a project to create project-only rules.",
     ),
-    (
-        "ui.templates_available",
-        "Templates Disponíveis",
-        "Available Templates",
-    ),
-    ("ui.n_active", "{count} ativos", "{count} active"),
-    ("ui.new_structure", "Nova estrutura", "New structure"),
-    ("ui.structure_of", "Estrutura: {name}", "Structure: {name}"),
-    ("ui.mode_default", "Padrão do modo", "Mode default"),
-    ("ui.restore_default", "Restaurar padrão", "Restore default"),
-    (
-        "ui.sections_label",
-        "Seções (uma por linha, até {max})",
-        "Sections (one per line, up to {max})",
-    ),
-    ("ui.save_structure", "Salvar estrutura", "Save structure"),
-    ("ui.built_in", "Embutida", "Built-in"),
-    ("ui.custom", "Personalizada", "Custom"),
     ("ui.struct_name", "Nome da estrutura", "Structure name"),
-    (
-        "ui.struct_builtin_note",
-        "Estruturas embutidas são somente leitura. Defina como padrão do modo ou crie uma nova.",
-        "Built-in structures are read-only. Set one as the mode default or create a new one.",
-    ),
     // --- histórico ---
     ("ui.search_history", "Buscar no histórico", "Search history"),
     ("ui.all_models", "Todos os modelos", "All models"),
@@ -1036,11 +968,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_ui_key_used_in_the_sources_exists() {
+    fn collect_ui_keys_in_sources() -> Vec<(String, String)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut stack = vec![dir];
-        let mut missing = Vec::new();
+        let mut found = Vec::new();
         while let Some(path) = stack.pop() {
             for entry in std::fs::read_dir(path).unwrap().flatten() {
                 let p = entry.path();
@@ -1061,15 +992,38 @@ mod tests {
                     let key = &after[..end];
                     if key.chars().all(|c| {
                         c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit()
-                    }) && find(key).is_none()
-                    {
-                        missing.push(format!("{}: {key}", p.display()));
+                    }) {
+                        found.push((p.display().to_string(), key.to_string()));
                     }
                     rest = &after[end..];
                 }
             }
         }
+        found
+    }
+
+    #[test]
+    fn every_ui_key_used_in_the_sources_exists() {
+        let missing: Vec<String> = collect_ui_keys_in_sources()
+            .into_iter()
+            .filter(|(_, key)| find(key).is_none())
+            .map(|(file, key)| format!("{file}: {key}"))
+            .collect();
         assert!(missing.is_empty(), "chaves sem tradução: {missing:?}");
+    }
+
+    #[test]
+    fn every_table_ui_key_is_used_in_the_sources() {
+        let used: BTreeSet<String> = collect_ui_keys_in_sources()
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        let unused: Vec<&str> = TABLE
+            .iter()
+            .map(|(key, _, _)| *key)
+            .filter(|key| !used.contains(*key))
+            .collect();
+        assert!(unused.is_empty(), "chaves sem uso em TABLE: {unused:?}");
     }
 }
 
