@@ -70,7 +70,10 @@ pub enum AttachmentKind {
 pub enum AttachmentError {
     Empty,
     /// Acima do limite (`limit` bytes) para esse tipo de anexo.
-    TooLarge { limit: usize, actual: usize },
+    TooLarge {
+        limit: usize,
+        actual: usize,
+    },
     /// Nem imagem reconhecida nem texto (ex.: executável, PDF, imagem com bytes que não batem).
     UnsupportedType,
     /// Passaria de `MAX_IMAGES` imagens.
@@ -82,7 +85,9 @@ impl fmt::Display for AttachmentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AttachmentError::Empty => write!(f, "anexo vazio"),
-            AttachmentError::TooLarge { limit, actual } => write!(f, "anexo grande demais: {actual} bytes (limite {limit})"),
+            AttachmentError::TooLarge { limit, actual } => {
+                write!(f, "anexo grande demais: {actual} bytes (limite {limit})")
+            }
             AttachmentError::UnsupportedType => write!(f, "tipo de anexo não suportado"),
             AttachmentError::TooManyImages => write!(f, "no máximo {MAX_IMAGES} imagens"),
             AttachmentError::Io(e) => write!(f, "erro de arquivo: {e}"),
@@ -100,7 +105,9 @@ impl From<std::io::Error> for AttachmentError {
 
 fn looks_like_image_name(name: &str) -> bool {
     let lower = name.to_lowercase();
-    ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|e| lower.ends_with(&format!(".{e}")))
+    ["png", "jpg", "jpeg", "gif", "webp"]
+        .iter()
+        .any(|e| lower.ends_with(&format!(".{e}")))
 }
 
 fn is_text(bytes: &[u8]) -> bool {
@@ -114,11 +121,17 @@ pub fn classify(name: &str, bytes: &[u8]) -> Result<AttachmentKind, AttachmentEr
         return Err(AttachmentError::Empty);
     }
     if bytes.len() > MAX_ATTACHMENT_BYTES {
-        return Err(AttachmentError::TooLarge { limit: MAX_ATTACHMENT_BYTES, actual: bytes.len() });
+        return Err(AttachmentError::TooLarge {
+            limit: MAX_ATTACHMENT_BYTES,
+            actual: bytes.len(),
+        });
     }
     if let Some(t) = sniff_image(bytes) {
         if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(AttachmentError::TooLarge { limit: MAX_IMAGE_BYTES, actual: bytes.len() });
+            return Err(AttachmentError::TooLarge {
+                limit: MAX_IMAGE_BYTES,
+                actual: bytes.len(),
+            });
         }
         return Ok(AttachmentKind::Image(t));
     }
@@ -133,11 +146,21 @@ pub fn sanitize_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let cleaned: String = base
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let trimmed = cleaned.trim_start_matches('.');
     let name: String = trimmed.chars().take(MAX_NAME_CHARS).collect();
-    if name.is_empty() { "attachment".to_string() } else { name }
+    if name.is_empty() {
+        "attachment".to_string()
+    } else {
+        name
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +186,10 @@ impl SavedAttachment {
     /// Imagem em base64 para provedores com suporte a `data`.
     pub fn image_data(&self) -> Result<ImageData, AttachmentError> {
         let bytes = std::fs::read(&self.path)?;
-        Ok(ImageData { media_type: self.mime().to_string(), base64: STANDARD.encode(bytes) })
+        Ok(ImageData {
+            media_type: self.mime().to_string(),
+            base64: STANDARD.encode(bytes),
+        })
     }
 }
 
@@ -174,7 +200,9 @@ pub struct AttachmentStore {
 
 impl AttachmentStore {
     pub fn new(storage: &Storage) -> Self {
-        Self { dir: storage.attachments_dir() }
+        Self {
+            dir: storage.attachments_dir(),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -183,12 +211,20 @@ impl AttachmentStore {
 
     /// Valida o lote inteiro (tamanhos, tipos e no máximo `MAX_IMAGES` imagens) antes de gravar
     /// qualquer arquivo: ou grava todos, ou nenhum.
-    pub fn save_all(&self, files: &[(&str, &[u8])]) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    pub fn save_all(
+        &self,
+        files: &[(&str, &[u8])],
+    ) -> Result<Vec<SavedAttachment>, AttachmentError> {
         let mut kinds = Vec::with_capacity(files.len());
         for (name, bytes) in files {
             kinds.push(classify(name, bytes)?);
         }
-        if kinds.iter().filter(|k| matches!(k, AttachmentKind::Image(_))).count() > MAX_IMAGES {
+        if kinds
+            .iter()
+            .filter(|k| matches!(k, AttachmentKind::Image(_)))
+            .count()
+            > MAX_IMAGES
+        {
             return Err(AttachmentError::TooManyImages);
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -202,7 +238,12 @@ impl AttachmentStore {
                 }
                 return Err(e.into());
             }
-            saved.push(SavedAttachment { path, name: safe, bytes: bytes.len() as u64, kind });
+            saved.push(SavedAttachment {
+                path,
+                name: safe,
+                bytes: bytes.len() as u64,
+                kind,
+            });
         }
         Ok(saved)
     }
@@ -213,12 +254,15 @@ impl AttachmentStore {
 
     /// Remove um anexo (só vale para arquivos dentro da pasta de anexos).
     pub fn remove(&self, attachment: &SavedAttachment) -> bool {
-        attachment.path.parent() == Some(self.dir.as_path()) && std::fs::remove_file(&attachment.path).is_ok()
+        attachment.path.parent() == Some(self.dir.as_path())
+            && std::fs::remove_file(&attachment.path).is_ok()
     }
 
     /// Apaga tudo o que tem mais de `max_age` (limpeza periódica). Devolve quantos arquivos saíram.
     pub fn prune_older_than(&self, max_age: std::time::Duration) -> usize {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else { return 0 };
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return 0;
+        };
         let now = std::time::SystemTime::now();
         entries
             .filter_map(std::result::Result::ok)
@@ -247,7 +291,11 @@ pub enum ImageSupport {
 pub fn image_support(profile: &Profile) -> ImageSupport {
     match profile.provider {
         ProviderKind::Anthropic => ImageSupport::Data,
-        ProviderKind::OpenAi if matches!(profile.preset.as_str(), "openai" | "openrouter" | "gemini") => ImageSupport::Data,
+        ProviderKind::OpenAi
+            if matches!(profile.preset.as_str(), "openai" | "openrouter" | "gemini") =>
+        {
+            ImageSupport::Data
+        }
         ProviderKind::Cli if profile.preset == "codex" => ImageSupport::File,
         _ => ImageSupport::None,
     }
@@ -283,40 +331,76 @@ mod tests {
 
     #[test]
     fn classify_applies_fork_limits() {
-        assert!(matches!(classify("a.png", PNG), Ok(AttachmentKind::Image(ImageType::Png))));
-        assert!(matches!(classify("notes.md", b"# hello"), Ok(AttachmentKind::Text)));
+        assert!(matches!(
+            classify("a.png", PNG),
+            Ok(AttachmentKind::Image(ImageType::Png))
+        ));
+        assert!(matches!(
+            classify("notes.md", b"# hello"),
+            Ok(AttachmentKind::Text)
+        ));
         assert!(matches!(classify("x", b""), Err(AttachmentError::Empty)));
 
         let mut big_image = PNG.to_vec();
         big_image.resize(MAX_IMAGE_BYTES + 1, 0);
-        assert!(matches!(classify("big.png", &big_image), Err(AttachmentError::TooLarge { limit: MAX_IMAGE_BYTES, .. })));
+        assert!(matches!(
+            classify("big.png", &big_image),
+            Err(AttachmentError::TooLarge {
+                limit: MAX_IMAGE_BYTES,
+                ..
+            })
+        ));
         let mut ok_image = PNG.to_vec();
         ok_image.resize(MAX_IMAGE_BYTES, 0);
         assert!(classify("ok.png", &ok_image).is_ok());
 
         // texto entre 5 MB e 10 MB passa; acima de 10 MB não
         let text = vec![b'a'; MAX_IMAGE_BYTES + 10];
-        assert!(matches!(classify("log.txt", &text), Ok(AttachmentKind::Text)));
+        assert!(matches!(
+            classify("log.txt", &text),
+            Ok(AttachmentKind::Text)
+        ));
         let huge = vec![b'a'; MAX_ATTACHMENT_BYTES + 1];
-        assert!(matches!(classify("log.txt", &huge), Err(AttachmentError::TooLarge { limit: MAX_ATTACHMENT_BYTES, .. })));
+        assert!(matches!(
+            classify("log.txt", &huge),
+            Err(AttachmentError::TooLarge {
+                limit: MAX_ATTACHMENT_BYTES,
+                ..
+            })
+        ));
     }
 
     #[test]
     fn mime_is_decided_by_bytes_not_by_name() {
         // extensão de imagem com conteúdo que não é imagem = rejeitado
-        assert!(matches!(classify("fake.png", b"just text"), Err(AttachmentError::UnsupportedType)));
+        assert!(matches!(
+            classify("fake.png", b"just text"),
+            Err(AttachmentError::UnsupportedType)
+        ));
         // imagem de verdade com nome enganoso continua imagem
-        assert!(matches!(classify("report.txt", PNG), Ok(AttachmentKind::Image(ImageType::Png))));
+        assert!(matches!(
+            classify("report.txt", PNG),
+            Ok(AttachmentKind::Image(ImageType::Png))
+        ));
         // binário qualquer
-        assert!(matches!(classify("tool.exe", b"MZ\x90\x00\x03\x00"), Err(AttachmentError::UnsupportedType)));
+        assert!(matches!(
+            classify("tool.exe", b"MZ\x90\x00\x03\x00"),
+            Err(AttachmentError::UnsupportedType)
+        ));
         // UTF-8 inválido
-        assert!(matches!(classify("x.txt", &[0xff, 0xfe, 0xfd]), Err(AttachmentError::UnsupportedType)));
+        assert!(matches!(
+            classify("x.txt", &[0xff, 0xfe, 0xfd]),
+            Err(AttachmentError::UnsupportedType)
+        ));
     }
 
     #[test]
     fn sanitize_file_name_blocks_traversal() {
         assert_eq!(sanitize_file_name("../../etc/passwd"), "passwd");
-        assert_eq!(sanitize_file_name("C:\\Users\\me\\shot 1.png"), "shot_1.png");
+        assert_eq!(
+            sanitize_file_name("C:\\Users\\me\\shot 1.png"),
+            "shot_1.png"
+        );
         assert_eq!(sanitize_file_name(".hidden"), "hidden");
         assert_eq!(sanitize_file_name("..."), "attachment");
         assert_eq!(sanitize_file_name("aç ão.txt"), "a___o.txt");
@@ -336,20 +420,35 @@ mod tests {
         assert!(s.remove(&saved));
         assert!(!saved.path.exists());
         assert!(!s.remove(&saved));
-        let foreign = SavedAttachment { path: PathBuf::from("C:/Windows/notepad.exe"), ..saved };
+        let foreign = SavedAttachment {
+            path: PathBuf::from("C:/Windows/notepad.exe"),
+            ..saved
+        };
         assert!(!s.remove(&foreign));
     }
 
     #[test]
     fn at_most_four_images_and_batches_are_all_or_nothing() {
         let (_d, s) = store();
-        let imgs: Vec<(&str, &[u8])> = vec![("1.png", PNG), ("2.jpg", JPEG), ("3.gif", GIF), ("4.webp", WEBP)];
+        let imgs: Vec<(&str, &[u8])> = vec![
+            ("1.png", PNG),
+            ("2.jpg", JPEG),
+            ("3.gif", GIF),
+            ("4.webp", WEBP),
+        ];
         assert_eq!(s.save_all(&imgs).unwrap().len(), MAX_IMAGES);
         let mut five = imgs.clone();
         five.push(("5.png", PNG));
         let before = std::fs::read_dir(s.dir()).unwrap().count();
-        assert!(matches!(s.save_all(&five), Err(AttachmentError::TooManyImages)));
-        assert_eq!(std::fs::read_dir(s.dir()).unwrap().count(), before, "nada foi gravado");
+        assert!(matches!(
+            s.save_all(&five),
+            Err(AttachmentError::TooManyImages)
+        ));
+        assert_eq!(
+            std::fs::read_dir(s.dir()).unwrap().count(),
+            before,
+            "nada foi gravado"
+        );
         // um inválido no meio também cancela o lote
         let mixed: Vec<(&str, &[u8])> = vec![("a.png", PNG), ("b.exe", b"MZ\x00\x01")];
         assert!(s.save_all(&mixed).is_err());
@@ -387,7 +486,9 @@ mod tests {
             assert_eq!(image_support(&p(preset)), ImageSupport::Data, "{preset}");
         }
         assert_eq!(image_support(&p("anthropic")), ImageSupport::Data);
-        for preset in ["groq", "deepseek", "mistral", "ollama", "lmstudio", "custom"] {
+        for preset in [
+            "groq", "deepseek", "mistral", "ollama", "lmstudio", "custom",
+        ] {
             assert_eq!(image_support(&p(preset)), ImageSupport::None, "{preset}");
         }
         assert_eq!(image_support(&p("codex")), ImageSupport::File);

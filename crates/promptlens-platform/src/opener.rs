@@ -16,14 +16,21 @@ pub struct OpenRequest {
 /// Como abrir. O executor tenta em ordem e o último recurso é sempre o editor padrão do sistema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenPlan {
-    Program { program: String, args: Vec<String> },
+    Program {
+        program: String,
+        args: Vec<String>,
+    },
     /// `ShellExecuteW("open", ...)`: o editor associado ao tipo de arquivo.
     SystemDefault(PathBuf),
 }
 
 fn is_system_default(editor: &str) -> bool {
     let e = editor.trim().to_ascii_lowercase();
-    e.is_empty() || e.contains("padr") || e.contains("default") || e.contains("sistema") || e.contains("system")
+    e.is_empty()
+        || e.contains("padr")
+        || e.contains("default")
+        || e.contains("sistema")
+        || e.contains("system")
 }
 
 fn located(path: &Path, line: Option<u32>) -> String {
@@ -47,7 +54,10 @@ pub fn plan_open(request: &OpenRequest) -> Vec<OpenPlan> {
     } else if lower == "cursor" {
         plans.push(goto("cursor.cmd"));
     } else if !is_system_default(editor) {
-        plans.push(OpenPlan::Program { program: editor.to_string(), args: vec![request.path.display().to_string()] });
+        plans.push(OpenPlan::Program {
+            program: editor.to_string(),
+            args: vec![request.path.display().to_string()],
+        });
     }
     plans.push(OpenPlan::SystemDefault(request.path.clone()));
     plans
@@ -58,7 +68,11 @@ mod tests {
     use super::*;
 
     fn req(editor: &str, line: Option<u32>) -> OpenRequest {
-        OpenRequest { path: PathBuf::from(r"C:\proj\src\main.rs"), line, editor: editor.into() }
+        OpenRequest {
+            path: PathBuf::from(r"C:\proj\src\main.rs"),
+            line,
+            editor: editor.into(),
+        }
     }
 
     #[test]
@@ -67,7 +81,10 @@ mod tests {
         assert_eq!(
             plans,
             vec![
-                OpenPlan::Program { program: "code.cmd".into(), args: vec!["-g".into(), r"C:\proj\src\main.rs:42".into()] },
+                OpenPlan::Program {
+                    program: "code.cmd".into(),
+                    args: vec!["-g".into(), r"C:\proj\src\main.rs:42".into()]
+                },
                 OpenPlan::SystemDefault(PathBuf::from(r"C:\proj\src\main.rs")),
             ]
         );
@@ -75,16 +92,26 @@ mod tests {
 
     #[test]
     fn without_a_line_the_path_is_plain() {
-        let OpenPlan::Program { args, .. } = &plan_open(&req("vscode", None))[0] else { panic!() };
+        let OpenPlan::Program { args, .. } = &plan_open(&req("vscode", None))[0] else {
+            panic!()
+        };
         assert_eq!(args[1], r"C:\proj\src\main.rs");
-        let OpenPlan::Program { args, .. } = &plan_open(&req("Cursor", Some(0)))[0] else { panic!() };
+        let OpenPlan::Program { args, .. } = &plan_open(&req("Cursor", Some(0)))[0] else {
+            panic!()
+        };
         assert_eq!(args[1], r"C:\proj\src\main.rs", "linha 0 é ignorada");
     }
 
     #[test]
     fn system_default_and_custom_editors() {
         for pref in ["", "Padrão do sistema", "default", "System default"] {
-            assert_eq!(plan_open(&req(pref, Some(3))), vec![OpenPlan::SystemDefault(PathBuf::from(r"C:\proj\src\main.rs"))], "{pref}");
+            assert_eq!(
+                plan_open(&req(pref, Some(3))),
+                vec![OpenPlan::SystemDefault(PathBuf::from(
+                    r"C:\proj\src\main.rs"
+                ))],
+                "{pref}"
+            );
         }
         let plans = plan_open(&req("notepad++", None));
         assert_eq!(plans.len(), 2);

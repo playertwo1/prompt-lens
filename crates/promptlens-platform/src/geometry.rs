@@ -14,7 +14,12 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self { x, y, width, height }
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     pub fn right(&self) -> i32 {
@@ -105,9 +110,21 @@ pub fn clamp_overlay(
     anchor: OverlayAnchor,
     margin: f32,
 ) -> OverlayPlacement {
-    let margin = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
-    let vw = if viewport_w.is_finite() { viewport_w.max(0.0) } else { 0.0 };
-    let vh = if viewport_h.is_finite() { viewport_h.max(0.0) } else { 0.0 };
+    let margin = if margin.is_finite() {
+        margin.max(0.0)
+    } else {
+        0.0
+    };
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let vh = if viewport_h.is_finite() {
+        viewport_h.max(0.0)
+    } else {
+        0.0
+    };
 
     let avail_w = (vw - 2.0 * margin).max(0.0);
     let avail_h = (vh - 2.0 * margin).max(0.0);
@@ -136,14 +153,37 @@ pub fn clamp_overlay(
         VerticalEdge::Top(desired_top.clamp(margin, max_vertical))
     };
 
-    OverlayPlacement { left, vertical, width, max_height }
+    OverlayPlacement {
+        left,
+        vertical,
+        width,
+        max_height,
+    }
 }
 
 /// Clama largura e altura máxima de um modal centralizado à viewport menos `margin` em cada borda.
-pub fn clamp_modal_size(viewport_w: f32, viewport_h: f32, pref_w: f32, pref_max_h: f32, margin: f32) -> (f32, f32) {
-    let margin = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
-    let vw = if viewport_w.is_finite() { viewport_w.max(0.0) } else { 0.0 };
-    let vh = if viewport_h.is_finite() { viewport_h.max(0.0) } else { 0.0 };
+pub fn clamp_modal_size(
+    viewport_w: f32,
+    viewport_h: f32,
+    pref_w: f32,
+    pref_max_h: f32,
+    margin: f32,
+) -> (f32, f32) {
+    let margin = if margin.is_finite() {
+        margin.max(0.0)
+    } else {
+        0.0
+    };
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let vh = if viewport_h.is_finite() {
+        viewport_h.max(0.0)
+    } else {
+        0.0
+    };
     let width = pref_w.max(0.0).min((vw - 2.0 * margin).max(0.0));
     let max_height = pref_max_h.max(0.0).min((vh - 2.0 * margin).max(0.0));
     (width, max_height)
@@ -151,7 +191,11 @@ pub fn clamp_modal_size(viewport_w: f32, viewport_h: f32, pref_w: f32, pref_max_
 
 /// Largura fluida limitada para a lista do Histórico ao lado da sidebar fixa.
 pub fn history_list_width(viewport_w: f32, sidebar_w: f32) -> f32 {
-    let vw = if viewport_w.is_finite() { viewport_w.max(0.0) } else { 0.0 };
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
     let content_w = (vw - sidebar_w - 48.0).max(0.0);
     let max_half = content_w * 0.5;
     (content_w * 0.42).clamp(240.0, 420.0).min(max_half)
@@ -172,33 +216,69 @@ mod tests {
     #[test]
     fn expanded_window_sits_in_each_corner() {
         let (w, h) = (608, 512);
-        assert_eq!(corner_rect(WORK, Corner::TopLeft, w, h, 0), Rect::new(0, 0, 608, 512));
-        assert_eq!(corner_rect(WORK, Corner::TopRight, w, h, 0), Rect::new(1312, 0, 608, 512));
-        assert_eq!(corner_rect(WORK, Corner::BottomLeft, w, h, 0), Rect::new(0, 528, 608, 512));
-        assert_eq!(corner_rect(WORK, Corner::BottomRight, w, h, 0), Rect::new(1312, 528, 608, 512));
+        assert_eq!(
+            corner_rect(WORK, Corner::TopLeft, w, h, 0),
+            Rect::new(0, 0, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::TopRight, w, h, 0),
+            Rect::new(1312, 0, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomLeft, w, h, 0),
+            Rect::new(0, 528, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomRight, w, h, 0),
+            Rect::new(1312, 528, 608, 512)
+        );
     }
 
     #[test]
     fn margin_moves_the_window_inwards() {
-        assert_eq!(corner_rect(WORK, Corner::BottomRight, 100, 50, 12), Rect::new(1808, 978, 100, 50));
-        assert_eq!(corner_rect(WORK, Corner::TopLeft, 100, 50, 12), Rect::new(12, 12, 100, 50));
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomRight, 100, 50, 12),
+            Rect::new(1808, 978, 100, 50)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::TopLeft, 100, 50, 12),
+            Rect::new(12, 12, 100, 50)
+        );
     }
 
     #[test]
     fn collapsed_peek_tab_sits_in_each_corner() {
         let (w, h) = (88, 72);
-        assert_eq!(corner_rect(WORK, Corner::TopLeft, w, h, 0), Rect::new(0, 0, 88, 72));
-        assert_eq!(corner_rect(WORK, Corner::TopRight, w, h, 0), Rect::new(1832, 0, 88, 72));
-        assert_eq!(corner_rect(WORK, Corner::BottomLeft, w, h, 0), Rect::new(0, 968, 88, 72));
-        assert_eq!(corner_rect(WORK, Corner::BottomRight, w, h, 0), Rect::new(1832, 968, 88, 72));
+        assert_eq!(
+            corner_rect(WORK, Corner::TopLeft, w, h, 0),
+            Rect::new(0, 0, 88, 72)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::TopRight, w, h, 0),
+            Rect::new(1832, 0, 88, 72)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomLeft, w, h, 0),
+            Rect::new(0, 968, 88, 72)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomRight, w, h, 0),
+            Rect::new(1832, 968, 88, 72)
+        );
     }
 
     #[test]
     fn work_area_with_offset_origin_is_respected() {
         // Monitor secundário à esquerda do principal: x negativo.
         let work = Rect::new(-1920, 0, 1920, 1040);
-        assert_eq!(corner_rect(work, Corner::BottomRight, 10, 10, 0), Rect::new(-10, 1030, 10, 10));
-        assert_eq!(corner_rect(work, Corner::TopLeft, 10, 10, 0), Rect::new(-1920, 0, 10, 10));
+        assert_eq!(
+            corner_rect(work, Corner::BottomRight, 10, 10, 0),
+            Rect::new(-10, 1030, 10, 10)
+        );
+        assert_eq!(
+            corner_rect(work, Corner::TopLeft, 10, 10, 0),
+            Rect::new(-1920, 0, 10, 10)
+        );
     }
 
     #[test]
@@ -220,8 +300,18 @@ mod tests {
 
     #[test]
     fn mini_popovers_fit_inside_380x320_viewport() {
-        let anchor = OverlayAnchor { left: Some(10.0), top: Some(44.0), right: None, bottom: None };
-        for (pref_w, pref_h) in [(380.0, 258.0), (440.0, 258.0), (320.0, 258.0), (300.0, 258.0)] {
+        let anchor = OverlayAnchor {
+            left: Some(10.0),
+            top: Some(44.0),
+            right: None,
+            bottom: None,
+        };
+        for (pref_w, pref_h) in [
+            (380.0, 258.0),
+            (440.0, 258.0),
+            (320.0, 258.0),
+            (300.0, 258.0),
+        ] {
             let p = clamp_overlay(380.0, 320.0, pref_w, pref_h, anchor, OVERLAY_MARGIN);
             assert!(p.left >= OVERLAY_MARGIN);
             assert!(p.left + p.width <= 380.0 - OVERLAY_MARGIN);
@@ -232,7 +322,12 @@ mod tests {
 
     #[test]
     fn workbench_history_popovers_stay_inside_900x600_viewport() {
-        let model_anchor = OverlayAnchor { left: Some(720.0), top: Some(120.0), right: None, bottom: None };
+        let model_anchor = OverlayAnchor {
+            left: Some(720.0),
+            top: Some(120.0),
+            right: None,
+            bottom: None,
+        };
         let p = clamp_overlay(900.0, 600.0, 300.0, 340.0, model_anchor, OVERLAY_MARGIN);
         assert_eq!(p.left, 590.0);
         assert_eq!(p.width, 300.0);
@@ -240,13 +335,23 @@ mod tests {
         assert_eq!(p.vertical, VerticalEdge::Top(120.0));
         assert!(120.0 + p.max_height <= 600.0 - OVERLAY_MARGIN);
 
-        let project_anchor = OverlayAnchor { left: Some(560.0), top: Some(120.0), right: None, bottom: None };
+        let project_anchor = OverlayAnchor {
+            left: Some(560.0),
+            top: Some(120.0),
+            right: None,
+            bottom: None,
+        };
         let p2 = clamp_overlay(900.0, 600.0, 300.0, 340.0, project_anchor, OVERLAY_MARGIN);
         assert_eq!(p2.left, 560.0);
         assert!(p2.left + p2.width <= 900.0 - OVERLAY_MARGIN);
 
         // Popover positioned near the bottom shifts upward to stay within bottom margin.
-        let low_anchor = OverlayAnchor { left: Some(240.0), top: Some(360.0), right: None, bottom: None };
+        let low_anchor = OverlayAnchor {
+            left: Some(240.0),
+            top: Some(360.0),
+            right: None,
+            bottom: None,
+        };
         let p3 = clamp_overlay(900.0, 600.0, 300.0, 340.0, low_anchor, OVERLAY_MARGIN);
         assert_eq!(p3.vertical, VerticalEdge::Top(250.0));
         assert!(250.0 + p3.max_height <= 600.0 - OVERLAY_MARGIN);
@@ -254,7 +359,12 @@ mod tests {
 
     #[test]
     fn bottom_and_right_anchored_popovers_clamp_without_clipping() {
-        let cli_floating = OverlayAnchor { left: None, top: None, right: Some(14.0), bottom: Some(58.0) };
+        let cli_floating = OverlayAnchor {
+            left: None,
+            top: None,
+            right: Some(14.0),
+            bottom: Some(58.0),
+        };
         let p = clamp_overlay(760.0, 460.0, 320.0, 320.0, cli_floating, OVERLAY_MARGIN);
         assert_eq!(p.left, 760.0 - 14.0 - 320.0);
         assert_eq!(p.vertical, VerticalEdge::Bottom(58.0));
@@ -268,9 +378,18 @@ mod tests {
 
     #[test]
     fn modal_size_clamps_to_viewport_with_margins() {
-        assert_eq!(clamp_modal_size(1280.0, 820.0, 540.0, 700.0, MODAL_MARGIN), (540.0, 700.0));
-        assert_eq!(clamp_modal_size(900.0, 600.0, 540.0, 700.0, MODAL_MARGIN), (540.0, 568.0));
-        assert_eq!(clamp_modal_size(480.0, 400.0, 540.0, 700.0, MODAL_MARGIN), (448.0, 368.0));
+        assert_eq!(
+            clamp_modal_size(1280.0, 820.0, 540.0, 700.0, MODAL_MARGIN),
+            (540.0, 700.0)
+        );
+        assert_eq!(
+            clamp_modal_size(900.0, 600.0, 540.0, 700.0, MODAL_MARGIN),
+            (540.0, 568.0)
+        );
+        assert_eq!(
+            clamp_modal_size(480.0, 400.0, 540.0, 700.0, MODAL_MARGIN),
+            (448.0, 368.0)
+        );
     }
 
     #[test]

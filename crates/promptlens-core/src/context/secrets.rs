@@ -59,8 +59,7 @@ static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
 });
 static KEY_END: LazyLock<Regex> =
     LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*-----END [A-Z ]*PRIVATE KEY-----"));
-static KEY_LINE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*[A-Za-z0-9+/=]+\s*$"));
+static KEY_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^[ \t]*[+-]?[ \t]*[A-Za-z0-9+/=]+\s*$"));
 static DASHED_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}"));
 
 static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -88,8 +87,7 @@ static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-const SECRET_WORD: &str =
-    r"(?:(?:api|private|access|auth|encryption|signing)[_-]?key|token|secret|passw(?:or)?d|credential)";
+const SECRET_WORD: &str = r"(?:(?:api|private|access|auth|encryption|signing)[_-]?key|token|secret|passw(?:or)?d|credential)";
 
 fn secret_name() -> String {
     format!("[A-Za-z0-9_]{{0,80}}{SECRET_WORD}[A-Za-z0-9_]{{0,80}}")
@@ -97,16 +95,14 @@ fn secret_name() -> String {
 
 static URL_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| re_i(r"\b([a-z][a-z0-9+.-]{1,20}://[^\s:@/]*:)([^\s@/]+)(?=@)"));
-static BEARER: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})"));
+static BEARER: LazyLock<Regex> = LazyLock::new(|| re(r"\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})"));
 static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     re_i(r#"\b(authorization["']?[ \t]*[:=][ \t]*["']?(?:[A-Za-z]+[ \t]+)?)([^\s"',;]{6,})"#)
 });
 static ACCOUNT_KEY: LazyLock<Regex> =
     LazyLock::new(|| re_i(r#"\b(AccountKey[ \t]*=[ \t]*)([^\s"',;]{6,})"#));
-static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"((?:^|\s)(?:-u|--user|--proxy-user)[ =]+["']?[^\s:"']+:)([^\s"']+)"#)
-});
+static USER_FLAG: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"((?:^|\s)(?:-u|--user|--proxy-user)[ =]+["']?[^\s:"']+:)([^\s"']+)"#));
 static SECRET_FLAG: LazyLock<Regex> = LazyLock::new(|| {
     re_i(&format!(
         r#"(^|\s)(--?[A-Za-z0-9_-]{{0,80}}{SECRET_WORD}[A-Za-z0-9_-]{{0,80}}[ \t]+)(?!-)("[^"\n]{{6,}}"|'[^'\n]{{6,}}'|\S{{6,}})"#
@@ -119,13 +115,19 @@ static SECRET_QUOTED: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    re_i(&format!(r#"\b({})(["']?\s*[:=]\s*["']?)([^\s"',;]{{6,}})"#, secret_name()))
+    re_i(&format!(
+        r#"\b({})(["']?\s*[:=]\s*["']?)([^\s"',;]{{6,}})"#,
+        secret_name()
+    ))
 });
 
 const GIVEN: &str = r#"(?:["']?\]?\s*(?::\s*[A-Za-z_][A-Za-z0-9_.<>\[\]|? ]{0,40}?\s*=|:=|=>|[:=])|["']\s*,|["']?[\])]{0,2}\s*(?:\?\?|\|\||\bor\b))\s*"#;
 
 static SECRET_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    re_i(&format!(r#"\b({}{GIVEN})(["'`])([^"'`\s]{{12,}})\2"#, secret_name()))
+    re_i(&format!(
+        r#"\b({}{GIVEN})(["'`])([^"'`\s]{{12,}})\2"#,
+        secret_name()
+    ))
 });
 static PLAIN_URL: LazyLock<Regex> = LazyLock::new(|| re_i(r"^[a-z][a-z0-9+.-]*://[^@]*$"));
 static TOKENS_NAME: LazyLock<Regex> = LazyLock::new(|| re_i(r"tokens\s*$"));
@@ -244,7 +246,9 @@ pub fn redact_secrets_counted(text: &str) -> (String, usize) {
 /// `-sk-…` precedido de nome (`my-sk-card`, `--rk-colors-…`) é identificador, não chave.
 fn continues_name(text: &str, offset: usize) -> bool {
     let mut before = text[..offset].chars().rev();
-    let Some(prev) = before.next() else { return false };
+    let Some(prev) = before.next() else {
+        return false;
+    };
     let earlier = before.next();
     if prev == '-' && earlier != Some('\n') && earlier != Some(':') {
         return true;
