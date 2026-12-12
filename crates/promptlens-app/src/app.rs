@@ -142,8 +142,6 @@ pub struct Inputs {
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
     pub history_search: Entity<InputState>,
-    #[expect(dead_code, reason = "input ainda sem campo na tela de regras")]
-    pub rule_title: Entity<InputState>,
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
     pub struct_sections: Entity<TextareaState>,
@@ -328,7 +326,6 @@ impl PromptLens {
             draft: textarea(window, cx, "", (8, 16)),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
-            rule_title: input(window, cx, &lang.t("ui.rule_title")),
             rule_body: textarea(window, cx, &lang.t("rules.placeholder"), (6, 12)),
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
             struct_sections: textarea(window, cx, "", (6, 12)),

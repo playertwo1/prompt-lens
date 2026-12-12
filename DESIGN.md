@@ -2,7 +2,7 @@
 
 > **Estrela-guia:** *"Raycast / Spotlight Moderno encontra Precision Workbench"* — comando instantâneo em qualquer janela do Windows, superfícies planas de alto contraste, foco de teclado inequívoco e zero ruído decorativo.
 
-**Fonte oficial da verdade:** o UI Kit do Google Stitch aprovado em [`docs/design/stitch/stitch_promptlens_desktop_ui_kit/`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/) — tokens em [`promptlens_design_system.md`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/promptlens_design_system.md) e 16 telas em `code.html`. Em caso de conflito, o UI Kit vence este arquivo. As 3 imagens antigas (`docs/design/0*.png`, acento `#38BDF8`) estão **obsoletas** e não devem ser usadas.
+**Fonte oficial da verdade:** o UI Kit do Google Stitch aprovado em [`docs/design/stitch/stitch_promptlens_desktop_ui_kit/`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/) — tokens em [`promptlens_design_system.md`](docs/design/stitch/stitch_promptlens_desktop_ui_kit/promptlens_design_system.md) e 16 telas em `code.html`. Em caso de conflito, o UI Kit vence este arquivo. As 3 imagens antigas (`docs/design/0*.png`, acento `#38BDF8`) eram obsoletas e foram removidas do repositório.
 
 Baseado nas decisões [D1, D3, D6, D7, D10, D12](docs/questionario/2026-12-10-prompt-lens.md) e na evolução do `DESIGN.md` do fork [`playertwo1/orca-enhance-prompt`](https://github.com/playertwo1/orca-enhance-prompt).
 

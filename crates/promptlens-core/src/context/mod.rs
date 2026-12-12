@@ -889,10 +889,10 @@ fn relevant_files(
             }
             Ok(out)
         };
+        type ScanResult = Result<Vec<(String, Vec<usize>)>, Cancelled>;
         let threads = std::thread::available_parallelism()
             .map_or(2, |n| n.get())
             .min(8);
-        type ScanResult = Result<Vec<(String, Vec<usize>)>, Cancelled>;
         let results: Vec<ScanResult> = if pool.len() < 64 || threads < 2 {
             vec![scan(&pool)]
         } else {

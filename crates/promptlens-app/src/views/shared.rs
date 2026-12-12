@@ -956,15 +956,6 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
 /// Itens dos menus simples: `(rótulo, selecionado)`.
 pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     match pop {
-        Pop::Style => Style::ALL
-            .iter()
-            .map(|st| {
-                (
-                    ui.l.t(style_key(*st)).to_string(),
-                    s.settings.style == st.as_str(),
-                )
-            })
-            .collect(),
         Pop::Output => vec![
             (
                 ui.l.t("ui.output_auto").to_string(),

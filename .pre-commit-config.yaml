@@ -7,9 +7,14 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
+
       - id: cargo-clippy
         name: cargo clippy
-        entry: cargo clippy --workspace --all-targets --locked -- -D warnings
+        entry: >-
+          sh -c 'case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) cargo clippy --workspace --all-targets --locked -- -D warnings ;;
+            *) cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked -- -D warnings ;;
+          esac'
         language: system
         types: [rust]
         pass_filenames: false

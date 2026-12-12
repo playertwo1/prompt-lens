@@ -34,9 +34,6 @@ pub enum ThemePref {
 }
 
 impl ThemePref {
-    #[expect(dead_code, reason = "seletor de tema ainda sem tela")]
-    pub const ALL: [ThemePref; 3] = [ThemePref::Dark, ThemePref::Light, ThemePref::System];
-
     pub fn tag(self) -> &'static str {
         match self {
             ThemePref::Dark => "dark",
@@ -50,15 +47,6 @@ impl ThemePref {
             "light" => ThemePref::Light,
             "system" => ThemePref::System,
             _ => ThemePref::Dark,
-        }
-    }
-
-    #[expect(dead_code, reason = "seletor de tema ainda sem tela")]
-    pub fn label_key(self) -> &'static str {
-        match self {
-            ThemePref::Dark => "ui.theme_dark",
-            ThemePref::Light => "ui.theme_light",
-            ThemePref::System => "ui.theme_system",
         }
     }
 
@@ -132,11 +120,6 @@ pub const LIGHT: Palette = Palette {
 };
 
 impl Palette {
-    #[expect(dead_code, reason = "auxiliar de paleta sem chamador atual")]
-    pub fn color(&self, hex: u32) -> Rgba {
-        rgb(hex)
-    }
-
     /// `hex` com opacidade `alpha` (0–255).
     pub fn alpha(&self, hex: u32, alpha: u8) -> Rgba {
         rgba((hex << 8) | u32::from(alpha))
@@ -428,7 +411,9 @@ mod tests {
 
     #[test]
     fn text_floor_is_eleven_pixels() {
-        const { assert!(MIN_TEXT_PX >= 11.0) };
+        const {
+            assert!(MIN_TEXT_PX >= 11.0);
+        }
         for size in [TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
             assert!(size >= MIN_TEXT_PX);
         }

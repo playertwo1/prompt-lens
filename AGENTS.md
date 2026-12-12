@@ -4,11 +4,11 @@ Instructions for developers and coding agents working in `playertwo1/prompt-lens
 
 ## Workspace Overview
 
-This repository is a Cargo workspace (Rust 2024 edition) with three crates:
+This repository is a Cargo workspace (Rust 2024 edition, toolchain pinned in `rust-toolchain.toml`) with three crates:
 
 - `crates/promptlens-core`: Context collection, prompt construction, providers, fallback logic, and local storage. Windows-specific dependencies are gated behind `cfg(windows)`.
 - `crates/promptlens-platform`: System tray, global hotkeys, clipboard/paste integration, and Windows Credential Manager support. Windows-specific dependencies are gated behind `cfg(windows)`.
-- `crates/promptlens-app`: GPUI desktop application binary (`promptlens`). Depends unconditionally on `windows` and uses `winresource` in `build.rs` on Windows, so full workspace builds and tests require a Windows MSVC host.
+- `crates/promptlens-app`: GPUI desktop application binary (`promptlens`). Uses the Windows integrations unconditionally and embeds Windows resources via `winresource` in `build.rs` (which fails if `assets/promptlens.ico` is missing), so full workspace builds and tests require a Windows MSVC host.
 
 ## Local Hook Setup
 
@@ -28,7 +28,7 @@ Both hooks run in strict mode (`cargo-fmt` and `cargo-clippy`) and fail with a n
 
 ## Local Verification Commands (CI Parity)
 
-Always pass `--locked` to Cargo so local runs use the exact dependency graph recorded in `Cargo.lock`, matching `.github/workflows/ci.yml`.
+Always pass `--locked` to Cargo so local runs use the exact dependency graph recorded in `Cargo.lock`, matching `.github/workflows/ci.yml` and `.github/workflows/lint.yml`.
 
 ### Formatting (all platforms)
 
@@ -46,11 +46,12 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ### Linux / macOS — Portable Crate Checks (`linux-core-check`)
 
-Because `promptlens-app` depends unconditionally on Windows-only Win32 crates, scope commands on non-Windows hosts to the portable crates (`promptlens-core` and `promptlens-platform`):
+Because `promptlens-app` only builds on Windows, scope commands on non-Windows hosts to the portable crates (`promptlens-core` and `promptlens-platform`):
 
 ```bash
 cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked -- -D warnings
 cargo test --locked -p promptlens-core -p promptlens-platform
+cargo test --locked -p promptlens-core --examples
 cargo run --locked -p promptlens-core --example avaliar
 ```
 
@@ -61,6 +62,7 @@ Run the full Clippy lint suite, workspace unit tests (all three crates), and the
 ```powershell
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test --locked -p promptlens-core --examples
 cargo run --locked -p promptlens-core --example avaliar
 ```
 
@@ -72,6 +74,14 @@ Compile the optimized release binary (using the workspace `[profile.release]` se
 cargo build --release --locked
 ```
 
+To also produce the release ZIP, standalone EXE and `SHA256SUMS.txt` locally (under `dist/release`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
+```
+
+Tagging `vX.Y.Z` runs `.github/workflows/release.yml`; the tag must match `[workspace.package] version` in `Cargo.toml`.
+
 ## Lint Hygiene Rules
 
 - Workspace lints are configured centrally in `[workspace.lints]` in `Cargo.toml` and inherited via `[lints] workspace = true` in every crate manifest.
@@ -81,4 +91,4 @@ cargo build --release --locked
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress runs for the same ref.
+- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries or files over 500 KB) run alongside it.

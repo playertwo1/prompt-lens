@@ -17,7 +17,6 @@ use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct Backend {
@@ -29,11 +28,6 @@ pub struct Backend {
 /// Fotografia de tudo o que a UI mostra, lida do disco de uma vez.
 #[derive(Clone)]
 pub struct Snapshot {
-    #[expect(
-        dead_code,
-        reason = "pasta de dados exposta no snapshot, ainda sem leitor"
-    )]
-    pub dir: PathBuf,
     pub settings: Settings,
     pub prefs: Prefs,
     pub projects: Vec<Project>,
@@ -99,7 +93,6 @@ impl Backend {
             prefs.start_with_windows = on;
         }
         Snapshot {
-            dir: self.storage.dir().to_path_buf(),
             prefs,
             projects: self.storage.projects().unwrap_or_default(),
             rules: self.storage.rules().unwrap_or_default(),
