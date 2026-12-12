@@ -1,11 +1,12 @@
 //! Aba **Modelos & Fallback** (T4) e modal **Adicionar Provedor de IA** (T13).
 
-use crate::app::{PromptLens, framed_input};
+use crate::app::PromptLens;
 use crate::state::{AppState, Conn, ProviderDraft};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, MouseButton, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui_component::input::Input;
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
@@ -301,30 +302,36 @@ fn chain_section(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                                         .flex()
                                         .flex_col()
                                         .child(
-                                            div()
-                                                .id(("up", i))
-                                                .cursor_pointer()
-                                                .px(px(4.))
-                                                .text_size(px(TEXT_SMALL))
-                                                .text_color(if i > 0 { p.text2() } else { p.border() })
-                                                .hover(|d| d.text_color(p.primary()))
-                                                .child("▲")
-                                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                                    this.st.update(cx, |s, cx| s.move_profile(i, -1, cx))
-                                                })),
+                                            ui.focusable(
+                                                div()
+                                                    .id(("up", i))
+                                                    .cursor_pointer()
+                                                    .px(px(4.))
+                                                    .rounded(px(RADIUS_SM))
+                                                    .text_size(px(TEXT_SMALL))
+                                                    .text_color(if i > 0 { p.text2() } else { p.border() })
+                                                    .hover(|d| d.text_color(p.primary()))
+                                                    .child("▲")
+                                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                                        this.st.update(cx, |s, cx| s.move_profile(i, -1, cx))
+                                                    })),
+                                            ),
                                         )
                                         .child(
-                                            div()
-                                                .id(("down", i))
-                                                .cursor_pointer()
-                                                .px(px(4.))
-                                                .text_size(px(TEXT_SMALL))
-                                                .text_color(if i + 1 < count { p.text2() } else { p.border() })
-                                                .hover(|d| d.text_color(p.primary()))
-                                                .child("▼")
-                                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                                    this.st.update(cx, |s, cx| s.move_profile(i, 1, cx))
-                                                })),
+                                            ui.focusable(
+                                                div()
+                                                    .id(("down", i))
+                                                    .cursor_pointer()
+                                                    .px(px(4.))
+                                                    .rounded(px(RADIUS_SM))
+                                                    .text_size(px(TEXT_SMALL))
+                                                    .text_color(if i + 1 < count { p.text2() } else { p.border() })
+                                                    .hover(|d| d.text_color(p.primary()))
+                                                    .child("▼")
+                                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                                        this.st.update(cx, |s, cx| s.move_profile(i, 1, cx))
+                                                    })),
+                                            ),
                                         ),
                                 )
                                 .child(ui.mono(format!("#{}", i + 1), TEXT_SMALL).text_color(p.primary()))
@@ -375,19 +382,21 @@ fn chain_section(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                         )
                 }))
                 .child(
-                    div()
-                        .id("add-provider")
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(14.))
-                        .py(px(12.))
-                        .when(count > 0, |d| d.border_t_1().border_color(p.border()))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(p.hover()))
-                        .child(ui.label("+").text_color(p.primary()))
-                        .child(ui.label(ui.l.t("ui.add_provider_row")).text_color(p.text2()))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_provider_modal(None, window, cx))),
+                    ui.focusable(
+                        div()
+                            .id("add-provider")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(14.))
+                            .py(px(12.))
+                            .when(count > 0, |d| d.border_t_1().border_color(p.border()))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.hover()))
+                            .child(ui.label("+").text_color(p.primary()))
+                            .child(ui.label(ui.l.t("ui.add_provider_row")).text_color(p.text2()))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_provider_modal(None, window, cx))),
+                    ),
                 ),
         )
 }
@@ -419,31 +428,78 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 // Modal "Adicionar Provedor de IA" (T13)
 // ------------------------------------------------------------------------------------------
 
+fn show_base_url(_preset_id: &str, kind: ProviderKind) -> bool {
+    kind != ProviderKind::Cli
+}
+
+fn show_api_key(preset_id: &str, kind: ProviderKind) -> bool {
+    kind != ProviderKind::Cli && !matches!(preset_id, "ollama" | "lmstudio")
+}
+
+fn show_cli_command(kind: ProviderKind) -> bool {
+    kind == ProviderKind::Cli
+}
+
+fn validate_provider_fields(
+    preset_id: &str,
+    kind: ProviderKind,
+    url: &str,
+    model: &str,
+    cmd: &str,
+) -> Vec<(&'static str, &'static str)> {
+    let mut errors = Vec::new();
+    if kind == ProviderKind::Cli {
+        if preset_id == "custom-cli" && cmd.trim().is_empty() {
+            errors.push(("prov_cmd", "ui.command_required"));
+        }
+    } else {
+        if preset_id == "custom" && url.trim().is_empty() {
+            errors.push(("prov_url", "ui.base_url_required"));
+        }
+        if model.trim().is_empty() {
+            errors.push(("prov_model", "ui.model_required"));
+        }
+    }
+    errors
+}
+
 impl PromptLens {
     /// Abre o modal (novo ou edição) e preenche os campos.
     pub fn open_provider_modal(&mut self, editing: Option<Profile>, window: &mut Window, cx: &mut Context<Self>) {
-        let (preset, model, url, cmd) = match &editing {
+        self.clear_form_errors(cx);
+        let (preset_id, model, url, cmd) = match &editing {
             Some(p) => (p.preset.clone(), p.model.clone(), p.base_url.clone(), p.command.clone()),
             None => {
                 let preset = preset_or_custom("anthropic");
                 ("anthropic".to_string(), preset.model.to_string(), String::new(), String::new())
             }
         };
+        let preset_meta = preset_or_custom(&preset_id);
+        let kind = preset_meta.provider;
         self.st.update(cx, |s, cx| {
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
-                preset,
+                preset: preset_id.clone(),
                 conn: None,
                 models: Vec::new(),
             });
             cx.notify();
         });
-        self.inp.prov_key.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp.prov_key.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.set_masked(true, window, cx);
+        });
         self.inp.prov_model.update(cx, |i, cx| i.set_value(model, window, cx));
         self.inp.prov_url.update(cx, |i, cx| i.set_value(url, window, cx));
         self.inp.prov_cmd.update(cx, |i, cx| i.set_value(cmd, window, cx));
         self.pop = None;
-        self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+        if show_cli_command(kind) {
+            self.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx));
+        } else if show_api_key(&preset_id, kind) {
+            self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            self.inp.prov_url.update(cx, |i, cx| i.focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -452,12 +508,14 @@ impl PromptLens {
             s.draft = None;
             cx.notify();
         });
+        self.clear_form_errors(cx);
         self.refocus(window, cx);
     }
 
     pub fn select_modal_preset(&mut self, preset_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let preset = preset_or_custom(preset_id);
         let id = preset_id.to_string();
+        self.clear_form_errors(cx);
         self.st.update(cx, |s, cx| {
             if let Some(d) = &mut s.draft {
                 d.preset = id;
@@ -467,8 +525,13 @@ impl PromptLens {
             cx.notify();
         });
         let model = preset.model.to_string();
+        let default_url = if matches!(preset_id, "ollama" | "lmstudio") {
+            preset.base_url.to_string()
+        } else {
+            String::new()
+        };
         self.inp.prov_model.update(cx, |i, cx| i.set_value(model, window, cx));
-        self.inp.prov_url.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp.prov_url.update(cx, |i, cx| i.set_value(default_url, window, cx));
     }
 
     /// Perfil descrito pelo modal (mantém o id ao editar).
@@ -496,9 +559,15 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
     let draft = s.draft.as_ref()?;
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
-    let local = matches!(preset.id, "ollama" | "lmstudio" | "custom");
+    let has_base_url = show_base_url(preset.id, preset.provider);
+    let has_api_key = show_api_key(preset.id, preset.provider);
+    let has_cli_cmd = show_cli_command(preset.provider);
     let editing_key = draft.editing.as_ref().is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Secret));
+    let testing = matches!(draft.conn, Some(Conn::Testing));
     let title = if draft.editing.is_some() { ui.l.t("ui.modal_title_edit") } else { ui.l.t("ui.modal_title") };
+    let url_err = this.field_error("prov_url");
+    let model_err = this.field_error("prov_model");
+    let cmd_err = this.field_error("prov_cmd");
 
     let chips = div().flex().flex_wrap().gap(px(8.)).children(MODAL_PRESETS.iter().enumerate().map(|(i, id)| {
         let id = *id;
@@ -536,14 +605,17 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
                 .border_color(p.border())
                 .child(ui.headline_md(title))
                 .child(
-                    div()
-                        .id("modal-x")
-                        .cursor_pointer()
-                        .px(px(6.))
-                        .text_color(p.text2())
-                        .hover(|d| d.text_color(p.text()))
-                        .child("✕")
-                        .on_click(cx.listener(|this, _, window, cx| this.close_provider_modal(window, cx))),
+                    ui.focusable(
+                        div()
+                            .id("modal-x")
+                            .cursor_pointer()
+                            .px(px(6.))
+                            .rounded(px(RADIUS_SM))
+                            .text_color(p.text2())
+                            .hover(|d| d.text_color(p.text()))
+                            .child("✕")
+                            .on_click(cx.listener(|this, _, window, cx| this.close_provider_modal(window, cx))),
+                    ),
                 ),
         )
         .child(
@@ -556,57 +628,89 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(div().flex().flex_col().child(ui.field_label(ui.l.t("ui.provider"))).child(chips))
-                .when(!local || preset.id == "custom", |d| {
+                .when(!has_cli_cmd, |d| {
+                    d.child(div().flex().flex_col().child(ui.field_label(ui.l.t("ui.provider"))).child(chips))
+                })
+                .when(has_cli_cmd, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(ui.field_label(ui.l.t("ui.custom_command")))
+                            .child(
+                                ui.field_frame_invalid(cmd_err.is_some())
+                                    .child(Input::new(&this.inp.prov_cmd).appearance(false).bordered(false)),
+                            )
+                            .children(cmd_err.clone().map(|e| ui.field_error(e))),
+                    )
+                })
+                .when(has_base_url, |d| {
                     d.child(
                         div()
                             .flex()
                             .flex_col()
                             .child(ui.field_label(ui.l.t("ui.base_url")))
-                            .child(framed_input(ui, &this.inp.prov_url)),
+                            .child(
+                                ui.field_frame_invalid(url_err.is_some())
+                                    .child(Input::new(&this.inp.prov_url).appearance(false).bordered(false)),
+                            )
+                            .children(url_err.clone().map(|e| ui.field_error(e))),
+                    )
+                })
+                .when(has_api_key, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(ui.field_label(ui.l.f("ui.api_key_for", &[("name", preset.label)])))
+                            .child(
+                                ui.field_frame()
+                                    .child(Input::new(&this.inp.prov_key).appearance(false).bordered(false).mask_toggle()),
+                            )
+                            .when(editing_key, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(ui.micro("🔒").text_color(p.success()))
+                                        .child(ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()))
+                                        .child(ui.micro(ui.l.t("ui.key_saved_hint")).text_color(p.success())),
+                                )
+                            })
+                            .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
                     )
                 })
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
-                        .child(ui.field_label(ui.l.f("ui.api_key_for", &[("name", preset.label)])))
-                        .child(framed_input(ui, &this.inp.prov_key))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(ui.micro("🔒").text_color(p.success()))
-                                .child(ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()))
-                                .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
-                        )
-                        .when(editing_key, |d| d.child(ui.micro(ui.l.t("ui.key_saved_hint")).text_color(p.success()))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
                         .child(ui.field_label(ui.l.t("ui.default_model")))
-                        .child(framed_input(ui, &this.inp.prov_model))
+                        .child(
+                            ui.field_frame_invalid(model_err.is_some())
+                                .child(Input::new(&this.inp.prov_model).appearance(false).bordered(false)),
+                        )
+                        .children(model_err.clone().map(|e| ui.field_error(e)))
                         .child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(suggestions.into_iter().enumerate().map(
                             |(i, m)| {
                                 let value = m.clone();
-                                div()
-                                    .id(("suggest", i))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(px(RADIUS_SM))
-                                    .border_1()
-                                    .border_color(p.border())
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(p.hover()))
-                                    .child(ui.mono(m, TEXT_MICRO))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let value = value.clone();
-                                        this.inp.prov_model.update(cx, |i, cx| i.set_value(value, window, cx));
-                                    }))
+                                ui.focusable(
+                                    div()
+                                        .id(("suggest", i))
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .border_color(p.border())
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(p.hover()))
+                                        .child(ui.mono(m, TEXT_MICRO))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let value = value.clone();
+                                            this.inp.prov_model.update(cx, |i, cx| i.set_value(value, window, cx));
+                                        })),
+                                )
                             },
                         ))),
                 )
@@ -615,15 +719,19 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .child(ui.btn_secondary("modal-test", ui.l.t("ui.test_conn")).on_click(cx.listener(
-                            |this, _, _window, cx| {
-                                let Some(profile) = this.draft_profile(cx) else { return };
-                                let key = this.inp.prov_key.read(cx).value().to_string();
-                                this.st.update(cx, |s, cx| s.test_profile(profile, Some(key), true, cx));
-                            },
-                        )))
-                        .children(conn_label(ui, draft.conn.as_ref()))
-                        .when(matches!(draft.conn, Some(Conn::Testing)), |d| d),
+                        .child(
+                            ui.btn_secondary("modal-test", ui.l.t("ui.test_conn"))
+                                .when(testing, |d| d.opacity(0.55).tab_stop(false).cursor_default())
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    if testing {
+                                        return;
+                                    }
+                                    let Some(profile) = this.draft_profile(cx) else { return };
+                                    let key = this.inp.prov_key.read(cx).value().to_string();
+                                    this.st.update(cx, |s, cx| s.test_profile(profile, Some(key), true, cx));
+                                })),
+                        )
+                        .children(conn_label(ui, draft.conn.as_ref())),
                 ),
         )
         .child(
@@ -647,6 +755,27 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
                         .child(ui.btn_primary("modal-save", ui.l.t("ui.save_provider"), None).on_click(cx.listener(
                             |this, _, window, cx| {
                                 let Some(profile) = this.draft_profile(cx) else { return };
+                                let errors = validate_provider_fields(
+                                    &profile.preset,
+                                    profile.provider,
+                                    &profile.base_url,
+                                    &profile.model,
+                                    &profile.command,
+                                );
+                                if !errors.is_empty() {
+                                    let l = this.st.read(cx).l();
+                                    let first = errors[0].0;
+                                    for (field, key) in errors {
+                                        this.set_field_error(field, l.t(key), cx);
+                                    }
+                                    match first {
+                                        "prov_cmd" => this.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx)),
+                                        "prov_url" => this.inp.prov_url.update(cx, |i, cx| i.focus(window, cx)),
+                                        _ => this.inp.prov_model.update(cx, |i, cx| i.focus(window, cx)),
+                                    }
+                                    return;
+                                }
+                                this.clear_form_errors(cx);
                                 let key = this.inp.prov_key.read(cx).value().to_string();
                                 this.st.update(cx, |s, cx| s.save_provider(profile, Some(key), cx));
                                 this.refocus(window, cx);
@@ -703,5 +832,33 @@ mod tests {
         let rows = cli_rows();
         assert_eq!(rows[2].0, CliKind::AgyCli);
         assert_eq!(rows[2].1, "Agy CLI");
+    }
+
+    #[test]
+    fn provider_modal_field_visibility_and_validation() {
+        assert!(show_base_url("ollama", ProviderKind::OpenAi));
+        assert!(show_base_url("lmstudio", ProviderKind::OpenAi));
+        assert!(show_base_url("custom", ProviderKind::OpenAi));
+        assert!(show_base_url("openai", ProviderKind::OpenAi));
+        assert!(!show_base_url("claude-code", ProviderKind::Cli));
+
+        assert!(!show_api_key("ollama", ProviderKind::OpenAi));
+        assert!(!show_api_key("lmstudio", ProviderKind::OpenAi));
+        assert!(!show_api_key("claude-code", ProviderKind::Cli));
+        assert!(show_api_key("anthropic", ProviderKind::Anthropic));
+        assert!(show_api_key("custom", ProviderKind::OpenAi));
+
+        assert!(show_cli_command(ProviderKind::Cli));
+        assert!(!show_cli_command(ProviderKind::OpenAi));
+
+        assert_eq!(
+            validate_provider_fields("custom", ProviderKind::OpenAi, "", "", ""),
+            vec![("prov_url", "ui.base_url_required"), ("prov_model", "ui.model_required")]
+        );
+        assert_eq!(
+            validate_provider_fields("custom-cli", ProviderKind::Cli, "", "", "   "),
+            vec![("prov_cmd", "ui.command_required")]
+        );
+        assert!(validate_provider_fields("ollama", ProviderKind::OpenAi, "", "llama3", "").is_empty());
     }
 }

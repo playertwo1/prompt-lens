@@ -13,14 +13,14 @@ use gpui::{
 };
 use gpui_component::input::Textarea;
 
-pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
     let s = this.st.read(cx);
     if s.mini_collapsed {
         return peek(ui, cx);
     }
     let p = ui.p;
     let busy = s.phase.busy();
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
 
     let panel = div()
         .size_full()
@@ -39,27 +39,29 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .size_full()
         .relative()
         .child(panel)
-        .children(crate::views::shared::overlay(this, ui, s, Mode::Mini, cx))
+        .children(crate::views::shared::overlay(this, ui, s, Mode::Mini, window, cx))
         .into_any_element()
 }
 
 /// Aba recolhida: só o ícone da lente com um brilho tangerina sutil.
 fn peek(ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
-    div()
-        .id("mini-peek")
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(p.primary())
-        .bg(p.primary_tint())
-        .cursor_pointer()
-        .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
-        .on_click(cx.listener(|this, _, window, cx| this.mini_expand(window, cx)))
-        .into_any_element()
+    ui.focusable(
+        div()
+            .id("mini-peek")
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.primary())
+            .bg(p.primary_tint())
+            .cursor_pointer()
+            .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
+            .on_click(cx.listener(|this, _, window, cx| this.mini_expand(window, cx))),
+    )
+    .into_any_element()
 }
 
 fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
@@ -67,20 +69,22 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let corner_buttons = MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
         let active = s.prefs.mini_corner == corner;
         let tip = ui.l.t(corner.label_key());
-        div()
-            .id(("mini-corner", i))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(22.))
-            .rounded(px(RADIUS_SM))
-            .cursor_pointer()
-            .text_size(px(TEXT_SMALL))
-            .when(active, |d| d.bg(p.primary_tint()).text_color(p.primary()))
-            .when(!active, |d| d.text_color(p.text2()).hover(|h| h.bg(p.hover()).text_color(p.text())))
-            .child(corner.glyph())
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.set_mini_corner(corner, window, cx)))
+        ui.focusable(
+            div()
+                .id(("mini-corner", i))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .text_size(px(TEXT_SMALL))
+                .when(active, |d| d.bg(p.primary_tint()).text_color(p.primary()))
+                .when(!active, |d| d.text_color(p.text2()).hover(|h| h.bg(p.hover()).text_color(p.text())))
+                .child(corner.glyph())
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mini_corner(corner, window, cx))),
+        )
     });
     let auto_hide = s.prefs.mini_auto_hide;
     let pin_label = if auto_hide { ui.l.t("ui.mini_auto_hide") } else { ui.l.t("ui.mini_pin") };
@@ -96,41 +100,45 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
         .child(div().text_size(px(16.)).text_color(p.primary()).child("◎"))
         .child(div().flex().items_center().gap(px(2.)).children(corner_buttons))
         .child(
-            div()
-                .id("mini-auto-hide")
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(RADIUS_SM))
-                .cursor_pointer()
-                .text_size(px(TEXT_MICRO))
-                .when(auto_hide, |d| d.bg(p.primary_tint()).text_color(p.primary()))
-                .when(!auto_hide, |d| d.text_color(p.text2()).hover(|h| h.bg(p.hover())))
-                .child(if auto_hide { "◐" } else { "◉" })
-                .child(pin_label)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_mini_auto_hide(!auto_hide, window, cx))),
+            ui.focusable(
+                div()
+                    .id("mini-auto-hide")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(RADIUS_SM))
+                    .cursor_pointer()
+                    .text_size(px(TEXT_MICRO))
+                    .when(auto_hide, |d| d.bg(p.primary_tint()).text_color(p.primary()))
+                    .when(!auto_hide, |d| d.text_color(p.text2()).hover(|h| h.bg(p.hover())))
+                    .child(if auto_hide { "◐" } else { "◉" })
+                    .child(pin_label)
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_mini_auto_hide(!auto_hide, window, cx))),
+            ),
         )
         .child(drag_region())
         .child(
-            div()
-                .id("mini-to-floating")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(RADIUS_SM))
-                .cursor_pointer()
-                .text_size(px(TEXT_SMALL))
-                .text_color(p.text2())
-                .hover(|h| h.bg(p.hover()).text_color(p.text()))
-                .child("⤢")
-                .tooltip({
-                    let tip = ui.l.t("ui.floating_mode");
-                    move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Floating, window, cx))),
+            ui.focusable(
+                div()
+                    .id("mini-to-floating")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.))
+                    .rounded(px(RADIUS_SM))
+                    .cursor_pointer()
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(p.text2())
+                    .hover(|h| h.bg(p.hover()).text_color(p.text()))
+                    .child("⤢")
+                    .tooltip({
+                        let tip = ui.l.t("ui.floating_mode");
+                        move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Floating, window, cx))),
+            ),
         )
         .child(window_close(ui))
 }
@@ -146,7 +154,23 @@ fn body(
     let p = ui.p;
     let composer = Textarea::new(&this.inp.composer).appearance(false).bordered(false);
     let status: Option<AnyElement> = if busy {
-        Some(ui.micro(ui.l.t("ui.mini_working")).text_color(p.primary()).into_any_element())
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.micro(ui.l.t("ui.mini_working")).text_color(p.primary()))
+                .child(
+                    ui.btn_secondary("mini-cancel", ui.l.t("ui.cancel"))
+                        .child(ui.kbd("Esc"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.st.update(cx, |s, cx| s.cancel_enhance(cx));
+                            this.focus_composer(window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     } else if let Phase::Failed(message) = &s.phase {
         Some(ui.micro(message.clone()).text_color(p.danger()).into_any_element())
     } else {
@@ -220,9 +244,6 @@ fn footer(ui: &Ui, has_result: bool, busy: bool, cx: &Context<PromptLens>) -> im
         .child(enhance.flex_none().on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))))
         .child(paste.flex_none().on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))))
         .child(ui.btn_ghost("mini-copy", ui.l.t("ui.copy")).flex_none().on_click(cx.listener(
-            |this, _, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
-            },
+            |this, _, _window, cx| this.copy_delivery(cx),
         )))
 }

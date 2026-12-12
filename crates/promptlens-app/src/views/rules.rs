@@ -1,12 +1,12 @@
 //! Aba **Regras & Estruturas** (T5 + T14): regras globais/do projeto e estruturas de prompt,
 //! com editor markdown.
 
-use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input};
+use crate::app::{PromptLens, RuleEdit, StructEdit};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
-use gpui_component::input::Textarea;
+use gpui_component::input::{Input, Textarea};
 use promptlens_core::rules::{Rule, Structure, built_in_structures, project_scope};
 
 fn is_built_in(id: &str) -> bool {
@@ -15,6 +15,12 @@ fn is_built_in(id: &str) -> bool {
 
 impl PromptLens {
     pub fn edit_rule(&mut self, rule: Option<&Rule>, project_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if project_only && rule.is_none() && self.st.read(cx).project_key().is_none() {
+            let msg = self.st.read(cx).l().t("ui.rule_needs_project").to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        self.clear_form_errors(cx);
         let (text, scoped) = match rule {
             Some(r) => (r.text.clone(), !r.scope.is_empty()),
             None => (String::new(), project_only),
@@ -26,16 +32,25 @@ impl PromptLens {
     }
 
     pub fn save_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.rule_edit.take() else { return };
-        let text = self.inp.rule_body.read(cx).value().trim().to_string();
-        if !text.is_empty() {
-            self.st.update(cx, |s, cx| s.save_rule(edit.id, text, edit.project_only, cx));
+        if self.rule_edit.is_none() {
+            return;
         }
+        let text = self.inp.rule_body.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            let msg = self.st.read(cx).l().t("ui.rule_text_required");
+            self.set_field_error("rule_body", msg, cx);
+            self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
+            return;
+        }
+        let Some(edit) = self.rule_edit.take() else { return };
+        self.clear_form_errors(cx);
+        self.st.update(cx, |s, cx| s.save_rule(edit.id, text, edit.project_only, cx));
         self.refocus(window, cx);
         cx.notify();
     }
 
     pub fn edit_structure(&mut self, structure: Option<&Structure>, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_form_errors(cx);
         let (label, sections) = match structure {
             Some(s) => (s.label.clone(), s.sections.join("\n")),
             None => (String::new(), String::new()),
@@ -48,7 +63,9 @@ impl PromptLens {
     }
 
     pub fn save_structure_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.struct_edit.take() else { return };
+        if self.struct_edit.is_none() {
+            return;
+        }
         let label = self.inp.struct_label.read(cx).value().trim().to_string();
         let sections: Vec<String> = self
             .inp
@@ -59,9 +76,30 @@ impl PromptLens {
             .map(|l| l.trim().trim_start_matches(['#', '-', '*']).trim().to_string())
             .filter(|l| !l.is_empty())
             .collect();
-        if !label.is_empty() && !sections.is_empty() {
-            self.st.update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
+        let mut first_invalid: Option<&'static str> = None;
+        if label.is_empty() {
+            let msg = self.st.read(cx).l().t("ui.struct_name_required");
+            self.set_field_error("struct_label", msg, cx);
+            first_invalid = Some("struct_label");
         }
+        if sections.is_empty() {
+            let msg = self.st.read(cx).l().t("ui.struct_sections_required");
+            self.set_field_error("struct_sections", msg, cx);
+            if first_invalid.is_none() {
+                first_invalid = Some("struct_sections");
+            }
+        }
+        if let Some(field) = first_invalid {
+            if field == "struct_label" {
+                self.inp.struct_label.update(cx, |i, cx| i.focus(window, cx));
+            } else {
+                self.inp.struct_sections.update(cx, |i, cx| i.focus(window, cx));
+            }
+            return;
+        }
+        let Some(edit) = self.struct_edit.take() else { return };
+        self.clear_form_errors(cx);
+        self.st.update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -157,6 +195,8 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             )
     }));
 
+    let has_project = project_key.is_some();
+    let rule_err = this.field_error("rule_body");
     let editor = editing.map(|edit| {
         div()
             .flex()
@@ -164,21 +204,43 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .gap(px(10.))
             .child(ui.field_label(ui.l.t("rules.editor")))
             .child(
-                ui.field_frame().child(Textarea::new(&this.inp.rule_body).appearance(false).bordered(false)),
+                ui.field_frame_invalid(rule_err.is_some())
+                    .child(Textarea::new(&this.inp.rule_body).appearance(false).bordered(false)),
             )
+            .children(rule_err.map(|e| ui.field_error(e)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(
-                        ui.check_chip("rule-scope", ui.l.t("rules.scope_project"), project_scope_on || edit.project_only)
-                            .on_click(cx.listener(|this, _, _w, cx| {
-                                if let Some(e) = &mut this.rule_edit {
-                                    e.project_only = !e.project_only;
-                                }
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                ui.check_chip(
+                                    "rule-scope",
+                                    ui.l.t("rules.scope_project"),
+                                    has_project && (project_scope_on || edit.project_only),
+                                )
+                                .when(!has_project, |d| d.opacity(0.5))
+                                .on_click(cx.listener(|this, _, _w, cx| {
+                                    if this.st.read(cx).project_key().is_none() {
+                                        let msg = this.st.read(cx).l().t("ui.rule_needs_project").to_string();
+                                        this.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                                        return;
+                                    }
+                                    if let Some(e) = &mut this.rule_edit {
+                                        e.project_only = !e.project_only;
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .when(!has_project, |d| {
+                                d.child(ui.micro(ui.l.t("ui.rule_needs_project")).text_color(p.muted()))
+                            }),
                     )
                     .child(
                         div()
@@ -187,6 +249,7 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                             .child(ui.btn_secondary("rule-cancel", ui.l.t("ui.cancel")).on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.rule_edit = None;
+                                    this.clear_form_errors(cx);
                                     this.refocus(window, cx);
                                     cx.notify();
                                 },
@@ -212,9 +275,11 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(ui.btn_secondary("rule-new-project", ui.l.t("rules.new_project")).on_click(cx.listener(
-                            |this, _, window, cx| this.edit_rule(None, true, window, cx),
-                        )))
+                        .child(
+                            ui.btn_secondary("rule-new-project", ui.l.t("rules.new_project"))
+                                .when(!has_project, |d| d.opacity(0.5))
+                                .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, true, window, cx))),
+                        )
                         .child(ui.btn_primary("rule-new", ui.l.t("rules.new"), None).on_click(cx.listener(
                             |this, _, window, cx| this.edit_rule(None, false, window, cx),
                         ))),
@@ -283,6 +348,8 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
             )
     }));
 
+    let label_err = this.field_error("struct_label");
+    let sections_err = this.field_error("struct_sections");
     let editor = this.struct_edit.as_ref().map(|_| {
         div()
             .flex()
@@ -293,9 +360,17 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
             .border_1()
             .border_color(p.border())
             .child(ui.field_label(ui.l.t("rules.struct_name")))
-            .child(framed_input(ui, &this.inp.struct_label))
+            .child(
+                ui.field_frame_invalid(label_err.is_some())
+                    .child(Input::new(&this.inp.struct_label).appearance(false).bordered(false)),
+            )
+            .children(label_err.map(|e| ui.field_error(e)))
             .child(ui.field_label(ui.l.t("rules.struct_sections")))
-            .child(ui.field_frame().child(Textarea::new(&this.inp.struct_sections).appearance(false).bordered(false)))
+            .child(
+                ui.field_frame_invalid(sections_err.is_some())
+                    .child(Textarea::new(&this.inp.struct_sections).appearance(false).bordered(false)),
+            )
+            .children(sections_err.map(|e| ui.field_error(e)))
             .child(
                 div()
                     .flex()
@@ -304,6 +379,7 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
                     .child(ui.btn_secondary("st-cancel", ui.l.t("ui.cancel")).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.struct_edit = None;
+                            this.clear_form_errors(cx);
                             this.refocus(window, cx);
                             cx.notify();
                         },

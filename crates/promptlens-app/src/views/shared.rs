@@ -78,43 +78,47 @@ pub fn brand(ui: &Ui) -> impl IntoElement {
 pub fn project_pill(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let _ = this;
     let p = ui.p;
-    div()
-        .id("project-pill")
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(p.border())
-        .bg(p.card())
-        .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
-        .child(div().text_size(px(TEXT_SMALL)).text_color(p.text2()).child("▣"))
-        .child(ui.label(s.project_name()).text_color(p.text()))
-        .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
-        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Projects, window, cx)))
+    ui.focusable(
+        div()
+            .id("project-pill")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .cursor_pointer()
+            .hover(|d| d.bg(p.hover()))
+            .child(div().text_size(px(TEXT_SMALL)).text_color(p.text2()).child("▣"))
+            .child(ui.label(s.project_name()).text_color(p.text()))
+            .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Projects, window, cx))),
+    )
 }
 
 pub fn level_pill(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
-    div()
-        .id("level-pill")
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(p.border())
-        .bg(p.card())
-        .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
-        .child(div().text_size(px(TEXT_SMALL)).text_color(p.primary()).child("≋"))
-        .child(ui.mono(level_summary(ui, s.level), TEXT_MICRO).text_color(p.text()))
-        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Level, window, cx)))
+    ui.focusable(
+        div()
+            .id("level-pill")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .cursor_pointer()
+            .hover(|d| d.bg(p.hover()))
+            .child(div().text_size(px(TEXT_SMALL)).text_color(p.primary()).child("≋"))
+            .child(ui.mono(level_summary(ui, s.level), TEXT_MICRO).text_color(p.text()))
+            .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Level, window, cx))),
+    )
 }
 
 pub fn expand_button(ui: &Ui, mode: Mode, cx: &Context<PromptLens>) -> impl IntoElement {
@@ -267,17 +271,20 @@ pub fn composer_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prom
                                 .child(div().text_size(px(TEXT_MICRO)).text_color(p.text2()).child("⎘"))
                                 .child(ui.mono(a.name.clone(), TEXT_MICRO))
                                 .child(
-                                    div()
-                                        .id(("rm-attachment", i))
-                                        .cursor_pointer()
-                                        .px(px(2.))
-                                        .text_size(px(TEXT_SMALL))
-                                        .text_color(p.text2())
-                                        .hover(|d| d.text_color(p.danger()))
-                                        .child("✕")
-                                        .on_click(cx.listener(move |this, _, _window, cx| {
-                                            this.st.update(cx, |s, cx| s.remove_attachment(i, cx));
-                                        })),
+                                    ui.focusable(
+                                        div()
+                                            .id(("rm-attachment", i))
+                                            .cursor_pointer()
+                                            .px(px(2.))
+                                            .rounded(px(RADIUS_SM))
+                                            .text_size(px(TEXT_SMALL))
+                                            .text_color(p.text2())
+                                            .hover(|d| d.text_color(p.danger()))
+                                            .child("✕")
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.st.update(cx, |s, cx| s.remove_attachment(i, cx));
+                                            })),
+                                    ),
                                 )
                         }))
                         .child(
@@ -386,20 +393,22 @@ pub fn model_indicator(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl 
         None => chain_summary(ui, s),
     };
     let dot = if configured || !s.loaded { p.success() } else { p.danger() };
-    div()
-        .id("model-indicator").min_w_0().max_w_full().tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(RADIUS_SM))
-        .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
-        .child(div().size(px(6.)).rounded(px(9999.)).bg(dot))
-        .child(ui.micro(text).min_w_0().truncate())
-        .child(ui.micro("⚙").text_color(p.muted()))
-        .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx)))
+    ui.focusable(
+        div()
+            .id("model-indicator").min_w_0().max_w_full().tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(RADIUS_SM))
+            .cursor_pointer()
+            .hover(|d| d.bg(p.hover()))
+            .child(div().size(px(6.)).rounded(px(9999.)).bg(dot))
+            .child(ui.micro(text).min_w_0().truncate())
+            .child(ui.micro("⚙").text_color(p.muted()))
+            .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx))),
+    )
 }
 
 pub fn shortcut_hint(ui: &Ui, key: &str, label: impl Into<SharedString>) -> impl IntoElement {
@@ -645,30 +654,32 @@ pub fn failure_view(ui: &Ui, message: &str, cx: &Context<PromptLens>) -> AnyElem
 }
 
 /// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar de volta  Ctrl+Enter`.
-pub fn delivery_bar(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn delivery_bar(ui: &Ui, enabled: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     // Botões `flex_none` para nunca encolher o texto; `flex_wrap` quebra linha em vez de cortar.
+    let cli_btn = ui
+        .btn_secondary("fire-cli", format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")))
+        .flex_none()
+        .when(!enabled, |d| d.opacity(0.45).tab_stop(false).cursor_default())
+        .when(enabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx))));
+    let copy_btn = ui
+        .btn_secondary("copy", format!("⧉ {}", ui.l.t("ui.copy")))
+        .flex_none()
+        .when(!enabled, |d| d.opacity(0.45).tab_stop(false).cursor_default())
+        .when(enabled, |d| d.on_click(cx.listener(|this, _, _window, cx| this.copy_delivery(cx))));
+    let paste_btn = ui
+        .btn_primary("paste-back", ui.l.t("ui.paste_back"), Some("Ctrl+Enter"))
+        .flex_none()
+        .when(!enabled, |d| d.opacity(0.45).tab_stop(false).cursor_default())
+        .when(enabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))));
     div()
         .flex()
         .flex_wrap()
         .justify_end()
         .items_center()
         .gap(px(8.))
-        .child(
-            ui.btn_secondary("fire-cli", format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")))
-                .flex_none()
-                .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx))),
-        )
-        .child(ui.btn_secondary("copy", format!("⧉ {}", ui.l.t("ui.copy"))).flex_none().on_click(cx.listener(
-            |this, _, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
-            },
-        )))
-        .child(
-            ui.btn_primary("paste-back", ui.l.t("ui.paste_back"), Some("Ctrl+Enter"))
-                .flex_none()
-                .on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))),
-        )
+        .child(cli_btn)
+        .child(copy_btn)
+        .child(paste_btn)
 }
 
 // ------------------------------------------------------------------------------------------
@@ -928,17 +939,20 @@ pub fn projects_popover(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<P
                         ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms)).into_any_element()
                     })
                     .child(
-                        div()
-                            .id(("pin", i))
-                            .px(px(4.))
-                            .cursor_pointer()
-                            .text_color(if pinned_section { p.primary() } else { p.muted() })
-                            .child("★")
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                let project = pin_target.clone();
-                                cx.stop_propagation();
-                                this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
-                            })),
+                        ui.focusable(
+                            div()
+                                .id(("pin", i))
+                                .px(px(4.))
+                                .rounded(px(RADIUS_SM))
+                                .cursor_pointer()
+                                .text_color(if pinned_section { p.primary() } else { p.muted() })
+                                .child("★")
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    let project = pin_target.clone();
+                                    cx.stop_propagation();
+                                    this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
+                                })),
+                        ),
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1207,6 +1221,14 @@ pub fn menu_popover(this: &PromptLens, ui: &Ui, s: &AppState, pop: Pop, cx: &Con
                 .p(px(6.))
                 .flex()
                 .flex_col()
+                .when(pop == Pop::Style && items.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(10.))
+                            .py(px(10.))
+                            .child(ui.micro(ui.l.f("ui.style_empty", &[("query", &this.style_query)])).text_color(p.muted())),
+                    )
+                })
                 .children(items.into_iter().enumerate().map(|(i, (label, selected))| {
                     ui.menu_row(("menu", i), this.pop_sel == i)
                         .justify_between()
@@ -1219,7 +1241,14 @@ pub fn menu_popover(this: &PromptLens, ui: &Ui, s: &AppState, pop: Pop, cx: &Con
 }
 
 /// Camada de popover: captura o foco/teclado enquanto está aberta e fecha ao clicar fora.
-pub fn overlay(this: &PromptLens, ui: &Ui, s: &AppState, mode: Mode, cx: &Context<PromptLens>) -> Option<AnyElement> {
+pub fn overlay(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    mode: Mode,
+    window: &gpui::Window,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let pop = this.pop?;
     let panel = match pop {
         Pop::Projects => projects_popover(this, ui, s, cx),
@@ -1228,6 +1257,7 @@ pub fn overlay(this: &PromptLens, ui: &Ui, s: &AppState, mode: Mode, cx: &Contex
         Pop::Cli => cli_popover(this, ui, s, cx),
         other => menu_popover(this, ui, s, other, cx),
     };
+    let vw = f32::from(window.viewport_size().width);
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) = match (mode, pop) {
         (Mode::Floating, Pop::Projects) => (Some(14.), Some(50.), None, None),
         (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
@@ -1237,8 +1267,16 @@ pub fn overlay(this: &PromptLens, ui: &Ui, s: &AppState, mode: Mode, cx: &Contex
         (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
         (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
         (Mode::Workbench, Pop::Cli) => (None, None, Some(24.), Some(70.)),
-        (Mode::Workbench, Pop::HistoryProject) => (Some(560.), Some(120.), None, None),
-        (Mode::Workbench, Pop::HistoryModel) => (Some(720.), Some(120.), None, None),
+        (Mode::Workbench, Pop::HistoryProject | Pop::HistoryModel) => {
+            if let Some(anchor) = this.pop_anchor {
+                let pop_w = 300.0_f32;
+                let clamped_x = (f32::from(anchor.x) - 40.).clamp(16., (vw - pop_w - 16.).max(16.));
+                let top_y = (f32::from(anchor.y) + 18.).max(80.);
+                (Some(clamped_x), Some(top_y), None, None)
+            } else {
+                (None, Some(120.), Some(24.), None)
+            }
+        }
         (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
         (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
         (Mode::Mini, _) => (Some(10.), Some(44.), None, None),
@@ -1258,6 +1296,30 @@ pub fn overlay(this: &PromptLens, ui: &Ui, s: &AppState, mode: Mode, cx: &Contex
             .inset_0()
             .track_focus(&this.overlay_focus)
             .key_context("PromptLens Popover")
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.pop != Some(Pop::Projects) {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let count = pop_len(this, Pop::Projects, cx);
+                match key {
+                    "down" if count > 0 => {
+                        this.pop_sel = (this.pop_sel + 1) % count;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" if count > 0 => {
+                        this.pop_sel = (this.pop_sel + count - 1) % count;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "escape" => {
+                        this.close_pop(window, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .on_key_down(cx.listener(|this, event, window, cx| this.on_overlay_key(event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_pop(window, cx)))
             .child(anchored)

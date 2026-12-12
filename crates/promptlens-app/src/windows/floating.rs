@@ -15,10 +15,10 @@ use crate::views::shared::{
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
 
-pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
     let s = this.st.read(cx);
     let p = ui.p;
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
     let busy = s.phase.busy();
 
     let header = div()
@@ -75,7 +75,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(this, ui, s, Mode::Floating, cx))
+        .children(overlay(this, ui, s, Mode::Floating, window, cx))
         .into_any_element()
 }
 
@@ -124,6 +124,7 @@ fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoEle
                 .flex()
                 .items_center()
                 .gap(px(16.))
+                .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
                 .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
                 .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
         )
@@ -145,7 +146,7 @@ fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
                 .flex_col()
                 .items_end()
                 .gap(px(2.))
-                .child(delivery_bar(ui, cx))
+                .child(delivery_bar(ui, true, cx))
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_size(px(TEXT_MICRO)).text_color(ui.p.muted())),
         )
 }

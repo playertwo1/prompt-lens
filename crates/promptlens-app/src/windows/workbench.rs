@@ -29,17 +29,19 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
                 .gap(px(14.))
                 .child(crate::views::shared::brand(ui))
                 .child(
-                    div()
-                        .id("titlebar-project")
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(RADIUS_SM))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(p.hover()))
-                        .child(ui.mono(s.project_name(), TEXT_SMALL).text_color(p.text2()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_pop(crate::app::Pop::Projects, window, cx)
-                        })),
+                    ui.focusable(
+                        div()
+                            .id("titlebar-project")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.hover()))
+                            .child(ui.mono(s.project_name(), TEXT_SMALL).text_color(p.text2()))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_pop(crate::app::Pop::Projects, window, cx)
+                            })),
+                    ),
                 ),
         )
         .child(drag_region())
@@ -69,7 +71,7 @@ pub fn render(this: &PromptLens, ui: &Ui, window: &mut Window, cx: &Context<Prom
                 .child(sidebar(this, ui, s, cx))
                 .child(div().flex().flex_col().flex_1().min_w_0().h_full().bg(p.surface()).child(content)),
         )
-        .children(overlay(this, ui, s, Mode::Workbench, cx))
+        .children(overlay(this, ui, s, Mode::Workbench, window, cx))
         .children(models::provider_modal(this, ui, s, cx))
         .into_any_element()
 }
@@ -80,47 +82,51 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
         let active = s.tab == *tab;
         let glyph = ["✦", "✎", "⚙", "☰", "↺", "⛭"][i];
         let tab = *tab;
-        div()
-            .id(("nav", i))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(RADIUS_SM))
-            .cursor_pointer()
-            .when(active, |d| d.bg(p.primary_tint()))
-            .hover(|d| d.bg(p.hover()))
-            .child(div().w(px(16.)).text_size(px(TEXT_SMALL)).text_color(if active { p.primary() } else { p.text2() }).child(glyph))
-            .child(
-                ui.label(ui.l.t(tab.label_key()))
-                    .text_color(if active { p.primary() } else { p.text() })
-                    .truncate(),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+        ui.focusable(
+            div()
+                .id(("nav", i))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .when(active, |d| d.bg(p.primary_tint()))
+                .hover(|d| d.bg(p.hover()))
+                .child(div().w(px(16.)).text_size(px(TEXT_SMALL)).text_color(if active { p.primary() } else { p.text2() }).child(glyph))
+                .child(
+                    ui.label(ui.l.t(tab.label_key()))
+                        .text_color(if active { p.primary() } else { p.text() })
+                        .truncate(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx))),
+        )
     }));
 
     let projects = s.projects.iter().take(12).enumerate().map(|(i, project)| {
         let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
         let target = project.clone();
-        div()
-            .id(("side-project", i))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(RADIUS_SM))
-            .cursor_pointer()
-            .when(current, |d| d.bg(p.primary_tint()))
-            .hover(|d| d.bg(p.hover()))
-            .child(div().text_size(px(TEXT_MICRO)).text_color(if project.pinned { p.primary() } else { p.muted() }).child(if project.pinned { "★" } else { "▣" }))
-            .child(ui.label(project.name.clone()).text_color(if current { p.primary() } else { p.text() }).truncate())
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                let prompt = this.composer_text(cx);
-                let project = target.clone();
-                this.st.update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
-            }))
+        ui.focusable(
+            div()
+                .id(("side-project", i))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .when(current, |d| d.bg(p.primary_tint()))
+                .hover(|d| d.bg(p.hover()))
+                .child(div().text_size(px(TEXT_MICRO)).text_color(if project.pinned { p.primary() } else { p.muted() }).child(if project.pinned { "★" } else { "▣" }))
+                .child(ui.label(project.name.clone()).text_color(if current { p.primary() } else { p.text() }).truncate())
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    let prompt = this.composer_text(cx);
+                    let project = target.clone();
+                    this.st.update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
+                })),
+        )
     });
 
     div()
@@ -155,23 +161,25 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                         .children(projects)
                         .child({
                             let current = s.project.is_none();
-                            div()
-                                .id("side-no-project")
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .px(px(10.))
-                                .py(px(5.))
-                                .rounded(px(RADIUS_SM))
-                                .cursor_pointer()
-                                .when(current, |d| d.bg(p.primary_tint()))
-                                .hover(|d| d.bg(p.hover()))
-                                .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("○"))
-                                .child(ui.label(ui.l.t("context.no_project")).text_color(if current { p.primary() } else { p.text() }))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let prompt = this.composer_text(cx);
-                                    this.st.update(cx, |s, cx| s.select_project(None, prompt, cx));
-                                }))
+                            ui.focusable(
+                                div()
+                                    .id("side-no-project")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(RADIUS_SM))
+                                    .cursor_pointer()
+                                    .when(current, |d| d.bg(p.primary_tint()))
+                                    .hover(|d| d.bg(p.hover()))
+                                    .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("○"))
+                                    .child(ui.label(ui.l.t("context.no_project")).text_color(if current { p.primary() } else { p.text() }))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        let prompt = this.composer_text(cx);
+                                        this.st.update(cx, |s, cx| s.select_project(None, prompt, cx));
+                                    })),
+                            )
                         }),
                 )
                 .when(s.projects.len() > 12, |d| d.child(ui.scroll_hint())),

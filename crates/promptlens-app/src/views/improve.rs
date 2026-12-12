@@ -21,23 +21,25 @@ fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, 
         .gap(px(4.))
         .child(ui.micro(ui.l.t(label)).text_color(p.muted()))
         .child(
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(p.border())
-                .bg(p.card())
-                .cursor_pointer()
-                .hover(|d| d.bg(p.hover()))
-                .child(ui.label(value).text_color(p.text()).truncate())
-                .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx))),
+            ui.focusable(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.card())
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.hover()))
+                    .child(ui.label(value).text_color(p.text()).truncate())
+                    .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx))),
+            ),
         )
 }
 
@@ -201,7 +203,7 @@ mod comparison;
 
 fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
     let body: AnyElement = if s.phase.busy() {
         progress_view(ui, s, cx)
     } else if has_result {
@@ -228,15 +230,16 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                             },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_draft(cx);
                             this.compare_previous = false;
                             this.comparing = !this.comparing;
-                            this.editing_draft = false;
                             cx.notify();
                         })),
                     )
                     .child(
                         ui.btn_ghost("save-result-quick", "+ Quick Prompt")
                             .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_draft(cx);
                                 let Some(text) = this.st.read(cx).result.as_ref().map(|r| r.text.clone()) else {
                                     return;
                                 };
@@ -315,7 +318,7 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                 .border_t_1()
                 .border_color(p.border())
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted()))
-                .child(delivery_bar(ui, cx)),
+                .child(delivery_bar(ui, has_result, cx)),
         )
 }
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
