@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 actions!(
     promptlens,
-    [CloseToTray, PasteToPrevious, ToggleSkills, ToggleProjects, ToggleLevel, AddFolder, OpenTerminal, ToggleMode]
+    [CloseToTray, PasteToPrevious, ToggleSkills, ToggleProjects, ToggleLevel, ToggleStyles, AddFolder, OpenTerminal, ToggleMode]
 );
 
 // Slots fixos 1–8 do Quick Prompts (`Ctrl+1..8`).
@@ -53,6 +53,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-o", AddFolder, Some(ctx)),
             KeyBinding::new("ctrl-t", OpenTerminal, Some(ctx)),
             KeyBinding::new("ctrl-p", ToggleProjects, Some(ctx)),
+            KeyBinding::new("ctrl-shift-s", ToggleStyles, Some(ctx)),
             KeyBinding::new("ctrl-l", ToggleLevel, Some(ctx)),
             KeyBinding::new("ctrl-shift-e", ToggleMode, Some(ctx)),
             KeyBinding::new("ctrl-1", Slot1, Some(ctx)),
@@ -213,6 +214,10 @@ pub struct PromptLens {
     pub inp: Inputs,
     pub previous: WindowsPasteBack,
     pub pop: Option<Pop>,
+    pub style_query: String,
+    pub quick_form: Option<crate::views::quick::PendingForm>,
+    pub compare_previous: bool,
+    pub comparing: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
@@ -327,6 +332,10 @@ impl PromptLens {
             inp,
             previous,
             pop: None,
+            style_query: String::new(),
+            quick_form: None,
+            compare_previous: false,
+            comparing: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
@@ -534,7 +543,7 @@ impl PromptLens {
             }
             return;
         }
-        if inside || !auto_hide {
+        if inside || !auto_hide || self.quick_form.is_some() || self.pop.is_some() {
             self.mini_outside_since = None;
             return;
         }
@@ -584,9 +593,11 @@ impl PromptLens {
     }
 
     pub fn open_pop(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_form.is_some() { return; }
         if self.pop == Some(pop) {
             return self.close_pop(window, cx);
         }
+        self.style_query.clear();
         self.pop = Some(pop);
         self.pop_sel = 0;
         if pop == Pop::Level {
@@ -610,7 +621,10 @@ impl PromptLens {
             let s = self.st.read(cx);
             (s.draft.is_some(), s.mode)
         };
-        if self.pop.is_some() {
+        if self.quick_form.take().is_some() {
+            self.refocus(window, cx);
+            cx.notify();
+        } else if self.pop.is_some() {
             self.close_pop(window, cx);
         } else if draft_open {
             self.st.update(cx, |s, cx| {
@@ -644,6 +658,7 @@ impl PromptLens {
         let text = self.composer_text(cx);
         self.editing_draft = false;
         self.pop = None;
+        self.comparing = false;
         self.st.update(cx, |s, cx| s.enhance(text, cx));
     }
 
@@ -854,6 +869,15 @@ impl PromptLens {
     pub fn on_overlay_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pop) = self.pop else { return };
         let key = event.keystroke.key.as_str();
+        if pop == Pop::Style && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+            if key == "backspace" {
+                self.style_query.pop();
+                self.pop_sel = 0;
+            } else if key.chars().count() == 1 && key.chars().all(char::is_alphanumeric) {
+                self.style_query.push_str(key);
+                self.pop_sel = 0;
+            }
+        }
         let count = crate::views::shared::pop_len(self, pop, cx);
         match key {
             "down" if count > 0 => self.pop_sel = (self.pop_sel + 1) % count,
@@ -902,9 +926,10 @@ impl Render for PromptLens {
             .key_context("PromptLens")
             .track_focus(&self.root_focus)
             .capture_action(cx.listener(|this, _: &CloseToTray, window, cx| this.on_escape(window, cx)))
-            .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| this.paste_back(window, cx)))
+            .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| if this.quick_form.is_none() { this.paste_back(window, cx) }))
             .capture_action(cx.listener(|this, _: &ToggleSkills, window, cx| this.open_pop(Pop::Skills, window, cx)))
             .capture_action(cx.listener(|this, _: &ToggleProjects, window, cx| this.open_pop(Pop::Projects, window, cx)))
+            .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| this.open_pop(Pop::Style, window, cx)))
             .capture_action(cx.listener(|this, _: &ToggleLevel, window, cx| this.open_pop(Pop::Level, window, cx)))
             .capture_action(cx.listener(|this, _: &AddFolder, window, cx| this.pick_folder(window, cx)))
             .capture_action(cx.listener(|this, _: &OpenTerminal, _window, cx| {
@@ -925,6 +950,7 @@ impl Render for PromptLens {
             .capture_action(cx.listener(|this, _: &Slot7, window, cx| this.run_slot(7, false, window, cx)))
             .capture_action(cx.listener(|this, _: &Slot8, window, cx| this.run_slot(8, false, window, cx)))
             .child(body)
+            .children(crate::views::quick::form_overlay(self, &ui, cx))
             .when_some(notice, |root, text| {
                 root.child(
                     div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(

@@ -233,6 +233,11 @@ impl Ui {
 
     pub fn btn_ghost(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
         let p = self.p;
+        self.ghost_base(id, label).hover(|s| s.bg(p.hover()).text_color(p.text()))
+    }
+
+    fn ghost_base(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        let p = self.p;
         div()
             .id(id)
             .flex()
@@ -246,7 +251,6 @@ impl Ui {
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text2())
-            .hover(|s| s.bg(p.hover()).text_color(p.text()))
             .child(label.into())
     }
 
@@ -262,7 +266,7 @@ impl Ui {
         if !armed {
             return self.btn_danger(id, label);
         }
-        self.btn_ghost(id, self.l.t("ui.confirm_again"))
+        self.ghost_base(id, self.l.t("ui.confirm_again"))
             .bg(p.danger())
             .text_color(p.on_semantic())
             .hover(move |s| s.bg(p.danger()).text_color(p.on_semantic()))
@@ -270,7 +274,7 @@ impl Ui {
 
     pub fn btn_danger(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
         let p = self.p;
-        self.btn_ghost(id, label).text_color(p.danger()).hover(move |s| s.bg(p.danger_tint()).text_color(p.danger()))
+        self.ghost_base(id, label).text_color(p.danger()).hover(move |s| s.bg(p.danger_tint()).text_color(p.danger()))
     }
 
     /// Interruptor (`Switch`) de `36×20`.

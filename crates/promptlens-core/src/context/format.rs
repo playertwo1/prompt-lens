@@ -40,7 +40,7 @@ pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
             item.chars = chars;
             out.push(item);
         } else if budget - used > 400 {
-            let room = budget - used;
+            let room = budget - used - TRIMMED.chars().count() - 1;
             let content = if item.kind == "terminal" || item.kind == "session" {
                 let total = item.content.chars().count();
                 let newest: String = item.content.chars().skip(total.saturating_sub(room)).collect();

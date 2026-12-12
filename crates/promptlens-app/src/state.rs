@@ -215,6 +215,7 @@ pub struct AppState {
     pub capabilities: Vec<Capability>,
     pub context_busy: bool,
     pub context_secrets: usize,
+    preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
     ctx_cancel: Option<CancellationToken>,
 
@@ -328,6 +329,7 @@ impl AppState {
             capabilities: Vec::new(),
             context_busy: false,
             context_secrets: 0,
+            preview: None,
             ctx_gen: 0,
             ctx_cancel: None,
             phase: Phase::Idle,
@@ -787,7 +789,7 @@ impl AppState {
         req.root = self.project_path();
         req.workspace_name = self.project.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         req.agent = self.settings.agent.clone();
-        req.options.exclude_ids = self.excluded.clone();
+
         req
     }
 
@@ -801,10 +803,9 @@ impl AppState {
         self.ctx_cancel = Some(cancel.clone());
         self.ctx_gen += 1;
         let generation = self.ctx_gen;
+        self.preview = None;
         self.context_busy = true;
-        // O preview mostra todos os itens; as caixas desmarcadas viram `exclude_ids` só no envio.
-        let mut request = self.context_request(&prompt);
-        request.options.exclude_ids.clear();
+        let request = self.context_request(&prompt);
         cx.notify();
         cx.spawn(async move |this, cx| {
             // Pequena espera: digitar rápido não dispara uma coleta por tecla.
@@ -821,6 +822,7 @@ impl AppState {
                 state.context_busy = false;
                 if let Ok(block) = outcome {
                     state.apply_block(&block);
+                    state.preview = Some((prompt, block));
                 }
                 cx.notify();
             });
@@ -836,7 +838,7 @@ impl AppState {
                 id: i.id.clone(),
                 kind: i.kind.clone(),
                 label: i.label.clone(),
-                note: i.note.clone(),
+                note: if i.content.ends_with("…(diff truncated)") || i.content.lines().any(|line| line == "…") { Some("trimmed".into()) } else { i.note.clone() },
                 chars: i.chars,
                 masked: i.content.contains(promptlens_core::context::secrets::REDACTED),
             })
@@ -846,6 +848,7 @@ impl AppState {
     }
 
     pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.phase.busy() { return; }
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
@@ -961,6 +964,11 @@ impl AppState {
         self.undo.push(UndoEntry { text: prompt.clone(), result: self.result.take() });
         self.phase = Phase::Gathering;
         let request = self.context_request(&prompt);
+        let preview = self.preview.as_ref().filter(|(text, block)| {
+            text == &prompt && block.level == Some(self.level)
+                && block.root == request.root.as_ref().map(|p| p.display().to_string())
+        }).map(|(_,block)| block.clone());
+        let excluded = self.excluded.clone();
         let quick = self.quick.clone();
         let structure = match &quick {
             QuickSel::Structure(id) => find_structure(id, &self.structures),
@@ -983,7 +991,11 @@ impl AppState {
         let lang = self.lang;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let Ok(block) = backend.engine.gather_async(request, cancel.clone()).await else {
+            let gathered = match preview {
+                Some(block) => Ok(block),
+                None => backend.engine.gather_async(request, cancel.clone()).await,
+            };
+            let Ok(mut block) = gathered else {
                 let _ = this.update(cx, |state, cx| state.finish_cancelled(cx));
                 return;
             };
@@ -1001,6 +1013,8 @@ impl AppState {
             if cancelled {
                 return;
             }
+            // Excluir depois do orçamento evita enviar material que ficou fora da prévia.
+            filter_preview(&mut block, &excluded);
             // Variáveis vivas: expandidas em regras, estrutura e prompt antes de qualquer envio.
             let wants_clipboard = mentions_clipboard(&prompt)
                 || rules.iter().any(|r| mentions_clipboard(r))
@@ -1819,4 +1833,29 @@ mod tests {
         assert_eq!(state.quick, QuickSel::Auto);
         assert!(state.result.is_none() && state.undo.is_empty());
     }
+}
+
+fn filter_preview(block: &mut ContextBlock, excluded: &HashSet<String>) {
+    block.items.retain(|item| !excluded.contains(&item.id));
+}
+
+#[test]
+fn preview_matches_selected_payload_after_exclusion() {
+    use promptlens_core::context::Item;
+    let mut block = ContextBlock {
+        items: vec![
+            Item::new("git:diff", "git", "Diff", "x".repeat(4000) + "…(diff truncated)"),
+            Item::new("file:a", "file", "a", "ação".into()),
+        ],
+        ..Default::default()
+    };
+    let mut state = AppState::new();
+    state.apply_block(&block);
+    assert_eq!(state.context[0].note.as_deref(), Some("trimmed"));
+    state.excluded.insert("git:diff".into());
+    filter_preview(&mut block, &state.excluded);
+    assert_eq!(state.context_chars(), 4);
+    assert_eq!(state.context_chars(), block.items.iter().map(|item| item.chars).sum::<usize>());
+    assert!(!block.to_xml().contains("truncated"));
+    assert!(block.to_xml().contains("ação"));
 }

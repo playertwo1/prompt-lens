@@ -20,7 +20,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $appName = 'PromptLens'
-$appVersion = '0.1.1'
+$appVersion = '0.1.2'
 $target = Join-Path $InstallDir 'promptlens.exe'
 $icoTarget = Join-Path $InstallDir 'promptlens.ico'
 $uninstaller = Join-Path $InstallDir 'uninstall.ps1'
@@ -53,6 +53,7 @@ if ($Uninstall) {
 }
 
 $candidates = @(
+    (Join-Path $PSScriptRoot 'promptlens.exe'),
     (Join-Path $PSScriptRoot '..\target\release\promptlens.exe'),
     (Join-Path $PSScriptRoot '..\dist\PromptLens-win64\promptlens.exe'),
     (Join-Path $PSScriptRoot '..\promptlens.exe')
@@ -64,6 +65,7 @@ if (-not $source) {
 $source = (Resolve-Path $source).Path
 
 $icoCandidates = @(
+    (Join-Path $PSScriptRoot 'promptlens.ico'),
     (Join-Path $PSScriptRoot '..\assets\promptlens.ico'),
     (Join-Path $PSScriptRoot '..\promptlens.ico')
 )

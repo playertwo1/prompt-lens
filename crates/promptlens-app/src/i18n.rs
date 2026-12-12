@@ -8,6 +8,13 @@ pub use promptlens_core::i18n::Lang;
 
 /// `(chave, PT-BR, EN)`. Uma única tabela garante paridade entre os idiomas.
 pub const TABLE: &[(&str, &str, &str)] = &[
+    ("ui.ctx_basic", "Projeto, branch e agente", "Project, branch and agent"),
+    ("ui.previous_version", "Versão anterior", "Previous version"),
+    ("ui.use_version", "Usar versão anterior", "Use previous version"),
+    ("ui.compare", "Ver alterações", "View changes"),
+    ("ui.restore_original", "Restaurar original", "Restore original"),
+    ("ui.truncated", "cortado", "trimmed"),
+    ("ui.search_style", "Buscar estilo", "Search styles"),
     // --- comum ---
     ("ui.expand", "Expandir", "Expand"),
     ("ui.floating_mode", "Modo Flutuante", "Floating mode"),
@@ -116,7 +123,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.ctx_item_git", "git status e git log", "git status and git log"),
     ("ui.ctx_item_diff", "git diff dos arquivos modificados", "git diff of the modified files"),
     ("ui.ctx_item_files", "Arquivos mais relevantes para o pedido", "Files most relevant to the request"),
-    ("ui.ctx_item_max", "Arquivos escolhidos pela IA e saída do terminal", "AI-picked files and terminal output"),
+    ("ui.ctx_item_max", "Até 10 arquivos e mais espaço para o diff", "Up to 10 files and a larger diff"),
     ("ui.secret_filter_on", "Filtro de segredos ativo", "Secret filter on"),
     ("ui.secret_filter_off", "Filtro de segredos desligado", "Secret filter off"),
     ("ui.ctx_empty", "Sem contexto de projeto", "No project context"),
@@ -443,5 +450,14 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "chaves sem tradução: {missing:?}");
+    }
+}
+
+#[test]
+fn rules_have_localized_labels() {
+    for token in include_str!("views/rules.rs").split('"').filter(|s| s.starts_with("rules.")) {
+        for lang in [Lang::PtBr, Lang::En] {
+            assert_ne!(tx(lang, token), token);
+        }
     }
 }
