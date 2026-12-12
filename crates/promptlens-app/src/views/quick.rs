@@ -269,6 +269,7 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
 impl PromptLens {
     pub fn close_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_form = None;
+        self.sync_mini_collapse_timer(window, cx);
         self.refocus(window, cx);
         cx.notify();
     }
@@ -319,6 +320,7 @@ impl PromptLens {
         }
         if let Some(form) = self.quick_form.take() {
             self.run_quick_with_form(&form.id, form.append, &form.values, window, cx);
+            self.sync_mini_collapse_timer(window, cx);
             cx.notify();
         }
     }
@@ -421,6 +423,7 @@ impl PromptLens {
                     None => self.focus.get_non_tab("form-overlay", cx).focus(window, cx),
                 }
                 self.quick_form = Some(form);
+                self.cancel_mini_collapse_timer();
                 cx.notify();
                 return;
             }

@@ -330,6 +330,8 @@ pub enum StateEvent {
     Appearance,
     /// Configurações lidas do disco (preencher os campos de texto da aba Configurações).
     Loaded,
+    /// Melhoria terminou (concluída, cancelada ou falhou): reavaliar auto-ocultar do Modo Mini.
+    EnhanceFinished,
 }
 
 impl EventEmitter<StateEvent> for AppState {}
@@ -1183,7 +1185,11 @@ impl AppState {
     // ------------------------------------------------------------------------------------
 
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
+        let was_busy = self.phase.busy();
         self.begin_cancel_enhance();
+        if was_busy {
+            cx.emit(StateEvent::EnhanceFinished);
+        }
         cx.notify();
     }
 
@@ -1298,6 +1304,7 @@ impl AppState {
             let Ok(mut block) = gathered else {
                 let _ = this.update(cx, |state, cx| {
                     if state.finish_cancelled_for_gen(generation) {
+                        cx.emit(StateEvent::EnhanceFinished);
                         cx.notify();
                     }
                 });
@@ -1382,6 +1389,7 @@ impl AppState {
                 Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
                 Err(error) => {
                     if state.apply_join_error_for_gen(generation, error.to_string()) {
+                        cx.emit(StateEvent::EnhanceFinished);
                         cx.notify();
                     }
                 }
@@ -1455,6 +1463,7 @@ impl AppState {
         {
             self.save_history_entry(&out, &outcome.sent_prompt, cx);
         }
+        cx.emit(StateEvent::EnhanceFinished);
         cx.notify();
     }
 

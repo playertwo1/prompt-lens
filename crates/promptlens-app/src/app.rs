@@ -459,9 +459,11 @@ pub struct PromptLens {
     pub hotkey_rec: Option<Subscription>,
     /// Ação de alto impacto "armada" pelo 1º clique (trava de 2 cliques, D13).
     pub armed: Option<String>,
-    /// Modo Mini: enquanto existe, consulta o cursor (~80 ms) para recolher/expandir a janela.
-    /// Some fora do Modo Mini, então não há polling em idle.
-    mini_task: Option<Task<()>>,
+    /// Modo Mini: timer único de recolhimento agendado quando o cursor sai da janela expandida.
+    /// Fica `None` fora do Modo Mini, quando fixado (`!mini_auto_hide`), recolhido ou sob o cursor.
+    mini_collapse_task: Option<Task<()>>,
+    /// Modo Mini: `true` enquanto o GPUI relata o cursor dentro da janela expandida.
+    mini_hovered: bool,
     /// Modo Mini: desde quando o cursor está fora da janela expandida.
     mini_outside_since: Option<Instant>,
     /// Última digitação no composer (o auto-ocultar espera ~1,5 s de silêncio).
@@ -542,15 +544,22 @@ impl PromptLens {
             |this, _, event: &StateEvent, window, cx| match event {
                 StateEvent::SetComposer(text) => this.set_composer(text, window, cx),
                 StateEvent::Appearance => this.sync_theme(window, cx),
-                StateEvent::Loaded => this.fill_settings_inputs(window, cx),
+                StateEvent::Loaded => {
+                    this.fill_settings_inputs(window, cx);
+                    this.reconcile_mini_after_load(window, cx);
+                }
+                StateEvent::EnhanceFinished => this.sync_mini_collapse_timer(window, cx),
             },
         ));
         subs.push(cx.subscribe_in(
             &inp.composer,
             window,
-            |this, _, event: &InputEvent, _window, cx| match event {
+            |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.last_typed = Some(Instant::now());
+                    if this.mini_collapse_task.is_some() {
+                        this.sync_mini_collapse_timer(window, cx);
+                    }
                     let text = this.composer_text(cx);
                     this.st.update(cx, |s, cx| s.refresh_context(text, cx));
                 }
@@ -644,7 +653,8 @@ impl PromptLens {
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
-            mini_task: None,
+            mini_collapse_task: None,
+            mini_hovered: false,
             mini_outside_since: None,
             last_typed: None,
             fonts,
@@ -813,7 +823,7 @@ impl PromptLens {
     }
 
     /// Troca o modo da janela. Entrar no Mini encaixa no canto e liga o "sempre por cima"; sair
-    /// dele desliga o polling do cursor e o "sempre por cima" e recentraliza a janela.
+    /// dele cancela o timer de recolhimento, desliga o "sempre por cima" e recentraliza a janela.
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.st.read(cx).mode;
         self.st.update(cx, |s, cx| {
@@ -825,8 +835,8 @@ impl PromptLens {
         if mode == Mode::Mini {
             self.enter_mini(window, cx);
         } else if previous == Mode::Mini {
-            self.mini_task = None;
-            self.mini_outside_since = None;
+            self.cancel_mini_collapse_timer();
+            self.mini_hovered = false;
             self.apply_mode_geometry(mode, window, cx);
         } else {
             window.resize(mode_size(mode));
@@ -852,22 +862,10 @@ impl PromptLens {
     // ---------------------------------------------------------------------------------------
 
     fn enter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mini_outside_since = None;
+        self.cancel_mini_collapse_timer();
+        self.mini_hovered = false;
         self.apply_mode_geometry(Mode::Mini, window, cx);
-        self.mini_task = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
-                let keep = this.update_in(cx, |this, window, cx| {
-                    this.mini_tick(window, cx);
-                    this.st.read(cx).mode == Mode::Mini
-                });
-                if !keep.unwrap_or(false) {
-                    break;
-                }
-            }
-        }));
+        self.sync_mini_collapse_timer(window, cx);
     }
 
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
@@ -913,7 +911,8 @@ impl PromptLens {
                 s.mini_collapsed = false;
                 cx.notify();
             });
-            self.mini_outside_since = None;
+            self.cancel_mini_collapse_timer();
+            self.mini_hovered = true;
             self.apply_mode_geometry(Mode::Mini, window, cx);
             self.focus_composer(window, cx);
             cx.notify();
@@ -925,48 +924,124 @@ impl PromptLens {
             s.mini_collapsed = true;
             cx.notify();
         });
-        self.mini_outside_since = None;
+        self.cancel_mini_collapse_timer();
+        self.mini_hovered = false;
         self.pop = None;
         self.apply_mode_geometry(Mode::Mini, window, cx);
         cx.notify();
     }
 
-    /// Chamado a cada ~80 ms só no Modo Mini. Aba recolhida: o cursor em cima dela expande na hora.
-    /// Janela expandida: cursor fora por ~400 ms, sem melhoria em andamento e sem digitação nos
-    /// últimos ~1,5 s, recolhe (o foco perdido com o mouse longe cai no mesmo caso).
-    fn mini_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (mode, collapsed, auto_hide, busy) = {
+    pub fn cancel_mini_collapse_timer(&mut self) {
+        self.mini_collapse_task = None;
+        self.mini_outside_since = None;
+    }
+
+    /// Chamado pelo `on_hover` da janela Mini expandida: cancela o recolhimento ao entrar e
+    /// agenda um único timer one-shot ao sair (quando `mini_auto_hide` está ligado).
+    pub fn on_mini_hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.mini_hovered = hovered;
+        if hovered {
+            self.cancel_mini_collapse_timer();
+            return;
+        }
+        self.mini_outside_since = Some(Instant::now());
+        self.sync_mini_collapse_timer(window, cx);
+    }
+
+    fn mini_collapse_input(&self, now: Instant, cx: &App) -> MiniCollapseInput {
+        let s = self.st.read(cx);
+        MiniCollapseInput {
+            mode: s.mode,
+            mini_auto_hide: s.prefs.mini_auto_hide,
+            mini_collapsed: s.mini_collapsed,
+            hovered: self.mini_hovered,
+            busy: s.phase.busy(),
+            has_pop: self.pop.is_some(),
+            has_quick_form: self.quick_form.is_some(),
+            outside_elapsed: self
+                .mini_outside_since
+                .map(|since| now.saturating_duration_since(since)),
+            typed_elapsed: self
+                .last_typed
+                .map(|typed| now.saturating_duration_since(typed)),
+        }
+    }
+
+    /// Reavalia se o Modo Mini precisa de um timer único de recolhimento.
+    pub fn sync_mini_collapse_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let input = self.mini_collapse_input(now, cx);
+        match mini_collapse_decision(input) {
+            MiniCollapseDecision::Cancel => {
+                self.mini_collapse_task = None;
+                if input.mode != Mode::Mini
+                    || !input.mini_auto_hide
+                    || input.mini_collapsed
+                    || input.hovered
+                    || input.has_pop
+                    || input.has_quick_form
+                {
+                    self.mini_outside_since = None;
+                }
+            }
+            MiniCollapseDecision::Schedule(delay) => {
+                self.mini_outside_since.get_or_insert(now);
+                self.schedule_mini_collapse(delay, window, cx);
+            }
+            MiniCollapseDecision::CollapseNow => {
+                self.try_mini_collapse(window, cx);
+            }
+        }
+    }
+
+    fn schedule_mini_collapse(
+        &mut self,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mini_collapse_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.mini_collapse_task = None;
+                this.on_mini_collapse_timer(window, cx);
+            });
+        }));
+    }
+
+    fn on_mini_collapse_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_mini_collapse_timer(window, cx);
+    }
+
+    fn try_mini_collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match cursor_inside_window(window) {
+            Some(false) => self.mini_collapse(window, cx),
+            Some(true) => {
+                // O cursor ainda está dentro do retângulo nativo (ex.: `drag_region()` não-cliente).
+                self.mini_outside_since = Some(Instant::now());
+                self.schedule_mini_collapse(MINI_COLLAPSE_DELAY, window, cx);
+            }
+            None => {
+                self.mini_collapse_task = None;
+            }
+        }
+    }
+
+    fn reconcile_mini_after_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mode, collapsed, auto_hide) = {
             let s = self.st.read(cx);
-            (
-                s.mode,
-                s.mini_collapsed,
-                s.prefs.mini_auto_hide,
-                s.phase.busy(),
-            )
+            (s.mode, s.mini_collapsed, s.prefs.mini_auto_hide)
         };
         if mode != Mode::Mini {
             return;
         }
-        let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos()) else {
-            return;
-        };
-        let inside = window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect));
-        if collapsed {
-            if inside || !auto_hide {
+        if !auto_hide {
+            self.cancel_mini_collapse_timer();
+            if collapsed {
                 self.mini_expand(window, cx);
             }
-            return;
-        }
-        if inside || !auto_hide || self.quick_form.is_some() || self.pop.is_some() {
-            self.mini_outside_since = None;
-            return;
-        }
-        let since = *self.mini_outside_since.get_or_insert_with(Instant::now);
-        let typing = self
-            .last_typed
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
-        if since.elapsed() >= Duration::from_millis(400) && !busy && !typing {
-            self.mini_collapse(window, cx);
+        } else {
+            self.sync_mini_collapse_timer(window, cx);
         }
     }
 
@@ -993,9 +1068,11 @@ impl PromptLens {
             s.save_prefs(cx);
             cx.notify();
         });
-        self.mini_outside_since = None;
+        self.cancel_mini_collapse_timer();
         if !on {
             self.mini_expand(window, cx);
+        } else {
+            self.sync_mini_collapse_timer(window, cx);
         }
         cx.notify();
     }
@@ -1063,6 +1140,7 @@ impl PromptLens {
         self.pop = Some(pop);
         self.pop_anchor = anchor;
         self.pop_sel = 0;
+        self.cancel_mini_collapse_timer();
         if pop == Pop::Level {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
@@ -1081,6 +1159,7 @@ impl PromptLens {
         if self.pop.take().is_some() {
             self.pop_anchor = None;
             self.inspect = false;
+            self.sync_mini_collapse_timer(window, cx);
             self.refocus(window, cx);
             cx.notify();
         }
@@ -1106,11 +1185,7 @@ impl PromptLens {
             busy,
             mode,
         ) {
-            EscapeAction::CloseQuickForm => {
-                self.quick_form = None;
-                self.refocus(window, cx);
-                cx.notify();
-            }
+            EscapeAction::CloseQuickForm => self.close_quick_form(window, cx),
             EscapeAction::ClosePop => self.close_pop(window, cx),
             EscapeAction::CloseDraft => {
                 self.st.update(cx, |s, cx| {
@@ -1180,6 +1255,7 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
+        self.mini_collapse_task = None;
         self.st.update(cx, |s, cx| s.enhance(text, cx));
     }
 
@@ -1404,7 +1480,9 @@ impl PromptLens {
             multiple: false,
             prompt: None,
         });
-        self.pop = None;
+        if self.pop.take().is_some() {
+            self.sync_mini_collapse_timer(window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next()
@@ -1702,6 +1780,15 @@ pub fn hwnd_of(window: &Window) -> Option<isize> {
     }
 }
 
+/// Consulta pontual de `GetCursorPos` + `GetWindowRect` usada apenas ao disparar o timer único
+/// de recolhimento do Modo Mini, para não recolher quando o cursor está sobre `drag_region()`.
+fn cursor_inside_window(window: &Window) -> Option<bool> {
+    let hwnd = hwnd_of(window)?;
+    let (cx_px, cy_px) = cursor_pos()?;
+    let rect = window_rect(hwnd)?;
+    Some(point_in_rect(cx_px, cy_px, rect))
+}
+
 pub fn focus_editor(window: &Window, cx: &mut App) {
     if let Ok(handle) = HasWindowHandle::window_handle(window)
         && let RawWindowHandle::Win32(handle) = handle.as_raw()
@@ -1796,6 +1883,56 @@ pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
 pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) -> impl IntoElement {
     ui.field_frame_state(invalid)
         .child(Input::new(state).appearance(false).bordered(false))
+}
+
+const MINI_COLLAPSE_DELAY: Duration = Duration::from_millis(400);
+const MINI_TYPING_GRACE: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MiniCollapseInput {
+    mode: Mode,
+    mini_auto_hide: bool,
+    mini_collapsed: bool,
+    hovered: bool,
+    busy: bool,
+    has_pop: bool,
+    has_quick_form: bool,
+    outside_elapsed: Option<Duration>,
+    typed_elapsed: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MiniCollapseDecision {
+    Cancel,
+    Schedule(Duration),
+    CollapseNow,
+}
+
+fn mini_collapse_decision(input: MiniCollapseInput) -> MiniCollapseDecision {
+    if input.mode != Mode::Mini
+        || !input.mini_auto_hide
+        || input.mini_collapsed
+        || input.hovered
+        || input.busy
+        || input.has_pop
+        || input.has_quick_form
+    {
+        return MiniCollapseDecision::Cancel;
+    }
+    let outside_remaining = input
+        .outside_elapsed
+        .map_or(MINI_COLLAPSE_DELAY, |elapsed| {
+            MINI_COLLAPSE_DELAY.saturating_sub(elapsed)
+        });
+    let typing_remaining = input.typed_elapsed.map_or(Duration::ZERO, |elapsed| {
+        MINI_TYPING_GRACE.saturating_sub(elapsed)
+    });
+    let remaining = outside_remaining.max(typing_remaining);
+    if remaining.is_zero() {
+        MiniCollapseDecision::CollapseNow
+    } else {
+        MiniCollapseDecision::Schedule(remaining)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1966,5 +2103,122 @@ mod tests {
         assert_eq!(taken.composer, "draft idea");
         assert!(taken.excluded.contains("ctx-1"));
         assert!(take_session_snapshot().is_none());
+    }
+
+    fn base_mini_input() -> MiniCollapseInput {
+        MiniCollapseInput {
+            mode: Mode::Mini,
+            mini_auto_hide: true,
+            mini_collapsed: false,
+            hovered: false,
+            busy: false,
+            has_pop: false,
+            has_quick_form: false,
+            outside_elapsed: Some(Duration::ZERO),
+            typed_elapsed: None,
+        }
+    }
+
+    #[test]
+    fn mini_collapse_cancels_when_pinned_collapsed_hovered_or_guarded() {
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                mode: Mode::Floating,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                mini_auto_hide: false,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                mini_collapsed: true,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                hovered: true,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                busy: true,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                has_pop: true,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                has_quick_form: true,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Cancel
+        );
+    }
+
+    #[test]
+    fn mini_collapse_respects_hover_exit_and_typing_grace_delays() {
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                outside_elapsed: None,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Schedule(Duration::from_millis(400))
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                outside_elapsed: Some(Duration::from_millis(150)),
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Schedule(Duration::from_millis(250))
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                outside_elapsed: Some(Duration::from_millis(400)),
+                typed_elapsed: Some(Duration::from_millis(300)),
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Schedule(Duration::from_millis(1200))
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                outside_elapsed: Some(Duration::from_millis(100)),
+                typed_elapsed: Some(Duration::from_millis(1400)),
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::Schedule(Duration::from_millis(300))
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                outside_elapsed: Some(Duration::from_millis(400)),
+                typed_elapsed: Some(Duration::from_millis(1500)),
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::CollapseNow
+        );
+        assert_eq!(
+            mini_collapse_decision(MiniCollapseInput {
+                outside_elapsed: Some(Duration::from_millis(400)),
+                typed_elapsed: None,
+                ..base_mini_input()
+            }),
+            MiniCollapseDecision::CollapseNow
+        );
     }
 }

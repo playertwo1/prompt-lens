@@ -1,6 +1,6 @@
 //! Modo Mini (`380×320`): janela pequena, sempre por cima, encaixada num dos 4 cantos da área de
 //! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
-//! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
+//! quando o mouse passa por cima (eventos de hover do GPUI + timer único de recolhimento em `app.rs`).
 
 use crate::app::PromptLens;
 use crate::prefs::MiniCorner;
@@ -8,7 +8,10 @@ use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{drag_region, model_indicator, window_close};
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, HoverListenerMode, IntoElement, ParentElement, Styled, Window, div,
+    prelude::*, px,
+};
 use gpui_component::input::Textarea;
 
 pub fn render(
@@ -40,8 +43,13 @@ pub fn render(
         .child(footer(this, ui, s, has_result, busy, has_delivery_text, cx));
 
     div()
+        .id("mini-expanded")
         .size_full()
         .relative()
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+        .on_hover(cx.listener(|this, hovered, window, cx| {
+            this.on_mini_hover(*hovered, window, cx);
+        }))
         .child(panel)
         .children(crate::views::shared::overlay(
             this,
@@ -74,6 +82,12 @@ fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+        .on_hover(cx.listener(|this, hovered, window, cx| {
+            if *hovered {
+                this.mini_expand(window, cx);
+            }
+        }))
         .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
         .into_any_element()
 }
