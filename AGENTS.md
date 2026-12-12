@@ -1,32 +1,43 @@
 # Agent & Contributor Guide — PromptLens
 
-This repository uses a three-crate Rust 2024 workspace pinned via `rust-toolchain.toml`:
+Instructions for developers and coding agents working in `playertwo1/prompt-lens`.
 
-- `promptlens-core` — portable core logic (context, prompts, providers, fallback, storage)
-- `promptlens-platform` — OS integrations (Windows APIs gated under `#[cfg(windows)]`)
-- `promptlens-app` — Windows desktop UI (GPUI)
+## Workspace Overview
 
-Always pass `--locked` to Cargo commands so builds honor the committed `Cargo.lock`.
+This repository uses a three-crate Rust 2024 Cargo workspace pinned via `rust-toolchain.toml`:
 
-## Local Verification Commands
+- `crates/promptlens-core` — portable core logic (context collection, prompt construction, providers, fallback logic, and local storage). Windows-specific dependencies are gated behind `#[cfg(windows)]`.
+- `crates/promptlens-platform` — OS integrations (system tray, global hotkeys, clipboard/paste integration, and Windows Credential Manager support). Windows-specific dependencies are gated behind `#[cfg(windows)]`.
+- `crates/promptlens-app` — Windows desktop UI binary (`promptlens`, GPUI) with Windows resource embedding in `build.rs`, so full workspace builds and tests require Windows.
 
-### Linux / macOS (portable crates)
+Always pass `--locked` to Cargo commands so local runs use the exact dependency graph recorded in `Cargo.lock`, matching `.github/workflows/ci.yml` and `.github/workflows/lint.yml`.
+
+## Local Verification Commands (CI Parity)
+
+### Linux / macOS (`linux-core-check` & `linux-lint`)
+
+Scope commands to the portable crates (`promptlens-core` and `promptlens-platform`):
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked -- -D warnings
 cargo test -p promptlens-core -p promptlens-platform --locked
 cargo test -p promptlens-core --examples --locked
+cargo run --locked -p promptlens-core --example avaliar
 ```
 
-### Windows (full workspace)
+### Windows (`windows-test`, `windows-release-build` & `windows-lint`)
+
+Run the full workspace checks, unit tests, offline evaluation check, and release build:
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo test -p promptlens-core --examples --locked
+cargo run --locked -p promptlens-core --example avaliar
 cargo build --workspace --locked
+cargo build --release --locked
 ```
 
 ## Pre-commit Hooks
@@ -54,3 +65,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps
 ```
 
 Before tagging a release (`vX.Y.Z`), ensure the version matches in both `Cargo.toml` (`[workspace.package] version`) and `scripts/install-local.ps1` (`$appVersion`).
+
+## Notes
+
+- The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
+- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref.
