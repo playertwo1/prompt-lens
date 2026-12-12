@@ -10,7 +10,8 @@ use promptlens_core::fallback::Telemetry;
 use promptlens_core::presets::{KeySource, Profile, resolve_key};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
-use promptlens_core::storage::{Project, Settings, Storage};
+use promptlens_core::storage::sync::SyncReport;
+use promptlens_core::storage::{Project, Settings, Storage, backup_corrupt_file, canonical_project_key};
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::EnvKeyFallback;
 use promptlens_platform::windows::RegistryRunKey;
@@ -44,6 +45,24 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
 }
 
+/// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`).
+#[derive(Clone)]
+pub struct SyncedDomains {
+    pub rules: Vec<Rule>,
+    pub structures: Vec<Structure>,
+    pub quick: QuickLibrary,
+    pub warnings: Vec<String>,
+}
+
+/// Garante que todo projeto carregado tenha `key` canônica preenchida (compatibilidade com JSON antigo).
+pub fn backfill_project_keys(projects: &mut [Project]) {
+    for p in projects {
+        if p.key.is_empty() {
+            p.key = canonical_project_key(std::path::Path::new(&p.path));
+        }
+    }
+}
+
 impl Backend {
     pub fn open() -> Result<(Arc<Backend>, Snapshot), String> {
         let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
@@ -56,29 +75,47 @@ impl Backend {
         Ok((backend, snapshot))
     }
 
-    /// Sync silencioso com o arquivo configurado (se houver). Erros viram `None`: o aviso fica por
-    /// conta do botão "Sincronizar agora".
-    pub fn auto_sync(&self) -> Option<promptlens_core::storage::sync::SyncReport> {
+    /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
+    /// configurado, ou `Some(Result)` para a UI reportar falhas e reagir a itens recebidos.
+    pub fn auto_sync(&self) -> Option<Result<SyncReport, String>> {
         let path = self.storage.settings().ok()?.sync_file_path.filter(|p| !p.trim().is_empty())?;
-        self.storage.sync_with_file(std::path::Path::new(&path)).ok()
+        Some(self.storage.sync_with_file(std::path::Path::new(&path)).map_err(|e| e.to_string()))
     }
 
-    /// Relê tudo. Um arquivo corrompido vira aviso e valor padrão: a UI nunca falha por isso.
+    fn load_store<T: Default>(
+        &self,
+        file: Option<&str>,
+        label: &str,
+        load: impl FnOnce() -> promptlens_core::storage::Result<T>,
+        warnings: &mut Vec<String>,
+    ) -> T {
+        match load() {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(name) = file {
+                    backup_corrupt_file(&self.storage.dir().join(name));
+                }
+                warnings.push(format!("{label}: {error}"));
+                T::default()
+            }
+        }
+    }
+
+    /// Relê apenas os domínios sincronizados (`rules`, `structures`, `quick`).
+    pub fn synced_domains(&self) -> SyncedDomains {
+        let mut warnings = Vec::new();
+        let rules = self.load_store(Some("rules.json"), "rules", || self.storage.rules(), &mut warnings);
+        let structures = self.load_store(Some("structures.json"), "structures", || self.storage.structures(), &mut warnings);
+        let quick = self.load_store(Some("quick.json"), "quick", || self.storage.quick(), &mut warnings);
+        SyncedDomains { rules, structures, quick, warnings }
+    }
+
+    /// Relê tudo. Um arquivo corrompido é copiado para `.corrupt.bak`, vira aviso e valor padrão:
+    /// a UI nunca falha nem destrói os dados originais por isso.
     pub fn snapshot(&self) -> Snapshot {
         let mut warnings = Vec::new();
-        let mut keep = |what: &str, r: Result<(), String>| {
-            if let Err(e) = r {
-                warnings.push(format!("{what}: {e}"));
-            }
-        };
-        let settings = self.storage.settings().unwrap_or_else(|e| {
-            keep("settings", Err(e.to_string()));
-            Settings::default()
-        });
-        let profiles = self.storage.profiles().unwrap_or_else(|e| {
-            keep("profiles", Err(e.to_string()));
-            Vec::new()
-        });
+        let settings = self.load_store(Some("settings.json"), "settings", || self.storage.settings(), &mut warnings);
+        let profiles = self.load_store(Some("profiles.json"), "profiles", || self.storage.profiles(), &mut warnings);
         let key_sources = self.key_sources(&profiles, settings.allow_env_keys);
         let mut prefs = Prefs::load(self.storage.dir());
         // O registro é a fonte da verdade do "Iniciar com o Windows" (o usuário pode ter mexido).
@@ -87,16 +124,23 @@ impl Backend {
         {
             prefs.start_with_windows = on;
         }
+        let mut projects = self.load_store(Some("projects.json"), "projects", || self.storage.projects(), &mut warnings);
+        backfill_project_keys(&mut projects);
+        let rules = self.load_store(Some("rules.json"), "rules", || self.storage.rules(), &mut warnings);
+        let structures = self.load_store(Some("structures.json"), "structures", || self.storage.structures(), &mut warnings);
+        let quick = self.load_store(Some("quick.json"), "quick", || self.storage.quick(), &mut warnings);
+        let telemetry = self.load_store(Some("telemetry.json"), "telemetry", || self.storage.telemetry(), &mut warnings);
+        let history_count = self.load_store(None, "history", || self.storage.history().and_then(|h| h.count()), &mut warnings);
         Snapshot {
             dir: self.storage.dir().to_path_buf(),
             prefs,
-            projects: self.storage.projects().unwrap_or_default(),
-            rules: self.storage.rules().unwrap_or_default(),
-            structures: self.storage.structures().unwrap_or_default(),
-            quick: self.storage.quick().unwrap_or_default(),
+            projects,
+            rules,
+            structures,
+            quick,
             clis: detect_installed_clis(),
-            telemetry: self.storage.telemetry().unwrap_or_default(),
-            history_count: self.storage.history().and_then(|h| h.count()).unwrap_or(0),
+            telemetry,
+            history_count,
             settings,
             profiles,
             key_sources,
@@ -158,5 +202,40 @@ mod tests {
         ];
         let ids: Vec<_> = profiles_from_clis(&clis).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["auto-claude-code", "auto-agy-cli"]);
+    }
+
+    #[test]
+    fn backfill_project_keys_populates_only_empty_keys() {
+        let mut list = vec![
+            Project { key: String::new(), name: "a".into(), path: "C:/Work/App/".into(), pinned: false, last_used_ms: 1 },
+            Project { key: "existing-key".into(), name: "b".into(), path: "C:/Other".into(), pinned: false, last_used_ms: 2 },
+        ];
+        backfill_project_keys(&mut list);
+        assert!(!list[0].key.is_empty());
+        assert_eq!(list[1].key, "existing-key");
+    }
+
+    #[test]
+    fn snapshot_backs_up_corrupt_json_and_records_warnings() {
+        let dir = std::env::temp_dir().join(format!("promptlens-backend-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        std::fs::write(storage.dir().join("rules.json"), "{not valid json").unwrap();
+        std::fs::write(storage.dir().join("quick.json"), "[broken").unwrap();
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+        };
+        let snap = backend.snapshot();
+        assert!(snap.warnings.iter().any(|w| w.starts_with("rules:")), "{:?}", snap.warnings);
+        assert!(snap.warnings.iter().any(|w| w.starts_with("quick:")), "{:?}", snap.warnings);
+        let backups: Vec<_> = std::fs::read_dir(backend.storage.dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
+            .collect();
+        assert_eq!(backups.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

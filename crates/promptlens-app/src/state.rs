@@ -5,7 +5,8 @@
 //! Credential Manager e HTTP rodam em segundo plano (`background_executor` / runtime do núcleo),
 //! sempre com `CancellationToken`, e a UI nunca espera por eles.
 
-use crate::backend::{Backend, Snapshot, level_from_str};
+use crate::app::set_capture_selection;
+use crate::backend::{Backend, Snapshot, SyncedDomains, level_from_str};
 use crate::engine::{RunJob, RunOutcome, run_job, test_connection};
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -22,7 +23,7 @@ use promptlens_core::quick::{QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT,
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
-use promptlens_core::storage::{Project, Settings, canonical_project_key, new_id, now_ms};
+use promptlens_core::storage::{Project, Settings, new_id, normalize_project_key, now_ms};
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::set_autostart;
 use promptlens_platform::opener::OpenRequest;
@@ -232,6 +233,12 @@ pub struct AppState {
     pub history_models: Vec<String>,
     pub history_selected: Option<i64>,
     history_gen: u64,
+    history_filters_dirty: bool,
+    history_filters_gen: u64,
+
+    projects_gen: u64,
+    synced_gen: u64,
+    profiles_gen: u64,
 
     pub conn: HashMap<String, Conn>,
     pub draft: Option<ProviderDraft>,
@@ -344,6 +351,11 @@ impl AppState {
             history_models: Vec::new(),
             history_selected: None,
             history_gen: 0,
+            history_filters_dirty: true,
+            history_filters_gen: 0,
+            projects_gen: 0,
+            synced_gen: 0,
+            profiles_gen: 0,
             conn: HashMap::new(),
             draft: None,
             live_vars: Variables::default(),
@@ -365,7 +377,13 @@ impl AppState {
     }
 
     pub fn project_key(&self) -> Option<String> {
-        self.project_path().map(|p| canonical_project_key(&p))
+        self.project.as_ref().map(|p| {
+            if !p.key.is_empty() {
+                p.key.clone()
+            } else {
+                normalize_project_key(Path::new(&p.path))
+            }
+        })
     }
 
     // ------------------------------------------------------------------------------------
@@ -410,6 +428,58 @@ impl AppState {
             let text = trx(self.lang, "ui.save_error", &[("error", &error)]);
             self.notify_user(text, cx);
         }
+    }
+
+    fn notify_warnings(&mut self, warnings: &[String], cx: &mut Context<Self>) {
+        if let Some(text) = format_warnings(self.lang, warnings) {
+            self.notify_user(text, cx);
+        }
+    }
+
+    fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
+        self.rules = domains.rules;
+        self.structures = domains.structures;
+        self.quick_lib = domains.quick;
+        self.notify_warnings(&domains.warnings, cx);
+    }
+
+    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
+    /// reporta erros de gravação/sync e recarrega os domínios sincronizados apenas se houve erro
+    /// na gravação ou se o sync puxou alterações remotas.
+    fn persist_and_sync(
+        &mut self,
+        cx: &mut Context<Self>,
+        save: impl FnOnce(&Backend) -> Result<(), String> + Send + 'static,
+    ) {
+        self.synced_gen += 1;
+        let generation = self.synced_gen;
+        let lang = self.lang;
+        self.run_bg(
+            cx,
+            move |b| {
+                let saved = save(&b);
+                let sync = b.auto_sync();
+                let pulled = matches!(&sync, Some(Ok(r)) if r.pulled > 0);
+                let domains = (saved.is_err() || pulled).then(|| b.synced_domains());
+                (saved, sync, domains)
+            },
+            move |state, (saved, sync, domains), cx| {
+                if let Err(err) = saved {
+                    state.report_save(Err(err), cx);
+                }
+                if let Some(Err(err)) = sync {
+                    let text = trx(lang, "ui.sync_error", &[("error", &err)]);
+                    state.notify_user(text, cx);
+                }
+                if state.synced_gen == generation
+                    && let Some(domains) = domains
+                {
+                    state.apply_synced_domains(domains, cx);
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
     }
 
     // ------------------------------------------------------------------------------------
@@ -465,31 +535,10 @@ impl AppState {
         self.structures = snap.structures;
         self.quick_lib = snap.quick;
         self.history_count = snap.history_count;
-        if let Some(w) = snap.warnings.first() {
-            let text = w.clone();
-            self.notify_user(text, cx);
-        }
+        set_capture_selection(self.prefs.capture_selection);
+        self.notify_warnings(&snap.warnings, cx);
         cx.emit(StateEvent::Appearance);
         cx.emit(StateEvent::Loaded);
-    }
-
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.run_bg(
-            cx,
-            |b| b.snapshot(),
-            |state, snap, cx| {
-                state.profiles = snap.profiles;
-                state.key_sources = snap.key_sources;
-                state.clis = snap.clis;
-                state.telemetry = snap.telemetry;
-                state.rules = snap.rules;
-                state.structures = snap.structures;
-                state.quick_lib = snap.quick;
-                state.projects = snap.projects;
-                state.history_count = snap.history_count;
-                cx.notify();
-            },
-        );
     }
 
     // ------------------------------------------------------------------------------------
@@ -522,6 +571,7 @@ impl AppState {
     }
 
     pub fn save_prefs(&mut self, cx: &mut Context<Self>) {
+        set_capture_selection(self.prefs.capture_selection);
         let prefs = self.prefs.clone();
         self.run_bg(
             cx,
@@ -619,19 +669,24 @@ impl AppState {
             return;
         }
         let lang = self.lang;
+        self.synced_gen += 1;
+        let generation = self.synced_gen;
         self.run_bg(
             cx,
             move |b| {
+                let is_export = matches!(&action, SyncAction::Export(_));
                 let result = match (&action, &configured) {
                     (SyncAction::Now, Some(path)) => b.storage.sync_with_file(Path::new(path)),
                     (SyncAction::Export(path), _) => b.storage.export_json(path),
                     (SyncAction::Import(path), _) => b.storage.import_json(path),
                     (SyncAction::Now, None) => return Err(String::new()),
                 };
-                result.map_err(|e| e.to_string())
+                let report = result.map_err(|e| e.to_string())?;
+                let domains = (!is_export && report.pulled > 0).then(|| b.synced_domains());
+                Ok::<_, String>((report, domains))
             },
             move |state, result, cx| match result {
-                Ok(report) => {
+                Ok((report, domains)) => {
                     if announce || report.pulled > 0 {
                         let text = trx(
                             lang,
@@ -644,7 +699,12 @@ impl AppState {
                         );
                         state.notify_user(text, cx);
                     }
-                    state.reload(cx);
+                    if state.synced_gen == generation
+                        && let Some(domains) = domains
+                    {
+                        state.apply_synced_domains(domains, cx);
+                    }
+                    cx.notify();
                 }
                 Err(error) => {
                     let text = trx(lang, "ui.sync_error", &[("error", &error)]);
@@ -690,11 +750,31 @@ impl AppState {
         self.excluded.clear();
         self.save_prefs(cx);
         if let Some(p) = project {
+            self.projects_gen += 1;
+            let generation = self.projects_gen;
+            let selected_path = p.path.clone();
             let path = PathBuf::from(p.path);
             self.run_bg(
                 cx,
-                move |b| b.storage.touch_project(&path).ok(),
-                |state, _, cx| state.reload(cx),
+                move |b| {
+                    let touched = b.storage.touch_project(&path).ok();
+                    let list = b.storage.projects().map_err(|e| e.to_string());
+                    (touched, list)
+                },
+                move |state, (touched, list), cx| {
+                    if state.projects_gen != generation {
+                        return;
+                    }
+                    if let Some(refreshed) = touched
+                        && state.project.as_ref().is_some_and(|cur| cur.path == selected_path)
+                    {
+                        state.project = Some(refreshed);
+                    }
+                    if let Ok(projects) = list {
+                        state.projects = projects;
+                    }
+                    cx.notify();
+                },
             );
         }
         self.refresh_context(prompt, cx);
@@ -724,10 +804,22 @@ impl AppState {
         if let Some(p) = self.projects.iter_mut().find(|p| p.key == project.key) {
             p.pinned = pinned;
         }
+        self.projects_gen += 1;
+        let generation = self.projects_gen;
         self.run_bg(
             cx,
-            move |b| b.storage.set_project_pinned(&path, pinned).ok(),
-            |state, _, cx| state.reload(cx),
+            move |b| {
+                b.storage.set_project_pinned(&path, pinned).map_err(|e| e.to_string())?;
+                b.storage.projects().map_err(|e| e.to_string())
+            },
+            move |state, result, cx| {
+                match result {
+                    Ok(projects) if state.projects_gen == generation => state.projects = projects,
+                    Ok(_) => {}
+                    Err(error) => state.report_save(Err(error), cx),
+                }
+                cx.notify();
+            },
         );
         cx.notify();
     }
@@ -870,6 +962,9 @@ impl AppState {
                 let store = AttachmentStore::new(&b.storage);
                 let mut files = Vec::new();
                 for path in &paths {
+                    if !path.is_file() {
+                        continue;
+                    }
                     let name = path
                         .file_name()
                         .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
@@ -877,6 +972,9 @@ impl AppState {
                         Ok(bytes) => files.push((name, bytes)),
                         Err(e) => return Err(e.to_string()),
                     }
+                }
+                if files.is_empty() {
+                    return Ok(Vec::new());
                 }
                 let refs: Vec<(&str, &[u8])> =
                     files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
@@ -1172,11 +1270,16 @@ impl AppState {
         };
         self.run_bg(
             cx,
-            move |b| b.storage.history().and_then(|h| h.add(&entry)).is_ok(),
-            |state, ok, cx| {
-                if ok {
-                    state.history_count += 1;
-                    cx.notify();
+            move |b| b.storage.history().and_then(|h| h.add(&entry)).map_err(|e| e.to_string()),
+            |state, result, cx| {
+                match result {
+                    Ok(_) => {
+                        state.history_count += 1;
+                        state.history_filters_dirty = true;
+                        state.history_filters_gen += 1;
+                        cx.notify();
+                    }
+                    Err(error) => state.report_save(Err(error), cx),
                 }
             },
         );
@@ -1211,6 +1314,17 @@ impl AppState {
     pub fn search_history(&mut self, cx: &mut Context<Self>) {
         self.history_gen += 1;
         let generation = self.history_gen;
+        self.spawn_history_search(generation, None, cx);
+    }
+
+    pub fn search_history_debounced(&mut self, cx: &mut Context<Self>) {
+        self.history_gen += 1;
+        let generation = self.history_gen;
+        self.spawn_history_search(generation, Some(Duration::from_millis(120)), cx);
+    }
+
+    fn spawn_history_search(&mut self, generation: u64, delay: Option<Duration>, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else { return };
         let query = Query {
             text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
             project: self.history_project.clone(),
@@ -1218,42 +1332,80 @@ impl AppState {
             limit: 100,
             offset: 0,
         };
-        self.run_bg(
-            cx,
-            move |b| {
-                let history = b.storage.history().map_err(|e| e.to_string())?;
-                let list = history.search(&query).map_err(|e| e.to_string())?;
-                let projects = history.projects().unwrap_or_default();
-                let models = history.models().unwrap_or_default();
-                Ok::<_, String>((list, projects, models))
-            },
-            move |state, result, cx| {
+        let fetch_filters = self.history_filters_dirty;
+        let filters_gen = self.history_filters_gen;
+        cx.spawn(async move |this, cx| {
+            if let Some(wait) = delay {
+                cx.background_executor().timer(wait).await;
+                let alive = this.update(cx, |state, _| state.history_gen == generation).unwrap_or(false);
+                if !alive {
+                    return;
+                }
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let history = backend.storage.history().map_err(|e| e.to_string())?;
+                    let list = history.search(&query).map_err(|e| e.to_string())?;
+                    let filters = if fetch_filters {
+                        let projects = history.projects().unwrap_or_default();
+                        let models = history.models().unwrap_or_default();
+                        Some((projects, models))
+                    } else {
+                        None
+                    };
+                    Ok::<_, String>((list, filters))
+                })
+                .await;
+            let _ = this.update(cx, |state, cx| {
                 if state.history_gen != generation {
                     return;
                 }
-                if let Ok((list, projects, models)) = result {
+                if let Ok((list, filters)) = result {
                     state.history = list;
-                    state.history_projects = projects;
-                    state.history_models = models;
+                    if let Some((projects, models)) = filters {
+                        state.history_projects = projects;
+                        state.history_models = models;
+                        if state.history_filters_gen == filters_gen {
+                            state.history_filters_dirty = false;
+                        }
+                    }
                     if state.history_selected.is_none_or(|id| !state.history.iter().any(|e| e.id == id)) {
                         state.history_selected = state.history.first().map(|e| e.id);
                     }
                 }
                 cx.notify();
-            },
-        );
+            });
+        })
+        .detach();
     }
 
     pub fn delete_history(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.history.retain(|e| e.id != id);
+        let removed = self.history.iter().position(|e| e.id == id).map(|idx| (idx, self.history.remove(idx)));
+        let prev_selected = self.history_selected;
         if self.history_selected == Some(id) {
             self.history_selected = self.history.first().map(|e| e.id);
         }
         self.run_bg(
             cx,
-            move |b| b.storage.history().and_then(|h| h.delete(id)).ok(),
-            |state, _, cx| {
-                state.history_count = (state.history_count - 1).max(0);
+            move |b| b.storage.history().and_then(|h| h.delete(id)).map_err(|e| e.to_string()),
+            move |state, result, cx| {
+                match result {
+                    Ok(true) => {
+                        state.history_count = (state.history_count - 1).max(0);
+                        state.history_filters_dirty = true;
+                        state.history_filters_gen += 1;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        if let Some((idx, entry)) = removed {
+                            let pos = idx.min(state.history.len());
+                            state.history.insert(pos, entry);
+                        }
+                        state.history_selected = prev_selected;
+                        state.report_save(Err(error), cx);
+                    }
+                }
                 cx.notify();
             },
         );
@@ -1261,10 +1413,29 @@ impl AppState {
     }
 
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
-        self.history.clear();
-        self.history_selected = None;
+        let prev_history = std::mem::take(&mut self.history);
+        let prev_selected = self.history_selected.take();
+        let prev_count = self.history_count;
         self.history_count = 0;
-        self.run_bg(cx, |b| b.storage.history().and_then(|h| h.clear()).ok(), |_, _, _| {});
+        self.run_bg(
+            cx,
+            |b| b.storage.history().and_then(|h| h.clear()).map_err(|e| e.to_string()),
+            move |state, result, cx| {
+                match result {
+                    Ok(_) => {
+                        state.history_filters_dirty = true;
+                        state.history_filters_gen += 1;
+                    }
+                    Err(error) => {
+                        state.history = prev_history;
+                        state.history_selected = prev_selected;
+                        state.history_count = prev_count;
+                        state.report_save(Err(error), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
@@ -1305,19 +1476,7 @@ impl AppState {
 
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                let saved = b.storage.save_rules(rules).map_err(|e| e.to_string());
-                b.auto_sync();
-                saved
-            },
-            |state, result, cx| {
-                state.report_save(result, cx);
-                state.reload(cx);
-            },
-        );
-        cx.notify();
+        self.persist_and_sync(cx, move |b| b.storage.save_rules(rules).map_err(|e| e.to_string()));
     }
 
     pub fn save_structure(&mut self, id: Option<String>, label: String, sections: Vec<String>, cx: &mut Context<Self>) {
@@ -1344,19 +1503,7 @@ impl AppState {
 
     fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
         self.structures = list.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                let saved = b.storage.save_structures(list).map_err(|e| e.to_string());
-                b.auto_sync();
-                saved
-            },
-            |state, result, cx| {
-                state.report_save(result, cx);
-                state.reload(cx);
-            },
-        );
-        cx.notify();
+        self.persist_and_sync(cx, move |b| b.storage.save_structures(list).map_err(|e| e.to_string()));
     }
 
     pub fn set_default_structure(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -1388,11 +1535,20 @@ impl AppState {
         }
     }
 
-    /// Variáveis vivas para disparar um Quick Prompt: sem processos, sem rede (`.git/HEAD` +
-    /// clipboard só se o texto o mencionar).
+    /// Variáveis vivas para disparar um Quick Prompt: lê `branch`/`workspace` de `live_vars` em
+    /// memória (zero I/O de disco ou git na thread de UI) e o clipboard só se o texto o mencionar.
     pub fn quick_vars(&self, text: &str, cx: &gpui::App) -> Variables {
         let clipboard = if mentions_clipboard(text) { cx.read_from_clipboard().and_then(|item| item.text()) } else { None };
-        Variables::from_project_fast(self.project_path().as_deref(), &self.project_name_raw(), clipboard)
+        self.quick_vars_with_clipboard(clipboard)
+    }
+
+    fn quick_vars_with_clipboard(&self, clipboard: Option<String>) -> Variables {
+        let mut vars = self.live_vars.clone();
+        if vars.workspace.is_none() {
+            vars.workspace = self.project.as_ref().map(|p| p.name.clone());
+        }
+        vars.clipboard = clipboard;
+        vars
     }
 
     /// Cria ou atualiza um snippet. Pedir um slot ocupado (no mesmo escopo) desafixa o ocupante.
@@ -1475,19 +1631,7 @@ impl AppState {
     fn persist_quick(&mut self, lib: QuickLibrary, cx: &mut Context<Self>) {
         let lib = sanitize_library(lib);
         self.quick_lib = lib.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                let saved = b.storage.save_quick(lib).map_err(|e| e.to_string());
-                b.auto_sync();
-                saved
-            },
-            |state, result, cx| {
-                state.report_save(result, cx);
-                state.reload(cx);
-            },
-        );
-        cx.notify();
+        self.persist_and_sync(cx, move |b| b.storage.save_quick(lib).map_err(|e| e.to_string()));
     }
 
     // ------------------------------------------------------------------------------------
@@ -1607,6 +1751,8 @@ impl AppState {
             self.save_prefs(cx);
         }
         self.profiles = profiles.clone();
+        self.profiles_gen += 1;
+        let generation = self.profiles_gen;
         let allow_env = self.settings.allow_env_keys;
         self.run_bg(
             cx,
@@ -1614,9 +1760,10 @@ impl AppState {
                 b.storage.save_profiles(profiles.clone()).map_err(|e| e.to_string())?;
                 Ok::<_, String>(b.key_sources(&profiles, allow_env))
             },
-            |state, result, cx| {
+            move |state, result, cx| {
                 match result {
-                    Ok(sources) => state.key_sources = sources,
+                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
+                    Ok(_) => {}
                     Err(error) => state.report_save(Err(error), cx),
                 }
                 cx.notify();
@@ -1625,26 +1772,46 @@ impl AppState {
         cx.notify();
     }
 
-    /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager.
+    /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager antes de
+    /// recalcular `key_sources` na mesma tarefa de segundo plano (sem corrida de leitura/gravação).
     pub fn save_provider(&mut self, profile: Profile, key: Option<String>, cx: &mut Context<Self>) {
         let mut profiles = self.profiles.clone();
         match profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(existing) => *existing = profile.clone(),
             None => profiles.push(profile.clone()),
         }
-        if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
-            let name = secret_key_name(&profile.id);
-            self.run_bg(
-                cx,
-                move |b| b.secrets.set(&name, key.trim()),
-                |state, result, cx| {
-                    state.report_save(result, cx);
-                    state.reload(cx);
-                },
-            );
+        let emptied = profiles.is_empty();
+        if emptied != self.prefs.chain_user_emptied {
+            self.prefs.chain_user_emptied = emptied;
+            self.save_prefs(cx);
         }
+        self.profiles = profiles.clone();
         self.draft = None;
-        self.persist_profiles(profiles, cx);
+        self.profiles_gen += 1;
+        let generation = self.profiles_gen;
+        let allow_env = self.settings.allow_env_keys;
+        let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let profile_id = profile.id;
+        self.run_bg(
+            cx,
+            move |b| {
+                if let Some(secret) = secret {
+                    let name = secret_key_name(&profile_id);
+                    b.secrets.set(&name, &secret)?;
+                }
+                b.storage.save_profiles(profiles.clone()).map_err(|e| e.to_string())?;
+                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+            },
+            move |state, result, cx| {
+                match result {
+                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
+                    Ok(_) => {}
+                    Err(error) => state.report_save(Err(error), cx),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
     }
 
     pub fn test_profile(&mut self, profile: Profile, key: Option<String>, for_draft: bool, cx: &mut Context<Self>) {
@@ -1699,9 +1866,36 @@ impl AppState {
 
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
-        self.save_settings(cx);
-        self.reload(cx);
+        self.profiles_gen += 1;
+        let generation = self.profiles_gen;
+        let settings = self.settings.clone();
+        let profiles = self.profiles.clone();
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage.save_settings(&settings).map_err(|e| e.to_string())?;
+                Ok::<_, String>(b.key_sources(&profiles, on))
+            },
+            move |state, result, cx| {
+                match result {
+                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
+                    Ok(_) => {}
+                    Err(error) => state.report_save(Err(error), cx),
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
+    }
+}
+
+pub fn format_warnings(lang: Lang, warnings: &[String]) -> Option<String> {
+    let first = warnings.first()?;
+    if warnings.len() == 1 {
+        Some(first.clone())
+    } else {
+        let more = (warnings.len() - 1).to_string();
+        Some(trx(lang, "ui.warnings_summary", &[("first", first), ("more", &more)]))
     }
 }
 
@@ -1832,6 +2026,62 @@ mod tests {
         assert_eq!(state.tab, Tab::Improve);
         assert_eq!(state.quick, QuickSel::Auto);
         assert!(state.result.is_none() && state.undo.is_empty());
+    }
+
+    #[test]
+    fn project_key_uses_cached_key_without_disk_io_and_falls_back_to_normalize() {
+        let mut state = AppState::new();
+        assert_eq!(state.project_key(), None);
+
+        // Regression test: pre-set key is returned verbatim even for a nonexistent path
+        state.project = Some(Project {
+            key: "cached/canonical/key".into(),
+            name: "ghost".into(),
+            path: "/nonexistent/path/that/cannot/be/canonicalized/".into(),
+            pinned: false,
+            last_used_ms: 0,
+        });
+        assert_eq!(state.project_key().as_deref(), Some("cached/canonical/key"));
+
+        // Empty legacy key falls back to pure normalize_project_key without touching disk
+        state.project = Some(Project {
+            key: String::new(),
+            name: "legacy".into(),
+            path: r"\\?\C:\Work\Legacy\".into(),
+            pinned: false,
+            last_used_ms: 0,
+        });
+        assert_eq!(
+            state.project_key().as_deref(),
+            Some(if cfg!(windows) { "c:/work/legacy" } else { "C:/Work/Legacy" })
+        );
+    }
+
+    #[test]
+    fn quick_vars_uses_cached_live_vars_without_git_io() {
+        let mut state = AppState::new();
+        state.project = Some(Project {
+            key: "k".into(),
+            name: "demo-app".into(),
+            path: "/nonexistent/repo".into(),
+            pinned: false,
+            last_used_ms: 0,
+        });
+        state.live_vars = Variables { branch: Some("feat/cached".into()), workspace: None, clipboard: None };
+        let vars = state.quick_vars_with_clipboard(Some("clip".into()));
+        assert_eq!(vars.branch.as_deref(), Some("feat/cached"));
+        assert_eq!(vars.workspace.as_deref(), Some("demo-app"));
+        assert_eq!(vars.clipboard.as_deref(), Some("clip"));
+    }
+
+    #[test]
+    fn format_warnings_summarizes_multiple_entries() {
+        assert_eq!(format_warnings(Lang::En, &[]), None);
+        assert_eq!(format_warnings(Lang::En, &["rules: invalid".into()]).as_deref(), Some("rules: invalid"));
+        assert_eq!(
+            format_warnings(Lang::En, &["rules: invalid".into(), "quick: invalid".into(), "projects: invalid".into()]).as_deref(),
+            Some("rules: invalid (+2 more warnings)")
+        );
     }
 }
 

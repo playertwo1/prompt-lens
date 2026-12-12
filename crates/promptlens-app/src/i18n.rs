@@ -49,6 +49,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.empty_prompt", "Digite uma ideia antes de melhorar.", "Type an idea before enhancing."),
     ("ui.attach_error", "Não foi possível anexar: {error}", "Could not attach: {error}"),
     ("ui.save_error", "Não foi possível salvar: {error}", "Could not save: {error}"),
+    ("ui.warnings_summary", "{first} (+{more} avisos)", "{first} (+{more} more warnings)"),
+    ("ui.val_rule_body", "Digite o texto da regra antes de salvar.", "Enter the rule text before saving."),
+    ("ui.val_struct_label", "Digite o nome da estrutura antes de salvar.", "Enter the structure name before saving."),
+    ("ui.val_struct_sections", "Informe pelo menos uma seção antes de salvar.", "Enter at least one section before saving."),
+    ("ui.val_quick_text", "Digite o texto do snippet antes de salvar.", "Enter the snippet text before saving."),
+    ("ui.val_folder_name", "Digite o nome da pasta antes de salvar.", "Enter the folder name before saving."),
     // --- entrega ---
     ("ui.paste_prev", "Colar na janela anterior", "Paste into previous window"),
     ("ui.paste_back", "Colar de volta", "Paste back"),

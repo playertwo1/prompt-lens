@@ -6,6 +6,7 @@
 //! impacto (`confirm_2_clicks`) pedem dois cliques, reutilizando a trava de D13.
 
 use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input};
+use crate::i18n::{Lang, tx};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::Ui;
@@ -164,6 +165,23 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
     )
 }
 
+pub fn validate_quick_text(text: &str, lang: Lang) -> Result<String, String> {
+    if text.trim().is_empty() {
+        Err(tx(lang, "ui.val_quick_text").to_string())
+    } else {
+        Ok(text.to_string())
+    }
+}
+
+pub fn validate_folder_name(name: &str, lang: Lang) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        Err(tx(lang, "ui.val_folder_name").to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 impl PromptLens {
     /// Dispara um Quick Prompt. `append` (Shift+Clique) ou o toggle Append anexam ao rascunho.
     pub fn run_quick(&mut self, id: &str, append: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,6 +310,7 @@ impl PromptLens {
                     project_only: !p.scope.is_global(),
                     confirm_2_clicks: p.confirm_2_clicks,
                     send: p.delivery_mode == DeliveryMode::Send,
+                    error: None,
                 },
             ),
             None => (
@@ -306,6 +325,7 @@ impl PromptLens {
                     project_only: false,
                     confirm_2_clicks: false,
                     send: false,
+                    error: None,
                 },
             ),
         };
@@ -318,21 +338,34 @@ impl PromptLens {
     }
 
     pub fn save_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.quick_edit.take() else { return };
-        let title = self.inp.quick_title.read(cx).value().trim().to_string();
-        let text = self.inp.quick_text.read(cx).value().to_string();
-        if !text.trim().is_empty() {
-            let scope = self.st.read(cx).quick_scope(edit.project_only);
-            let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
-            prompt.folder_id = edit.folder_id;
-            prompt.pin_slot = edit.slot;
-            prompt.icon = edit.icon;
-            prompt.color = edit.color;
-            prompt.scope = scope;
-            prompt.confirm_2_clicks = edit.confirm_2_clicks;
-            prompt.delivery_mode = if edit.send { DeliveryMode::Send } else { DeliveryMode::Insert };
-            self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
+        if self.quick_edit.is_none() {
+            return;
         }
+        let lang = self.st.read(cx).lang;
+        let title = self.inp.quick_title.read(cx).value().trim().to_string();
+        let raw_text = self.inp.quick_text.read(cx).value().to_string();
+        let text = match validate_quick_text(&raw_text, lang) {
+            Ok(text) => text,
+            Err(msg) => {
+                if let Some(edit) = &mut self.quick_edit {
+                    edit.error = Some(msg);
+                }
+                self.inp.quick_text.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(edit) = self.quick_edit.take() else { return };
+        let scope = self.st.read(cx).quick_scope(edit.project_only);
+        let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
+        prompt.folder_id = edit.folder_id;
+        prompt.pin_slot = edit.slot;
+        prompt.icon = edit.icon;
+        prompt.color = edit.color;
+        prompt.scope = scope;
+        prompt.confirm_2_clicks = edit.confirm_2_clicks;
+        prompt.delivery_mode = if edit.send { DeliveryMode::Send } else { DeliveryMode::Insert };
+        self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -341,9 +374,18 @@ impl PromptLens {
         let (name, edit) = match folder {
             Some(f) => (
                 f.name.clone(),
-                FolderEdit { id: Some(f.id.clone()), icon: f.icon.clone(), color: f.color.clone(), project_only: !f.scope.is_global() },
+                FolderEdit {
+                    id: Some(f.id.clone()),
+                    icon: f.icon.clone(),
+                    color: f.color.clone(),
+                    project_only: !f.scope.is_global(),
+                    error: None,
+                },
             ),
-            None => (String::new(), FolderEdit { id: None, icon: String::new(), color: String::new(), project_only: false }),
+            None => (
+                String::new(),
+                FolderEdit { id: None, icon: String::new(), color: String::new(), project_only: false, error: None },
+            ),
         };
         self.quick_edit = None;
         self.folder_edit = Some(edit);
@@ -353,18 +395,31 @@ impl PromptLens {
     }
 
     pub fn save_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.folder_edit.take() else { return };
-        let name = self.inp.quick_folder.read(cx).value().trim().to_string();
-        if !name.is_empty() {
-            let scope = self.st.read(cx).quick_scope(edit.project_only);
-            let existing = edit.id.as_ref().and_then(|id| self.st.read(cx).quick_lib.folders.iter().find(|f| &f.id == id).cloned());
-            let mut folder = existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
-            folder.name = name;
-            folder.icon = edit.icon;
-            folder.color = edit.color;
-            folder.scope = scope;
-            self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        if self.folder_edit.is_none() {
+            return;
         }
+        let lang = self.st.read(cx).lang;
+        let raw_name = self.inp.quick_folder.read(cx).value().to_string();
+        let name = match validate_folder_name(&raw_name, lang) {
+            Ok(name) => name,
+            Err(msg) => {
+                if let Some(edit) = &mut self.folder_edit {
+                    edit.error = Some(msg);
+                }
+                self.inp.quick_folder.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(edit) = self.folder_edit.take() else { return };
+        let scope = self.st.read(cx).quick_scope(edit.project_only);
+        let existing = edit.id.as_ref().and_then(|id| self.st.read(cx).quick_lib.folders.iter().find(|f| &f.id == id).cloned());
+        let mut folder = existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
+        folder.name = name;
+        folder.icon = edit.icon;
+        folder.color = edit.color;
+        folder.scope = scope;
+        self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -616,6 +671,7 @@ fn quick_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &QuickEdit, cx: 
         .child(ui.micro("{{input:…}}    {{select:A,B,C}}"))
         .child(ui.field_label(ui.l.t("ui.quick_text_label")))
         .child(ui.field_frame().child(Textarea::new(&this.inp.quick_text).appearance(false).bordered(false)))
+        .when_some(edit.error.clone(), |d, msg| d.child(ui.micro(msg).text_color(p.danger())))
         .child(pick_row(ui, "ui.quick_folder_label", folder_chips))
         .child(pick_row(ui, "ui.quick_slot_label", slot_chips))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
@@ -693,6 +749,7 @@ fn folder_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &FolderEdit, cx
         .bg(p.card())
         .child(ui.field_label(ui.l.t("ui.quick_folder_name")))
         .child(framed_input(ui, &this.inp.quick_folder))
+        .when_some(edit.error.clone(), |d, msg| d.child(ui.micro(msg).text_color(p.danger())))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(
             div().flex().items_center().gap(px(8.)).child(
@@ -925,5 +982,13 @@ mod tests {
     fn slot_label_uses_the_first_non_empty_line() {
         assert_eq!(first_line("\n  Revisar PR  \nresto", 40), "Revisar PR");
         assert_eq!(first_line("abcdefghij", 4), "abcd…");
+    }
+
+    #[test]
+    fn quick_and_folder_validation_rejects_empty_required_fields() {
+        assert!(validate_quick_text("   \n ", Lang::En).is_err());
+        assert_eq!(validate_quick_text("Review {{branch}}", Lang::En).unwrap(), "Review {{branch}}");
+        assert!(validate_folder_name("   ", Lang::En).is_err());
+        assert_eq!(validate_folder_name("  Git  ", Lang::En).unwrap(), "Git");
     }
 }

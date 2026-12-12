@@ -115,18 +115,16 @@ impl Prefs {
     pub const FILE: &'static str = "ui-prefs.json";
 
     pub fn load(dir: &Path) -> Self {
-        std::fs::read_to_string(dir.join(Self::FILE))
+        promptlens_core::storage::read_json_optional(&dir.join(Self::FILE))
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .flatten()
             .unwrap_or_default()
     }
 
-    /// Grava de forma atômica (`.tmp` + rename).
+    /// Grava de forma atômica (`.tmp` + rename), recusando conteúdo com cara de segredo.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = dir.join(format!("{}.tmp", Self::FILE));
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, dir.join(Self::FILE)).map_err(|e| e.to_string())
+        promptlens_core::storage::write_json_atomic(&dir.join(Self::FILE), self, Some(Self::FILE))
+            .map_err(|e| e.to_string())
     }
 
     pub fn paste_shift(&self) -> bool {
@@ -168,5 +166,22 @@ mod tests {
         assert!(!custom.mini_auto_hide);
         let text = serde_json::to_string(&custom).unwrap();
         assert!(text.contains("\"miniCorner\":\"topLeft\""));
+    }
+
+    #[test]
+    fn save_rejects_secrets_and_leaves_file_unchanged() {
+        let dir = std::env::temp_dir().join(format!("promptlens-prefs-secret-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clean = Prefs { theme: "light".into(), ..Prefs::default() };
+        clean.save(&dir).unwrap();
+        let before = std::fs::read_to_string(dir.join(Prefs::FILE)).unwrap();
+
+        let leaky = Prefs {
+            cli_template: "aider --api-key sk-abcdefghijklmnopqrstuvwxyz123456 {{prompt}}".into(),
+            ..clean
+        };
+        assert!(leaky.save(&dir).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(Prefs::FILE)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

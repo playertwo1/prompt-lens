@@ -2,6 +2,7 @@
 //! com editor markdown.
 
 use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input};
+use crate::i18n::{Lang, tx};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
 use crate::widgets::Ui;
@@ -13,24 +14,72 @@ fn is_built_in(id: &str) -> bool {
     built_in_structures().iter().any(|s| s.id == id)
 }
 
+pub fn validate_rule_body(text: &str, lang: Lang) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        Err(tx(lang, "ui.val_rule_body").to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StructValidationError {
+    EmptyLabel(String),
+    EmptySections(String),
+}
+
+pub fn validate_structure_fields(
+    label_raw: &str,
+    sections_raw: &str,
+    lang: Lang,
+) -> Result<(String, Vec<String>), StructValidationError> {
+    let label = label_raw.trim().to_string();
+    if label.is_empty() {
+        return Err(StructValidationError::EmptyLabel(tx(lang, "ui.val_struct_label").to_string()));
+    }
+    let sections: Vec<String> = sections_raw
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['#', '-', '*']).trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if sections.is_empty() {
+        return Err(StructValidationError::EmptySections(tx(lang, "ui.val_struct_sections").to_string()));
+    }
+    Ok((label, sections))
+}
+
 impl PromptLens {
     pub fn edit_rule(&mut self, rule: Option<&Rule>, project_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (text, scoped) = match rule {
             Some(r) => (r.text.clone(), !r.scope.is_empty()),
             None => (String::new(), project_only),
         };
-        self.rule_edit = Some(RuleEdit { id: rule.map(|r| r.id.clone()), project_only: scoped });
+        self.rule_edit = Some(RuleEdit { id: rule.map(|r| r.id.clone()), project_only: scoped, error: None });
         self.inp.rule_body.update(cx, |i, cx| i.set_value(text, window, cx));
         self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
     }
 
     pub fn save_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.rule_edit.take() else { return };
-        let text = self.inp.rule_body.read(cx).value().trim().to_string();
-        if !text.is_empty() {
-            self.st.update(cx, |s, cx| s.save_rule(edit.id, text, edit.project_only, cx));
+        if self.rule_edit.is_none() {
+            return;
         }
+        let lang = self.st.read(cx).lang;
+        let raw = self.inp.rule_body.read(cx).value().to_string();
+        let text = match validate_rule_body(&raw, lang) {
+            Ok(text) => text,
+            Err(msg) => {
+                if let Some(edit) = &mut self.rule_edit {
+                    edit.error = Some(msg);
+                }
+                self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(edit) = self.rule_edit.take() else { return };
+        self.st.update(cx, |s, cx| s.save_rule(edit.id, text, edit.project_only, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -40,7 +89,7 @@ impl PromptLens {
             Some(s) => (s.label.clone(), s.sections.join("\n")),
             None => (String::new(), String::new()),
         };
-        self.struct_edit = Some(StructEdit { id: structure.map(|s| s.id.clone()) });
+        self.struct_edit = Some(StructEdit { id: structure.map(|s| s.id.clone()), error: None });
         self.inp.struct_label.update(cx, |i, cx| i.set_value(label, window, cx));
         self.inp.struct_sections.update(cx, |i, cx| i.set_value(sections, window, cx));
         self.inp.struct_label.update(cx, |i, cx| i.focus(window, cx));
@@ -48,20 +97,33 @@ impl PromptLens {
     }
 
     pub fn save_structure_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.struct_edit.take() else { return };
-        let label = self.inp.struct_label.read(cx).value().trim().to_string();
-        let sections: Vec<String> = self
-            .inp
-            .struct_sections
-            .read(cx)
-            .value()
-            .lines()
-            .map(|l| l.trim().trim_start_matches(['#', '-', '*']).trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect();
-        if !label.is_empty() && !sections.is_empty() {
-            self.st.update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
+        if self.struct_edit.is_none() {
+            return;
         }
+        let lang = self.st.read(cx).lang;
+        let label_raw = self.inp.struct_label.read(cx).value().to_string();
+        let sections_raw = self.inp.struct_sections.read(cx).value().to_string();
+        let (label, sections) = match validate_structure_fields(&label_raw, &sections_raw, lang) {
+            Ok(valid) => valid,
+            Err(StructValidationError::EmptyLabel(msg)) => {
+                if let Some(edit) = &mut self.struct_edit {
+                    edit.error = Some(msg);
+                }
+                self.inp.struct_label.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            Err(StructValidationError::EmptySections(msg)) => {
+                if let Some(edit) = &mut self.struct_edit {
+                    edit.error = Some(msg);
+                }
+                self.inp.struct_sections.update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(edit) = self.struct_edit.take() else { return };
+        self.st.update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -166,6 +228,7 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .child(
                 ui.field_frame().child(Textarea::new(&this.inp.rule_body).appearance(false).bordered(false)),
             )
+            .when_some(edit.error.clone(), |d, msg| d.child(ui.micro(msg).text_color(p.danger())))
             .child(
                 div()
                     .flex()
@@ -283,7 +346,7 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
             )
     }));
 
-    let editor = this.struct_edit.as_ref().map(|_| {
+    let editor = this.struct_edit.as_ref().map(|edit| {
         div()
             .flex()
             .flex_col()
@@ -296,6 +359,7 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
             .child(framed_input(ui, &this.inp.struct_label))
             .child(ui.field_label(ui.l.t("rules.struct_sections")))
             .child(ui.field_frame().child(Textarea::new(&this.inp.struct_sections).appearance(false).bordered(false)))
+            .when_some(edit.error.clone(), |d, msg| d.child(ui.micro(msg).text_color(p.danger())))
             .child(
                 div()
                     .flex()
@@ -350,4 +414,27 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             RulesTab::Structures => structures_list(this, ui, s, cx),
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_and_structure_validation_rejects_empty_required_fields() {
+        assert!(validate_rule_body("   ", Lang::En).is_err());
+        assert_eq!(validate_rule_body("  use pnpm  ", Lang::En).unwrap(), "use pnpm");
+
+        assert!(matches!(
+            validate_structure_fields("   ", "Goal\nPlan", Lang::En),
+            Err(StructValidationError::EmptyLabel(_))
+        ));
+        assert!(matches!(
+            validate_structure_fields("Spec", "  \n###\n- ", Lang::En),
+            Err(StructValidationError::EmptySections(_))
+        ));
+        let (label, sections) = validate_structure_fields(" Spec ", "- Goal\n# Plan", Lang::En).unwrap();
+        assert_eq!(label, "Spec");
+        assert_eq!(sections, ["Goal", "Plan"]);
+    }
 }
