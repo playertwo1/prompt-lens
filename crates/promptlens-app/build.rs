@@ -7,10 +7,7 @@ fn main() {
             panic!("Windows icon not found at {}", ico.display());
         }
         let mut res = winresource::WindowsResource::new();
-        res.set_icon(
-            ico.to_str()
-                .expect("Windows icon path is not valid UTF-8"),
-        );
+        res.set_icon(ico.to_str().expect("Windows icon path is not valid UTF-8"));
         res.set("ProductName", "PromptLens");
         res.set(
             "FileDescription",

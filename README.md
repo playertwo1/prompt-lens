@@ -164,10 +164,15 @@ O PromptLens usa Rust e GPUI. Para compilar no Windows, instale Git, Rust com Ca
 ```powershell
 git clone https://github.com/playertwo1/prompt-lens.git
 cd prompt-lens
+pre-commit install
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
 ```
+
+Antes de enviar alterações, consulte [AGENTS.md](AGENTS.md) para ver os comandos de formatação, Clippy, testes e hooks de `pre-commit` (incluindo os comandos para crates portáveis fora do Windows).
 
 Para atualizar a partir de um clone, rode `git pull --ff-only` e repita a compilação e a instalação.
 
