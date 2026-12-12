@@ -18,12 +18,75 @@ pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_FULL: f32 = 9999.0;
 
 pub const FLOATING_SIZE: (f32, f32) = (760.0, 460.0);
+pub const FLOATING_MIN_HEIGHT: f32 = 460.0;
+pub const FLOATING_MAX_HEIGHT: f32 = 560.0;
+pub const FLOATING_MIN_SIZE: (f32, f32) = (FLOATING_SIZE.0, FLOATING_MIN_HEIGHT);
 pub const WORKBENCH_SIZE: (f32, f32) = (1280.0, 820.0);
+pub const WORKBENCH_MIN_SIZE: (f32, f32) = (720.0, 520.0);
 /// Modo Mini expandido / recolhido (aba), em pixels lógicos.
 pub const MINI_SIZE: (f32, f32) = (380.0, 320.0);
+pub const MINI_MIN_SIZE: (f32, f32) = MINI_SIZE;
 pub const MINI_PEEK_SIZE: (f32, f32) = (44.0, 36.0);
 pub const SIDEBAR_WIDTH: f32 = 200.0;
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
+
+/// Entradas que determinam a altura dinâmica do Modo Flutuante (`460px` a `560px`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FloatingHeightMetrics {
+    pub composer_lines: usize,
+    pub attachments: usize,
+    pub filled_slots: usize,
+    pub context_chips: usize,
+    pub has_error_or_setup: bool,
+    pub has_result: bool,
+    pub has_secrets_banner: bool,
+    pub has_fallback_log: bool,
+    pub editing_draft: bool,
+}
+
+/// Altura desejada (sem teto) do Modo Flutuante para detectar overflow acima de `560px`.
+pub fn floating_desired_height(m: FloatingHeightMetrics) -> f32 {
+    if m.has_result {
+        let mut h = 500.0;
+        if m.has_secrets_banner {
+            h += 44.0;
+        }
+        if m.has_fallback_log {
+            h += 44.0;
+        }
+        if m.editing_draft {
+            h += 60.0;
+        }
+        return h;
+    }
+
+    let mut h = FLOATING_MIN_HEIGHT;
+    let extra_lines = m.composer_lines.saturating_sub(3).min(4);
+    h += (extra_lines as f32) * 20.0;
+    if m.attachments > 0 {
+        h += 32.0;
+    }
+    if m.filled_slots > 0 {
+        h += if m.filled_slots > 4 { 44.0 } else { 28.0 };
+    }
+    if m.context_chips > 0 {
+        h += if m.context_chips > 4 { 36.0 } else { 20.0 };
+    }
+    if m.has_error_or_setup {
+        h += 68.0;
+    }
+    h
+}
+
+/// Altura alvo do Modo Flutuante limitada entre `460px` e `560px` (`DESIGN.md`).
+pub fn floating_target_height(m: FloatingHeightMetrics) -> f32 {
+    floating_desired_height(m).clamp(FLOATING_MIN_HEIGHT, FLOATING_MAX_HEIGHT)
+}
+
+/// `true` quando o conteúdo do Modo Flutuante ultrapassa o teto de `560px` e requer rolagem.
+pub fn floating_overflows(m: FloatingHeightMetrics) -> bool {
+    floating_desired_height(m) > FLOATING_MAX_HEIGHT
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemePref {
@@ -451,5 +514,53 @@ mod tests {
             }
         }
         assert!(checked > 0);
+    }
+
+    #[test]
+    fn floating_height_scales_between_460_and_560_and_detects_overflow() {
+        let compact = FloatingHeightMetrics::default();
+        assert_eq!(floating_target_height(compact), FLOATING_MIN_HEIGHT);
+        assert!(!floating_overflows(compact));
+
+        let with_attachments = FloatingHeightMetrics {
+            attachments: 1,
+            ..Default::default()
+        };
+        assert_eq!(floating_target_height(with_attachments), 492.0);
+        assert!(!floating_overflows(with_attachments));
+
+        let with_error_and_context = FloatingHeightMetrics {
+            attachments: 1,
+            context_chips: 2,
+            has_error_or_setup: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            floating_target_height(with_error_and_context),
+            FLOATING_MAX_HEIGHT
+        );
+        assert!(floating_overflows(with_error_and_context));
+
+        let crowded = FloatingHeightMetrics {
+            composer_lines: 6,
+            attachments: 2,
+            filled_slots: 6,
+            context_chips: 8,
+            has_error_or_setup: true,
+            ..Default::default()
+        };
+        assert_eq!(floating_target_height(crowded), FLOATING_MAX_HEIGHT);
+        assert!(floating_overflows(crowded));
+
+        let result_with_banners = FloatingHeightMetrics {
+            has_result: true,
+            has_secrets_banner: true,
+            has_fallback_log: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            floating_target_height(result_with_banners),
+            FLOATING_MAX_HEIGHT
+        );
     }
 }

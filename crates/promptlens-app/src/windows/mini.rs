@@ -284,10 +284,10 @@ fn footer(
     let p = ui.p;
     let bar = div()
         .flex()
-        .flex_wrap()
         .items_center()
+        .justify_between()
         .flex_none()
-        .gap(px(6.))
+        .gap(px(4.))
         .px(px(10.))
         .py(px(8.))
         .border_t_1()
@@ -315,6 +315,7 @@ fn footer(
                     None,
                     this.focus.get("mini-retry", cx),
                 )
+                .px(px(10.))
                 .flex_none()
                 .on_activate(cx, |this, _window, cx| this.enhance(cx)),
             )
@@ -324,15 +325,19 @@ fn footer(
                     ui.l.t("ui.configure_models"),
                     this.focus.get("mini-configure", cx),
                 )
-                .flex_none()
+                .px(px(10.))
+                .min_w_0()
+                .truncate()
                 .on_activate(cx, |this, window, cx| {
                     this.open_workbench_at(Tab::Models, window, cx)
                 }),
             );
     }
     let can_deliver = has_delivery_text;
-    let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
-    let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
+    let enhance_label = ui.l.t("ui.mini_enhance");
+    let paste_label = ui.l.t("ui.mini_paste");
+    let enhance_tip = format!("{enhance_label} (Enter)");
+    let paste_tip = format!("{paste_label} (Ctrl+Enter)");
     let enhance_focus = this.focus.get("mini-enhance", cx);
     let enhance = if has_result {
         ui.btn_secondary("mini-enhance", enhance_label, enhance_focus)
@@ -346,13 +351,31 @@ fn footer(
         ui.btn_secondary_state("mini-paste", paste_label, can_deliver, paste_focus)
     };
     bar.child(
-        enhance
-            .flex_none()
-            .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                enhance
+                    .px(px(10.))
+                    .flex_none()
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(enhance_tip.clone()).build(window, cx)
+                    })
+                    .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+            )
+            .child(
+                paste
+                    .px(px(10.))
+                    .flex_none()
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(paste_tip.clone()).build(window, cx)
+                    })
+                    .when(can_deliver, |d| {
+                        d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
+                    }),
+            ),
     )
-    .child(paste.flex_none().when(can_deliver, |d| {
-        d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
-    }))
     .child(
         ui.btn_ghost_state(
             "mini-copy",
@@ -360,6 +383,7 @@ fn footer(
             can_deliver,
             this.focus.get("mini-copy", cx),
         )
+        .px(px(8.))
         .flex_none()
         .when(can_deliver, |d| {
             d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))

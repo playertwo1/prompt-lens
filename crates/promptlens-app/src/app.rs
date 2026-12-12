@@ -7,7 +7,8 @@ use crate::i18n::{L, trx};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Enhanced, Mode, Phase, QuickSel, StateEvent, Tab, UndoEntry};
 use crate::theme::{
-    self, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_SIZE,
+    self, FLOATING_MIN_SIZE, FLOATING_SIZE, FloatingHeightMetrics, Fonts, MINI_MIN_SIZE,
+    MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_MIN_SIZE, WORKBENCH_SIZE, floating_target_height,
 };
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
@@ -128,6 +129,33 @@ pub fn mode_size(mode: Mode) -> Size<Pixels> {
         Mode::Mini => MINI_SIZE,
     };
     size(px(w), px(h))
+}
+
+pub fn mode_min_size(mode: Mode) -> Size<Pixels> {
+    let (w, h) = match mode {
+        Mode::Floating => FLOATING_MIN_SIZE,
+        Mode::Workbench => WORKBENCH_MIN_SIZE,
+        Mode::Mini => MINI_MIN_SIZE,
+    };
+    size(px(w), px(h))
+}
+
+/// Retorna o tamanho corrigido quando a viewport cai abaixo do mínimo do modo ativo.
+/// Usa tolerância de `1.0px` para evitar loops por arredondamento de DPI fracionário.
+pub fn clamp_mode_size(mode: Mode, width: f32, height: f32) -> Option<(f32, f32)> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let (min_w, min_h) = match mode {
+        Mode::Floating => FLOATING_MIN_SIZE,
+        Mode::Workbench => WORKBENCH_MIN_SIZE,
+        Mode::Mini => MINI_MIN_SIZE,
+    };
+    if width + 1.0 < min_w || height + 1.0 < min_h {
+        Some((width.max(min_w), height.max(min_h)))
+    } else {
+        None
+    }
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -466,6 +494,8 @@ pub struct PromptLens {
     mini_outside_since: Option<Instant>,
     /// Última digitação no composer (o auto-ocultar espera ~1,5 s de silêncio).
     last_typed: Option<Instant>,
+    /// Última altura dinâmica aplicada no Modo Flutuante (evita loops de resize e flicker).
+    last_floating_height: Option<f32>,
     pub fonts: Fonts,
     _subs: Vec<Subscription>,
 }
@@ -620,6 +650,9 @@ impl PromptLens {
         subs.push(
             cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)),
         );
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.enforce_mode_min_size(window, cx)
+        }));
 
         let mut this = Self {
             st: st.clone(),
@@ -647,6 +680,7 @@ impl PromptLens {
             mini_task: None,
             mini_outside_since: None,
             last_typed: None,
+            last_floating_height: (mode == Mode::Floating).then_some(FLOATING_SIZE.1),
             fonts,
             _subs: subs,
         };
@@ -812,6 +846,66 @@ impl PromptLens {
         self.set_mode(next, window, cx);
     }
 
+    pub fn floating_height_metrics(&self, s: &AppState, cx: &App) -> FloatingHeightMetrics {
+        let composer_lines = self.inp.composer.read(cx).value().lines().count().max(1);
+        let filled_slots = s.quick_slots().iter().filter(|slot| slot.is_some()).count();
+        let has_error_or_setup = matches!(s.phase, Phase::Failed(_))
+            || (s.loaded && s.primary_model_line(s.lang).is_none());
+        let has_result = s.has_visible_result();
+        let (has_secrets_banner, has_fallback_log) = s
+            .result
+            .as_ref()
+            .filter(|_| has_result)
+            .map_or((false, false), |r| (r.secrets > 0, r.fell_back.is_some()));
+        FloatingHeightMetrics {
+            composer_lines,
+            attachments: s.attachments.len(),
+            filled_slots,
+            context_chips: s.context.len(),
+            has_error_or_setup,
+            has_result,
+            has_secrets_banner,
+            has_fallback_log,
+            editing_draft: self.editing_draft,
+        }
+    }
+
+    pub fn floating_target_height(&self, cx: &App) -> f32 {
+        let s = self.st.read(cx);
+        floating_target_height(self.floating_height_metrics(s, cx))
+    }
+
+    fn sync_floating_height(&mut self, window: &Window, cx: &App) {
+        if self.st.read(cx).mode != Mode::Floating {
+            return;
+        }
+        let target = self.floating_target_height(cx);
+        if self
+            .last_floating_height
+            .is_some_and(|prev| (prev - target).abs() < 1.0)
+        {
+            return;
+        }
+        self.last_floating_height = Some(target);
+        self.apply_mode_geometry(Mode::Floating, window, cx);
+    }
+
+    fn enforce_mode_min_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mode, collapsed) = {
+            let s = self.st.read(cx);
+            (s.mode, s.mini_collapsed)
+        };
+        if mode == Mode::Mini && collapsed {
+            return;
+        }
+        let viewport = window.viewport_size();
+        if let Some((w, h)) =
+            clamp_mode_size(mode, viewport.width.as_f32(), viewport.height.as_f32())
+        {
+            window.resize(size(px(w), px(h)));
+        }
+    }
+
     /// Troca o modo da janela. Entrar no Mini encaixa no canto e liga o "sempre por cima"; sair
     /// dele desliga o polling do cursor e o "sempre por cima" e recentraliza a janela.
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -823,12 +917,20 @@ impl PromptLens {
         });
         self.pop = None;
         if mode == Mode::Mini {
+            self.last_floating_height = None;
             self.enter_mini(window, cx);
+        } else if mode == Mode::Floating {
+            self.mini_task = None;
+            self.mini_outside_since = None;
+            self.last_floating_height = Some(self.floating_target_height(cx));
+            self.apply_mode_geometry(Mode::Floating, window, cx);
         } else if previous == Mode::Mini {
             self.mini_task = None;
             self.mini_outside_since = None;
+            self.last_floating_height = None;
             self.apply_mode_geometry(mode, window, cx);
         } else {
+            self.last_floating_height = None;
             window.resize(mode_size(mode));
         }
         self.refocus(window, cx);
@@ -872,6 +974,8 @@ impl PromptLens {
 
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
         let state = self.st.clone();
+        let floating_target = (mode == Mode::Floating)
+            .then(|| size(px(FLOATING_SIZE.0), px(self.floating_target_height(cx))));
         window
             .spawn(cx, async move |cx| {
                 let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
@@ -881,6 +985,8 @@ impl PromptLens {
                     }
                     let size = if mode == Mode::Mini && state.mini_collapsed {
                         size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
+                    } else if let Some(floating_size) = floating_target {
+                        floating_size
                     } else {
                         mode_size(mode)
                     };
@@ -1530,6 +1636,9 @@ impl Render for PromptLens {
             let s = self.st.read(cx);
             (s.mode, s.notice.clone())
         };
+        if mode == Mode::Floating {
+            self.sync_floating_height(window, cx);
+        }
         let p = ui.p;
         let body: AnyElement = match mode {
             Mode::Floating => floating::render(self, &ui, window, cx),
@@ -1966,5 +2075,36 @@ mod tests {
         assert_eq!(taken.composer, "draft idea");
         assert!(taken.excluded.contains("ctx-1"));
         assert!(take_session_snapshot().is_none());
+    }
+
+    #[test]
+    fn clamp_mode_size_enforces_mode_minimums_with_dpi_tolerance() {
+        assert_eq!(clamp_mode_size(Mode::Workbench, 1280.0, 820.0), None);
+        assert_eq!(
+            clamp_mode_size(Mode::Workbench, 600.0, 520.0),
+            Some((WORKBENCH_MIN_SIZE.0, WORKBENCH_MIN_SIZE.1))
+        );
+        assert_eq!(
+            clamp_mode_size(Mode::Workbench, 800.0, 400.0),
+            Some((800.0, WORKBENCH_MIN_SIZE.1))
+        );
+        // Fractional DPI rounding within 1px does not trigger a resize loop.
+        assert_eq!(
+            clamp_mode_size(
+                Mode::Floating,
+                FLOATING_MIN_SIZE.0 - 0.5,
+                FLOATING_MIN_SIZE.1 - 0.5
+            ),
+            None
+        );
+        assert_eq!(
+            clamp_mode_size(Mode::Floating, 700.0, 400.0),
+            Some(FLOATING_MIN_SIZE)
+        );
+        assert_eq!(clamp_mode_size(Mode::Mini, 0.0, 0.0), None);
+        assert_eq!(
+            clamp_mode_size(Mode::Mini, 300.0, 280.0),
+            Some(MINI_MIN_SIZE)
+        );
     }
 }

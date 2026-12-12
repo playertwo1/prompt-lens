@@ -13,6 +13,21 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
+const IMPROVE_OPTIONS_TWO_COL_BREAKPOINT: f32 = 1160.0;
+const IMPROVE_STACK_BREAKPOINT: f32 = 960.0;
+
+fn options_cols(viewport_w: f32) -> u16 {
+    if viewport_w < IMPROVE_OPTIONS_TWO_COL_BREAKPOINT {
+        2
+    } else {
+        4
+    }
+}
+
+fn should_stack_panes(viewport_w: f32) -> bool {
+    viewport_w < IMPROVE_STACK_BREAKPOINT
+}
+
 fn select_button(
     this: &PromptLens,
     ui: &Ui,
@@ -78,7 +93,7 @@ fn options_row(
             || ui.l.t("ui.structure_none").to_string(),
             |st| structure_label(ui.l.lang(), &st.id, &st.label),
         );
-    let cols = promptlens_platform::geometry::improve_option_cols(viewport_w);
+    let cols = options_cols(viewport_w);
     div()
         .grid()
         .grid_cols(cols)
@@ -125,6 +140,7 @@ fn context_checklist(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    stacked: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
@@ -133,8 +149,8 @@ fn context_checklist(
     div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_h_0()
+        .when(!stacked, |d| d.flex_1().min_h_0())
+        .when(stacked, |d| d.min_h(px(160.)).max_h(px(260.)))
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(p.border())
@@ -286,15 +302,16 @@ fn left_column(
     ui: &Ui,
     s: &AppState,
     viewport_w: f32,
+    stacked: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let busy = s.phase.busy();
     div()
         .flex()
         .flex_col()
-        .flex_1()
+        .when(!stacked, |d| d.flex_1().h_full())
+        .when(stacked, |d| d.flex_none())
         .min_w_0()
-        .h_full()
         .gap(px(12.))
         .p(px(20.))
         .child(ui.headline_md(ui.l.t("ui.original_idea")))
@@ -328,7 +345,7 @@ fn left_column(
                 }),
         )
         .child(options_row(this, ui, s, viewport_w, cx))
-        .child(context_checklist(this, ui, s, cx))
+        .child(context_checklist(this, ui, s, stacked, cx))
 }
 
 mod comparison;
@@ -337,6 +354,7 @@ fn right_column(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    stacked: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
@@ -426,12 +444,11 @@ fn right_column(
     div()
         .flex()
         .flex_col()
-        .flex_1()
+        .when(!stacked, |d| d.flex_1().h_full().border_l_1())
+        .when(stacked, |d| d.flex_none().min_h(px(300.)).border_t_1())
         .min_w_0()
-        .h_full()
         .gap(px(12.))
         .p(px(20.))
-        .border_l_1()
         .border_color(p.border())
         .child(
             div()
@@ -487,11 +504,47 @@ pub fn render(
     viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
-    div()
-        .flex()
-        .flex_1()
-        .min_h_0()
-        .child(left_column(this, ui, s, viewport_w, cx))
-        .child(right_column(this, ui, s, cx))
-        .into_any_element()
+    let stacked = should_stack_panes(viewport_w);
+    if stacked {
+        div()
+            .id("improve-stacked-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(left_column(this, ui, s, viewport_w, true, cx))
+            .child(right_column(this, ui, s, true, cx))
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(left_column(this, ui, s, viewport_w, false, cx))
+            .child(right_column(this, ui, s, false, cx))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_grid_switches_at_1160px() {
+        assert_eq!(options_cols(720.0), 2);
+        assert_eq!(options_cols(960.0), 2);
+        assert_eq!(options_cols(1159.0), 2);
+        assert_eq!(options_cols(1160.0), 4);
+        assert_eq!(options_cols(1280.0), 4);
+    }
+
+    #[test]
+    fn improve_panes_stack_below_960px() {
+        assert!(should_stack_panes(720.0));
+        assert!(should_stack_panes(959.0));
+        assert!(!should_stack_panes(960.0));
+        assert!(!should_stack_panes(1280.0));
+    }
 }

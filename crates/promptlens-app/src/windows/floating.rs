@@ -6,7 +6,7 @@
 
 use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Phase, Tab};
-use crate::theme::{RADIUS_LG, RADIUS_SM, TEXT_MICRO, TITLEBAR_HEIGHT};
+use crate::theme::{RADIUS_LG, RADIUS_SM, TEXT_MICRO, TITLEBAR_HEIGHT, floating_overflows};
 use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, drag_region, expand_button, failure_view,
     fallback_log, level_pill, model_indicator, overlay, progress_view, project_pill, quick_pills,
@@ -165,22 +165,32 @@ fn setup_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
 fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let overflows = floating_overflows(this.floating_height_metrics(s, cx));
     div()
-        .id("floating-input-scroll")
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
-        .gap(px(10.))
-        .child(composer_card(this, ui, s, cx))
-        .child(quick_pills(this, ui, s, cx))
-        .child(crate::views::quick::slots_bar(this, ui, s, cx))
-        .child(match &s.phase {
-            Phase::Failed(message) => failure_view(this, ui, message, cx),
-            _ if unconfigured => setup_card(this, ui, s, cx),
-            _ => context_strip(this, ui, s, cx, 8).into_any_element(),
-        })
+        .gap(px(4.))
+        .child(
+            div()
+                .id("floating-input-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(10.))
+                .child(composer_card(this, ui, s, cx))
+                .child(quick_pills(this, ui, s, cx))
+                .child(crate::views::quick::slots_bar(this, ui, s, cx))
+                .child(match &s.phase {
+                    Phase::Failed(message) => failure_view(this, ui, message, cx),
+                    _ if unconfigured => setup_card(this, ui, s, cx),
+                    _ => context_strip(this, ui, s, cx, 8).into_any_element(),
+                }),
+        )
+        .when(overflows, |d| d.child(ui.scroll_hint()))
         .into_any_element()
 }
 
