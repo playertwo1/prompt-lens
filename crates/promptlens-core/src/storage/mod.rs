@@ -201,7 +201,6 @@ pub struct Settings {
     /// Opt-in: ler `OPENAI_API_KEY` etc. do ambiente quando não há chave salva.
     pub allow_env_keys: bool,
     pub preferred_profile_id: Option<String>,
-    pub selector_profile_id: Option<String>,
     pub custom_instructions: String,
     /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
     pub sync_file_path: Option<String>,
@@ -221,7 +220,6 @@ impl Default for Settings {
             timeout_seconds: 60,
             allow_env_keys: false,
             preferred_profile_id: None,
-            selector_profile_id: None,
             custom_instructions: String::new(),
             sync_file_path: None,
         }
@@ -702,6 +700,19 @@ mod tests {
             (partial.style.as_str(), partial.ui_language.as_str()),
             ("bugfix", "pt-BR")
         );
+    }
+
+    #[test]
+    fn settings_ignores_legacy_selector_profile_field() {
+        let json = r#"{"style":"bugfix","selectorProfileId":"prof-1"}"#;
+        let parsed: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.style, "bugfix");
+        assert_eq!(parsed.ui_language, Settings::default().ui_language);
+
+        let (_d, s) = store();
+        std::fs::write(s.dir().join("settings.json"), json).unwrap();
+        let loaded = s.settings().unwrap();
+        assert_eq!(loaded, parsed);
     }
 
     #[test]

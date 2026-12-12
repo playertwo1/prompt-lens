@@ -310,14 +310,6 @@ impl ContextBlock {
     pub fn to_xml(&self) -> String {
         format_project_context(&self.items)
     }
-
-    /// Acrescenta itens (ex.: arquivos escolhidos pela IA no `Max`) e reajusta ao orçamento.
-    pub fn append_and_refit(&mut self, extra: Vec<Item>) {
-        let budget = self.level.map_or(0, Level::budget);
-        let mut all = std::mem::take(&mut self.items);
-        all.extend(extra);
-        self.items = fit_budget(all, budget);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -958,30 +950,6 @@ fn relevant_files(
         items.push(Item::new(&format!("file:{}", s.path), "file", &s.path, body).with_note(note));
     }
     Ok((items, masked))
-}
-
-/// Cria itens `file` para caminhos escolhidos pelo modelo no nível `Max`
-/// (`relevance::apply_picks` valida a lista antes).
-pub fn picked_file_items(root: &Path, picks: &[String]) -> (Vec<Item>, usize) {
-    let mut items = Vec::new();
-    let mut masked = 0usize;
-    for p in picks {
-        let Some(raw) = files::read_text(root, p, 200_000) else {
-            continue;
-        };
-        let (text, m) = secrets::redact_file_counted(p, &raw);
-        masked += m;
-        items.push(
-            Item::new(
-                &format!("file:{p}"),
-                "file",
-                p,
-                files::snippet(&text, &[], 1800),
-            )
-            .with_note("picked by AI"),
-        );
-    }
-    (items, masked)
 }
 
 // ---------------------------------------------------------------------------

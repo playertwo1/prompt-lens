@@ -418,20 +418,6 @@ fn content_scores_ignore_common_words_and_use_idf() {
     assert!((scores["a.rs"] - expected).abs() < 1e-9);
 }
 
-#[test]
-fn picker_helpers_validate_model_choices() {
-    let files: Vec<String> = ["a.rs", "b.rs", "c.rs"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let picks: Vec<String> = ["b.rs", "ghost.rs", "a.rs", "b.rs"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let got = relevance::apply_picks(&picks, &files, &["a.rs".to_string()]);
-    assert_eq!(got, vec!["b.rs".to_string()]);
-}
-
 // ---------------------------------------------------------------------------
 // Segredos
 // ---------------------------------------------------------------------------
