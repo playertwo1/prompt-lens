@@ -29,36 +29,6 @@ pub const LOCKFILES: &[&str] = &[
 ];
 pub const MAX_DIFF_EXCLUSIONS: usize = 300;
 pub const MAX_STATUS_LINES: usize = 60;
-const SENSITIVE_GLOB_NAMES: &[&str] = &[
-    ".env*",
-    "*.env",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "*.p8",
-    "*.ppk",
-    "*.keystore",
-    "*.jks",
-    "keystore.properties",
-    "id_rsa*",
-    "id_dsa*",
-    "id_ecdsa*",
-    "id_ed25519*",
-    ".npmrc",
-    ".netrc",
-    ".pgpass",
-    ".pypirc",
-    ".htpasswd",
-    "kubeconfig",
-    "*.tfvars",
-    "*.tfvars.json",
-    "*.tfstate",
-    "*.tfstate.*",
-    "*service*account*.json",
-    "password*.txt",
-    "password*.csv",
-];
 
 /// Resultado de um `git`: `Ok(None)` em erro/timeout; `Err` só se cancelado.
 fn run_git(
@@ -270,22 +240,7 @@ pub fn git_log(root: &Path, cancel: &CancellationToken) -> Result<Option<String>
 /// Pathspecs que deixam de fora sensíveis, lockfiles, `*.min.*` e `*.map`.
 pub fn safe_pathspecs() -> Vec<String> {
     let mut specs = vec![".".to_string()];
-    for name in SENSITIVE_GLOB_NAMES {
-        specs.push(format!(":(exclude,glob,icase)**/{name}"));
-    }
-    for word in ["secret", "secrets", "credential", "credentials"] {
-        for pat in [
-            word.to_string(),
-            format!("{word}[._-]*"),
-            format!("*[._-]{word}"),
-            format!("*[._-]{word}[._-]*"),
-        ] {
-            specs.push(format!(":(exclude,glob,icase)**/{pat}"));
-        }
-    }
-    for folder in ["secrets", ".ssh"] {
-        specs.push(format!(":(exclude,glob,icase)**/{folder}/**"));
-    }
+    specs.extend(super::files::sensitive_pathspecs());
     for lock in LOCKFILES {
         specs.push(format!(":(exclude,glob)**/{lock}"));
     }

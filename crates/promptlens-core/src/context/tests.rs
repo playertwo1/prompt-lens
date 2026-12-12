@@ -1382,6 +1382,74 @@ fn sensitive_name_matcher_edge_cases() {
 }
 
 #[test]
+fn safe_pathspecs_matches_all_sensitive_and_git_diff_exclusions() {
+    let specs = git::safe_pathspecs();
+    assert_eq!(specs.first().map(String::as_str), Some("."));
+
+    let mut expected: Vec<String> = vec![".".to_string()];
+    for glob in [
+        ".env*",
+        "*.env",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx",
+        "*.p8",
+        "*.ppk",
+        "*.keystore",
+        "*.jks",
+        "keystore.properties",
+        "id_rsa*",
+        "id_dsa*",
+        "id_ecdsa*",
+        "id_ed25519*",
+        ".npmrc",
+        ".netrc",
+        ".pgpass",
+        ".pypirc",
+        ".htpasswd",
+        "kubeconfig",
+        "*.tfvars",
+        "*.tfvars.json",
+        "*.tfstate",
+        "*.tfstate.*",
+        "*service*account*.json",
+        "password*.txt",
+        "password*.csv",
+    ] {
+        expected.push(format!(":(exclude,glob,icase)**/{glob}"));
+    }
+    for word in ["secret", "secrets", "credential", "credentials"] {
+        for pat in [
+            word.to_string(),
+            format!("{word}[._-]*"),
+            format!("*[._-]{word}"),
+            format!("*[._-]{word}[._-]*"),
+        ] {
+            expected.push(format!(":(exclude,glob,icase)**/{pat}"));
+        }
+    }
+    for folder in ["secrets", ".ssh"] {
+        expected.push(format!(":(exclude,glob,icase)**/{folder}/**"));
+    }
+    for lock in git::LOCKFILES {
+        expected.push(format!(":(exclude,glob)**/{lock}"));
+    }
+    expected.push(":(exclude,glob)**/*.min.*".to_string());
+    expected.push(":(exclude,glob)**/*.map".to_string());
+
+    let actual_set: std::collections::HashSet<&str> = specs.iter().map(String::as_str).collect();
+    let expected_set: std::collections::HashSet<&str> =
+        expected.iter().map(String::as_str).collect();
+    assert_eq!(
+        specs.len(),
+        actual_set.len(),
+        "safe_pathspecs não deve conter duplicatas"
+    );
+    assert_eq!(actual_set, expected_set);
+}
+
+#[test]
 fn exclude_rules_cover_globs_anchors_and_folders() {
     let ex = files::Excludes::compile(&[
         "# c",

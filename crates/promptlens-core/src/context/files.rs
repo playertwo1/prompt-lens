@@ -100,7 +100,14 @@ const SENSITIVE_SUFFIXES: &[&str] = &[
     ".tfvars.json",
     ".tfstate",
 ];
+const SENSITIVE_COMPOUND_GLOBS: &[&str] = &[
+    "*.tfstate.*",
+    "*service*account*.json",
+    "password*.txt",
+    "password*.csv",
+];
 const SENSITIVE_WORDS: &[&str] = &["secret", "secrets", "credential", "credentials"];
+const SENSITIVE_FOLDERS: &[&str] = &["secrets", ".ssh"];
 
 fn is_sep(c: Option<u8>) -> bool {
     matches!(c, Some(b'.' | b'_' | b'-'))
@@ -115,16 +122,9 @@ fn is_sensitive_name(name: &str) -> bool {
     if SENSITIVE_EXACT.contains(&n.as_str())
         || SENSITIVE_PREFIXES.iter().any(|p| n.starts_with(p))
         || SENSITIVE_SUFFIXES.iter().any(|x| n.ends_with(x))
-        || n.contains(".tfstate.")
-    {
-        return true;
-    }
-    if n.starts_with("password") && (n.ends_with(".txt") || n.ends_with(".csv")) {
-        return true;
-    }
-    if n.ends_with(".json")
-        && let Some(i) = n.find("service")
-        && n[i + 7..].contains("account")
+        || SENSITIVE_COMPOUND_GLOBS
+            .iter()
+            .any(|g| wildcard_match(g.as_bytes(), b))
     {
         return true;
     }
@@ -150,7 +150,38 @@ fn is_sensitive_name(name: &str) -> bool {
     false
 }
 
-const SENSITIVE_FOLDERS: &[&str] = &["secrets", ".ssh"];
+/// Gera pathspecs `:(exclude,glob,icase)` para o `git diff` a partir das mesmas
+/// tabelas de regras usadas em [`is_sensitive`].
+pub(super) fn sensitive_pathspecs() -> Vec<String> {
+    let mut specs = Vec::new();
+    for name in SENSITIVE_EXACT {
+        specs.push(format!(":(exclude,glob,icase)**/{name}"));
+    }
+    for prefix in SENSITIVE_PREFIXES {
+        specs.push(format!(":(exclude,glob,icase)**/{prefix}*"));
+    }
+    for suffix in SENSITIVE_SUFFIXES {
+        specs.push(format!(":(exclude,glob,icase)**/*{suffix}"));
+    }
+    for glob in SENSITIVE_COMPOUND_GLOBS {
+        specs.push(format!(":(exclude,glob,icase)**/{glob}"));
+    }
+    for word in SENSITIVE_WORDS {
+        for pat in [
+            (*word).to_string(),
+            format!("{word}[._-]*"),
+            format!("*[._-]{word}"),
+            format!("*[._-]{word}[._-]*"),
+        ] {
+            specs.push(format!(":(exclude,glob,icase)**/{pat}"));
+        }
+    }
+    for folder in SENSITIVE_FOLDERS {
+        specs.push(format!(":(exclude,glob,icase)**/{folder}/**"));
+    }
+    specs
+}
+
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "tgz", "7z", "rar",
     "jar", "exe", "dll", "so", "dylib", "wasm", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov",
