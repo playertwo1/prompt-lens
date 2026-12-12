@@ -23,7 +23,7 @@ pub fn render(
     }
     let p = ui.p;
     let busy = s.phase.busy();
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
     let has_delivery_text = this.has_delivery_text(cx);
 
     let panel = div()
@@ -362,10 +362,7 @@ fn footer(
         )
         .flex_none()
         .when(can_deliver, |d| {
-            d.on_activate(cx, |this, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
-            })
+            d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))
         }),
     )
 }

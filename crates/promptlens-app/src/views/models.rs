@@ -1,6 +1,6 @@
 //! Aba **Modelos & Fallback** (T4) e modal **Adicionar Provedor de IA** (T13).
 
-use crate::app::{PromptLens, framed_input};
+use crate::app::{PromptLens, framed_input, framed_input_state};
 use crate::state::{AppState, Conn, ProviderDraft};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
 };
+use gpui_component::input::Input;
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
@@ -697,6 +698,34 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 // Modal "Adicionar Provedor de IA" (T13)
 // ------------------------------------------------------------------------------------------
 
+fn show_base_url(kind: ProviderKind) -> bool {
+    kind != ProviderKind::Cli
+}
+
+fn show_api_key(preset_id: &str, kind: ProviderKind) -> bool {
+    kind != ProviderKind::Cli && !matches!(preset_id, "ollama" | "lmstudio")
+}
+
+/// Campos obrigatórios vazios como chaves i18n: `(URL base, modelo, comando)`.
+fn validate_provider_fields(
+    preset_id: &str,
+    kind: ProviderKind,
+    url: &str,
+    model: &str,
+    cmd: &str,
+) -> (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+) {
+    let api = kind != ProviderKind::Cli;
+    (
+        (preset_id == "custom" && url.trim().is_empty()).then_some("ui.base_url_required"),
+        (api && model.trim().is_empty()).then_some("ui.model_required"),
+        (preset_id == "custom-cli" && cmd.trim().is_empty()).then_some("ui.command_required"),
+    )
+}
+
 impl PromptLens {
     /// Abre o modal (novo ou edição) e preenche os campos.
     pub fn open_provider_modal(
@@ -726,7 +755,8 @@ impl PromptLens {
                 )
             }
         };
-        let is_cli = preset_or_custom(&preset).provider == ProviderKind::Cli;
+        let kind = preset_or_custom(&preset).provider;
+        let preset_id = preset.clone();
         self.st.update(cx, |s, cx| {
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
@@ -734,12 +764,16 @@ impl PromptLens {
                 effort,
                 conn: None,
                 models: Vec::new(),
+                url_error: None,
+                model_error: None,
+                command_error: None,
             });
             cx.notify();
         });
-        self.inp
-            .prov_key
-            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp.prov_key.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.set_masked(true, window, cx);
+        });
         self.inp
             .prov_model
             .update(cx, |i, cx| i.set_value(model, window, cx));
@@ -753,10 +787,14 @@ impl PromptLens {
             .prov_args
             .update(cx, |i, cx| i.set_value(custom_args, window, cx));
         self.pop = None;
-        if is_cli {
+        if preset_id == "custom-cli" {
+            self.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx));
+        } else if kind == ProviderKind::Cli {
             self.inp.prov_model.update(cx, |i, cx| i.focus(window, cx));
-        } else {
+        } else if show_api_key(&preset_id, kind) {
             self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            self.inp.prov_url.update(cx, |i, cx| i.focus(window, cx));
         }
         cx.notify();
     }
@@ -783,16 +821,25 @@ impl PromptLens {
                 d.effort = None;
                 d.conn = None;
                 d.models.clear();
+                d.url_error = None;
+                d.model_error = None;
+                d.command_error = None;
             }
             cx.notify();
         });
         let model = preset.model.to_string();
+        // Servidores locais já vêm com a URL padrão visível e editável.
+        let url = if matches!(preset_id, "ollama" | "lmstudio") {
+            preset.base_url.to_string()
+        } else {
+            String::new()
+        };
         self.inp
             .prov_model
             .update(cx, |i, cx| i.set_value(model, window, cx));
         self.inp
             .prov_url
-            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            .update(cx, |i, cx| i.set_value(url, window, cx));
     }
 
     /// Perfil descrito pelo modal (mantém o id ao editar).
@@ -820,7 +867,34 @@ impl PromptLens {
         let Some(profile) = self.draft_profile(cx) else {
             return;
         };
-        let key = (profile.provider != ProviderKind::Cli)
+        let (url_error, model_error, command_error) = validate_provider_fields(
+            &profile.preset,
+            profile.provider,
+            &profile.base_url,
+            &profile.model,
+            &profile.command,
+        );
+        if url_error.or(model_error).or(command_error).is_some() {
+            self.st.update(cx, |s, cx| {
+                if let Some(d) = &mut s.draft {
+                    d.url_error = url_error;
+                    d.model_error = model_error;
+                    d.command_error = command_error;
+                }
+                cx.notify();
+            });
+            let first = if command_error.is_some() {
+                &self.inp.prov_cmd
+            } else if url_error.is_some() {
+                &self.inp.prov_url
+            } else {
+                &self.inp.prov_model
+            };
+            first.update(cx, |i, cx| i.focus(window, cx));
+            return;
+        }
+        // Campo de chave oculto não pode salvar o que foi digitado para outro provedor.
+        let key = show_api_key(&profile.preset, profile.provider)
             .then(|| self.inp.prov_key.read(cx).value().to_string());
         self.st
             .update(cx, |s, cx| s.save_provider(profile, key, cx));
@@ -839,8 +913,8 @@ pub fn provider_modal(
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
     let is_cli = preset.provider == ProviderKind::Cli;
-    let local = matches!(preset.id, "ollama" | "lmstudio" | "custom");
-    let show_url = !local || preset.id == "custom";
+    let show_url = show_base_url(preset.provider);
+    let has_api_key = show_api_key(preset.id, preset.provider);
     let editing_key = draft
         .editing
         .as_ref()
@@ -921,8 +995,10 @@ pub fn provider_modal(
             input_handles.push(url_focus.clone());
             tab_order.push(url_focus);
         }
-        input_handles.push(key_focus.clone());
-        tab_order.push(key_focus);
+        if has_api_key {
+            input_handles.push(key_focus.clone());
+            tab_order.push(key_focus);
+        }
     } else if preset.id == "custom-cli" {
         for focus in [cmd_focus, args_focus] {
             input_handles.push(focus.clone());
@@ -1030,40 +1106,59 @@ pub fn provider_modal(
                             .child(ui.field_label(ui.l.t("ui.provider")))
                             .child(chips),
                     )
-                    .when(!local || preset.id == "custom", |d| {
+                    .when(show_url, |d| {
                         d.child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .child(ui.field_label(ui.l.t("ui.base_url")))
-                                .child(framed_input(ui, &this.inp.prov_url)),
+                                .child(framed_input_state(
+                                    ui,
+                                    &this.inp.prov_url,
+                                    draft.url_error.is_some(),
+                                ))
+                                .when_some(draft.url_error, |d, key| {
+                                    d.child(ui.field_error(ui.l.t(key)))
+                                }),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(
-                                ui.field_label(ui.l.f("ui.api_key_for", &[("name", preset.label)])),
-                            )
-                            .child(framed_input(ui, &this.inp.prov_key))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(ui.micro("🔒").text_color(p.success()))
-                                    .child(ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()))
-                                    .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
-                            )
-                            .when(editing_key, |d| {
-                                d.child(
-                                    ui.micro(ui.l.t("ui.key_saved_hint"))
-                                        .text_color(p.success()),
+                    .when(has_api_key, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(ui.field_label(
+                                    ui.l.f("ui.api_key_for", &[("name", preset.label)]),
+                                ))
+                                .child(
+                                    ui.field_frame().child(
+                                        Input::new(&this.inp.prov_key)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .mask_toggle(),
+                                    ),
                                 )
-                            }),
-                    )
+                                // O cadeado só aparece quando já existe chave guardada.
+                                .when(editing_key, |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(ui.micro("🔒").text_color(p.success()))
+                                            .child(
+                                                ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()),
+                                            )
+                                            .child(
+                                                ui.micro(ui.l.t("ui.key_saved_hint"))
+                                                    .text_color(p.success()),
+                                            ),
+                                    )
+                                })
+                                .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
+                        )
+                    })
                 })
                 .when(is_cli && preset.id == "custom-cli", |d| {
                     d.child(
@@ -1071,7 +1166,14 @@ pub fn provider_modal(
                             .flex()
                             .flex_col()
                             .child(ui.field_label(ui.l.t("ui.custom_command")))
-                            .child(framed_input(ui, &this.inp.prov_cmd)),
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.prov_cmd,
+                                draft.command_error.is_some(),
+                            ))
+                            .when_some(draft.command_error, |d, key| {
+                                d.child(ui.field_error(ui.l.t(key)))
+                            }),
                     )
                     .child(
                         div()
@@ -1090,7 +1192,14 @@ pub fn provider_modal(
                         } else {
                             "ui.default_model"
                         })))
-                        .child(framed_input(ui, &this.inp.prov_model))
+                        .child(framed_input_state(
+                            ui,
+                            &this.inp.prov_model,
+                            draft.model_error.is_some(),
+                        ))
+                        .when_some(draft.model_error, |d, key| {
+                            d.child(ui.field_error(ui.l.t(key)))
+                        })
                         .when(!suggestions.is_empty(), |d| {
                             d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
                                 suggestions.into_iter().enumerate().map(|(i, m)| {
@@ -1134,7 +1243,7 @@ pub fn provider_modal(
                                     let Some(profile) = this.draft_profile(cx) else {
                                         return;
                                     };
-                                    let key = (profile.provider != ProviderKind::Cli)
+                                    let key = show_api_key(&profile.preset, profile.provider)
                                         .then(|| this.inp.prov_key.read(cx).value().to_string());
                                     this.st
                                         .update(cx, |s, cx| s.test_profile(profile, key, true, cx));
@@ -1267,6 +1376,32 @@ mod tests {
             assert!(!suggested_models(preset).is_empty(), "{preset}");
         }
         assert!(!supports_effort("custom-cli"));
+    }
+
+    #[test]
+    fn provider_modal_field_visibility_and_validation() {
+        assert!(show_base_url(ProviderKind::OpenAi));
+        assert!(!show_base_url(ProviderKind::Cli));
+        assert!(!show_api_key("ollama", ProviderKind::OpenAi));
+        assert!(!show_api_key("lmstudio", ProviderKind::OpenAi));
+        assert!(!show_api_key("claude-code", ProviderKind::Cli));
+        assert!(show_api_key("custom", ProviderKind::OpenAi));
+        assert_eq!(
+            validate_provider_fields("custom", ProviderKind::OpenAi, "", "", ""),
+            (
+                Some("ui.base_url_required"),
+                Some("ui.model_required"),
+                None
+            )
+        );
+        assert_eq!(
+            validate_provider_fields("custom-cli", ProviderKind::Cli, "", "", "   "),
+            (None, None, Some("ui.command_required"))
+        );
+        assert_eq!(
+            validate_provider_fields("ollama", ProviderKind::OpenAi, "", "llama3", ""),
+            (None, None, None)
+        );
     }
 
     #[test]

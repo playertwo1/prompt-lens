@@ -944,10 +944,7 @@ pub fn delivery_bar(
             )
             .flex_none()
             .when(enabled, |d| {
-                d.on_activate(cx, |this, _window, cx| {
-                    let text = this.delivery_text(cx);
-                    this.copy_text(text, cx);
-                })
+                d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))
             }),
         )
         .child(
@@ -1843,6 +1840,14 @@ pub fn menu_popover(
                 .p(px(6.))
                 .flex()
                 .flex_col()
+                .when(pop == Pop::Style && items.is_empty(), |d| {
+                    d.child(
+                        div().px(px(10.)).py(px(10.)).child(
+                            ui.micro(ui.l.f("ui.style_empty", &[("query", &this.style_query)]))
+                                .text_color(p.muted()),
+                        ),
+                    )
+                })
                 .children(items.into_iter().enumerate().map(|(i, (label, selected))| {
                     ui.menu_row(
                         ("menu", i),
@@ -1897,6 +1902,18 @@ pub fn overlay(
             (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
             (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
             (Mode::Workbench, Pop::Cli) => (None, None, Some(24.), Some(70.)),
+            // Ancorado no clique; aberto pelo teclado cai na posição fixa.
+            (Mode::Workbench, Pop::HistoryProject | Pop::HistoryModel)
+                if this.pop_anchor.is_some() =>
+            {
+                let anchor = this.pop_anchor.unwrap_or_default();
+                (
+                    Some(anchor.x.as_f32() - 40.),
+                    Some(anchor.y.as_f32() + 18.),
+                    None,
+                    None,
+                )
+            }
             (Mode::Workbench, Pop::HistoryProject) => (Some(560.), Some(120.), None, None),
             (Mode::Workbench, Pop::HistoryModel) => (Some(720.), Some(120.), None, None),
             (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),

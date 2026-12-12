@@ -14,6 +14,11 @@ fn is_built_in(id: &str) -> bool {
 }
 
 impl PromptLens {
+    fn notify_rule_needs_project(&mut self, cx: &mut Context<Self>) {
+        let msg = self.st.read(cx).l().t("ui.rule_needs_project").to_string();
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+    }
+
     pub fn edit_rule(
         &mut self,
         rule: Option<&Rule>,
@@ -21,6 +26,10 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if project_only && rule.is_none() && self.st.read(cx).project_key().is_none() {
+            self.notify_rule_needs_project(cx);
+            return;
+        }
         let (text, scoped) = match rule {
             Some(r) => (r.text.clone(), !r.scope.is_empty()),
             None => (String::new(), project_only),
@@ -48,6 +57,13 @@ impl PromptLens {
             }
             self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
             cx.notify();
+            return;
+        }
+        // Sem projeto, uma regra "do projeto" viraria global em silêncio.
+        if self.rule_edit.as_ref().is_some_and(|e| e.project_only)
+            && self.st.read(cx).project_key().is_none()
+        {
+            self.notify_rule_needs_project(cx);
             return;
         }
         let Some(edit) = self.rule_edit.take() else {
@@ -267,6 +283,7 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             )
     }));
 
+    let has_project = project_key.is_some();
     let editor = editing.map(|edit| {
         let invalid = edit.error.is_some();
         div()
@@ -287,19 +304,37 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(
-                        ui.check_chip(
-                            "rule-scope",
-                            ui.l.t("rules.scope_project"),
-                            project_scope_on || edit.project_only,
-                            this.focus.get("rule-scope", cx),
-                        )
-                        .on_activate(cx, |this, _w, cx| {
-                            if let Some(e) = &mut this.rule_edit {
-                                e.project_only = !e.project_only;
-                            }
-                            cx.notify();
-                        }),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                ui.check_chip(
+                                    "rule-scope",
+                                    ui.l.t("rules.scope_project"),
+                                    has_project && (project_scope_on || edit.project_only),
+                                    this.focus.get("rule-scope", cx),
+                                )
+                                .when(!has_project, |d| d.opacity(0.5))
+                                .on_activate(cx, |this, _w, cx| {
+                                    if this.st.read(cx).project_key().is_none() {
+                                        this.notify_rule_needs_project(cx);
+                                        return;
+                                    }
+                                    if let Some(e) = &mut this.rule_edit {
+                                        e.project_only = !e.project_only;
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .when(!has_project, |d| {
+                                d.child(
+                                    ui.micro(ui.l.t("ui.rule_needs_project"))
+                                        .text_color(p.muted()),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -350,9 +385,10 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .flex()
                         .gap(px(8.))
                         .child(
-                            ui.btn_secondary(
+                            ui.btn_secondary_state(
                                 "rule-new-project",
                                 ui.l.t("rules.new_project"),
+                                s.project_key().is_some(),
                                 this.focus.get("rule-new-project", cx),
                             )
                             .on_activate(cx, |this, window, cx| {

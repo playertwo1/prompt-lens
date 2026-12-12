@@ -7,7 +7,7 @@ use crate::theme::{
 };
 use gpui::{
     App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ParentElement,
-    Rgba, SharedString, Stateful, Styled, Window, div, point, prelude::*, px,
+    Pixels, Point, Rgba, SharedString, Stateful, Styled, Window, div, point, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -85,6 +85,13 @@ pub trait KeyboardControl: Sized {
         handler: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> Self;
 
+    /// Como `on_activate`, mas informa onde o mouse clicou (`None` quando veio do teclado).
+    fn on_activate_at<V: 'static>(
+        self,
+        cx: &Context<V>,
+        handler: impl Fn(&mut V, Option<Point<Pixels>>, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self;
+
     /// Como `on_activate`, mas informa se `Shift` estava pressionado.
     fn on_activate_shift<V: 'static>(
         self,
@@ -120,6 +127,25 @@ impl KeyboardControl for Stateful<Div> {
                     handler(this, window, cx);
                 }
             }))
+    }
+
+    fn on_activate_at<V: 'static>(
+        self,
+        cx: &Context<V>,
+        handler: impl Fn(&mut V, Option<Point<Pixels>>, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let handler = Rc::new(handler);
+        let on_click_fn = handler.clone();
+        self.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            let anchor = matches!(ev, ClickEvent::Mouse(_)).then(|| ev.position());
+            on_click_fn(this, anchor, window, cx)
+        }))
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if is_activate_key(event) {
+                cx.stop_propagation();
+                handler(this, None, window, cx);
+            }
+        }))
     }
 
     fn on_activate_shift<V: 'static>(

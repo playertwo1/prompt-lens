@@ -340,7 +340,7 @@ fn right_column(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
     let body: AnyElement = if s.phase.busy() {
         progress_view(this, ui, s, cx)
     } else if has_result {
@@ -368,9 +368,9 @@ fn right_column(
                             this.focus.get("compare", cx),
                         )
                         .on_activate(cx, |this, _, cx| {
+                            this.commit_draft(cx);
                             this.compare_previous = false;
                             this.comparing = !this.comparing;
-                            this.editing_draft = false;
                             cx.notify();
                         }),
                     )
@@ -381,6 +381,7 @@ fn right_column(
                             this.focus.get("save-result-quick", cx),
                         )
                         .on_activate(cx, |this, window, cx| {
+                            this.commit_draft(cx);
                             let Some(text) =
                                 this.st.read(cx).result.as_ref().map(|r| r.text.clone())
                             else {

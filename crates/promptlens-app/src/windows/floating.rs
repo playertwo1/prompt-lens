@@ -23,7 +23,7 @@ pub fn render(
 ) -> AnyElement {
     let s = this.st.read(cx);
     let p = ui.p;
-    let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_result = s.has_visible_result();
     let busy = s.phase.busy();
 
     let header = div()
@@ -218,6 +218,7 @@ fn footer_input(
                 .flex()
                 .items_center()
                 .gap(px(16.))
+                .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
                 .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
                 .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
         )

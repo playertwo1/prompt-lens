@@ -30,11 +30,16 @@ fn project_name(path: &Option<String>, none: &str) -> String {
     }
 }
 
+fn delete_confirm_key(id: i64) -> String {
+    format!("h-delete:{id}")
+}
+
 fn filter_button(
     this: &PromptLens,
     ui: &Ui,
     id: &'static str,
     label: String,
+    active: bool,
     pop: Pop,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
@@ -48,19 +53,25 @@ fn filter_button(
         .py(px(6.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(p.border())
-        .bg(p.card())
+        .border_color(if active { p.primary() } else { p.border() })
+        .bg(if active { p.primary_tint() } else { p.card() })
         .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
+        .hover(move |d| d.bg(if active { p.primary_tint() } else { p.hover() }))
         .focusable_ring(this.focus.get(id, cx), p)
-        .child(ui.label(label).text_color(p.text2()))
+        .child(
+            ui.label(label)
+                .text_color(if active { p.primary() } else { p.text2() }),
+        )
         .child(
             div()
                 .text_size(px(TEXT_MICRO))
-                .text_color(p.muted())
+                .text_color(if active { p.primary() } else { p.muted() })
                 .child("▾"),
         )
-        .on_activate(cx, move |this, window, cx| this.open_pop(pop, window, cx))
+        .on_activate_at(cx, move |this, anchor, window, cx| match anchor {
+            Some(anchor) => this.open_pop_at(pop, anchor, window, cx),
+            None => this.open_pop(pop, window, cx),
+        })
 }
 
 fn row(
@@ -249,19 +260,21 @@ fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> An
                         this.paste_text(paste.clone(), window, cx)
                     }),
                 )
-                .child(
+                .child({
+                    // Armado por entrada: trocar a seleção nunca herda a confirmação.
+                    let delete_key = delete_confirm_key(id);
                     ui.btn_confirm(
                         "h-delete",
                         ui.l.t("ui.delete"),
-                        this.is_armed("h-delete"),
+                        this.is_armed(&delete_key),
                         this.focus.get("h-delete", cx),
                     )
                     .on_activate(cx, move |this, _w, cx| {
-                        if this.confirm_click("h-delete", cx) {
+                        if this.confirm_click(&delete_key, cx) {
                             this.st.update(cx, |s, cx| s.delete_history(id, cx))
                         }
-                    }),
-                ),
+                    })
+                }),
         )
         .into_any_element()
 }
@@ -286,6 +299,9 @@ pub fn render(
         .clone()
         .unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
     let selected = s.history.iter().find(|e| Some(e.id) == s.history_selected);
+    let any_filter = !s.history_query.trim().is_empty()
+        || s.history_project.is_some()
+        || s.history_model.is_some();
 
     div()
         .flex_1()
@@ -305,6 +321,12 @@ pub fn render(
                         .flex()
                         .items_center()
                         .gap(px(10.))
+                        .child(
+                            ui.micro(
+                                ui.l.f("ui.history_loaded", &[("n", &s.history.len().to_string())]),
+                            )
+                            .text_color(p.text2()),
+                        )
                         .child(
                             ui.micro(
                                 ui.l.f("ui.history_count", &[("n", &s.history_count.to_string())]),
@@ -345,6 +367,7 @@ pub fn render(
                     ui,
                     "f-project",
                     project_label,
+                    s.history_project.is_some(),
                     Pop::HistoryProject,
                     cx,
                 ))
@@ -353,9 +376,30 @@ pub fn render(
                     ui,
                     "f-model",
                     model_label,
+                    s.history_model.is_some(),
                     Pop::HistoryModel,
                     cx,
-                )),
+                ))
+                .when(any_filter, |d| {
+                    d.child(
+                        ui.btn_ghost(
+                            "f-clear",
+                            ui.l.t("ui.clear_filters"),
+                            this.focus.get("f-clear", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| {
+                            this.inp
+                                .history_search
+                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.st.update(cx, |s, cx| {
+                                s.history_query.clear();
+                                s.history_project = None;
+                                s.history_model = None;
+                                s.search_history(cx);
+                            });
+                        }),
+                    )
+                }),
         )
         .child(
             div()
@@ -388,7 +432,35 @@ pub fn render(
                                         .iter()
                                         .enumerate()
                                         .map(|(i, e)| row(this, ui, s, i, e, cx)),
-                                ),
+                                )
+                                .when(s.history_has_more, |d| {
+                                    let loading = s.history_loading_more;
+                                    let label = if loading {
+                                        ui.l.t("ui.loading_more")
+                                    } else {
+                                        ui.l.t("ui.load_more")
+                                    };
+                                    d.child(
+                                        div().flex().justify_center().p(px(10.)).child(
+                                            ui.btn_secondary_state(
+                                                "h-load-more",
+                                                label,
+                                                !loading,
+                                                this.focus.get("h-load-more", cx),
+                                            )
+                                            .when(
+                                                !loading,
+                                                |b| {
+                                                    b.on_activate(cx, |this, _w, cx| {
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.load_more_history(cx)
+                                                        })
+                                                    })
+                                                },
+                                            ),
+                                        ),
+                                    )
+                                }),
                         ),
                 )
                 .child(
@@ -408,4 +480,15 @@ pub fn render(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_confirm_key_is_scoped_per_entry_id() {
+        assert_eq!(delete_confirm_key(42), "h-delete:42");
+        assert_ne!(delete_confirm_key(42), delete_confirm_key(43));
+    }
 }

@@ -186,6 +186,10 @@ pub struct ProviderDraft {
     pub effort: Option<String>,
     pub conn: Option<Conn>,
     pub models: Vec<ModelInfo>,
+    /// Chaves i18n da validação inline do modal (`None` = campo sem erro).
+    pub url_error: Option<&'static str>,
+    pub model_error: Option<&'static str>,
+    pub command_error: Option<&'static str>,
 }
 
 pub struct AppState {
@@ -245,6 +249,8 @@ pub struct AppState {
     pub history_projects: Vec<String>,
     pub history_models: Vec<String>,
     pub history_selected: Option<i64>,
+    pub history_has_more: bool,
+    pub history_loading_more: bool,
     history_gen: u64,
     history_filters_dirty: bool,
     history_filters_gen: u64,
@@ -258,6 +264,8 @@ pub struct AppState {
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
     live_vars_gen: u64,
+    /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
+    pub session_hydrated: bool,
 }
 
 /// O que o botão de sync faz.
@@ -382,6 +390,8 @@ impl AppState {
             history_projects: Vec::new(),
             history_models: Vec::new(),
             history_selected: None,
+            history_has_more: false,
+            history_loading_more: false,
             history_gen: 0,
             history_filters_dirty: true,
             history_filters_gen: 0,
@@ -392,7 +402,13 @@ impl AppState {
             draft: None,
             live_vars: Variables::default(),
             live_vars_gen: 0,
+            session_hydrated: false,
         }
+    }
+
+    /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
+    pub fn has_visible_result(&self) -> bool {
+        self.result.is_some() && matches!(self.phase, Phase::Done | Phase::Cancelled)
     }
 
     pub fn l(&self) -> L {
@@ -555,22 +571,26 @@ impl AppState {
     fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
         self.lang = Lang::from_tag(&snap.settings.ui_language);
         self.theme = ThemePref::parse(&snap.prefs.theme);
-        self.level = level_from_str(&snap.settings.context_level);
-        self.quick = match (
-            &snap.settings.structure_id,
-            Style::parse(&snap.settings.style),
-        ) {
-            (Some(id), _) if find_structure(id, &snap.structures).is_some() => {
-                QuickSel::Structure(id.clone())
-            }
-            (_, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => QuickSel::Style(s),
-            _ => QuickSel::Auto,
-        };
-        self.project = snap
-            .prefs
-            .last_project
-            .as_ref()
-            .and_then(|path| snap.projects.iter().find(|p| &p.path == path).cloned());
+        if !self.session_hydrated {
+            self.level = level_from_str(&snap.settings.context_level);
+            self.quick = match (
+                &snap.settings.structure_id,
+                Style::parse(&snap.settings.style),
+            ) {
+                (Some(id), _) if find_structure(id, &snap.structures).is_some() => {
+                    QuickSel::Structure(id.clone())
+                }
+                (_, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => {
+                    QuickSel::Style(s)
+                }
+                _ => QuickSel::Auto,
+            };
+            self.project = snap
+                .prefs
+                .last_project
+                .as_ref()
+                .and_then(|path| snap.projects.iter().find(|p| &p.path == path).cloned());
+        }
         self.settings = snap.settings;
         self.prefs = snap.prefs;
         self.projects = snap.projects;
@@ -1551,6 +1571,30 @@ impl AppState {
         }
     }
 
+    /// Substitui o texto do resultado empilhando o estado atual em `undo` (usado por reversões do diff).
+    pub fn replace_result_text_undoable(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.push_result_undo_and_replace(text) {
+            cx.notify();
+        }
+    }
+
+    fn push_result_undo_and_replace(&mut self, text: String) -> bool {
+        let Some(current) = self.result.clone() else {
+            return false;
+        };
+        if current.text == text {
+            return false;
+        }
+        self.undo.push(UndoEntry {
+            text: current.original.clone(),
+            result: Some(current),
+        });
+        if let Some(result) = &mut self.result {
+            result.text = text;
+        }
+        true
+    }
+
     pub fn secrets_total(&self) -> usize {
         self.result
             .as_ref()
@@ -1560,6 +1604,17 @@ impl AppState {
     // ------------------------------------------------------------------------------------
     // Histórico
     // ------------------------------------------------------------------------------------
+
+    pub const HISTORY_PAGE_SIZE: usize = 100;
+
+    fn history_page_truncate(list: &mut Vec<Entry>, page_size: usize) -> bool {
+        if list.len() > page_size {
+            list.truncate(page_size);
+            true
+        } else {
+            false
+        }
+    }
 
     pub fn search_history(&mut self, cx: &mut Context<Self>) {
         self.history_gen += 1;
@@ -1579,6 +1634,9 @@ impl AppState {
         delay: Option<Duration>,
         cx: &mut Context<Self>,
     ) {
+        // "Carregar mais" fica indisponível até a página 1 da nova busca chegar.
+        self.history_has_more = false;
+        self.history_loading_more = false;
         let Some(backend) = self.backend.clone() else {
             return;
         };
@@ -1586,7 +1644,7 @@ impl AppState {
             text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
             project: self.history_project.clone(),
             model: self.history_model.clone(),
-            limit: 100,
+            limit: Self::HISTORY_PAGE_SIZE + 1,
             offset: 0,
         };
         let fetch_filters = self.history_filters_dirty;
@@ -1620,7 +1678,9 @@ impl AppState {
                 if state.history_gen != generation {
                     return;
                 }
-                if let Ok((list, filters)) = result {
+                if let Ok((mut list, filters)) = result {
+                    state.history_has_more =
+                        Self::history_page_truncate(&mut list, Self::HISTORY_PAGE_SIZE);
                     state.history = list;
                     if let Some((projects, models)) = filters {
                         state.history_projects = projects;
@@ -1640,6 +1700,41 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    pub fn load_more_history(&mut self, cx: &mut Context<Self>) {
+        if self.history_loading_more || !self.history_has_more {
+            return;
+        }
+        let generation = self.history_gen;
+        self.history_loading_more = true;
+        let query = Query {
+            text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
+            project: self.history_project.clone(),
+            model: self.history_model.clone(),
+            limit: Self::HISTORY_PAGE_SIZE + 1,
+            offset: self.history.len(),
+        };
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                let history = b.storage.history().map_err(|e| e.to_string())?;
+                history.search(&query).map_err(|e| e.to_string())
+            },
+            move |state, result, cx| {
+                if state.history_gen != generation {
+                    return;
+                }
+                state.history_loading_more = false;
+                if let Ok(mut page) = result {
+                    state.history_has_more =
+                        Self::history_page_truncate(&mut page, Self::HISTORY_PAGE_SIZE);
+                    state.history.extend(page);
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub fn delete_history(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -1688,6 +1783,8 @@ impl AppState {
         let prev_selected = self.history_selected.take();
         let prev_count = self.history_count;
         self.history_count = 0;
+        self.history_has_more = false;
+        self.history_loading_more = false;
         self.run_bg(
             cx,
             |b| {
@@ -2615,6 +2712,92 @@ mod tests {
             .as_deref(),
             Some("rules: invalid (+2 more warnings)")
         );
+    }
+
+    fn sample_enhanced(text: &str, original: &str) -> Enhanced {
+        Enhanced {
+            text: text.into(),
+            original: original.into(),
+            model: "Claude Code".into(),
+            profile_id: None,
+            ms: 250,
+            bypassed: false,
+            quick: QuickSel::Auto,
+            fell_back: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn has_visible_result_handles_done_and_cancelled_restoration() {
+        let mut state = AppState::new();
+        assert!(!state.has_visible_result());
+
+        state.result = Some(sample_enhanced("enhanced", "original"));
+        state.phase = Phase::Done;
+        assert!(state.has_visible_result());
+
+        // Simula cancelamento de regeneração com resultado anterior restaurado.
+        state.phase = Phase::Cancelled;
+        assert!(state.has_visible_result());
+
+        for hidden in [
+            Phase::Idle,
+            Phase::Gathering,
+            Phase::Calling,
+            Phase::Failed("err".into()),
+        ] {
+            state.phase = hidden;
+            assert!(!state.has_visible_result());
+        }
+
+        // Cancelar primeira melhoria sem resultado anterior continua oculto.
+        state.result = None;
+        state.phase = Phase::Cancelled;
+        assert!(!state.has_visible_result());
+    }
+
+    #[test]
+    fn replace_result_text_undoable_pushes_undo_snapshot() {
+        let mut state = AppState::new();
+        state.result = Some(sample_enhanced("v2", "v1"));
+        assert!(state.push_result_undo_and_replace("v1".into()));
+        assert_eq!(state.result.as_ref().unwrap().text, "v1");
+        assert_eq!(state.undo.len(), 1);
+        assert_eq!(state.undo[0].result.as_ref().unwrap().text, "v2");
+        // Mesmo texto não empilha entrada redundante.
+        assert!(!state.push_result_undo_and_replace("v1".into()));
+        assert_eq!(state.undo.len(), 1);
+    }
+
+    #[test]
+    fn history_pagination_truncates_and_sets_has_more() {
+        let mk = |id| Entry {
+            id,
+            created_ms: id,
+            project: None,
+            model: "m".into(),
+            profile_id: "p".into(),
+            style: "balanced".into(),
+            original: "o".into(),
+            enhanced: "e".into(),
+            duration_ms: 10,
+        };
+        let mut exact: Vec<Entry> = (0..100).map(mk).collect();
+        assert!(!AppState::history_page_truncate(
+            &mut exact,
+            AppState::HISTORY_PAGE_SIZE
+        ));
+        assert_eq!(exact.len(), 100);
+
+        let mut extra: Vec<Entry> = (0..101).map(mk).collect();
+        assert!(AppState::history_page_truncate(
+            &mut extra,
+            AppState::HISTORY_PAGE_SIZE
+        ));
+        assert_eq!(extra.len(), 100);
     }
 }
 

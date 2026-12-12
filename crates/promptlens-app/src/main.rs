@@ -75,13 +75,18 @@ fn open_window(
                 if let Some(text) = &selection {
                     view.set_composer(text, window, cx);
                 }
-                view.focus_composer(window, cx);
+                // Uma sessão restaurada pode abrir direto no resultado, sem composer.
+                view.refocus(window, cx);
                 view
             });
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
-                let previous = editor.upgrade().map(|view| view.read(cx).previous);
-                if let Some(previous) = previous {
+                if let Some(view) = editor.upgrade() {
+                    let previous = {
+                        let v = view.read(cx);
+                        v.save_session(cx);
+                        v.previous
+                    };
                     close_window(window, cx, previous, PasteKind::None);
                 }
                 false

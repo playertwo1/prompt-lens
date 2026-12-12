@@ -678,6 +678,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Press Ctrl+T again to open the terminal.",
     ),
     (
+        "ui.confirm_discard_draft",
+        "Alterações não salvas no rascunho. Pressione Esc de novo para descartar.",
+        "Unsaved draft edits. Press Esc again to discard.",
+    ),
+    (
         "ui.paste_elevated",
         "A janela de destino roda como administrador e o Windows bloqueia a colagem automática. O texto está na área de transferência: cole com Ctrl+V.",
         "The target window runs as administrator and Windows blocks automatic pasting. The text is on the clipboard: paste with Ctrl+V.",
@@ -908,6 +913,44 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.pin_project", "Fixar projeto", "Pin project"),
     ("ui.unpin_project", "Desafixar projeto", "Unpin project"),
     ("ui.open_file", "Abrir arquivo", "Open file"),
+    // --- navegação, validação, histórico e revisão ---
+    ("ui.tab_navigate", "Navegar", "Navigate"),
+    (
+        "ui.style_empty",
+        "Nenhum estilo encontrado para \"{query}\".",
+        "No styles match \"{query}\".",
+    ),
+    (
+        "ui.base_url_required",
+        "Informe a URL base do provedor.",
+        "Enter the provider base URL.",
+    ),
+    (
+        "ui.model_required",
+        "Informe o modelo padrão.",
+        "Enter the default model.",
+    ),
+    (
+        "ui.command_required",
+        "Informe o comando da CLI.",
+        "Enter the CLI command.",
+    ),
+    ("ui.clear_filters", "Limpar filtros", "Clear filters"),
+    ("ui.load_more", "Carregar mais", "Load more"),
+    ("ui.loading_more", "Carregando…", "Loading…"),
+    ("ui.history_loaded", "{n} carregados", "{n} loaded"),
+    (
+        "ui.large_diff_notice",
+        "Texto muito longo para comparação palavra a palavra. Exibindo diferença simplificada.",
+        "Text is too large for word-by-word diff. Showing a simplified comparison.",
+    ),
+    ("ui.hunk_revert_title", "Reverter trechos", "Revert hunks"),
+    (
+        "ui.hunk_overflow",
+        "+{n} alterações ocultas",
+        "+{n} more changes hidden",
+    ),
+    ("ui.quick_choice_group", "Opções {n}", "Options {n}"),
 ];
 
 fn find(key: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
