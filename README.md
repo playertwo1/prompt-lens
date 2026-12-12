@@ -1,106 +1,177 @@
 <p align="center">
-  <img src="assets/promptlens-icon.png" alt="Ícone do PromptLens" width="88">
+  <img src="assets/promptlens-icon.png" alt="" width="84">
 </p>
 
 <h1 align="center">PromptLens</h1>
 
-<p align="center"><strong>Melhore seus prompts com o contexto do projeto sem sair da janela em que você está.</strong></p>
-
-<p align="center">Windows · Rust + GPUI · Português e inglês</p>
+<p align="center"><strong>Escreva uma ideia, escolha o contexto e leve o prompt de volta ao seu editor.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.exe"><img src="https://img.shields.io/badge/Baixar%20v0.1.1-Windows%20x64-FB923C?style=for-the-badge" alt="Baixar PromptLens v0.1.1 para Windows x64 (.exe)"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><strong>Baixar a versão mais recente para Windows x64</strong></a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.zip"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20v0.1.1-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador do PromptLens v0.1.1"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.exe"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20v0.1.1-475569?style=for-the-badge" alt="Baixar executável do PromptLens v0.1.1"></a>
+</p>
 
 <p align="center">
-  <a href="#instalação-no-windows">Instalação</a> ·
-  <a href="#primeiro-prompt">Primeiro prompt</a> ·
-  <a href="#três-modos-de-uso">Modos de uso</a> ·
+  <a href="#instalação">Instalação</a> ·
+  <a href="#primeiro-uso">Primeiro uso</a> ·
+  <a href="#contexto-do-projeto">Contexto</a> ·
+  <a href="#quick-prompts">Quick Prompts</a> ·
   <a href="#atalhos">Atalhos</a>
 </p>
 
-![PromptLens no Windows com o compositor, os oito slots de Quick Prompts e o botão Mini ao lado dos controles da janela](docs/design/promptlens-flutuante-windows.png)
+O **PromptLens** é um aplicativo para Windows que ajuda você a escrever instruções para agentes de IA. Imagine que você esteja no terminal e precise explicar um bug. Com <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Espaço</kbd>, abra o PromptLens, descreva o sintoma e selecione a pasta do projeto. O app pode reunir regras, trechos de código e mudanças do Git para ajudar o modelo a reformular seu pedido.
 
-O **PromptLens** é um aplicativo de bandeja para quem usa agentes de IA no terminal, no editor ou no navegador. Abra pelo atalho global, escreva o que quer fazer e escolha quanto contexto incluir. Você pode revisar o resultado e colá-lo de volta no aplicativo em que estava, sem enviar a mensagem automaticamente.
+Você revisa o texto e decide quando colar. Para tarefas recorrentes, pode reutilizar uma instrução salva com um atalho, mesmo sem um modelo configurado.
 
-## Instalação no Windows
+![Janela flutuante no Windows com um pedido de investigação e os atalhos Revisão, Testes e Resumo](docs/design/promptlens-flutuante-windows.png)
 
-Para instalar como programa do Windows, baixe o [ZIP com instalador](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/PromptLens-v0.1.1-windows-x64.zip), extraia todos os arquivos e execute na pasta extraída:
+## Um exemplo de ponta a ponta
+
+**Rascunho**
+
+> Os filtros somem quando reabro o app. Investigue a causa e proponha um teste de regressão.
+
+**Uma possível reformulação** com o estilo **Bug Fix** e o contexto **Profundo**
+
+> Reproduza o problema aplicando um filtro, fechando o app e abrindo-o de novo. Verifique onde a seleção é salva e em que ordem a tela carrega as preferências. Confira se alguma mudança recente alterou essa sequência. Identifique a causa com referências aos arquivos e proponha um teste que falhe quando o filtro for perdido. Preserve as demais preferências do usuário.
+
+O exemplo é ilustrativo. O resultado depende do modelo, das instruções e dos arquivos selecionados. O PromptLens prepara o pedido. A investigação começa quando você o envia ao agente.
+
+```mermaid
+flowchart LR
+    A["Rascunho"] --> B["Melhorar com IA"]
+    C["Contexto selecionado"] --> B
+    B --> D["Revisar e editar"]
+    E["Quick Prompt local"] --> D
+    D --> F["Copiar"]
+    D --> G["Colar na janela anterior"]
+    classDef accent fill:#fb923c,color:#161213,stroke:#c65d13
+    class D accent
+```
+
+## Instalação
+
+1. Baixe o **ZIP com instalador** na [última versão](https://github.com/playertwo1/prompt-lens/releases/latest) e extraia todos os arquivos na mesma pasta.
+2. Se estiver atualizando, salve o rascunho aberto e escolha **Sair** no ícone da bandeja.
+3. Abra o PowerShell na pasta extraída e execute o comando abaixo.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
 ```
 
-Consulte as [notas da versão e os hashes SHA-256](https://github.com/playertwo1/prompt-lens/releases/tag/v0.1.1) se quiser verificar o download.
+Abra **PromptLens** pelo Menu Iniciar, pelo atalho na Área de Trabalho ou com <kbd>Win</kbd> + <kbd>R</kbd> → `promptlens`. Em **Configurações**, você pode ativar a inicialização com o Windows, gravar outro atalho e escolher entre português e inglês.
 
-### Compilar a partir do código-fonte
+O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.1/SHA256SUMS.txt).
 
+## Primeiro uso
 
-Você precisa de **Git**, **Rust/Cargo** e das ferramentas de compilação **MSVC** com o **Windows SDK**. No PowerShell:
+1. **Escolha o modelo.** Clique em **Expandir → Modelos**. Use uma sessão autenticada do Claude Code, Codex CLI ou Agy CLI. Você também pode adicionar um provedor por API ou um servidor local compatível, como o LM Studio.
+2. **Abra o app de destino.** Posicione o cursor no editor, navegador ou terminal em que quer usar o texto. Acione o atalho global do PromptLens.
+3. **Escolha o contexto.** Use `Ctrl+O` para adicionar uma pasta ou **Sem projeto** para um pedido geral. Selecione um estilo como **Bug Fix**, **Refactor** ou **Code Review**.
+4. **Revise e cole.** Pressione `Enter` para melhorar o texto. Leia o resultado e use `Ctrl+Enter` para colá-lo na janela anterior. O envio da mensagem fica por sua conta.
+
+Se o terminal exigir `Ctrl+Shift+V`, escolha essa combinação nas configurações de colagem. Você também pode usar **Copiar** e colar manualmente.
+
+<details>
+<summary>Como configurar o primeiro provedor se a lista estiver vazia</summary>
+
+Se você já instalou uma CLI, clique em **Detectar novamente**. Para configurar uma API ou servidor local, clique em **Adicionar provedor** abaixo da lista e escolha o serviço. Ao usar uma CLI, faça login no próprio terminal antes de melhorar seu primeiro prompt.
+
+![Workbench no primeiro uso, com as três CLIs disponíveis para detecção e o botão Adicionar provedor](docs/design/promptlens-modelos.png)
+
+</details>
+
+### Três maneiras de trabalhar
+
+| Janela | Como usar |
+| --- | --- |
+| **Flutuante** | Abra pelo atalho global para melhorar um pedido, anexar material ou usar um dos oito atalhos rápidos. |
+| **Workbench** | Clique em **Expandir** para organizar os Quick Prompts, escolher modelos, definir regras e estruturas ou recuperar um pedido no histórico. |
+| **Mini** | Clique em **Mini** e escolha um dos quatro cantos pelas setas. Com **Auto-ocultar**, a janela ociosa se recolhe e reaparece quando você passa o mouse sobre a aba. |
+
+<p align="center">
+  <img src="docs/design/promptlens-mini.png" width="440" alt="Modo Mini com as quatro setas de encaixe, o rascunho e as ações Melhorar, Colar e Copiar">
+</p>
+
+## Contexto do projeto
+
+Abra o seletor com `Ctrl+L`. Para começar, use **Padrão**. Passe para **Profundo** quando a pergunta depender das mudanças recentes no código.
+
+![Limites de contexto em caracteres. Desligado 0, Básico 1.000, Padrão 12.000, Profundo 28.000 e Máximo 45.000.](docs/design/contexto-por-nivel.png)
+
+| Nível | Quando escolher |
+| --- | --- |
+| **Desligado** | Você quer reformular apenas o pedido, sem coleta automática do projeto. |
+| **Básico** | Basta identificar o projeto, a branch e o agente de destino, quando disponíveis. |
+| **Padrão** | A tarefa precisa das convenções do repositório, do README, da estrutura de pastas ou das tecnologias usadas. |
+| **Profundo** | Você quer investigar um bug ou revisar alterações com trechos relevantes, histórico e diferenças do Git. |
+| **Máximo** | A tarefa abrange várias partes do projeto e pede mais espaço para trechos de código. O motor pode selecionar até dez arquivos relevantes. |
+
+O gráfico mostra o espaço reservado ao conteúdo dos itens de contexto. O volume real depende da pasta, das permissões e da seleção. A interface estima tokens, enquanto o motor usa caracteres para limitar esse bloco. [Limites no código](crates/promptlens-core/src/context/mod.rs) · [Ordem de prioridade](crates/promptlens-core/src/context/format.rs)
+
+## Quick Prompts
+
+Abra **Expandir → Quick Prompts → Novo snippet**. Dê o título **Revisão**, cole o exemplo abaixo e fixe-o no slot **1**.
+
+```text
+Revise as alterações da branch {{branch}} em {{workspace}}.
+Priorize regressões e cite o arquivo afetado em cada achado.
+```
+
+Use `Ctrl+1` para preencher o texto. Em um projeto chamado `loja` na branch `fix/filtros`, a primeira linha vira “Revise as alterações da branch fix/filtros em loja.”
+
+- Por padrão, o texto entra no rascunho. Marque **Enviar direto** para colar na janela anterior.
+- **Append** ou `Shift` + clique acrescenta o trecho ao rascunho atual.
+- Os slots vão de **1 a 8**. Um atalho específico do projeto tem prioridade sobre o global de mesmo número.
+- A variável `{{clipboard}}` insere o conteúdo da área de transferência. Confira o texto antes de compartilhá-lo.
+
+A expansão acontece no computador. Você só precisa de um modelo se quiser pedir à IA que melhore o texto.
+
+## Modelos e privacidade
+
+Em **Modelos**, organize os agentes na ordem em que devem ser usados e escolha modelo e esforço quando disponíveis. Com **fallback automático**, o próximo provedor pode receber o pedido se o primeiro falhar. Você escolhe quais erros autorizam a troca.
+
+- **O que vai para o modelo** inclui o pedido, as instruções e o contexto selecionado. Confira os itens marcados e os provedores de reserva, especialmente em projetos privados. O app mascara padrões de segredos reconhecidos.
+- **O que fica no Windows** inclui configurações e histórico local em `%APPDATA%\PromptLens`. O histórico usa SQLite e pode ser desativado. As chaves de API salvas ficam no Gerenciador de Credenciais do Windows.
+- **Sincronização opcional** permite compartilhar configurações por arquivo JSON. As chaves de API ficam fora da exportação.
+
+## Atalhos
+
+| Teclas | Ação |
+| --- | --- |
+| `Ctrl+Shift+Espaço` | Abrir o PromptLens com o atalho global padrão |
+| `Ctrl+O` / `Ctrl+P` | Adicionar pasta / escolher projeto |
+| `Ctrl+L` / `Ctrl+/` | Escolher nível de contexto / abrir skills |
+| `Enter` / `Ctrl+Enter` | Melhorar / colar de volta |
+| `Ctrl+1` a `Ctrl+8` | Usar um Quick Prompt fixado |
+| `Ctrl+T` | Escolher um agente para abrir em terminal externo |
+| `Ctrl+Shift+E` | Alternar entre Flutuante e Workbench ou sair do Mini |
+| `Esc` | Fechar a sobreposição ativa ou recolher a janela para a bandeja |
+
+## Desenvolvimento
+
+O PromptLens usa Rust e GPUI. Para compilar no Windows, instale Git, Rust com Cargo, as ferramentas de compilação MSVC e o Windows SDK.
 
 ```powershell
 git clone https://github.com/playertwo1/prompt-lens.git
 cd prompt-lens
+cargo test --workspace --locked
 cargo build --release --locked
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
 ```
 
-Abra **PromptLens** pelo Menu Iniciar, pelo atalho na Área de Trabalho ou com `Win+R` → `promptlens`. O instalador registra o programa em **Aplicativos instalados** e coloca o executável em `%LOCALAPPDATA%\PromptLens`.
+Para atualizar a partir de um clone, rode `git pull --ff-only` e repita a compilação e a instalação.
 
-Para atualizar a partir de um clone, rode `git pull --ff-only` e repita o build e a instalação. Para iniciar junto com o Windows na bandeja, ative a opção em **Configurações**. A desinstalação pelo Windows preserva os dados em `%APPDATA%\PromptLens`.
-
-## Primeiro prompt
-
-1. Abra **Modelos** no Workbench. Selecione **Claude Code**, **Codex CLI** ou **Agy CLI** já configurado na sua máquina, ou adicione um provedor por API. Escolha modelo e esforço conforme as opções do agente.
-2. Volte ao seu editor ou terminal e pressione **Ctrl+Shift+Espaço**, o atalho global padrão. Se ele estiver ocupado, grave outra combinação em **Configurações**.
-3. Escolha um projeto ou use **Sem projeto**. Digite um pedido como “Investigue por que os filtros somem ao reabrir o app. Preserve os dados salvos e proponha um teste de regressão.”
-4. Pressione **Enter** para melhorar. Revise a resposta e pressione **Ctrl+Enter** para colar na janela anterior. Se a colagem automática falhar, cole manualmente da área de transferência.
-
-## Três modos de uso
-
-| Modo | Quando usar |
+| Componente | Responsabilidade |
 | --- | --- |
-| **Flutuante** | Escrever e melhorar um prompt com poucos cliques. A barra abre centralizada com o compositor, os presets e os slots rápidos. |
-| **Workbench** | Use **Expandir** para abrir a janela completa e gerenciar modelos, regras, estruturas, histórico, atalhos e Quick Prompts. |
-| **Mini** | Clique em **Mini**, ao lado de minimizar e fechar, para encaixar o PromptLens em um dos quatro cantos. Com **Auto-ocultar** ativo, a janela recolhe quando está ociosa e reaparece ao passar o mouse sobre a aba do canto. |
+| [promptlens-core](crates/promptlens-core) | Contexto, prompts, provedores, fallback e armazenamento |
+| [promptlens-platform](crates/promptlens-platform) | Bandeja, atalhos, colagem e credenciais do Windows |
+| [promptlens-app](crates/promptlens-app) | Interface GPUI, modelos e modos de janela |
 
-## Contexto, modelos e Quick Prompts
+[Arquitetura](docs/ARCHITECTURE.md) · [Design](DESIGN.md) · [Roadmap](ROADMAP.md) · [Ideias para futuras versões](docs/REFERENCIAS-E-MELHORIAS.md) · [Decisões do projeto](docs/questionario/2026-12-10-prompt-lens.md)
 
-- **Contexto do projeto.** Selecione um dos cinco níveis, de `Off` a `Max`. Conforme o nível, o PromptLens inclui informações como estrutura de arquivos, regras do repositório e mudanças no Git. Revise a seleção antes de enviar.
-- **Modelos e fallback.** Monte uma ordem de preferência com CLIs, provedores por API e endpoints locais compatíveis. O fallback pode tentar o próximo modelo quando o atual responde com erro recuperável.
-- **Quick Prompts.** Organize modelos de texto em pastas globais ou por projeto e fixe até oito atalhos por escopo. Use `{{branch}}`, `{{workspace}}` e `{{clipboard}}` para preencher campos dinamicamente. A expansão dos Quick Prompts é local e dispensa uma chamada ao modelo.
-- **Dados e privacidade.** O PromptLens mantém configurações e histórico no computador, guarda chaves no Gerenciador de Credenciais do Windows e mascara segredos reconhecidos no contexto. A melhoria via serviço remoto envia ao agente escolhido o prompt e o contexto selecionado. A sincronização opcional usa um arquivo JSON e exclui as chaves de API.
-
-## Atalhos
-
-| Atalho | Ação |
-| --- | --- |
-| `Ctrl+Shift+Espaço` | Abre a janela flutuante. Configurável. |
-| `Enter` | Melhora o prompt. |
-| `Ctrl+Enter` | Cola o resultado na janela anterior. |
-| `Ctrl+T` | Abre o menu de agentes para execução em terminal externo. |
-| `Ctrl+/` | Abre as skills do projeto. |
-| `Ctrl+1` a `Ctrl+8` | Aciona um slot de Quick Prompt. |
-| `Shift` + clique em um Quick Prompt | Acrescenta o texto ao rascunho. |
-| `Ctrl+Shift+E` | Alterna entre a janela flutuante e o Workbench ou sai do Mini. |
-| `Esc` | Fecha a sobreposição ativa ou recolhe a janela para a bandeja. |
-
-## Desenvolvimento
-
-| Crate | Responsabilidade |
-| --- | --- |
-| [promptlens-core](crates/promptlens-core) | Contexto, prompts, provedores, fallback, Quick Prompts e armazenamento. |
-| [promptlens-platform](crates/promptlens-platform) | Integração com o Windows, incluindo bandeja, atalho global, colagem e credenciais. |
-| [promptlens-app](crates/promptlens-app) | Interface GPUI e os três modos de janela. |
-
-```powershell
-cargo test --workspace --locked
-```
-
-- [Arquitetura](docs/ARCHITECTURE.md)
-- [Design](DESIGN.md)
-- [Roadmap](ROADMAP.md)
-- [Decisões do projeto](docs/questionario/2026-12-10-prompt-lens.md)
-
-O PromptLens nasceu do fork [Orca Enhance Prompt](https://github.com/playertwo1/orca-enhance-prompt) e incorporou ideias de [Orca Quick Prompts](https://github.com/yohangwak/orca-quick-prompts). O manifesto Cargo declara licença MIT.
+O PromptLens nasceu de um fork do [Orca Enhance Prompt](https://github.com/cattfan/orca-enhance-prompt) e incorporou ideias de [Orca Quick Prompts](https://github.com/yohangwak/orca-quick-prompts). O [manifesto Cargo](Cargo.toml) declara licença MIT.
