@@ -44,8 +44,7 @@ fn toggle_row(
 fn text_row(
     this: &PromptLens,
     ui: &Ui,
-    id: &'static str,
-    label: &'static str,
+    (id, label): (&'static str, &'static str),
     input: &gpui::Entity<gpui_component::input::InputState>,
     note: Option<String>,
     on_apply: impl Fn(&mut PromptLens, &mut gpui::Window, &mut Context<PromptLens>) + 'static,
@@ -394,8 +393,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            "apply-terminal",
-            "ui.external_terminal",
+            ("apply-terminal", "ui.external_terminal"),
             &this.inp.terminal,
             None,
             |this, _w, cx| {
@@ -411,8 +409,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            "apply-editor",
-            "ui.editor",
+            ("apply-editor", "ui.editor"),
             &this.inp.editor,
             None,
             |this, _w, cx| {
@@ -428,8 +425,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            "apply-cli-template",
-            "ui.cli_template",
+            ("apply-cli-template", "ui.cli_template"),
             &this.inp.cli_template,
             Some(ui.l.t("ui.cli_template_note").to_string()),
             |this, _w, cx| {
@@ -635,8 +631,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            "apply-sync",
-            "ui.sync_file",
+            ("apply-sync", "ui.sync_file"),
             &this.inp.sync_path,
             Some(ui.l.t("ui.sync_note").to_string()),
             |this, _w, cx| {

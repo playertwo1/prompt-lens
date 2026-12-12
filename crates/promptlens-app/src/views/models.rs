@@ -1054,11 +1054,13 @@ pub fn provider_modal(
                         cx.stop_propagation();
                         trap_modal_tab(&tab_order, event.keystroke.modifiers.shift, window, cx);
                     }
-                    "enter" if no_mods && !event.keystroke.modifiers.shift => {
-                        if input_handles.iter().any(|h| h.is_focused(window)) {
-                            cx.stop_propagation();
-                            this.save_provider_modal(window, cx);
-                        }
+                    "enter"
+                        if no_mods
+                            && !event.keystroke.modifiers.shift
+                            && input_handles.iter().any(|h| h.is_focused(window)) =>
+                    {
+                        cx.stop_propagation();
+                        this.save_provider_modal(window, cx);
                     }
                     _ => {}
                 }
