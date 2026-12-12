@@ -309,7 +309,7 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
 
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
-    let ctrl_shift = s.prefs.paste_shortcut == "ctrl-shift-v";
+    let ctrl_shift = s.prefs.paste_shift();
     let theme = s.theme;
     let lang = s.lang;
 

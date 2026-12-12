@@ -335,10 +335,11 @@ pub fn resolve_key(
         };
     }
     let var = preset_or_custom(&p.preset).env;
-    if allow_env_keys && !var.is_empty() {
-        if let Some(k) = env(var).filter(|k| !k.trim().is_empty()) {
-            return found(Some(k), KeySource::Env);
-        }
+    if allow_env_keys
+        && !var.is_empty()
+        && let Some(k) = env(var).filter(|k| !k.trim().is_empty())
+    {
+        return found(Some(k), KeySource::Env);
     }
     ResolvedKey {
         key: None,

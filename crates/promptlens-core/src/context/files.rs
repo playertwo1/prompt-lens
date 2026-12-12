@@ -122,12 +122,11 @@ fn is_sensitive_name(name: &str) -> bool {
     if n.starts_with("password") && (n.ends_with(".txt") || n.ends_with(".csv")) {
         return true;
     }
-    if n.ends_with(".json") {
-        if let Some(i) = n.find("service") {
-            if n[i + 7..].contains("account") {
-                return true;
-            }
-        }
+    if n.ends_with(".json")
+        && let Some(i) = n.find("service")
+        && n[i + 7..].contains("account")
+    {
+        return true;
     }
     for word in SENSITIVE_WORDS {
         let mut from = 0;
@@ -188,16 +187,16 @@ pub fn is_agent_config(path: &str) -> bool {
     if name == "settings.local.json" {
         return true;
     }
-    if let Some(rest) = name.strip_prefix('.').unwrap_or(name).strip_prefix("mcp") {
-        if let Some(mid) = rest.strip_suffix(".json") {
-            let ok = mid.is_empty()
-                || (mid.starts_with(['.', '_', '-'])
-                    && mid
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)));
-            if ok {
-                return true;
-            }
+    if let Some(rest) = name.strip_prefix('.').unwrap_or(name).strip_prefix("mcp")
+        && let Some(mid) = rest.strip_suffix(".json")
+    {
+        let ok = mid.is_empty()
+            || (mid.starts_with(['.', '_', '-'])
+                && mid
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)));
+        if ok {
+            return true;
         }
     }
     let parent = it.next().unwrap_or("");
@@ -513,12 +512,12 @@ pub fn walk_files(
     for entry in walker {
         cancel.check()?;
         let Ok(entry) = entry else { continue };
-        if entry.file_type().is_some_and(|t| t.is_file()) {
-            if let Some(rel) = rel_path(root, entry.path()) {
-                out.push(rel);
-                if out.len() >= max_files {
-                    break;
-                }
+        if entry.file_type().is_some_and(|t| t.is_file())
+            && let Some(rel) = rel_path(root, entry.path())
+        {
+            out.push(rel);
+            if out.len() >= max_files {
+                break;
             }
         }
     }
@@ -584,13 +583,13 @@ pub fn walk_agent_dirs(root: &Path, cancel: &CancellationToken) -> Result<Vec<St
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
-            if let Some(rel) = rel_path(root, entry.path()) {
-                if !is_sensitive(&rel) {
-                    out.push(rel);
-                    count += 1;
-                    if count >= AGENT_DIR_MAX_FILES {
-                        break;
-                    }
+            if let Some(rel) = rel_path(root, entry.path())
+                && !is_sensitive(&rel)
+            {
+                out.push(rel);
+                count += 1;
+                if count >= AGENT_DIR_MAX_FILES {
+                    break;
                 }
             }
         }
@@ -622,7 +621,8 @@ pub fn dedup_keep_order(items: impl IntoIterator<Item = String>) -> Vec<String> 
 /// os arquivos da raiz em ordem alfabética.
 pub fn tree_summary(files: &[String], max_lines: usize) -> String {
     use std::collections::BTreeMap;
-    let mut dirs: BTreeMap<String, (usize, BTreeMap<String, usize>, Vec<String>)> = BTreeMap::new();
+    type DirSummary = (usize, BTreeMap<String, usize>, Vec<String>);
+    let mut dirs: BTreeMap<String, DirSummary> = BTreeMap::new();
     let mut top_files: Vec<String> = Vec::new();
     for f in files {
         let parts: Vec<&str> = f.split('/').collect();
@@ -694,10 +694,10 @@ pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
     let mut prev: Option<usize> = None;
     for i in keep {
         let line = format!("{}: {}", i + 1, clip(lines[i], 240));
-        if let Some(p) = prev {
-            if i != p + 1 {
-                out.push("…".to_string());
-            }
+        if let Some(p) = prev
+            && i != p + 1
+        {
+            out.push("…".to_string());
         }
         if size + line.chars().count() > max_chars {
             out.push("…".to_string());

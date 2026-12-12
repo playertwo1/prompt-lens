@@ -146,11 +146,7 @@ pub struct ProfileStats {
 
 impl ProfileStats {
     pub fn average_ms(&self) -> u64 {
-        if self.runs == 0 {
-            0
-        } else {
-            self.total_ms / self.runs
-        }
+        self.total_ms.checked_div(self.runs).unwrap_or(0)
     }
 }
 

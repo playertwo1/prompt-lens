@@ -5,7 +5,7 @@
 
 use crate::i18n::{L, trx};
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Mode, QuickSel, StateEvent, Tab};
+use crate::state::{AppState, Mode, StateEvent, Tab};
 use crate::theme::{
     self, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_SIZE,
 };
@@ -1255,9 +1255,4 @@ pub fn clipboard_image(item: &ClipboardItem) -> Option<(String, Vec<u8>)> {
 pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
     ui.field_frame()
         .child(Input::new(state).appearance(false).bordered(false))
-}
-
-/// Quick mode atual → rótulo curto.
-pub fn quick_label(l: L, quick: &QuickSel) -> SharedString {
-    l.t(quick.label_key())
 }

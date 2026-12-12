@@ -199,10 +199,10 @@ pub fn sanitize_library(lib: QuickLibrary) -> QuickLibrary {
         p.scope = clean_scope(p.scope);
         p.folder_id = p.folder_id.filter(|id| folder_ids.contains(id.as_str()));
         p.pin_slot = p.pin_slot.filter(|s| (1..=SLOT_COUNT as u8).contains(s));
-        if let Some(slot) = p.pin_slot {
-            if !taken.insert((p.scope.clone(), slot)) {
-                p.pin_slot = None;
-            }
+        if let Some(slot) = p.pin_slot
+            && !taken.insert((p.scope.clone(), slot))
+        {
+            p.pin_slot = None;
         }
         prompts.push(p);
         if prompts.len() >= MAX_QUICK_PROMPTS {

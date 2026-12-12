@@ -3,11 +3,10 @@
 
 use crate::i18n::L;
 use crate::theme::{
-    Fonts, Palette, RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
+    Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
 };
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Stateful, Styled,
-    div, prelude::*, px,
+    Div, FontWeight, ParentElement, Rgba, SharedString, Stateful, Styled, div, prelude::*, px,
 };
 
 /// Tudo o que as views precisam para desenhar: paleta, fontes e idioma.
@@ -120,10 +119,6 @@ impl Ui {
 
     pub fn divider(&self) -> Div {
         div().h(px(1.)).w_full().bg(self.p.border())
-    }
-
-    pub fn vdivider(&self) -> Div {
-        div().w(px(1.)).h_full().bg(self.p.border())
     }
 
     /// Pill de modo rápido; ativa usa o tint do acento.
@@ -404,15 +399,6 @@ impl Ui {
             .occlude()
     }
 
-    /// Superfície da command bar (`14px` + anel `primary/25`).
-    pub fn command_surface(&self) -> Div {
-        div()
-            .rounded(px(RADIUS_LG))
-            .border_1()
-            .border_color(self.p.primary_ring())
-            .bg(self.p.surface())
-    }
-
     pub fn scroll_hint(&self) -> Div {
         self.micro(self.l.t("ui.scroll_more"))
             .text_color(self.p.muted())
@@ -431,9 +417,5 @@ impl Ui {
             .bg(self.p.card())
             .px(px(8.))
             .py(px(4.))
-    }
-
-    pub fn boxed(&self, el: impl IntoElement) -> AnyElement {
-        el.into_any_element()
     }
 }

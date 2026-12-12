@@ -430,10 +430,10 @@ impl ContextEngine {
         {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
-            if let Some((at, st)) = cache.get(&key) {
-                if at.elapsed() < STATIC_TTL {
-                    return Ok(Arc::clone(st));
-                }
+            if let Some((at, st)) = cache.get(&key)
+                && at.elapsed() < STATIC_TTL
+            {
+                return Ok(Arc::clone(st));
             }
         }
         let st = Arc::new(build_static(root, opts, cancel)?);
@@ -554,12 +554,12 @@ impl ContextEngine {
             } else {
                 root.map(Path::to_path_buf)
             };
-            if let Some(base) = base {
-                if let Some((item, m)) = ecosystem::read_capability_body(&base, cap_) {
-                    masked += m;
-                    invoked_capability = Some(cap_.path.clone());
-                    items.push(item);
-                }
+            if let Some(base) = base
+                && let Some((item, m)) = ecosystem::read_capability_body(&base, cap_)
+            {
+                masked += m;
+                invoked_capability = Some(cap_.path.clone());
+                items.push(item);
             }
         }
         cancel.check()?;
@@ -892,22 +892,22 @@ fn relevant_files(
         let threads = std::thread::available_parallelism()
             .map_or(2, |n| n.get())
             .min(8);
-        let results: Vec<Result<Vec<(String, Vec<usize>)>, Cancelled>> =
-            if pool.len() < 64 || threads < 2 {
-                vec![scan(&pool)]
-            } else {
-                let chunk = pool.len().div_ceil(threads);
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = pool
-                        .chunks(chunk)
-                        .map(|part| scope.spawn(|| scan(part)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or(Err(Cancelled)))
-                        .collect()
-                })
-            };
+        type ScanResult = Result<Vec<(String, Vec<usize>)>, Cancelled>;
+        let results: Vec<ScanResult> = if pool.len() < 64 || threads < 2 {
+            vec![scan(&pool)]
+        } else {
+            let chunk = pool.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pool
+                    .chunks(chunk)
+                    .map(|part| scope.spawn(|| scan(part)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                    .collect()
+            })
+        };
         for r in results {
             for (path, counts) in r? {
                 for (i, n) in counts.into_iter().enumerate() {

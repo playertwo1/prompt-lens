@@ -342,13 +342,13 @@ pub fn read_project_rules(
             .iter()
             .filter(|f| !f.contains('/'))
             .find(|f| README_NAME.is_match(basename(f)).unwrap_or(false));
-        if let Some(rel) = readme {
-            if let Some(text) = read_masked(root, rel, 200_000, &mut out.masked) {
-                let digest = readme_digest(&text, 3500.min(budget - used));
-                if !digest.is_empty() {
-                    out.readme =
-                        Some(Item::new("readme", "file", rel, digest).with_note("README digest"));
-                }
+        if let Some(rel) = readme
+            && let Some(text) = read_masked(root, rel, 200_000, &mut out.masked)
+        {
+            let digest = readme_digest(&text, 3500.min(budget - used));
+            if !digest.is_empty() {
+                out.readme =
+                    Some(Item::new("readme", "file", rel, digest).with_note("README digest"));
             }
         }
     }

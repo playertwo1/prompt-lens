@@ -208,7 +208,7 @@ pub fn personal_files(home: &Path, cancel: &CancellationToken) -> Result<Vec<Str
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_dir() {
-                    if depth + 1 <= PERSONAL_MAX_DEPTH + 1 {
+                    if depth <= PERSONAL_MAX_DEPTH {
                         stack.push((p, depth + 1));
                     }
                 } else if let Ok(rel) = p.strip_prefix(home) {

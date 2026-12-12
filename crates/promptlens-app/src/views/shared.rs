@@ -12,7 +12,6 @@ use gpui::{
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
-use promptlens_core::fallback::FallbackOn;
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
@@ -1763,11 +1762,4 @@ pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
             .text_color(p.danger())
             .into_any_element(),
     })
-}
-
-pub fn fallback_on_label(ui: &Ui, on: FallbackOn) -> SharedString {
-    match on {
-        FallbackOn::Transient => ui.l.t("models.fallback_transient"),
-        FallbackOn::Any => ui.l.t("models.fallback_any"),
-    }
 }

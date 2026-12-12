@@ -1618,14 +1618,6 @@ impl AppState {
         self.persist_quick(lib, cx);
     }
 
-    /// Fixa/desafixa um snippet num slot. Só mexe no slot pedido (e no ocupante dele).
-    pub fn set_quick_slot(&mut self, id: &str, slot: Option<u8>, cx: &mut Context<Self>) {
-        let mut lib = self.quick_lib.clone();
-        if assign_slot(&mut lib.prompts, id, slot, now_ms()) {
-            self.persist_quick(lib, cx);
-        }
-    }
-
     pub fn save_quick_folder(&mut self, mut folder: QuickFolder, cx: &mut Context<Self>) {
         if folder.id.is_empty() {
             folder.id = new_id();

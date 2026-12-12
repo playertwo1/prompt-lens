@@ -2,16 +2,15 @@
 //!
 //! Nenhuma cor fora desta tabela é usada pela interface. O piso tipográfico é `11px`.
 
-use gpui::{App, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
+use gpui::{App, Hsla, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
 /// Menor tamanho de texto funcional permitido pelo design (`label-sm`).
+#[cfg(test)]
 pub const MIN_TEXT_PX: f32 = 11.0;
 pub const TEXT_BODY: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 pub const TEXT_MICRO: f32 = 11.0;
-pub const TEXT_TITLE_LG: f32 = 18.0;
-pub const TEXT_TITLE_MD: f32 = 15.0;
 
 pub const RADIUS_LG: f32 = 14.0;
 pub const RADIUS_MD: f32 = 10.0;
@@ -230,10 +229,6 @@ impl Fonts {
 
 pub fn hsla(c: Rgba) -> Hsla {
     c.into()
-}
-
-pub fn px_f(v: f32) -> Pixels {
-    px(v)
 }
 
 /// Aplica a paleta ao tema do `gpui-component` (campos de texto, scrollbars, cursor).
