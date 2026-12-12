@@ -222,14 +222,23 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                                 .items_center()
                                 .gap(px(8.))
                                 .when(openable, |d| {
-                                    d.child(ui.btn_ghost(("ctx-open", i), "↗").on_click(
-                                        cx.listener(move |this, _, _w, cx| {
-                                            cx.stop_propagation();
-                                            let label = open_label.clone();
-                                            this.st
-                                                .update(cx, |s, cx| s.open_context_file(label, cx));
-                                        }),
-                                    ))
+                                    d.child(
+                                        ui.icon_btn(
+                                            ("ctx-open", i),
+                                            "↗",
+                                            ui.l.t("ui.open_file"),
+                                            true,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _w, cx| {
+                                                cx.stop_propagation();
+                                                let label = open_label.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.open_context_file(label, cx)
+                                                });
+                                            }),
+                                        ),
+                                    )
                                 })
                                 .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
                                     p.warning()
@@ -430,7 +439,11 @@ fn right_column(
                 .border_t_1()
                 .border_color(p.border())
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted()))
-                .child(delivery_bar(ui, cx)),
+                .child(delivery_bar(
+                    ui,
+                    !s.phase.busy() && this.has_delivery_text(cx),
+                    cx,
+                )),
         )
 }
 pub fn render(

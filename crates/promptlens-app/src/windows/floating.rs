@@ -64,9 +64,10 @@ pub fn render(
             footer_input(ui, s, cx).into_any_element(),
         )
     } else if has_result {
+        let can_deliver = !busy && this.has_delivery_text(cx);
         (
             result_body(this, ui, s, cx),
-            footer_result(ui, cx).into_any_element(),
+            footer_result(ui, can_deliver, cx).into_any_element(),
         )
     } else {
         (
@@ -164,7 +165,7 @@ fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoEle
         )
 }
 
-fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer_result(ui: &Ui, can_deliver: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
@@ -181,7 +182,7 @@ fn footer_result(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
                 .flex_col()
                 .items_end()
                 .gap(px(2.))
-                .child(delivery_bar(ui, cx))
+                .child(delivery_bar(ui, can_deliver, cx))
                 .child(
                     ui.micro(ui.l.t("ui.paste_hint"))
                         .text_size(px(TEXT_MICRO))

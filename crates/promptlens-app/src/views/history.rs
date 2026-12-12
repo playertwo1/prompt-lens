@@ -308,7 +308,13 @@ pub fn render(
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .children(selected.map(|e| detail(this, ui, e, cx))),
+                        .when_some(selected, |d, e| d.child(detail(this, ui, e, cx)))
+                        .when(selected.is_none(), |d| {
+                            d.flex()
+                                .items_center()
+                                .justify_center()
+                                .child(ui.body_sm(ui.l.t("ui.history_pick")).text_color(p.muted()))
+                        }),
                 ),
         )
         .into_any_element()

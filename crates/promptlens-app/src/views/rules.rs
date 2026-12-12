@@ -1,7 +1,7 @@
 //! Aba **Regras & Estruturas** (T5 + T14): regras globais/do projeto e estruturas de prompt,
 //! com editor markdown.
 
-use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input};
+use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input_state};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
 use crate::widgets::Ui;
@@ -28,6 +28,7 @@ impl PromptLens {
         self.rule_edit = Some(RuleEdit {
             id: rule.map(|r| r.id.clone()),
             project_only: scoped,
+            error: None,
         });
         self.inp
             .rule_body
@@ -37,15 +38,24 @@ impl PromptLens {
     }
 
     pub fn save_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rule_edit.is_none() {
+            return;
+        }
+        let text = self.inp.rule_body.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            if let Some(edit) = &mut self.rule_edit {
+                edit.error = Some("ui.err_rule_body_required");
+            }
+            self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let Some(edit) = self.rule_edit.take() else {
             return;
         };
-        let text = self.inp.rule_body.read(cx).value().trim().to_string();
-        if !text.is_empty() {
-            self.st.update(cx, |s, cx| {
-                s.save_rule(edit.id, text, edit.project_only, cx)
-            });
-        }
+        self.st.update(cx, |s, cx| {
+            s.save_rule(edit.id, text, edit.project_only, cx)
+        });
         self.refocus(window, cx);
         cx.notify();
     }
@@ -62,6 +72,8 @@ impl PromptLens {
         };
         self.struct_edit = Some(StructEdit {
             id: structure.map(|s| s.id.clone()),
+            label_error: None,
+            sections_error: None,
         });
         self.inp
             .struct_label
@@ -76,9 +88,9 @@ impl PromptLens {
     }
 
     pub fn save_structure_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.struct_edit.take() else {
+        if self.struct_edit.is_none() {
             return;
-        };
+        }
         let label = self.inp.struct_label.read(cx).value().trim().to_string();
         let sections: Vec<String> = self
             .inp
@@ -94,10 +106,32 @@ impl PromptLens {
             })
             .filter(|l| !l.is_empty())
             .collect();
-        if !label.is_empty() && !sections.is_empty() {
-            self.st
-                .update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
+        let label_error = label.is_empty().then_some("ui.err_struct_name_required");
+        let sections_error = sections
+            .is_empty()
+            .then_some("ui.err_struct_sections_required");
+        if label_error.is_some() || sections_error.is_some() {
+            if let Some(edit) = &mut self.struct_edit {
+                edit.label_error = label_error;
+                edit.sections_error = sections_error;
+            }
+            if label_error.is_some() {
+                self.inp
+                    .struct_label
+                    .update(cx, |i, cx| i.focus(window, cx));
+            } else {
+                self.inp
+                    .struct_sections
+                    .update(cx, |i, cx| i.focus(window, cx));
+            }
+            cx.notify();
+            return;
         }
+        let Some(edit) = self.struct_edit.take() else {
+            return;
+        };
+        self.st
+            .update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -223,18 +257,20 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     }));
 
     let editor = editing.map(|edit| {
+        let invalid = edit.error.is_some();
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(ui.field_label(ui.l.t("rules.editor")))
             .child(
-                ui.field_frame().child(
+                ui.field_frame_state(invalid).child(
                     Textarea::new(&this.inp.rule_body)
                         .appearance(false)
                         .bordered(false),
                 ),
             )
+            .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
             .child(
                 div()
                     .flex()
@@ -395,7 +431,7 @@ fn structures_list(
                 )
         }));
 
-    let editor = this.struct_edit.as_ref().map(|_| {
+    let editor = this.struct_edit.as_ref().map(|edit| {
         div()
             .flex()
             .flex_col()
@@ -405,15 +441,25 @@ fn structures_list(
             .border_1()
             .border_color(p.border())
             .child(ui.field_label(ui.l.t("rules.struct_name")))
-            .child(framed_input(ui, &this.inp.struct_label))
+            .child(framed_input_state(
+                ui,
+                &this.inp.struct_label,
+                edit.label_error.is_some(),
+            ))
+            .when_some(edit.label_error, |d, key| {
+                d.child(ui.field_error(ui.l.t(key)))
+            })
             .child(ui.field_label(ui.l.t("rules.struct_sections")))
             .child(
-                ui.field_frame().child(
+                ui.field_frame_state(edit.sections_error.is_some()).child(
                     Textarea::new(&this.inp.struct_sections)
                         .appearance(false)
                         .bordered(false),
                 ),
             )
+            .when_some(edit.sections_error, |d, key| {
+                d.child(ui.field_error(ui.l.t(key)))
+            })
             .child(
                 div()
                     .flex()

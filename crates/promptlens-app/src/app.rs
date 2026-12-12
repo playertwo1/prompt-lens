@@ -102,11 +102,14 @@ pub enum Pop {
 pub struct RuleEdit {
     pub id: Option<String>,
     pub project_only: bool,
+    pub error: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructEdit {
     pub id: Option<String>,
+    pub label_error: Option<&'static str>,
+    pub sections_error: Option<&'static str>,
 }
 
 /// Editor de Quick Prompt aberto (título e texto vivem nos campos de `Inputs`).
@@ -120,6 +123,7 @@ pub struct QuickEdit {
     pub project_only: bool,
     pub confirm_2_clicks: bool,
     pub send: bool,
+    pub error: Option<&'static str>,
 }
 
 /// Editor de pasta aberto (o nome vive em `Inputs::quick_folder`).
@@ -129,6 +133,7 @@ pub struct FolderEdit {
     pub icon: String,
     pub color: String,
     pub project_only: bool,
+    pub error: Option<&'static str>,
 }
 
 /// Todos os campos de texto da janela (criados uma vez, com a janela).
@@ -780,6 +785,15 @@ impl PromptLens {
         state.expand_for_delivery(&text, cx)
     }
 
+    /// `true` quando há texto não vazio pronto para entrega (sem ler a área de transferência).
+    pub fn has_delivery_text(&self, cx: &App) -> bool {
+        let state = self.st.read(cx);
+        match &state.result {
+            Some(r) => !r.text.trim().is_empty(),
+            None => !self.inp.composer.read(cx).value().trim().is_empty(),
+        }
+    }
+
     /// Mostra nos campos de texto das Configurações os valores salvos.
     pub fn fill_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (terminal, editor, sync, template) = {
@@ -857,6 +871,9 @@ impl PromptLens {
     }
 
     pub fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         let msg = self.st.read(cx).l().t("ui.copied").to_string();
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
@@ -1254,6 +1271,11 @@ pub fn clipboard_image(item: &ClipboardItem) -> Option<(String, Vec<u8>)> {
 
 /// Campo de texto simples com a moldura do tema.
 pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
-    ui.field_frame()
+    framed_input_state(ui, state, false)
+}
+
+/// Campo de texto simples com destaque de erro quando `invalid` é verdadeiro.
+pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) -> impl IntoElement {
+    ui.field_frame_state(invalid)
         .child(Input::new(state).appearance(false).bordered(false))
 }
