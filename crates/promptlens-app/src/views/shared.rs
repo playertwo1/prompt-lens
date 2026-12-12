@@ -5,7 +5,7 @@ use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui, focus_ring};
 use gpui::{
     AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement,
     PathBuilder, Pixels, SharedString, Size, Styled, WindowControlArea, canvas, div, point,
@@ -95,7 +95,6 @@ pub fn project_pill(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
-    let _ = this;
     let p = ui.p;
     div()
         .id("project-pill")
@@ -110,6 +109,7 @@ pub fn project_pill(
         .bg(p.card())
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
+        .focusable_ring(this.focus.get("project-pill", cx), p)
         .child(
             div()
                 .text_size(px(TEXT_SMALL))
@@ -123,10 +123,17 @@ pub fn project_pill(
                 .text_color(p.muted())
                 .child("▾"),
         )
-        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Projects, window, cx)))
+        .on_activate(cx, |this, window, cx| {
+            this.open_pop(Pop::Projects, window, cx)
+        })
 }
 
-pub fn level_pill(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn level_pill(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     div()
         .id("level-pill")
@@ -141,6 +148,7 @@ pub fn level_pill(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoE
         .bg(p.card())
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
+        .focusable_ring(this.focus.get("level-pill", cx), p)
         .child(
             div()
                 .text_size(px(TEXT_SMALL))
@@ -151,40 +159,55 @@ pub fn level_pill(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoE
             ui.mono(level_summary(ui, s.level), TEXT_MICRO)
                 .text_color(p.text()),
         )
-        .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Level, window, cx)))
+        .on_activate(cx, |this, window, cx| this.open_pop(Pop::Level, window, cx))
 }
 
-pub fn expand_button(ui: &Ui, mode: Mode, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn expand_button(
+    this: &PromptLens,
+    ui: &Ui,
+    mode: Mode,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let key = if mode == Mode::Floating {
         "ui.expand"
     } else {
         "ui.floating_mode"
     };
     let glyph = if mode == Mode::Floating { "⤢" } else { "⤡" };
-    ui.btn_secondary("toggle-mode", format!("{glyph}  {}", ui.l.t(key)))
-        .on_click(cx.listener(|this, _, window, cx| this.toggle_mode(window, cx)))
+    ui.btn_secondary(
+        "toggle-mode",
+        format!("{glyph}  {}", ui.l.t(key)),
+        this.focus.get("toggle-mode", cx),
+    )
+    .on_activate(cx, |this, window, cx| this.toggle_mode(window, cx))
 }
 
-fn mini_button(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+fn mini_button(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
     let tip = ui.l.t("ui.mini_mode");
-    ui.btn_secondary("open-mini", ui.l.t("ui.mini_button"))
-        .h(px(30.))
-        .px(px(8.))
-        .py(px(0.))
-        .flex_none()
-        .text_color(ui.p.primary())
-        .tooltip(move |window, cx| {
-            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-        })
-        .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx)))
+    ui.btn_secondary(
+        "open-mini",
+        ui.l.t("ui.mini_button"),
+        this.focus.get("open-mini", cx),
+    )
+    .h(px(30.))
+    .px(px(8.))
+    .py(px(0.))
+    .flex_none()
+    .text_color(ui.p.primary())
+    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    .on_activate(cx, |this, window, cx| this.set_mode(Mode::Mini, window, cx))
 }
 
 /// Botão compacto `⚙ Configurações` do Modo Flutuante: expande já na aba Configurações.
-pub fn settings_button(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
-    ui.btn_secondary("open-settings", format!("⚙  {}", ui.l.t("ui.nav_settings")))
-        .on_click(
-            cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Settings, window, cx)),
-        )
+pub fn settings_button(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    ui.btn_secondary(
+        "open-settings",
+        format!("⚙  {}", ui.l.t("ui.nav_settings")),
+        this.focus.get("open-settings", cx),
+    )
+    .on_activate(cx, |this, window, cx| {
+        this.open_workbench_at(Tab::Settings, window, cx)
+    })
 }
 
 /// Área vazia do cabeçalho que arrasta a janela (`Drag`). Fica entre os grupos da esquerda e da
@@ -250,6 +273,7 @@ pub fn window_close(ui: &Ui) -> impl IntoElement {
 }
 
 pub fn window_controls(
+    this: &PromptLens,
     ui: &Ui,
     maximized: Option<bool>,
     cx: &Context<PromptLens>,
@@ -261,7 +285,7 @@ pub fn window_controls(
         .gap(px(2.))
         .ml(px(8.))
         .pr(px(6.))
-        .child(mini_button(ui, cx))
+        .child(mini_button(this, ui, cx))
         .child(window_button(ui, WindowControlArea::Min, MINIMIZE_ICON))
         .children(maximized.map(|max| {
             window_button(
@@ -348,28 +372,32 @@ pub fn composer_card(
                                         "✕",
                                         ui.l.t("ui.remove_attachment"),
                                         true,
+                                        this.focus.get(format!("rm-attachment:{i}"), cx),
                                     )
                                     .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
-                                    .on_click(cx.listener(
-                                        move |this, _, _window, cx| {
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
                                             this.st.update(cx, |s, cx| s.remove_attachment(i, cx));
                                         },
-                                    )),
+                                    ),
                                 )
                         }))
                         .child(
-                            ui.btn_ghost("attach", format!("+ {}", ui.l.t("ui.attach")))
-                                .on_click(
-                                    cx.listener(|this, _, _window, cx| this.pick_attachments(cx)),
-                                ),
+                            ui.btn_ghost(
+                                "attach",
+                                format!("+ {}", ui.l.t("ui.attach")),
+                                this.focus.get("attach", cx),
+                            )
+                            .on_activate(cx, |this, _window, cx| this.pick_attachments(cx)),
                         ),
                 )
                 .child(
-                    ui.btn_ghost("skills", ui.l.t("ui.skills"))
+                    ui.btn_ghost("skills", ui.l.t("ui.skills"), this.focus.get("skills", cx))
                         .child(ui.kbd("Ctrl+/"))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_activate(cx, |this, window, cx| {
                             this.open_pop(Pop::Skills, window, cx)
-                        })),
+                        }),
                 ),
         )
 }
@@ -380,7 +408,6 @@ pub fn quick_pills(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
-    let _ = this;
     div()
         .flex()
         .flex_wrap()
@@ -389,12 +416,16 @@ pub fn quick_pills(
         .children(quick_choices().into_iter().enumerate().map(|(i, choice)| {
             let active = s.quick == choice;
             let label = ui.l.t(choice.label_key());
-            ui.pill(("quick", i), label, active).on_click(cx.listener(
-                move |this, _, _window, cx| {
-                    let choice = quick_choices()[i].clone();
-                    this.st.update(cx, |s, cx| s.set_quick(choice, cx));
-                },
-            ))
+            ui.pill(
+                ("quick", i),
+                label,
+                active,
+                this.focus.get(format!("quick:{i}"), cx),
+            )
+            .on_activate(cx, move |this, _window, cx| {
+                let choice = quick_choices()[i].clone();
+                this.st.update(cx, |s, cx| s.set_quick(choice, cx));
+            })
         }))
 }
 
@@ -422,7 +453,6 @@ pub fn context_strip(
     cx: &Context<PromptLens>,
     limit: usize,
 ) -> impl IntoElement {
-    let _ = this;
     let p = ui.p;
     let secrets = s.secrets_total();
     let shown = s.context.iter().take(limit);
@@ -435,11 +465,16 @@ pub fn context_strip(
             .children(shown.enumerate().map(|(i, c)| {
                 let id = c.id.clone();
                 let checked = !s.excluded.contains(&c.id);
-                ui.check_chip(("ctx", i), c.label.clone(), checked)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        let id = id.clone();
-                        this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
-                    }))
+                ui.check_chip(
+                    ("ctx", i),
+                    c.label.clone(),
+                    checked,
+                    this.focus.get(format!("ctx:{}", c.id), cx),
+                )
+                .on_activate(cx, move |this, _window, cx| {
+                    let id = id.clone();
+                    this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                })
             }))
             .when(s.context.is_empty(), |d| {
                 let text = if s.context_busy {
@@ -483,7 +518,12 @@ pub fn context_strip(
 }
 
 /// Indicador do rodapé (`● Claude Code · haiku · Auto`). Clicável: abre a aba Modelos no Workbench.
-pub fn model_indicator(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn model_indicator(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     let line = s.primary_model_line(ui.l.lang());
     let configured = line.is_some();
@@ -520,12 +560,13 @@ pub fn model_indicator(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl 
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
+        .focusable_ring(this.focus.get("model-indicator", cx), p)
         .child(div().size(px(6.)).rounded(px(9999.)).bg(dot))
         .child(ui.micro(text).min_w_0().truncate())
         .child(ui.micro("⚙").text_color(p.muted()))
-        .on_click(
-            cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx)),
-        )
+        .on_activate(cx, |this, window, cx| {
+            this.open_workbench_at(Tab::Models, window, cx)
+        })
 }
 
 pub fn shortcut_hint(ui: &Ui, key: &str, label: impl Into<SharedString>) -> impl IntoElement {
@@ -598,12 +639,16 @@ pub fn secrets_banner(
                             ),
                     )
                     .child(
-                        ui.btn_ghost("inspect-secrets", ui.l.t("ui.inspect"))
-                            .text_color(p.warning())
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.inspect = !this.inspect;
-                                cx.notify();
-                            })),
+                        ui.btn_ghost(
+                            "inspect-secrets",
+                            ui.l.t("ui.inspect"),
+                            this.focus.get("inspect-secrets", cx),
+                        )
+                        .text_color(p.warning())
+                        .on_activate(cx, |this, _window, cx| {
+                            this.inspect = !this.inspect;
+                            cx.notify();
+                        }),
                     ),
             )
             .children(detail)
@@ -686,53 +731,60 @@ pub fn result_card(
         return div().into_any_element();
     };
     let long = result.text.chars().count() > 900;
-    let head =
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(9999.))
-                            .bg(p.primary_tint())
-                            .child(
-                                ui.micro(ui.l.t(result.quick.label_key()))
-                                    .text_color(p.primary()),
-                            ),
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(9999.))
+                        .bg(p.primary_tint())
+                        .child(
+                            ui.micro(ui.l.t(result.quick.label_key()))
+                                .text_color(p.primary()),
+                        ),
+                )
+                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    ui.btn_ghost(
+                        "undo",
+                        format!("↶ {}", ui.l.t("ui.undo")),
+                        this.focus.get("undo", cx),
                     )
-                    .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        ui.btn_ghost("undo", format!("↶ {}", ui.l.t("ui.undo")))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.editing_draft = false;
-                                this.st.update(cx, |s, cx| s.undo(cx));
-                            })),
-                    )
-                    .child(if this.editing_draft {
-                        ui.btn_ghost("edit-draft", ui.l.t("ui.done_editing"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.finish_editing_draft(window, cx)
-                            }))
-                    } else {
-                        ui.btn_ghost("edit-draft", format!("✎ {}", ui.l.t("ui.edit_draft")))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_editing_draft(window, cx)
-                            }))
+                    .on_activate(cx, |this, _window, cx| {
+                        this.editing_draft = false;
+                        this.st.update(cx, |s, cx| s.undo(cx));
                     }),
-            );
+                )
+                .child(if this.editing_draft {
+                    ui.btn_ghost(
+                        "edit-draft",
+                        ui.l.t("ui.done_editing"),
+                        this.focus.get("edit-draft", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.finish_editing_draft(window, cx))
+                } else {
+                    ui.btn_ghost(
+                        "edit-draft",
+                        format!("✎ {}", ui.l.t("ui.edit_draft")),
+                        this.focus.get("edit-draft", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.start_editing_draft(window, cx))
+                }),
+        );
     let body: AnyElement = if this.editing_draft {
         div()
             .w_full()
@@ -769,7 +821,12 @@ pub fn result_card(
         .into_any_element()
 }
 
-pub fn progress_view(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn progress_view(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let text = match &s.phase {
         Phase::Gathering => ui.l.t("ui.gathering").to_string(),
@@ -798,16 +855,25 @@ pub fn progress_view(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElem
                 .child(ui.text(text)),
         )
         .child(
-            ui.btn_secondary("cancel-enhance", ui.l.t("improve.cancel"))
-                .child(ui.kbd("Esc"))
-                .on_click(cx.listener(|this, _, _window, cx| {
-                    this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-                })),
+            ui.btn_secondary(
+                "cancel-enhance",
+                ui.l.t("improve.cancel"),
+                this.focus.get("cancel-enhance", cx),
+            )
+            .child(ui.kbd("Esc"))
+            .on_activate(cx, |this, _window, cx| {
+                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+            }),
         )
         .into_any_element()
 }
 
-pub fn failure_view(ui: &Ui, message: &str, cx: &Context<PromptLens>) -> AnyElement {
+pub fn failure_view(
+    this: &PromptLens,
+    ui: &Ui,
+    message: &str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     div()
         .flex()
@@ -826,21 +892,30 @@ pub fn failure_view(ui: &Ui, message: &str, cx: &Context<PromptLens>) -> AnyElem
                 .flex()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary("retry", ui.l.t("common.retry"))
-                        .on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))),
+                    ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
+                        .on_activate(cx, |this, _window, cx| this.enhance(cx)),
                 )
                 .child(
-                    ui.btn_secondary("configure-models", ui.l.t("ui.configure_models"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_workbench_at(Tab::Models, window, cx)
-                        })),
+                    ui.btn_secondary(
+                        "configure-models",
+                        ui.l.t("ui.configure_models"),
+                        this.focus.get("configure-models", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.open_workbench_at(Tab::Models, window, cx)
+                    }),
                 ),
         )
         .into_any_element()
 }
 
 /// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar de volta  Ctrl+Enter`.
-pub fn delivery_bar(ui: &Ui, enabled: bool, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn delivery_bar(
+    this: &PromptLens,
+    ui: &Ui,
+    enabled: bool,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     // Botões `flex_none` para nunca encolher o texto; `flex_wrap` quebra linha em vez de cortar.
     div()
         .flex()
@@ -853,21 +928,27 @@ pub fn delivery_bar(ui: &Ui, enabled: bool, cx: &Context<PromptLens>) -> impl In
                 "fire-cli",
                 format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")),
                 enabled,
+                this.focus.get("fire-cli", cx),
             )
             .flex_none()
             .when(enabled, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx)))
+                d.on_activate(cx, |this, window, cx| this.open_pop(Pop::Cli, window, cx))
             }),
         )
         .child(
-            ui.btn_secondary_state("copy", format!("⧉ {}", ui.l.t("ui.copy")), enabled)
-                .flex_none()
-                .when(enabled, |d| {
-                    d.on_click(cx.listener(|this, _, _window, cx| {
-                        let text = this.delivery_text(cx);
-                        this.copy_text(text, cx);
-                    }))
-                }),
+            ui.btn_secondary_state(
+                "copy",
+                format!("⧉ {}", ui.l.t("ui.copy")),
+                enabled,
+                this.focus.get("copy", cx),
+            )
+            .flex_none()
+            .when(enabled, |d| {
+                d.on_activate(cx, |this, _window, cx| {
+                    let text = this.delivery_text(cx);
+                    this.copy_text(text, cx);
+                })
+            }),
         )
         .child(
             ui.btn_primary_state(
@@ -875,10 +956,11 @@ pub fn delivery_bar(ui: &Ui, enabled: bool, cx: &Context<PromptLens>) -> impl In
                 ui.l.t("ui.paste_back"),
                 Some("Ctrl+Enter"),
                 enabled,
+                this.focus.get("paste-back", cx),
             )
             .flex_none()
             .when(enabled, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx)))
+                d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
             }),
         )
 }
@@ -1211,67 +1293,72 @@ pub fn projects_popover(
         let pin_target = project.clone();
         let active = this.pop_sel == i;
         let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
-        ui.menu_row(("proj", i), active)
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(ui.label(project.name.clone()).text_color(if current {
+        ui.menu_row(
+            ("proj", i),
+            active,
+            this.focus.get(format!("pop-proj:{}", project.key), cx),
+        )
+        .justify_between()
+        .when(active, |d| d.border_l_2().border_color(p.primary()))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(ui.label(project.name.clone()).text_color(if current {
+                    p.primary()
+                } else {
+                    p.text()
+                }))
+                .child(
+                    ui.mono(project.path.clone(), TEXT_MICRO)
+                        .text_color(p.muted())
+                        .truncate(),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(active, |d| d.child(ui.micro("↵").text_color(p.primary())))
+                .child(if pinned_section {
+                    ui.micro(ui.l.t("context.unpin")).into_any_element()
+                } else {
+                    ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms))
+                        .into_any_element()
+                })
+                .child(
+                    ui.icon_btn(
+                        ("pin", i),
+                        "★",
+                        if pinned_section {
+                            ui.l.t("ui.unpin_project")
+                        } else {
+                            ui.l.t("ui.pin_project")
+                        },
+                        true,
+                        this.focus.get(format!("pop-pin:{}", project.key), cx),
+                    )
+                    .text_color(if pinned_section {
                         p.primary()
                     } else {
-                        p.text()
-                    }))
-                    .child(
-                        ui.mono(project.path.clone(), TEXT_MICRO)
-                            .text_color(p.muted())
-                            .truncate(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(if pinned_section {
-                        ui.micro(ui.l.t("context.unpin")).into_any_element()
-                    } else {
-                        ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms))
-                            .into_any_element()
+                        p.muted()
                     })
-                    .child(
-                        ui.icon_btn(
-                            ("pin", i),
-                            "★",
-                            if pinned_section {
-                                ui.l.t("ui.unpin_project")
-                            } else {
-                                ui.l.t("ui.pin_project")
-                            },
-                            true,
-                        )
-                        .text_color(if pinned_section {
-                            p.primary()
-                        } else {
-                            p.muted()
-                        })
-                        .on_click(cx.listener(
-                            move |this, _, _window, cx| {
-                                let project = pin_target.clone();
-                                cx.stop_propagation();
-                                this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
-                            },
-                        )),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let prompt = this.composer_text(cx);
-                let project = project_c.clone();
-                this.st
-                    .update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
-                this.close_pop(window, cx);
-            }))
+                    .on_activate(cx, move |this, _window, cx| {
+                        let project = pin_target.clone();
+                        cx.stop_propagation();
+                        this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
+                    }),
+                ),
+        )
+        .on_activate(cx, move |this, window, cx| {
+            let prompt = this.composer_text(cx);
+            let project = project_c.clone();
+            this.st
+                .update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
+            this.close_pop(window, cx);
+        })
     };
     let none_index = entries.len();
     let panel = ui
@@ -1286,11 +1373,16 @@ pub fn projects_popover(
             Some(ui.kbd("Esc").into_any_element()),
         ))
         .child(
-            div()
-                .flex_none()
-                .px(px(10.))
-                .py(px(8.))
-                .child(crate::app::framed_input(ui, &this.inp.project_filter)),
+            div().flex_none().px(px(10.)).py(px(8.)).child(
+                ui.field_frame()
+                    .border_color(p.primary())
+                    .shadow(focus_ring(p))
+                    .child(
+                        gpui_component::input::Input::new(&this.inp.project_filter)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+            ),
         )
         .child(
             div()
@@ -1321,18 +1413,25 @@ pub fn projects_popover(
                     .children(recent.iter().map(|(i, pr)| row(*i, pr, false)))
                 })
                 .child(
-                    ui.menu_row("proj-none", this.pop_sel == none_index)
-                        .flex_col()
-                        .items_start()
-                        .gap(px(0.))
-                        .child(ui.label(ui.l.t("context.no_project")).text_color(p.text()))
-                        .child(ui.micro(ui.l.t("ui.no_project_desc")).text_color(p.muted()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let prompt = this.composer_text(cx);
-                            this.st
-                                .update(cx, |s, cx| s.select_project(None, prompt, cx));
-                            this.close_pop(window, cx);
-                        })),
+                    ui.menu_row(
+                        "proj-none",
+                        this.pop_sel == none_index,
+                        this.focus.get("pop-proj-none", cx),
+                    )
+                    .when(this.pop_sel == none_index, |d| {
+                        d.border_l_2().border_color(p.primary())
+                    })
+                    .flex_col()
+                    .items_start()
+                    .gap(px(0.))
+                    .child(ui.label(ui.l.t("context.no_project")).text_color(p.text()))
+                    .child(ui.micro(ui.l.t("ui.no_project_desc")).text_color(p.muted()))
+                    .on_activate(cx, |this, window, cx| {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.select_project(None, prompt, cx));
+                        this.close_pop(window, cx);
+                    }),
                 ),
         )
         .child(
@@ -1342,11 +1441,18 @@ pub fn projects_popover(
                 .border_color(p.border())
                 .p(px(6.))
                 .child(
-                    ui.menu_row("proj-add", this.pop_sel == none_index + 1)
-                        .justify_between()
-                        .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
-                        .child(ui.kbd("Ctrl+O"))
-                        .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+                    ui.menu_row(
+                        "proj-add",
+                        this.pop_sel == none_index + 1,
+                        this.focus.get("pop-proj-add", cx),
+                    )
+                    .when(this.pop_sel == none_index + 1, |d| {
+                        d.border_l_2().border_color(p.primary())
+                    })
+                    .justify_between()
+                    .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
+                    .child(ui.kbd("Ctrl+O"))
+                    .on_activate(cx, |this, window, cx| this.pick_folder(window, cx)),
                 ),
         );
     panel.into_any_element()
@@ -1405,34 +1511,40 @@ pub fn level_popover(
                     .child(div().flex().flex_col().p(px(6.)).children(
                         LEVELS.iter().enumerate().map(|(i, level)| {
                             let active = s.level == *level;
-                            ui.menu_row(("level", i), this.pop_sel == i)
-                                .child(
-                                    div().min_w(px(30.)).child(
-                                        ui.mono(format!("{}/5", i + 1), TEXT_MICRO).text_color(
-                                            if active { p.primary() } else { p.muted() },
-                                        ),
-                                    ),
+                            ui.menu_row(
+                                ("level", i),
+                                this.pop_sel == i,
+                                this.focus.get(format!("pop-level:{i}"), cx),
+                            )
+                            .child(
+                                div().min_w(px(30.)).child(
+                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
+                                        .text_color(if active { p.primary() } else { p.muted() }),
+                                ),
+                            )
+                            .child(
+                                ui.label(ui.l.t(level_label_key(*level)))
+                                    .text_color(if active { p.primary() } else { p.text() }),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(p.primary())
+                                        .child("✓"),
                                 )
-                                .child(
-                                    ui.label(ui.l.t(level_label_key(*level)))
-                                        .text_color(if active { p.primary() } else { p.text() }),
-                                )
-                                .when(active, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .justify_end()
-                                            .text_color(p.primary())
-                                            .child("✓"),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            })
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
                                     let prompt = this.composer_text(cx);
                                     this.st
                                         .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
                                     this.close_pop(window, cx);
-                                }))
+                                },
+                            )
                         }),
                     ))
                     .child(
@@ -1519,24 +1631,28 @@ pub fn skills_popover(
                 .children(entries.into_iter().enumerate().map(|(i, e)| {
                     let selected =
                         s.quick == e.quick.clone().unwrap_or(QuickSel::Auto) && e.quick.is_some();
-                    ui.menu_row(("skill", i), this.pop_sel == i)
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(ui.label(e.title).text_color(if selected {
-                                    p.primary()
-                                } else {
-                                    p.text()
-                                }))
-                                .child(ui.micro(e.desc).text_color(p.muted())),
-                        )
-                        .child(ui.mono(e.trigger, TEXT_MICRO).text_color(p.text2()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            pop_apply(this, Pop::Skills, i, window, cx)
-                        }))
+                    ui.menu_row(
+                        ("skill", i),
+                        this.pop_sel == i,
+                        this.focus.get(format!("pop-skill:{i}"), cx),
+                    )
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(ui.label(e.title).text_color(if selected {
+                                p.primary()
+                            } else {
+                                p.text()
+                            }))
+                            .child(ui.micro(e.desc).text_color(p.muted())),
+                    )
+                    .child(ui.mono(e.trigger, TEXT_MICRO).text_color(p.text2()))
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::Skills, i, window, cx)
+                    })
                 })),
         )
         .child(
@@ -1592,40 +1708,44 @@ pub fn cli_popover(
                         promptlens_core::cli_runner::CliKind::CustomCli => "CLI",
                     };
                     let armed = this.is_armed(&format!("cli:{i}"));
-                    ui.menu_row(("cli", i), this.pop_sel == i)
-                        .justify_between()
-                        .when(armed, |d| {
-                            d.bg(p.danger_tint()).border_1().border_color(p.danger())
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(ui.label(name).text_color(if armed {
+                    ui.menu_row(
+                        ("cli", i),
+                        this.pop_sel == i,
+                        this.focus.get(format!("pop-cli:{i}"), cx),
+                    )
+                    .justify_between()
+                    .when(armed, |d| {
+                        d.bg(p.danger_tint()).border_1().border_color(p.danger())
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(ui.label(name).text_color(if armed {
+                                p.danger()
+                            } else {
+                                p.text()
+                            }))
+                            .child(
+                                ui.mono(
+                                    if armed {
+                                        ui.l.t("ui.confirm_launch").to_string()
+                                    } else {
+                                        cli.binary.clone()
+                                    },
+                                    TEXT_MICRO,
+                                )
+                                .text_color(if armed {
                                     p.danger()
                                 } else {
-                                    p.text()
-                                }))
-                                .child(
-                                    ui.mono(
-                                        if armed {
-                                            ui.l.t("ui.confirm_launch").to_string()
-                                        } else {
-                                            cli.binary.clone()
-                                        },
-                                        TEXT_MICRO,
-                                    )
-                                    .text_color(if armed {
-                                        p.danger()
-                                    } else {
-                                        p.muted()
-                                    }),
-                                ),
-                        )
-                        .child(ui.kbd((i + 1).to_string()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            pop_apply(this, Pop::Cli, i, window, cx)
-                        }))
+                                    p.muted()
+                                }),
+                            ),
+                    )
+                    .child(ui.kbd((i + 1).to_string()))
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::Cli, i, window, cx)
+                    })
                 })),
         )
         .child(
@@ -1635,29 +1755,33 @@ pub fn cli_popover(
                 .border_color(p.border())
                 .p(px(6.))
                 .child(
-                    ui.menu_row("cli-wt", this.pop_sel == n)
-                        .justify_between()
-                        .when(this.is_armed(&format!("cli:{n}")), |d| {
-                            d.bg(p.danger_tint()).border_1().border_color(p.danger())
+                    ui.menu_row(
+                        "cli-wt",
+                        this.pop_sel == n,
+                        this.focus.get("pop-cli-wt", cx),
+                    )
+                    .justify_between()
+                    .when(this.is_armed(&format!("cli:{n}")), |d| {
+                        d.bg(p.danger_tint()).border_1().border_color(p.danger())
+                    })
+                    .child(
+                        ui.label(if this.is_armed(&format!("cli:{n}")) {
+                            ui.l.t("ui.confirm_launch")
+                        } else {
+                            ui.l.t("ui.open_wt")
                         })
-                        .child(
-                            ui.label(if this.is_armed(&format!("cli:{n}")) {
-                                ui.l.t("ui.confirm_launch")
+                        .text_color(
+                            if this.is_armed(&format!("cli:{n}")) {
+                                p.danger()
                             } else {
-                                ui.l.t("ui.open_wt")
-                            })
-                            .text_color(
-                                if this.is_armed(&format!("cli:{n}")) {
-                                    p.danger()
-                                } else {
-                                    p.text()
-                                },
-                            ),
-                        )
-                        .child(ui.kbd("Ctrl+T"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            pop_apply(this, Pop::Cli, n, window, cx)
-                        })),
+                                p.text()
+                            },
+                        ),
+                    )
+                    .child(ui.kbd("Ctrl+T"))
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::Cli, n, window, cx)
+                    }),
                 ),
         )
         .child(
@@ -1720,23 +1844,27 @@ pub fn menu_popover(
                 .flex()
                 .flex_col()
                 .children(items.into_iter().enumerate().map(|(i, (label, selected))| {
-                    ui.menu_row(("menu", i), this.pop_sel == i)
-                        .justify_between()
-                        .child(ui.label(label.clone()).text_color(
-                            if pop == Pop::Style && label == ui.l.t("style.custom") {
-                                p.warning()
-                            } else if selected {
-                                p.primary()
-                            } else {
-                                p.text()
-                            },
-                        ))
-                        .when(selected, |d| {
-                            d.child(div().text_color(p.primary()).child("✓"))
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            pop_apply(this, pop, i, window, cx)
-                        }))
+                    ui.menu_row(
+                        ("menu", i),
+                        this.pop_sel == i,
+                        this.focus.get(format!("pop-menu:{i}"), cx),
+                    )
+                    .justify_between()
+                    .child(ui.label(label.clone()).text_color(
+                        if pop == Pop::Style && label == ui.l.t("style.custom") {
+                            p.warning()
+                        } else if selected {
+                            p.primary()
+                        } else {
+                            p.text()
+                        },
+                    ))
+                    .when(selected, |d| {
+                        d.child(div().text_color(p.primary()).child("✓"))
+                    })
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, pop, i, window, cx)
+                    })
                 })),
         )
         .into_any_element()
@@ -1818,7 +1946,7 @@ pub fn overlay(
             .inset_0()
             .track_focus(&this.overlay_focus)
             .key_context("PromptLens Popover")
-            .on_key_down(
+            .capture_key_down(
                 cx.listener(|this, event, window, cx| this.on_overlay_key(event, window, cx)),
             )
             .on_mouse_down(

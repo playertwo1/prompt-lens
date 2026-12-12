@@ -27,7 +27,72 @@ use promptlens_platform::windows::{
     cursor_pos, paste_keys_released, position_window_corner, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// Registro persistente de `FocusHandle`s indexados por chave estável entre re-renders.
+///
+/// Reutiliza o mesmo `FocusHandle` para cada chave enquanto o elemento estiver montado e
+/// descarta chaves obsoletas ao final de cada frame (`prune`) para manter o uso de memória limitado.
+#[derive(Clone, Default)]
+pub struct FocusRegistry {
+    inner: Rc<RefCell<FocusRegistryInner>>,
+}
+
+#[derive(Default)]
+struct FocusRegistryInner {
+    handles: HashMap<String, FocusHandle>,
+    seen: HashSet<String>,
+}
+
+impl FocusRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inicia um frame de renderização, zerando o conjunto de chaves vistas.
+    pub fn begin_frame(&self) {
+        self.inner.borrow_mut().seen.clear();
+    }
+
+    /// Obtém ou aloca um `FocusHandle` com `tab_stop(true)` para `key`.
+    pub fn get(&self, key: impl Into<String>, cx: &App) -> FocusHandle {
+        let key = key.into();
+        let mut inner = self.inner.borrow_mut();
+        inner.seen.insert(key.clone());
+        inner
+            .handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    /// Obtém ou aloca um `FocusHandle` com `tab_stop(false)` (contêineres de modal/overlay).
+    pub fn get_non_tab(&self, key: impl Into<String>, cx: &App) -> FocusHandle {
+        let key = key.into();
+        let mut inner = self.inner.borrow_mut();
+        inner.seen.insert(key.clone());
+        inner
+            .handles
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(false))
+            .clone()
+    }
+
+    /// Consulta um handle já registrado sem criar nem marcar como visto.
+    pub fn lookup(&self, key: &str) -> Option<FocusHandle> {
+        self.inner.borrow().handles.get(key).cloned()
+    }
+
+    /// Remove chaves dinâmicas que não foram renderizadas no frame atual.
+    pub fn prune(&self) {
+        let mut inner = self.inner.borrow_mut();
+        let seen = std::mem::take(&mut inner.seen);
+        inner.handles.retain(|k, _| seen.contains(k));
+    }
+}
 
 actions!(
     promptlens,
@@ -49,6 +114,9 @@ actions!(
     promptlens_quick,
     [Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7, Slot8]
 );
+
+// Abas do Workbench (`Alt+1..6`), sem conflito com `Ctrl+1..8`.
+actions!(promptlens_tabs, [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6]);
 
 pub fn mode_size(mode: Mode) -> Size<Pixels> {
     let (w, h) = match mode {
@@ -80,6 +148,12 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-6", Slot6, Some(ctx)),
             KeyBinding::new("ctrl-7", Slot7, Some(ctx)),
             KeyBinding::new("ctrl-8", Slot8, Some(ctx)),
+            KeyBinding::new("alt-1", Tab1, Some(ctx)),
+            KeyBinding::new("alt-2", Tab2, Some(ctx)),
+            KeyBinding::new("alt-3", Tab3, Some(ctx)),
+            KeyBinding::new("alt-4", Tab4, Some(ctx)),
+            KeyBinding::new("alt-5", Tab5, Some(ctx)),
+            KeyBinding::new("alt-6", Tab6, Some(ctx)),
         ]);
     }
 }
@@ -256,6 +330,7 @@ pub struct PromptLens {
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
+    pub focus: FocusRegistry,
     pub editing_draft: bool,
     pub inspect: bool,
     pub rule_edit: Option<RuleEdit>,
@@ -385,8 +460,9 @@ impl PromptLens {
         subs.push(cx.subscribe_in(
             &inp.project_filter,
             window,
-            |_, _, event: &InputEvent, _window, cx| {
+            |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
                     cx.notify();
                 }
             },
@@ -407,6 +483,7 @@ impl PromptLens {
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
+            focus: FocusRegistry::new(),
             editing_draft: false,
             inspect: false,
             rule_edit: None,
@@ -675,6 +752,15 @@ impl PromptLens {
         cx.notify();
     }
 
+    pub fn switch_workbench_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_form.is_some() || self.st.read(cx).draft.is_some() {
+            return;
+        }
+        if self.st.read(cx).mode == Mode::Workbench {
+            self.set_tab(tab, window, cx);
+        }
+    }
+
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| {
             s.tab = tab;
@@ -702,7 +788,13 @@ impl PromptLens {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
-        self.overlay_focus.focus(window, cx);
+        if pop == Pop::Projects {
+            self.inp
+                .project_filter
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.overlay_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -732,6 +824,14 @@ impl PromptLens {
             self.refocus(window, cx);
         } else if self.editing_draft {
             self.editing_draft = false;
+            self.refocus(window, cx);
+            cx.notify();
+        } else if self.rule_edit.take().is_some()
+            || self.struct_edit.take().is_some()
+            || self.quick_edit.take().is_some()
+            || self.folder_edit.take().is_some()
+        {
+            self.refocus(window, cx);
             cx.notify();
         } else if mode != Mode::Workbench {
             close_window(window, cx, self.previous, PasteKind::None);
@@ -1025,26 +1125,54 @@ impl PromptLens {
     ) {
         let Some(pop) = self.pop else { return };
         let key = event.keystroke.key.as_str();
+        let no_mods = !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform;
         if pop == Pop::Style && !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt
         {
             if key == "backspace" {
                 self.style_query.pop();
                 self.pop_sel = 0;
+                cx.stop_propagation();
             } else if key.chars().count() == 1 && key.chars().all(char::is_alphanumeric) {
                 self.style_query.push_str(key);
                 self.pop_sel = 0;
+                cx.stop_propagation();
             }
         }
         let count = crate::views::shared::pop_len(self, pop, cx);
+        if count > 0 && self.pop_sel >= count {
+            self.pop_sel = 0;
+        }
         match key {
-            "down" if count > 0 => self.pop_sel = (self.pop_sel + 1) % count,
-            "up" if count > 0 => self.pop_sel = (self.pop_sel + count - 1) % count,
-            "enter" => crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx),
-            "1" | "2" | "3" | "4" | "5" if pop == Pop::Level => {
+            "down" if count > 0 && no_mods => {
+                self.pop_sel = (self.pop_sel + 1) % count;
+                cx.stop_propagation();
+            }
+            "up" if count > 0 && no_mods => {
+                self.pop_sel = (self.pop_sel + count - 1) % count;
+                cx.stop_propagation();
+            }
+            "enter" if no_mods => {
+                cx.stop_propagation();
+                crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx);
+            }
+            "1" | "2" | "3" | "4" | "5" if pop == Pop::Level && no_mods => {
                 let index = key.parse::<usize>().unwrap_or(1) - 1;
+                cx.stop_propagation();
                 crate::views::shared::pop_apply(self, pop, index, window, cx);
             }
-            "escape" => self.close_pop(window, cx),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if pop == Pop::Cli && no_mods => {
+                let index = key.parse::<usize>().unwrap_or(1) - 1;
+                if index < self.st.read(cx).clis.len() {
+                    cx.stop_propagation();
+                    crate::views::shared::pop_apply(self, pop, index, window, cx);
+                }
+            }
+            "escape" => {
+                cx.stop_propagation();
+                self.close_pop(window, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -1059,6 +1187,7 @@ impl Focusable for PromptLens {
 
 impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus.begin_frame();
         let ui = self.ui(window, cx);
         let (mode, notice) = {
             let s = self.st.read(cx);
@@ -1070,6 +1199,8 @@ impl Render for PromptLens {
             Mode::Workbench => workbench::render(self, &ui, window, cx),
             Mode::Mini => mini::render(self, &ui, window, cx),
         };
+        let quick_form = crate::views::quick::form_overlay(self, &ui, cx);
+        self.focus.prune();
         div()
             .id("promptlens-root")
             .size_full()
@@ -1142,8 +1273,26 @@ impl Render for PromptLens {
             .capture_action(
                 cx.listener(|this, _: &Slot8, window, cx| this.run_slot(8, false, window, cx)),
             )
+            .capture_action(cx.listener(|this, _: &Tab1, window, cx| {
+                this.switch_workbench_tab(Tab::Improve, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab2, window, cx| {
+                this.switch_workbench_tab(Tab::Quick, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab3, window, cx| {
+                this.switch_workbench_tab(Tab::Models, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab4, window, cx| {
+                this.switch_workbench_tab(Tab::Rules, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab5, window, cx| {
+                this.switch_workbench_tab(Tab::History, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab6, window, cx| {
+                this.switch_workbench_tab(Tab::Settings, window, cx)
+            }))
             .child(body)
-            .children(crate::views::quick::form_overlay(self, &ui, cx))
+            .children(quick_form)
             .when_some(notice, |root, text| {
                 root.child(
                     div()

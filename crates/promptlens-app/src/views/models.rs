@@ -4,10 +4,10 @@ use crate::app::{PromptLens, framed_input};
 use crate::state::{AppState, Conn, ProviderDraft};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, IntoElement, MouseButton, ParentElement, Pixels, Size, Styled, Window,
-    div, prelude::*, px,
+    AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
 };
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::fallback::FallbackOn;
@@ -49,7 +49,12 @@ fn detected(s: &AppState, kind: CliKind) -> Option<&DetectedCli> {
     s.clis.iter().find(|c| c.kind == kind)
 }
 
-fn cli_section(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn cli_section(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     let any_detected = !s.clis.is_empty();
     div()
@@ -74,19 +79,30 @@ fn cli_section(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
                         .flex()
                         .gap(px(6.))
                         .child(
-                            ui.btn_ghost("detect-again", ui.l.t("ui.detect_again"))
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.st.update(cx, |s, cx| s.detect_clis(cx))
-                                })),
+                            ui.btn_ghost(
+                                "detect-again",
+                                ui.l.t("ui.detect_again"),
+                                this.focus.get("detect-again", cx),
+                            )
+                            .on_activate(cx, |this, _window, cx| {
+                                this.st.update(cx, |s, cx| s.detect_clis(cx))
+                            }),
                         )
                         .when(any_detected, |d| {
                             d.child(
-                                ui.btn_secondary("add-all-clis", ui.l.t("ui.cli_add_all"))
-                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                ui.btn_secondary(
+                                    "add-all-clis",
+                                    ui.l.t("ui.cli_add_all"),
+                                    this.focus.get("add-all-clis", cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    |this, _window, cx| {
                                         this.st.update(cx, |s, cx| {
                                             s.add_detected_clis(None, cx);
                                         })
-                                    })),
+                                    },
+                                ),
                             )
                         }),
                 ),
@@ -150,14 +166,13 @@ fn cli_section(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
                                             ui.btn_secondary(
                                                 ("add-cli", i),
                                                 ui.l.t("ui.cli_add_chain"),
+                                                this.focus.get(format!("add-cli:{i}"), cx),
                                             )
-                                            .on_click(
-                                                cx.listener(move |this, _, _window, cx| {
-                                                    this.st.update(cx, |s, cx| {
-                                                        s.add_detected_clis(Some(kind), cx);
-                                                    })
-                                                }),
-                                            ),
+                                            .on_activate(cx, move |this, _window, cx| {
+                                                this.st.update(cx, |s, cx| {
+                                                    s.add_detected_clis(Some(kind), cx);
+                                                })
+                                            }),
                                         )
                                     },
                                 ))
@@ -196,6 +211,7 @@ fn supports_effort(preset: &str) -> bool {
 
 /// Chips de Modelo + pílulas de Esforço de um perfil CLI; cada clique salva na hora.
 fn model_controls(
+    this: &PromptLens,
     ui: &Ui,
     index: usize,
     profile: &Profile,
@@ -219,33 +235,49 @@ fn model_controls(
             ("mchip", index * 16),
             ui.l.t("ui.model_default"),
             current.is_empty(),
+            this.focus.get(format!("mchip:{}:default", profile.id), cx),
         )
-        .on_click(cx.listener(move |this, _, _window, cx| {
+        .on_activate(cx, move |this, _window, cx| {
             let id = id_default.clone();
             this.st
                 .update(cx, |s, cx| s.set_profile_model(&id, String::new(), cx));
-        })),
+        }),
     );
     for (j, model) in suggestions.iter().enumerate() {
         let id = profile.id.clone();
         let value = (*model).to_string();
         models = models.child(
-            ui.pill(("mchip", index * 16 + j + 1), *model, current == *model)
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    let (id, value) = (id.clone(), value.clone());
-                    this.st
-                        .update(cx, |s, cx| s.set_profile_model(&id, value, cx));
-                })),
+            ui.pill(
+                ("mchip", index * 16 + j + 1),
+                *model,
+                current == *model,
+                this.focus.get(format!("mchip:{}:{j}", profile.id), cx),
+            )
+            .on_activate(cx, move |this, _window, cx| {
+                let (id, value) = (id.clone(), value.clone());
+                this.st
+                    .update(cx, |s, cx| s.set_profile_model(&id, value, cx));
+            }),
         );
     }
     if custom_active {
-        models = models.child(ui.pill(("mchip", index * 16 + 14), current.clone(), true));
+        models = models.child(ui.pill(
+            ("mchip", index * 16 + 14),
+            current.clone(),
+            true,
+            this.focus.get(format!("mchip:{}:active", profile.id), cx),
+        ));
     }
     models = models.child(
-        ui.pill(("mchip", index * 16 + 15), ui.l.t("ui.model_custom"), false)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_provider_modal(Some(edit_profile.clone()), window, cx)
-            })),
+        ui.pill(
+            ("mchip", index * 16 + 15),
+            ui.l.t("ui.model_custom"),
+            false,
+            this.focus.get(format!("mchip:{}:custom", profile.id), cx),
+        )
+        .on_activate(cx, move |this, window, cx| {
+            this.open_provider_modal(Some(edit_profile.clone()), window, cx)
+        }),
     );
 
     let mut col = div().flex().flex_col().gap(px(6.)).pt(px(6.)).child(models);
@@ -266,13 +298,18 @@ fn model_controls(
             let id = profile.id.clone();
             let active = profile.effort.as_deref() == value;
             efforts = efforts.child(
-                ui.pill(("eff", index * 8 + j), ui.l.t(key), active)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        let id = id.clone();
-                        this.st.update(cx, |s, cx| {
-                            s.set_profile_effort(&id, value.map(str::to_string), cx)
-                        });
-                    })),
+                ui.pill(
+                    ("eff", index * 8 + j),
+                    ui.l.t(key),
+                    active,
+                    this.focus.get(format!("eff:{}:{j}", profile.id), cx),
+                )
+                .on_activate(cx, move |this, _window, cx| {
+                    let id = id.clone();
+                    this.st.update(cx, |s, cx| {
+                        s.set_profile_effort(&id, value.map(str::to_string), cx)
+                    });
+                }),
             );
         }
         col = col.child(efforts);
@@ -315,11 +352,15 @@ fn chain_section(
                         .gap(px(10.))
                         .child(ui.label(ui.l.t("ui.auto_fallback")))
                         .child(
-                            ui.toggle("toggle-fallback", s.settings.fallback_enabled)
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let on = !this.st.read(cx).settings.fallback_enabled;
-                                    this.st.update(cx, |s, cx| s.set_fallback_enabled(on, cx));
-                                })),
+                            ui.toggle(
+                                "toggle-fallback",
+                                s.settings.fallback_enabled,
+                                this.focus.get("toggle-fallback", cx),
+                            )
+                            .on_activate(cx, |this, _window, cx| {
+                                let on = !this.st.read(cx).settings.fallback_enabled;
+                                this.st.update(cx, |s, cx| s.set_fallback_enabled(on, cx));
+                            }),
                         ),
                 ),
         )
@@ -334,22 +375,24 @@ fn chain_section(
                         "fb-transient",
                         ui.l.t("models.fallback_transient"),
                         s.settings.fallback_on == FallbackOn::Transient,
+                        this.focus.get("fb-transient", cx),
                     )
-                    .on_click(cx.listener(|this, _, _window, cx| {
+                    .on_activate(cx, |this, _window, cx| {
                         this.st
                             .update(cx, |s, cx| s.set_fallback_on(FallbackOn::Transient, cx))
-                    })),
+                    }),
                 )
                 .child(
                     ui.pill(
                         "fb-any",
                         ui.l.t("models.fallback_any"),
                         s.settings.fallback_on == FallbackOn::Any,
+                        this.focus.get("fb-any", cx),
                     )
-                    .on_click(cx.listener(|this, _, _window, cx| {
+                    .on_activate(cx, |this, _window, cx| {
                         this.st
                             .update(cx, |s, cx| s.set_fallback_on(FallbackOn::Any, cx))
-                    })),
+                    }),
                 ),
         )
         .child(
@@ -421,17 +464,16 @@ fn chain_section(
                                                 "▲",
                                                 ui.l.t("ui.move_up"),
                                                 can_up,
+                                                this.focus.get(format!("prof-up:{id}"), cx),
                                             )
                                             .when(
                                                 can_up,
                                                 |d| {
-                                                    d.on_click(cx.listener(
-                                                        move |this, _, _window, cx| {
-                                                            this.st.update(cx, |s, cx| {
-                                                                s.move_profile(i, -1, cx)
-                                                            })
-                                                        },
-                                                    ))
+                                                    d.on_activate(cx, move |this, _window, cx| {
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.move_profile(i, -1, cx)
+                                                        })
+                                                    })
                                                 },
                                             ),
                                         )
@@ -441,17 +483,16 @@ fn chain_section(
                                                 "▼",
                                                 ui.l.t("ui.move_down"),
                                                 can_down,
+                                                this.focus.get(format!("prof-down:{id}"), cx),
                                             )
                                             .when(
                                                 can_down,
                                                 |d| {
-                                                    d.on_click(cx.listener(
-                                                        move |this, _, _window, cx| {
-                                                            this.st.update(cx, |s, cx| {
-                                                                s.move_profile(i, 1, cx)
-                                                            })
-                                                        },
-                                                    ))
+                                                    d.on_activate(cx, move |this, _window, cx| {
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.move_profile(i, 1, cx)
+                                                        })
+                                                    })
                                                 },
                                             ),
                                         ),
@@ -479,7 +520,7 @@ fn chain_section(
                                         .when(
                                             profile.provider == ProviderKind::Cli
                                                 && !suggested_models(&profile.preset).is_empty(),
-                                            |d| d.child(model_controls(ui, i, profile, cx)),
+                                            |d| d.child(model_controls(this, ui, i, profile, cx)),
                                         ),
                                 ),
                         )
@@ -494,48 +535,67 @@ fn chain_section(
                                         ("test", i),
                                         ui.l.t("ui.test"),
                                         !testing,
+                                        this.focus.get(format!("prof-test:{id}"), cx),
                                     )
                                     .when(!testing, |d| {
-                                        d.on_click(cx.listener(move |this, _, _window, cx| {
+                                        d.on_activate(cx, move |this, _window, cx| {
                                             let profile = test_profile.clone();
                                             let _ = &id_test;
                                             this.st.update(cx, |s, cx| {
                                                 s.test_profile(profile, None, false, cx)
                                             });
-                                        }))
+                                        })
                                     }),
                                 )
-                                .child(ui.btn_ghost(("edit", i), ui.l.t("ui.edit")).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_provider_modal(
-                                            Some(edit_profile.clone()),
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                                ))
+                                .child(
+                                    ui.btn_ghost(
+                                        ("edit", i),
+                                        ui.l.t("ui.edit"),
+                                        this.focus.get(format!("prof-edit:{id}"), cx),
+                                    )
+                                    .on_activate(
+                                        cx,
+                                        move |this, window, cx| {
+                                            this.open_provider_modal(
+                                                Some(edit_profile.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ),
+                                )
                                 .child(
                                     ui.btn_confirm(
                                         ("remove", i),
                                         ui.l.t("ui.remove"),
                                         this.is_armed(&format!("remove:{id_remove}")),
+                                        this.focus.get(format!("prof-remove:{id}"), cx),
                                     )
-                                    .on_click(cx.listener(
-                                        move |this, _, _window, cx| {
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
                                             let id = id_remove.clone();
                                             if this.confirm_click(&format!("remove:{id}"), cx) {
                                                 this.st
                                                     .update(cx, |s, cx| s.remove_profile(&id, cx));
                                             }
                                         },
-                                    )),
+                                    ),
                                 )
-                                .child(ui.toggle(("enable", i), profile.enabled).on_click(
-                                    cx.listener(move |this, _, _window, cx| {
-                                        let id = id_toggle.clone();
-                                        this.st.update(cx, |s, cx| s.toggle_profile(&id, cx));
-                                    }),
-                                )),
+                                .child(
+                                    ui.toggle(
+                                        ("enable", i),
+                                        profile.enabled,
+                                        this.focus.get(format!("prof-enable:{id}"), cx),
+                                    )
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
+                                            let id = id_toggle.clone();
+                                            this.st.update(cx, |s, cx| s.toggle_profile(&id, cx));
+                                        },
+                                    ),
+                                ),
                         )
                 }))
                 .child(
@@ -549,14 +609,15 @@ fn chain_section(
                         .when(count > 0, |d| d.border_t_1().border_color(p.border()))
                         .cursor_pointer()
                         .hover(|d| d.bg(p.hover()))
+                        .focusable_ring(this.focus.get("add-provider", cx), p)
                         .child(ui.label("+").text_color(p.primary()))
                         .child(
                             ui.label(ui.l.t("ui.add_provider_row"))
                                 .text_color(p.text2()),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_activate(cx, |this, window, cx| {
                             this.open_provider_modal(None, window, cx)
-                        })),
+                        }),
                 ),
         )
 }
@@ -579,7 +640,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .child(ui.headline_lg(ui.l.t("ui.models_title")))
                 .child(ui.body_sm(ui.l.t("ui.models_sub"))),
         )
-        .child(cli_section(ui, s, cx))
+        .child(cli_section(this, ui, s, cx))
         .child(chain_section(this, ui, s, cx))
         .into_any_element()
 }
@@ -691,6 +752,15 @@ impl PromptLens {
         profile.command = self.inp.prov_cmd.read(cx).value().trim().to_string();
         Some(profile)
     }
+    pub fn save_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.draft_profile(cx) else {
+            return;
+        };
+        let key = self.inp.prov_key.read(cx).value().to_string();
+        self.st
+            .update(cx, |s, cx| s.save_provider(profile, Some(key), cx));
+        self.refocus(window, cx);
+    }
 }
 
 pub fn provider_modal(
@@ -704,6 +774,7 @@ pub fn provider_modal(
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
     let local = matches!(preset.id, "ollama" | "lmstudio" | "custom");
+    let show_url = !local || preset.id == "custom";
     let editing_key = draft
         .editing
         .as_ref()
@@ -713,6 +784,12 @@ pub fn provider_modal(
     } else {
         ui.l.t("ui.modal_title")
     };
+
+    let modal_focus = this.focus.get_non_tab("provider-modal", cx);
+    let close_focus = this.focus.get("modal-x", cx);
+    let preset_handles: Vec<FocusHandle> = (0..MODAL_PRESETS.len())
+        .map(|i| this.focus.get(format!("modal-preset:{i}"), cx))
+        .collect();
 
     let chips =
         div()
@@ -725,11 +802,15 @@ pub fn provider_modal(
                     .label
                     .replace(" (local)", "")
                     .replace(" (OpenAI-compatible)", " API");
-                ui.pill(("preset", i), label, draft.preset == id).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.select_modal_preset(id, window, cx)
-                    }),
+                ui.pill(
+                    ("preset", i),
+                    label,
+                    draft.preset == id,
+                    preset_handles[i].clone(),
                 )
+                .on_activate(cx, move |this, window, cx| {
+                    this.select_modal_preset(id, window, cx)
+                })
             }));
 
     let suggestions: Vec<String> = if draft.models.is_empty() {
@@ -740,6 +821,36 @@ pub fn provider_modal(
     } else {
         draft.models.iter().map(|m| m.id.clone()).collect()
     };
+    let suggest_handles: Vec<FocusHandle> = (0..suggestions.len())
+        .map(|i| this.focus.get(format!("modal-suggest:{i}"), cx))
+        .collect();
+    let testing = matches!(draft.conn, Some(Conn::Testing));
+    let test_focus = this.focus.get("modal-test", cx);
+    let cancel_focus = this.focus.get("modal-cancel", cx);
+    let save_focus = this.focus.get("modal-save", cx);
+
+    let url_focus = this.inp.prov_url.read(cx).focus_handle(cx);
+    let key_focus = this.inp.prov_key.read(cx).focus_handle(cx);
+    let model_focus = this.inp.prov_model.read(cx).focus_handle(cx);
+
+    let mut input_handles = Vec::new();
+    let mut tab_order = Vec::new();
+    tab_order.push(close_focus.clone());
+    tab_order.extend(preset_handles.iter().cloned());
+    if show_url {
+        input_handles.push(url_focus.clone());
+        tab_order.push(url_focus);
+    }
+    input_handles.push(key_focus.clone());
+    tab_order.push(key_focus);
+    input_handles.push(model_focus.clone());
+    tab_order.push(model_focus);
+    tab_order.extend(suggest_handles.iter().cloned());
+    if !testing {
+        tab_order.push(test_focus.clone());
+    }
+    tab_order.push(cancel_focus.clone());
+    tab_order.push(save_focus.clone());
 
     let (modal_w, modal_max_h) = promptlens_platform::geometry::clamp_modal_size(
         viewport.width.as_f32(),
@@ -773,12 +884,8 @@ pub fn provider_modal(
                 .border_color(p.border())
                 .child(ui.headline_md(title))
                 .child(
-                    ui.icon_btn("modal-x", "✕", ui.l.t("ui.close"), true)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.close_provider_modal(window, cx)
-                            }),
-                        ),
+                    ui.icon_btn("modal-x", "✕", ui.l.t("ui.close"), true, close_focus)
+                        .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
                 ),
         )
         .child(
@@ -798,7 +905,7 @@ pub fn provider_modal(
                         .child(ui.field_label(ui.l.t("ui.provider")))
                         .child(chips),
                 )
-                .when(!local || preset.id == "custom", |d| {
+                .when(show_url, |d| {
                     d.child(
                         div()
                             .flex()
@@ -848,35 +955,40 @@ pub fn provider_modal(
                                     .border_color(p.border())
                                     .cursor_pointer()
                                     .hover(|d| d.bg(p.hover()))
+                                    .focusable_ring(suggest_handles[i].clone(), p)
                                     .child(ui.mono(m, TEXT_MICRO))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                    .on_activate(cx, move |this, window, cx| {
                                         let value = value.clone();
                                         this.inp
                                             .prov_model
                                             .update(cx, |i, cx| i.set_value(value, window, cx));
-                                    }))
+                                    })
                             }),
                         )),
                 )
                 .child({
-                    let testing = matches!(draft.conn, Some(Conn::Testing));
                     div()
                         .flex()
                         .items_center()
                         .gap(px(12.))
                         .child(
-                            ui.btn_secondary_state("modal-test", ui.l.t("ui.test_conn"), !testing)
-                                .when(!testing, |d| {
-                                    d.on_click(cx.listener(|this, _, _window, cx| {
-                                        let Some(profile) = this.draft_profile(cx) else {
-                                            return;
-                                        };
-                                        let key = this.inp.prov_key.read(cx).value().to_string();
-                                        this.st.update(cx, |s, cx| {
-                                            s.test_profile(profile, Some(key), true, cx)
-                                        });
-                                    }))
-                                }),
+                            ui.btn_secondary_state(
+                                "modal-test",
+                                ui.l.t("ui.test_conn"),
+                                !testing,
+                                test_focus,
+                            )
+                            .when(!testing, |d| {
+                                d.on_activate(cx, |this, _window, cx| {
+                                    let Some(profile) = this.draft_profile(cx) else {
+                                        return;
+                                    };
+                                    let key = this.inp.prov_key.read(cx).value().to_string();
+                                    this.st.update(cx, |s, cx| {
+                                        s.test_profile(profile, Some(key), true, cx)
+                                    });
+                                })
+                            }),
                         )
                         .children(conn_label(ui, draft.conn.as_ref()))
                 }),
@@ -904,23 +1016,21 @@ pub fn provider_modal(
                         .flex()
                         .gap(px(8.))
                         .child(
-                            ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
+                                .on_activate(cx, |this, window, cx| {
                                     this.close_provider_modal(window, cx)
-                                })),
+                                }),
                         )
                         .child(
-                            ui.btn_primary("modal-save", ui.l.t("ui.save_provider"), None)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let Some(profile) = this.draft_profile(cx) else {
-                                        return;
-                                    };
-                                    let key = this.inp.prov_key.read(cx).value().to_string();
-                                    this.st.update(cx, |s, cx| {
-                                        s.save_provider(profile, Some(key), cx)
-                                    });
-                                    this.refocus(window, cx);
-                                })),
+                            ui.btn_primary(
+                                "modal-save",
+                                ui.l.t("ui.save_provider"),
+                                None,
+                                save_focus,
+                            )
+                            .on_activate(cx, |this, window, cx| {
+                                this.save_provider_modal(window, cx)
+                            }),
                         ),
                 ),
         );
@@ -934,6 +1044,25 @@ pub fn provider_modal(
             .items_center()
             .justify_center()
             .bg(p.overlay())
+            .track_focus(&modal_focus)
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let no_mods = !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform;
+                match event.keystroke.key.as_str() {
+                    "tab" if no_mods => {
+                        cx.stop_propagation();
+                        trap_modal_tab(&tab_order, event.keystroke.modifiers.shift, window, cx);
+                    }
+                    "enter" if no_mods && !event.keystroke.modifiers.shift => {
+                        if input_handles.iter().any(|h| h.is_focused(window)) {
+                            cx.stop_propagation();
+                            this.save_provider_modal(window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_provider_modal(window, cx)),

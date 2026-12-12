@@ -42,9 +42,10 @@ pub fn render(
                 .child(brand(ui))
                 .child(project_pill(this, ui, s, cx))
                 .child(if has_result {
-                    result_badge(ui, s).unwrap_or_else(|| level_pill(ui, s, cx).into_any_element())
+                    result_badge(ui, s)
+                        .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
                 } else {
-                    level_pill(ui, s, cx).into_any_element()
+                    level_pill(this, ui, s, cx).into_any_element()
                 }),
         )
         .child(drag_region())
@@ -53,26 +54,26 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(settings_button(ui, cx))
-                .child(expand_button(ui, Mode::Floating, cx)),
+                .child(settings_button(this, ui, cx))
+                .child(expand_button(this, ui, Mode::Floating, cx)),
         )
-        .child(window_controls(ui, None, cx));
+        .child(window_controls(this, ui, None, cx));
 
     let (body, footer): (AnyElement, AnyElement) = if busy {
         (
-            progress_view(ui, s, cx),
-            footer_input(ui, s, cx).into_any_element(),
+            progress_view(this, ui, s, cx),
+            footer_input(this, ui, s, cx).into_any_element(),
         )
     } else if has_result {
         let can_deliver = !busy && this.has_delivery_text(cx);
         (
             result_body(this, ui, s, cx),
-            footer_result(ui, can_deliver, cx).into_any_element(),
+            footer_result(this, ui, can_deliver, cx).into_any_element(),
         )
     } else {
         (
             input_body(this, ui, s, cx),
-            footer_input(ui, s, cx).into_any_element(),
+            footer_input(this, ui, s, cx).into_any_element(),
         )
     };
 
@@ -125,7 +126,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .child(quick_pills(this, ui, s, cx))
         .child(crate::views::quick::slots_bar(this, ui, s, cx))
         .child(match &s.phase {
-            Phase::Failed(message) => failure_view(ui, message, cx),
+            Phase::Failed(message) => failure_view(this, ui, message, cx),
             _ => context_strip(this, ui, s, cx, 8).into_any_element(),
         })
         .into_any_element()
@@ -144,7 +145,12 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .into_any_element()
 }
 
-fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer_input(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
@@ -154,7 +160,7 @@ fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoEle
         .py(px(8.))
         .border_t_1()
         .border_color(ui.p.border())
-        .child(model_indicator(ui, s, cx))
+        .child(model_indicator(this, ui, s, cx))
         .child(
             div()
                 .flex()
@@ -165,7 +171,12 @@ fn footer_input(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoEle
         )
 }
 
-fn footer_result(ui: &Ui, can_deliver: bool, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer_result(
+    this: &PromptLens,
+    ui: &Ui,
+    can_deliver: bool,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
@@ -182,7 +193,7 @@ fn footer_result(ui: &Ui, can_deliver: bool, cx: &Context<PromptLens>) -> impl I
                 .flex_col()
                 .items_end()
                 .gap(px(2.))
-                .child(delivery_bar(ui, can_deliver, cx))
+                .child(delivery_bar(this, ui, can_deliver, cx))
                 .child(
                     ui.micro(ui.l.t("ui.paste_hint"))
                         .text_size(px(TEXT_MICRO))

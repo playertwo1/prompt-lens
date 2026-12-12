@@ -4,7 +4,7 @@ use crate::app::{HotkeyStatus, PromptLens, framed_input};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab};
 use crate::theme::ThemePref;
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl, Ui};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, div, prelude::*, px,
 };
@@ -20,6 +20,7 @@ fn section(ui: &Ui, title: &'static str) -> gpui::Div {
 }
 
 fn toggle_row(
+    this: &PromptLens,
     ui: &Ui,
     id: &'static str,
     label: &'static str,
@@ -35,12 +36,13 @@ fn toggle_row(
         .py(px(10.))
         .child(ui.label(ui.l.t(label)))
         .child(
-            ui.toggle(id, on)
-                .on_click(cx.listener(move |this, _, window, cx| handler(this, window, cx))),
+            ui.toggle(id, on, this.focus.get(id, cx))
+                .on_activate(cx, handler),
         )
 }
 
 fn text_row(
+    this: &PromptLens,
     ui: &Ui,
     id: &'static str,
     label: &'static str,
@@ -64,9 +66,8 @@ fn text_row(
                 .gap(px(8.))
                 .child(div().flex_1().child(framed_input(ui, input)))
                 .child(
-                    ui.btn_secondary(id, ui.l.t("ui.apply")).on_click(
-                        cx.listener(move |this, _, window, cx| on_apply(this, window, cx)),
-                    ),
+                    ui.btn_secondary(id, ui.l.t("ui.apply"), this.focus.get(id, cx))
+                        .on_activate(cx, on_apply),
                 ),
         )
         .children(note.map(|n| ui.micro(n).text_color(p.muted())))
@@ -265,26 +266,30 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
         ui.l.t("ui.hotkey_record")
     };
     let record = ui
-        .btn_secondary("hotkey-record", record_label)
+        .btn_secondary(
+            "hotkey-record",
+            record_label,
+            this.focus.get("hotkey-record", cx),
+        )
         .when(recording, |d| {
             d.border_color(p.primary())
                 .bg(p.primary_tint())
                 .text_color(p.primary())
         })
-        .on_click(cx.listener(|this, _, _w, cx| this.toggle_recording(cx)));
+        .on_activate(cx, |this, _w, cx| this.toggle_recording(cx));
     let chips = PRESET_HOTKEYS.into_iter().map(|preset| {
         let on = active.as_deref() == Some(preset);
+        let key = format!("hotkey-chip-{preset}");
         ui.pill(
-            gpui::SharedString::from(format!("hotkey-chip-{preset}")),
+            gpui::SharedString::from(key.clone()),
             preset,
             on,
+            this.focus.get(key, cx),
         )
-        .on_click(
-            cx.listener(move |this, _, _w, cx| match HotkeySpec::parse(preset) {
-                Ok(spec) => this.apply_hotkey(spec, cx),
-                Err(error) => this.hotkey_status = Some(HotkeyStatus::Failed(error)),
-            }),
-        )
+        .on_activate(cx, move |this, _w, cx| match HotkeySpec::parse(preset) {
+            Ok(spec) => this.apply_hotkey(spec, cx),
+            Err(error) => this.hotkey_status = Some(HotkeyStatus::Failed(error)),
+        })
     });
     div()
         .flex()
@@ -327,26 +332,37 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .flex()
                     .gap(px(8.))
                     .child(
-                        ui.pill("paste-v", "Ctrl+V", !ctrl_shift)
-                            .on_click(cx.listener(|this, _, _w, cx| {
-                                this.st.update(cx, |s, cx| {
-                                    s.prefs.paste_shortcut = "ctrl-v".into();
-                                    s.save_prefs(cx);
-                                })
-                            })),
+                        ui.pill(
+                            "paste-v",
+                            "Ctrl+V",
+                            !ctrl_shift,
+                            this.focus.get("paste-v", cx),
+                        )
+                        .on_activate(cx, |this, _w, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.prefs.paste_shortcut = "ctrl-v".into();
+                                s.save_prefs(cx);
+                            })
+                        }),
                     )
                     .child(
-                        ui.pill("paste-sv", "Ctrl+Shift+V", ctrl_shift)
-                            .on_click(cx.listener(|this, _, _w, cx| {
-                                this.st.update(cx, |s, cx| {
-                                    s.prefs.paste_shortcut = "ctrl-shift-v".into();
-                                    s.save_prefs(cx);
-                                })
-                            })),
+                        ui.pill(
+                            "paste-sv",
+                            "Ctrl+Shift+V",
+                            ctrl_shift,
+                            this.focus.get("paste-sv", cx),
+                        )
+                        .on_activate(cx, |this, _w, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.prefs.paste_shortcut = "ctrl-shift-v".into();
+                                s.save_prefs(cx);
+                            })
+                        }),
                     ),
             )
             .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-capture",
             "ui.capture_selection",
@@ -361,6 +377,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-auto",
             "ui.auto_enhance",
@@ -375,6 +392,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         text_row(
+            this,
             ui,
             "apply-terminal",
             "ui.external_terminal",
@@ -391,6 +409,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         text_row(
+            this,
             ui,
             "apply-editor",
             "ui.editor",
@@ -407,6 +426,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         text_row(
+            this,
             ui,
             "apply-cli-template",
             "ui.cli_template",
@@ -423,6 +443,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-start",
             "ui.start_windows",
@@ -455,9 +476,10 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 ui.btn_secondary(
                     "open-mini-settings",
                     format!("◱  {}", ui.l.t("ui.mini_mode")),
+                    this.focus.get("open-mini-settings", cx),
                 )
                 .flex_none()
-                .on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Mini, window, cx))),
+                .on_activate(cx, |this, window, cx| this.set_mode(Mode::Mini, window, cx)),
             )
             .into_any_element(),
         div()
@@ -475,14 +497,16 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         ("mini-corner-pill", i),
                         format!("{}  {}", corner.glyph(), ui.l.t(corner.label_key())),
                         s.prefs.mini_corner == corner,
+                        this.focus.get(format!("mini-corner-pill:{i}"), cx),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_activate(cx, move |this, window, cx| {
                         this.set_mini_corner(corner, window, cx)
-                    }))
+                    })
                 }),
             ))
             .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-mini-auto",
             "ui.mini_auto_hide_label",
@@ -498,6 +522,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let privacy: Vec<AnyElement> = vec![
         toggle_row(
+            this,
             ui,
             "t-mask",
             "ui.mask_secrets",
@@ -512,6 +537,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-history",
             "ui.save_history",
@@ -526,6 +552,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-env",
             "ui.use_env",
@@ -538,6 +565,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         )
         .into_any_element(),
         toggle_row(
+            this,
             ui,
             "t-online",
             "ui.online_models",
@@ -570,10 +598,10 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     ]
                     .into_iter()
                     .map(|(pref, id, key)| {
-                        ui.pill(id, ui.l.t(key), theme == pref)
-                            .on_click(cx.listener(move |this, _, _w, cx| {
+                        ui.pill(id, ui.l.t(key), theme == pref, this.focus.get(id, cx))
+                            .on_activate(cx, move |this, _w, cx| {
                                 this.st.update(cx, |s, cx| s.set_theme(pref, cx))
-                            }))
+                            })
                     }),
                 ),
             )
@@ -593,9 +621,10 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     ]
                     .into_iter()
                     .map(|(l, id, key)| {
-                        ui.pill(id, ui.l.t(key), lang == l).on_click(cx.listener(
-                            move |this, _, _w, cx| this.st.update(cx, |s, cx| s.set_lang(l, cx)),
-                        ))
+                        ui.pill(id, ui.l.t(key), lang == l, this.focus.get(id, cx))
+                            .on_activate(cx, move |this, _w, cx| {
+                                this.st.update(cx, |s, cx| s.set_lang(l, cx))
+                            })
                     }),
                 ),
             )
@@ -604,6 +633,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let sync_rows: Vec<AnyElement> = vec![
         text_row(
+            this,
             ui,
             "apply-sync",
             "ui.sync_file",
@@ -623,19 +653,32 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .px(px(14.))
             .py(px(10.))
             .child(
-                ui.btn_primary("sync-now", ui.l.t("ui.sync_now"), None)
-                    .on_click(cx.listener(|this, _, _w, cx| {
-                        this.st
-                            .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx))
-                    })),
+                ui.btn_primary(
+                    "sync-now",
+                    ui.l.t("ui.sync_now"),
+                    None,
+                    this.focus.get("sync-now", cx),
+                )
+                .on_activate(cx, |this, _w, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx))
+                }),
             )
             .child(
-                ui.btn_secondary("sync-export", ui.l.t("ui.sync_export"))
-                    .on_click(cx.listener(|this, _, _w, cx| this.export_sync(cx))),
+                ui.btn_secondary(
+                    "sync-export",
+                    ui.l.t("ui.sync_export"),
+                    this.focus.get("sync-export", cx),
+                )
+                .on_activate(cx, |this, _w, cx| this.export_sync(cx)),
             )
             .child(
-                ui.btn_secondary("sync-import", ui.l.t("ui.sync_import"))
-                    .on_click(cx.listener(|this, _, _w, cx| this.import_sync(cx))),
+                ui.btn_secondary(
+                    "sync-import",
+                    ui.l.t("ui.sync_import"),
+                    this.focus.get("sync-import", cx),
+                )
+                .on_activate(cx, |this, _w, cx| this.import_sync(cx)),
             )
             .into_any_element(),
     ];

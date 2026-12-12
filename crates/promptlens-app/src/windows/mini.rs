@@ -7,7 +7,7 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{drag_region, model_indicator, window_close};
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 
@@ -19,7 +19,7 @@ pub fn render(
 ) -> AnyElement {
     let s = this.st.read(cx);
     if s.mini_collapsed {
-        return peek(ui, cx);
+        return peek(this, ui, cx);
     }
     let p = ui.p;
     let busy = s.phase.busy();
@@ -35,9 +35,9 @@ pub fn render(
         .border_1()
         .border_color(p.primary())
         .bg(p.surface())
-        .child(header(ui, s, cx))
+        .child(header(this, ui, s, cx))
         .child(body(this, ui, s, busy, has_result, cx))
-        .child(footer(ui, has_result, busy, has_delivery_text, cx));
+        .child(footer(this, ui, has_result, busy, has_delivery_text, cx));
 
     div()
         .size_full()
@@ -55,7 +55,7 @@ pub fn render(
 }
 
 /// Aba recolhida: só o ícone da lente com um brilho tangerina sutil.
-fn peek(ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
+fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let tip = ui.l.t("ui.mini_peek");
     div()
@@ -69,15 +69,16 @@ fn peek(ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
         .border_color(p.primary())
         .bg(p.primary_tint())
         .cursor_pointer()
+        .focusable_ring(this.focus.get("mini-peek", cx), p)
         .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
-        .on_click(cx.listener(|this, _, window, cx| this.mini_expand(window, cx)))
+        .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
         .into_any_element()
 }
 
-fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
     let corner_buttons = MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
         let active = s.prefs.mini_corner == corner;
@@ -96,13 +97,14 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
                 d.text_color(p.text2())
                     .hover(|h| h.bg(p.hover()).text_color(p.text()))
             })
+            .focusable_ring(this.focus.get(format!("mini-corner:{i}"), cx), p)
             .child(corner.glyph())
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.set_mini_corner(corner, window, cx)),
-            )
+            .on_activate(cx, move |this, window, cx| {
+                this.set_mini_corner(corner, window, cx)
+            })
     });
     let auto_hide = s.prefs.mini_auto_hide;
     let pin_label = if auto_hide {
@@ -144,11 +146,12 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
                 .when(!auto_hide, |d| {
                     d.text_color(p.text2()).hover(|h| h.bg(p.hover()))
                 })
+                .focusable_ring(this.focus.get("mini-auto-hide", cx), p)
                 .child(if auto_hide { "◐" } else { "◉" })
                 .child(pin_label)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_activate(cx, move |this, window, cx| {
                     this.set_mini_auto_hide(!auto_hide, window, cx)
-                })),
+                }),
         )
         .child(drag_region())
         .child(
@@ -163,6 +166,7 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
                 .text_size(px(TEXT_SMALL))
                 .text_color(p.text2())
                 .hover(|h| h.bg(p.hover()).text_color(p.text()))
+                .focusable_ring(this.focus.get("mini-to-floating", cx), p)
                 .child("⤢")
                 .tooltip({
                     let tip = ui.l.t("ui.floating_mode");
@@ -170,9 +174,9 @@ fn header(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     }
                 })
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.set_mode(Mode::Floating, window, cx)),
-                ),
+                .on_activate(cx, |this, window, cx| {
+                    this.set_mode(Mode::Floating, window, cx)
+                }),
         )
         .child(window_close(ui))
 }
@@ -231,7 +235,7 @@ fn body(
                 .flex()
                 .flex_none()
                 .items_center()
-                .child(model_indicator(ui, s, cx)),
+                .child(model_indicator(this, ui, s, cx)),
         )
         .children(status.map(|el| {
             div()
@@ -260,6 +264,7 @@ fn body(
 }
 
 fn footer(
+    this: &PromptLens,
     ui: &Ui,
     has_result: bool,
     busy: bool,
@@ -271,15 +276,23 @@ fn footer(
     let can_deliver = !busy && has_delivery_text;
     let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
     let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
+    let enhance_focus = this.focus.get("mini-enhance", cx);
     let enhance = if has_result || busy {
-        ui.btn_secondary_state("mini-enhance", enhance_label, can_enhance)
+        ui.btn_secondary_state("mini-enhance", enhance_label, can_enhance, enhance_focus)
     } else {
-        ui.btn_primary_state("mini-enhance", enhance_label, None, can_enhance)
+        ui.btn_primary_state(
+            "mini-enhance",
+            enhance_label,
+            None,
+            can_enhance,
+            enhance_focus,
+        )
     };
+    let paste_focus = this.focus.get("mini-paste", cx);
     let paste = if has_result {
-        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver)
+        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver, paste_focus)
     } else {
-        ui.btn_secondary_state("mini-paste", paste_label, can_deliver)
+        ui.btn_secondary_state("mini-paste", paste_label, can_deliver, paste_focus)
     };
     div()
         .flex()
@@ -292,19 +305,24 @@ fn footer(
         .border_t_1()
         .border_color(p.border())
         .child(enhance.flex_none().when(can_enhance, |d| {
-            d.on_click(cx.listener(|this, _, _window, cx| this.enhance(cx)))
+            d.on_activate(cx, |this, _window, cx| this.enhance(cx))
         }))
         .child(paste.flex_none().when(can_deliver, |d| {
-            d.on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx)))
+            d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
         }))
         .child(
-            ui.btn_ghost_state("mini-copy", ui.l.t("ui.copy"), can_deliver)
-                .flex_none()
-                .when(can_deliver, |d| {
-                    d.on_click(cx.listener(|this, _, _window, cx| {
-                        let text = this.delivery_text(cx);
-                        this.copy_text(text, cx);
-                    }))
-                }),
+            ui.btn_ghost_state(
+                "mini-copy",
+                ui.l.t("ui.copy"),
+                can_deliver,
+                this.focus.get("mini-copy", cx),
+            )
+            .flex_none()
+            .when(can_deliver, |d| {
+                d.on_activate(cx, |this, _window, cx| {
+                    let text = this.delivery_text(cx);
+                    this.copy_text(text, cx);
+                })
+            }),
         )
 }

@@ -8,12 +8,13 @@ use crate::views::shared::{
     composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
     quick_pills, result_badge, result_card, secrets_banner, structure_label, style_key,
 };
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
 fn select_button(
+    this: &PromptLens,
     ui: &Ui,
     id: &'static str,
     label: &'static str,
@@ -43,6 +44,7 @@ fn select_button(
                 .bg(p.card())
                 .cursor_pointer()
                 .hover(|d| d.bg(p.hover()))
+                .focusable_ring(this.focus.get(id, cx), p)
                 .child(ui.label(value).text_color(p.text()).truncate())
                 .child(
                     div()
@@ -50,11 +52,12 @@ fn select_button(
                         .text_color(p.muted())
                         .child("▾"),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx))),
+                .on_activate(cx, move |this, window, cx| this.open_pop(pop, window, cx)),
         )
 }
 
 fn options_row(
+    this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     viewport_w: f32,
@@ -81,6 +84,7 @@ fn options_row(
         .grid_cols(cols)
         .gap(px(10.))
         .child(select_button(
+            this,
             ui,
             "opt-style",
             "ui.style",
@@ -89,6 +93,7 @@ fn options_row(
             cx,
         ))
         .child(select_button(
+            this,
             ui,
             "opt-context",
             "ui.context",
@@ -97,6 +102,7 @@ fn options_row(
             cx,
         ))
         .child(select_button(
+            this,
             ui,
             "opt-output",
             "ui.output",
@@ -105,6 +111,7 @@ fn options_row(
             cx,
         ))
         .child(select_button(
+            this,
             ui,
             "opt-structure",
             "ui.structure",
@@ -114,7 +121,12 @@ fn options_row(
         ))
 }
 
-fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn context_checklist(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     let used = s.context_chars();
     let secrets = s.context_secrets;
@@ -200,56 +212,61 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                     };
                     let note =
                         format!("{} chars · ≈{} tok  {suffix}", c.chars, c.chars.div_ceil(4));
-                    ui.menu_row(("ctx-row", i), false)
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .min_w_0()
-                                .child(ui.checkbox_mark(checked))
-                                .child(
-                                    ui.mono(c.label.clone(), TEXT_SMALL)
-                                        .text_color(if checked { p.text() } else { p.muted() })
-                                        .truncate(),
-                                )
-                                .when(c.masked, |d| d.child(ui.micro("●").text_color(p.warning()))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .when(openable, |d| {
-                                    d.child(
-                                        ui.icon_btn(
-                                            ("ctx-open", i),
-                                            "↗",
-                                            ui.l.t("ui.open_file"),
-                                            true,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _w, cx| {
-                                                cx.stop_propagation();
-                                                let label = open_label.clone();
-                                                this.st.update(cx, |s, cx| {
-                                                    s.open_context_file(label, cx)
-                                                });
-                                            }),
-                                        ),
+                    ui.menu_row(
+                        ("ctx-row", i),
+                        false,
+                        this.focus.get(format!("ctx-row:{}", c.id), cx),
+                    )
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .child(ui.checkbox_mark(checked))
+                            .child(
+                                ui.mono(c.label.clone(), TEXT_SMALL)
+                                    .text_color(if checked { p.text() } else { p.muted() })
+                                    .truncate(),
+                            )
+                            .when(c.masked, |d| d.child(ui.micro("●").text_color(p.warning()))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .when(openable, |d| {
+                                d.child(
+                                    ui.icon_btn(
+                                        ("ctx-open", i),
+                                        "↗",
+                                        ui.l.t("ui.open_file"),
+                                        true,
+                                        this.focus.get(format!("ctx-open:{}", c.id), cx),
                                     )
-                                })
-                                .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
-                                    p.warning()
-                                } else {
-                                    p.muted()
-                                })),
-                        )
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let id = id.clone();
-                            this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
-                        }))
+                                    .on_activate(
+                                        cx,
+                                        move |this, _w, cx| {
+                                            cx.stop_propagation();
+                                            let label = open_label.clone();
+                                            this.st
+                                                .update(cx, |s, cx| s.open_context_file(label, cx));
+                                        },
+                                    ),
+                                )
+                            })
+                            .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
+                                p.warning()
+                            } else {
+                                p.muted()
+                            })),
+                    )
+                    .on_activate(cx, move |this, _window, cx| {
+                        let id = id.clone();
+                        this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                    })
                 })),
         )
         .when(s.context.len() > 9, |d| {
@@ -290,19 +307,28 @@ fn left_column(
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
                 .child(if busy {
-                    ui.btn_secondary("improve-cancel", ui.l.t("improve.cancel"))
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-                        }))
-                        .into_any_element()
+                    ui.btn_secondary(
+                        "improve-cancel",
+                        ui.l.t("improve.cancel"),
+                        this.focus.get("improve-cancel", cx),
+                    )
+                    .on_activate(cx, |this, _window, cx| {
+                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                    })
+                    .into_any_element()
                 } else {
-                    ui.btn_primary("improve", ui.l.t("ui.improve"), Some("Enter"))
-                        .on_click(cx.listener(|this, _, _window, cx| this.enhance(cx)))
-                        .into_any_element()
+                    ui.btn_primary(
+                        "improve",
+                        ui.l.t("ui.improve"),
+                        Some("Enter"),
+                        this.focus.get("improve", cx),
+                    )
+                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    .into_any_element()
                 }),
         )
-        .child(options_row(ui, s, viewport_w, cx))
-        .child(context_checklist(ui, s, cx))
+        .child(options_row(this, ui, s, viewport_w, cx))
+        .child(context_checklist(this, ui, s, cx))
 }
 
 mod comparison;
@@ -316,7 +342,7 @@ fn right_column(
     let p = ui.p;
     let has_result = s.result.is_some() && s.phase == Phase::Done;
     let body: AnyElement = if s.phase.busy() {
-        progress_view(ui, s, cx)
+        progress_view(this, ui, s, cx)
     } else if has_result {
         div()
             .flex()
@@ -339,28 +365,33 @@ fn right_column(
                             } else {
                                 ui.l.t("ui.compare")
                             },
+                            this.focus.get("compare", cx),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_activate(cx, |this, _, cx| {
                             this.compare_previous = false;
                             this.comparing = !this.comparing;
                             this.editing_draft = false;
                             cx.notify();
-                        })),
+                        }),
                     )
                     .child(
-                        ui.btn_ghost("save-result-quick", "+ Quick Prompt")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(text) =
-                                    this.st.read(cx).result.as_ref().map(|r| r.text.clone())
-                                else {
-                                    return;
-                                };
-                                this.set_tab(crate::state::Tab::Quick, window, cx);
-                                this.edit_quick(None, None, window, cx);
-                                this.inp
-                                    .quick_text
-                                    .update(cx, |i, cx| i.set_value(text, window, cx));
-                            })),
+                        ui.btn_ghost(
+                            "save-result-quick",
+                            "+ Quick Prompt",
+                            this.focus.get("save-result-quick", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| {
+                            let Some(text) =
+                                this.st.read(cx).result.as_ref().map(|r| r.text.clone())
+                            else {
+                                return;
+                            };
+                            this.set_tab(crate::state::Tab::Quick, window, cx);
+                            this.edit_quick(None, None, window, cx);
+                            this.inp
+                                .quick_text
+                                .update(cx, |i, cx| i.set_value(text, window, cx));
+                        }),
                     ),
             )
             .child(if this.comparing {
@@ -374,7 +405,7 @@ fn right_column(
             .flex()
             .flex_col()
             .flex_1()
-            .child(failure_view(ui, message, cx))
+            .child(failure_view(this, ui, message, cx))
             .into_any_element()
     } else {
         div()
@@ -422,8 +453,9 @@ fn right_column(
                                 ui.btn_ghost(
                                     "regenerate",
                                     format!("↻ {}", ui.l.t("ui.regenerate")),
+                                    this.focus.get("regenerate", cx),
                                 )
-                                .on_click(cx.listener(|this, _, _window, cx| this.regenerate(cx))),
+                                .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
                             )
                         }),
                 ),
@@ -440,6 +472,7 @@ fn right_column(
                 .border_color(p.border())
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted()))
                 .child(delivery_bar(
+                    this,
                     ui,
                     !s.phase.busy() && this.has_delivery_text(cx),
                     cx,
