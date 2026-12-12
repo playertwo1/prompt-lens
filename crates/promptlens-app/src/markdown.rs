@@ -3,8 +3,8 @@
 
 use crate::theme::{Fonts, Palette, TEXT_BODY, TEXT_SMALL};
 use gpui::{
-    AnyElement, Div, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, div,
-    px,
+    AnyElement, Div, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString, Styled,
+    StyledText, div, px,
 };
 use std::ops::Range;
 
@@ -41,9 +41,17 @@ pub fn parse(text: &str) -> Vec<Block> {
                 out.push(Block::Gap);
             }
         } else if trimmed.starts_with('#') {
-            out.push(Block::Heading(trimmed.trim_start_matches('#').trim().trim_end_matches(':').to_string()));
-        } else if let Some(rest) =
-            trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• "))
+            out.push(Block::Heading(
+                trimmed
+                    .trim_start_matches('#')
+                    .trim()
+                    .trim_end_matches(':')
+                    .to_string(),
+            ));
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
         {
             out.push(Block::Bullet(rest.to_string()));
         } else if let Some((num, rest)) = numbered(trimmed) {
@@ -66,7 +74,9 @@ fn numbered(line: &str) -> Option<(String, String)> {
     if digits.is_empty() || digits.len() > 3 {
         return None;
     }
-    let rest = line[digits.len()..].strip_prefix(". ").or_else(|| line[digits.len()..].strip_prefix(") "))?;
+    let rest = line[digits.len()..]
+        .strip_prefix(". ")
+        .or_else(|| line[digits.len()..].strip_prefix(") "))?;
     Some((format!("{digits}."), rest.to_string()))
 }
 
@@ -136,7 +146,13 @@ pub fn render(p: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(div().text_size(px(TEXT_BODY)).line_height(px(20.)).text_color(p.muted()).child("•"))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_BODY))
+                            .line_height(px(20.))
+                            .text_color(p.muted())
+                            .child("•"),
+                    )
                     .child(inline(p, &t, TEXT_BODY, p.text()).flex_1().min_w_0()),
             ),
             Block::Numbered(n, t) => col.child(
@@ -168,7 +184,11 @@ pub fn render(p: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
                     .text_size(px(TEXT_SMALL))
                     .line_height(px(18.))
                     .text_color(p.text())
-                    .children(lines.into_iter().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l }))),
+                    .children(
+                        lines
+                            .into_iter()
+                            .map(|l| div().child(if l.is_empty() { " ".to_string() } else { l })),
+                    ),
             ),
             Block::Gap => col.child(div().h(px(4.))),
         };
@@ -182,7 +202,9 @@ mod tests {
 
     #[test]
     fn parses_the_stitch_result_structure() {
-        let blocks = parse("## Goal\nFix `paste` now.\n\n## Requirements\n1. First\n2. Second\n- bullet\n```\ncode\n```");
+        let blocks = parse(
+            "## Goal\nFix `paste` now.\n\n## Requirements\n1. First\n2. Second\n- bullet\n```\ncode\n```",
+        );
         assert_eq!(blocks[0], Block::Heading("Goal".into()));
         assert_eq!(blocks[1], Block::Paragraph("Fix `paste` now.".into()));
         assert_eq!(blocks[2], Block::Gap);

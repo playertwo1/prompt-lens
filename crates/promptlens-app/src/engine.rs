@@ -5,7 +5,9 @@ use promptlens_core::attachments::{ImageSupport, SavedAttachment, image_support}
 use promptlens_core::cli_runner::{CliKind, DetectedCli, resolve_executable};
 use promptlens_core::context::{AttachedImage, CancellationToken, ContextBlock};
 use promptlens_core::error::LlmError;
-use promptlens_core::fallback::{ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry};
+use promptlens_core::fallback::{
+    ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry,
+};
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
 use promptlens_core::presets::{Profile, ProviderKind, candidates, env_profiles, resolve_key};
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
@@ -63,29 +65,48 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     if profiles.is_empty() {
         profiles = env_profiles(0, job.allow_env, |v| env.get(v));
     }
-    let labels: HashMap<String, String> = profiles.iter().map(|p| (p.id.clone(), p.label.clone())).collect();
+    let labels: HashMap<String, String> = profiles
+        .iter()
+        .map(|p| (p.id.clone(), p.label.clone()))
+        .collect();
     let chain: Vec<ChainProfile> = candidates(&profiles, job.preferred.as_deref(), job.fallback)
         .into_iter()
         .map(|profile| {
-            let key = resolve_key(&profile, |k| job.backend.secrets.get(k).ok().flatten(), |v| env.get(v), job.allow_env).key;
+            let key = resolve_key(
+                &profile,
+                |k| job.backend.secrets.get(k).ok().flatten(),
+                |v| env.get(v),
+                job.allow_env,
+            )
+            .key;
             ChainProfile { profile, key }
         })
         .collect();
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
-    let wants_data = chain.iter().any(|c| image_support(&c.profile) == ImageSupport::Data);
-    let wants_files = chain.iter().any(|c| image_support(&c.profile) == ImageSupport::File);
+    let wants_data = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::Data);
+    let wants_files = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::File);
     let mut attached = Attachments::default();
     let mut images = Vec::new();
     let mut other_files = Vec::new();
     for a in &job.attachments {
         if a.is_image() {
-            images.push(AttachedImage { path: a.path.to_string_lossy().into_owned(), name: a.name.clone(), bytes: a.bytes });
+            images.push(AttachedImage {
+                path: a.path.to_string_lossy().into_owned(),
+                name: a.name.clone(),
+                bytes: a.bytes,
+            });
             if wants_data && let Ok(data) = a.image_data() {
                 attached.images.push(data);
             }
             if wants_files {
-                attached.image_paths.push(a.path.to_string_lossy().into_owned());
+                attached
+                    .image_paths
+                    .push(a.path.to_string_lossy().into_owned());
             }
         } else {
             other_files.push(a.path.to_string_lossy().into_owned());
@@ -106,15 +127,36 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let result = match DefaultCompleter::new() {
         Ok(completer) => {
             let telemetry = Mutex::new(job.backend.storage.telemetry().unwrap_or_default());
-            let opts = ChainOptions { timeout: Duration::from_secs(job.timeout_s.max(5)), total: None, fallback_on: job.fallback_on };
-            let result = run_enhance(&input, &chain, &completer, &attached, &opts, &cancel, Some(&telemetry)).await;
+            let opts = ChainOptions {
+                timeout: Duration::from_secs(job.timeout_s.max(5)),
+                total: None,
+                fallback_on: job.fallback_on,
+            };
+            let result = run_enhance(
+                &input,
+                &chain,
+                &completer,
+                &attached,
+                &opts,
+                &cancel,
+                Some(&telemetry),
+            )
+            .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
             let _ = job.backend.storage.save_telemetry(&snapshot);
             result
         }
-        Err(error) => Err(EnhanceError { error, attempts: Vec::new() }),
+        Err(error) => Err(EnhanceError {
+            error,
+            attempts: Vec::new(),
+        }),
     };
-    RunOutcome { result, labels, prompt_secrets, sent_prompt }
+    RunOutcome {
+        result,
+        labels,
+        prompt_secrets,
+        sent_prompt,
+    }
 }
 
 /// `Testar conexão`: CLIs só precisam existir no PATH; APIs listam os modelos do provedor.
@@ -126,15 +168,30 @@ pub async fn test_connection(
 ) -> Result<(u64, Vec<ModelInfo>), LlmError> {
     let started = Instant::now();
     if profile.provider == ProviderKind::Cli {
-        let kind = CliKind::from_preset(&profile.preset)
-            .ok_or_else(|| LlmError::new(promptlens_core::error::ErrorCode::InvalidParams, "error.not_cli_profile"))?;
+        let kind = CliKind::from_preset(&profile.preset).ok_or_else(|| {
+            LlmError::new(
+                promptlens_core::error::ErrorCode::InvalidParams,
+                "error.not_cli_profile",
+            )
+        })?;
         return resolve_executable(kind, &profile.command)
             .map(|_| (started.elapsed().as_millis() as u64, Vec::new()))
-            .ok_or_else(|| LlmError::new(promptlens_core::error::ErrorCode::ActionFailed, "error.cli_not_found"));
+            .ok_or_else(|| {
+                LlmError::new(
+                    promptlens_core::error::ErrorCode::ActionFailed,
+                    "error.cli_not_found",
+                )
+            });
     }
     let env = EnvKeyFallback::new(allow_env);
     let key = key_override.filter(|k| !k.trim().is_empty()).or_else(|| {
-        resolve_key(&profile, |k| backend.secrets.get(k).ok().flatten(), |v| env.get(v), allow_env).key
+        resolve_key(
+            &profile,
+            |k| backend.secrets.get(k).ok().flatten(),
+            |v| env.get(v),
+            allow_env,
+        )
+        .key
     });
     let cfg = ApiConfig::from_profile(&profile, key);
     let client = build_client()?;

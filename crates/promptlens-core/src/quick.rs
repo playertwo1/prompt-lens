@@ -102,7 +102,12 @@ pub struct QuickPrompt {
 }
 
 impl QuickPrompt {
-    pub fn new(id: impl Into<String>, title: impl Into<String>, text: impl Into<String>, now: i64) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        now: i64,
+    ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
@@ -194,10 +199,10 @@ pub fn sanitize_library(lib: QuickLibrary) -> QuickLibrary {
         p.scope = clean_scope(p.scope);
         p.folder_id = p.folder_id.filter(|id| folder_ids.contains(id.as_str()));
         p.pin_slot = p.pin_slot.filter(|s| (1..=SLOT_COUNT as u8).contains(s));
-        if let Some(slot) = p.pin_slot {
-            if !taken.insert((p.scope.clone(), slot)) {
-                p.pin_slot = None;
-            }
+        if let Some(slot) = p.pin_slot
+            && !taken.insert((p.scope.clone(), slot))
+        {
+            p.pin_slot = None;
         }
         prompts.push(p);
         if prompts.len() >= MAX_QUICK_PROMPTS {
@@ -208,13 +213,25 @@ pub fn sanitize_library(lib: QuickLibrary) -> QuickLibrary {
 }
 
 /// Snippets visíveis no projeto atual: os globais e os do projeto.
-pub fn visible_prompts<'a>(prompts: &'a [QuickPrompt], project_key: Option<&str>) -> Vec<&'a QuickPrompt> {
-    prompts.iter().filter(|p| p.scope.applies_to(project_key)).collect()
+pub fn visible_prompts<'a>(
+    prompts: &'a [QuickPrompt],
+    project_key: Option<&str>,
+) -> Vec<&'a QuickPrompt> {
+    prompts
+        .iter()
+        .filter(|p| p.scope.applies_to(project_key))
+        .collect()
 }
 
 /// Pastas visíveis no projeto atual.
-pub fn visible_folders<'a>(folders: &'a [QuickFolder], project_key: Option<&str>) -> Vec<&'a QuickFolder> {
-    folders.iter().filter(|f| f.scope.applies_to(project_key)).collect()
+pub fn visible_folders<'a>(
+    folders: &'a [QuickFolder],
+    project_key: Option<&str>,
+) -> Vec<&'a QuickFolder> {
+    folders
+        .iter()
+        .filter(|f| f.scope.applies_to(project_key))
+        .collect()
 }
 
 /// Resolve os 8 slots fixos de forma **determinística e posicional**.
@@ -223,15 +240,26 @@ pub fn visible_folders<'a>(folders: &'a [QuickFolder], project_key: Option<&str>
 /// - Num mesmo slot, o snippet do projeto vence o global.
 /// - Se houver empate dentro do mesmo escopo (dados não sanitizados), vence o mais novo e,
 ///   persistindo o empate, o de menor `id`.
-pub fn resolve_slots<'a>(prompts: &'a [QuickPrompt], project_key: Option<&str>) -> [Option<&'a QuickPrompt>; SLOT_COUNT] {
+pub fn resolve_slots<'a>(
+    prompts: &'a [QuickPrompt],
+    project_key: Option<&str>,
+) -> [Option<&'a QuickPrompt>; SLOT_COUNT] {
     let mut slots: [Option<&QuickPrompt>; SLOT_COUNT] = [None; SLOT_COUNT];
     for (i, slot) in slots.iter_mut().enumerate() {
         let n = (i + 1) as u8;
         let best = |project_scope: bool| {
             prompts
                 .iter()
-                .filter(|p| p.pin_slot == Some(n) && p.scope.applies_to(project_key) && !p.scope.is_global() == project_scope)
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at).then_with(|| b.id.cmp(&a.id)))
+                .filter(|p| {
+                    p.pin_slot == Some(n)
+                        && p.scope.applies_to(project_key)
+                        && !p.scope.is_global() == project_scope
+                })
+                .max_by(|a, b| {
+                    a.updated_at
+                        .cmp(&b.updated_at)
+                        .then_with(|| b.id.cmp(&a.id))
+                })
         };
         *slot = best(true).or_else(|| best(false));
     }
@@ -272,7 +300,11 @@ pub struct QuickRun {
 
 /// Expande as variáveis vivas e devolve o que entregar. Sem I/O: o custo é só o do texto.
 pub fn run_quick(prompt: &QuickPrompt, vars: &Variables) -> QuickRun {
-    QuickRun { text: expand(&prompt.text, vars), mode: prompt.delivery_mode, needs_confirmation: prompt.confirm_2_clicks }
+    QuickRun {
+        text: expand(&prompt.text, vars),
+        mode: prompt.delivery_mode,
+        needs_confirmation: prompt.confirm_2_clicks,
+    }
 }
 
 /// Modo Append: anexa `snippet` ao rascunho sem apagá-lo (linha em branco entre os dois).
@@ -292,64 +324,123 @@ mod tests {
     use std::time::Instant;
 
     fn pinned(id: &str, slot: u8) -> QuickPrompt {
-        QuickPrompt { pin_slot: Some(slot), ..QuickPrompt::new(id, id, format!("texto {id}"), 1) }
+        QuickPrompt {
+            pin_slot: Some(slot),
+            ..QuickPrompt::new(id, id, format!("texto {id}"), 1)
+        }
     }
 
     fn ids(slots: &[Option<&QuickPrompt>; SLOT_COUNT]) -> Vec<String> {
-        slots.iter().map(|s| s.map_or("-".to_string(), |p| p.id.clone())).collect()
+        slots
+            .iter()
+            .map(|s| s.map_or("-".to_string(), |p| p.id.clone()))
+            .collect()
     }
 
     #[test]
     fn unpinning_slot_4_never_shifts_slot_5() {
-        let mut list = vec![pinned("a", 1), pinned("d", 4), pinned("e", 5), pinned("h", 8)];
-        assert_eq!(ids(&resolve_slots(&list, None)), ["a", "-", "-", "d", "e", "-", "-", "h"]);
+        let mut list = vec![
+            pinned("a", 1),
+            pinned("d", 4),
+            pinned("e", 5),
+            pinned("h", 8),
+        ];
+        assert_eq!(
+            ids(&resolve_slots(&list, None)),
+            ["a", "-", "-", "d", "e", "-", "-", "h"]
+        );
 
         assert!(assign_slot(&mut list, "d", None, 10));
         let after = resolve_slots(&list, None);
-        assert_eq!(ids(&after), ["a", "-", "-", "-", "e", "-", "-", "h"], "slot 5 continua no 5");
+        assert_eq!(
+            ids(&after),
+            ["a", "-", "-", "-", "e", "-", "-", "h"],
+            "slot 5 continua no 5"
+        );
         assert_eq!(after[4].unwrap().pin_slot, Some(5));
     }
 
     #[test]
     fn assigning_a_taken_slot_only_evicts_the_previous_owner() {
-        let mut list = vec![pinned("a", 2), pinned("b", 3), QuickPrompt::new("c", "c", "x", 1)];
+        let mut list = vec![
+            pinned("a", 2),
+            pinned("b", 3),
+            QuickPrompt::new("c", "c", "x", 1),
+        ];
         assert!(assign_slot(&mut list, "c", Some(2), 5));
-        assert_eq!(ids(&resolve_slots(&list, None)), ["-", "c", "b", "-", "-", "-", "-", "-"]);
-        assert!(!assign_slot(&mut list, "c", Some(9), 6), "slot fora de 1..=8 é recusado");
+        assert_eq!(
+            ids(&resolve_slots(&list, None)),
+            ["-", "c", "b", "-", "-", "-", "-", "-"]
+        );
+        assert!(
+            !assign_slot(&mut list, "c", Some(9), 6),
+            "slot fora de 1..=8 é recusado"
+        );
         assert!(!assign_slot(&mut list, "nope", Some(1), 6));
     }
 
     #[test]
     fn project_slot_overrides_global_and_other_projects_are_ignored() {
         let global = pinned("g", 1);
-        let mine = QuickPrompt { scope: QuickScope::project("c:/app"), ..pinned("m", 1) };
-        let other = QuickPrompt { scope: QuickScope::project("c:/other"), ..pinned("o", 2) };
+        let mine = QuickPrompt {
+            scope: QuickScope::project("c:/app"),
+            ..pinned("m", 1)
+        };
+        let other = QuickPrompt {
+            scope: QuickScope::project("c:/other"),
+            ..pinned("o", 2)
+        };
         let list = vec![global, mine, other];
-        assert_eq!(ids(&resolve_slots(&list, Some("c:/app")))[..3], ["m", "-", "-"]);
-        assert_eq!(ids(&resolve_slots(&list, Some("c:/other")))[..3], ["g", "o", "-"]);
+        assert_eq!(
+            ids(&resolve_slots(&list, Some("c:/app")))[..3],
+            ["m", "-", "-"]
+        );
+        assert_eq!(
+            ids(&resolve_slots(&list, Some("c:/other")))[..3],
+            ["g", "o", "-"]
+        );
         assert_eq!(ids(&resolve_slots(&list, None))[..3], ["g", "-", "-"]);
     }
 
     #[test]
     fn resolution_is_deterministic_regardless_of_list_order() {
-        let a = QuickPrompt { updated_at: 5, ..pinned("a", 3) };
-        let b = QuickPrompt { updated_at: 9, ..pinned("b", 3) };
+        let a = QuickPrompt {
+            updated_at: 5,
+            ..pinned("a", 3)
+        };
+        let b = QuickPrompt {
+            updated_at: 9,
+            ..pinned("b", 3)
+        };
         let fwd = vec![a.clone(), b.clone()];
         let rev = vec![b, a];
-        assert_eq!(ids(&resolve_slots(&fwd, None)), ids(&resolve_slots(&rev, None)));
+        assert_eq!(
+            ids(&resolve_slots(&fwd, None)),
+            ids(&resolve_slots(&rev, None))
+        );
         assert_eq!(resolve_slots(&fwd, None)[2].unwrap().id, "b");
     }
 
     #[test]
     fn sanitize_fixes_slots_folders_and_limits() {
         let lib = QuickLibrary {
-            folders: vec![QuickFolder::new("f1", "  Git  ", 1), QuickFolder::new("f1", "dup", 1), QuickFolder::new("", "x", 1)],
+            folders: vec![
+                QuickFolder::new("f1", "  Git  ", 1),
+                QuickFolder::new("f1", "dup", 1),
+                QuickFolder::new("", "x", 1),
+            ],
             prompts: vec![
-                QuickPrompt { folder_id: Some("f1".into()), ..pinned("a", 4) },
+                QuickPrompt {
+                    folder_id: Some("f1".into()),
+                    ..pinned("a", 4)
+                },
                 pinned("b", 4),
                 pinned("c", 0),
                 pinned("d", 9),
-                QuickPrompt { folder_id: Some("gone".into()), ..QuickPrompt::new("e", "  ", "primeira linha\nsegunda", 1) },
+                QuickPrompt {
+                    folder_id: Some("gone".into()),
+                    ..QuickPrompt::new("e", "  ", "primeira linha\nsegunda", 1)
+                },
                 QuickPrompt::new("f", "vazio", "   ", 1),
                 QuickPrompt::new("a", "dup", "dup", 1),
             ],
@@ -369,20 +460,39 @@ mod tests {
     #[test]
     fn same_slot_in_different_scopes_is_kept() {
         let global = pinned("g", 1);
-        let proj = QuickPrompt { scope: QuickScope::project("c:/app"), ..pinned("p", 1) };
-        let out = sanitize_library(QuickLibrary { folders: vec![], prompts: vec![global, proj] });
+        let proj = QuickPrompt {
+            scope: QuickScope::project("c:/app"),
+            ..pinned("p", 1)
+        };
+        let out = sanitize_library(QuickLibrary {
+            folders: vec![],
+            prompts: vec![global, proj],
+        });
         assert!(out.prompts.iter().all(|p| p.pin_slot == Some(1)));
     }
 
     #[test]
     fn run_expands_live_variables_in_under_20ms_without_io() {
-        let mut p = QuickPrompt::new("q", "Review", "Revise {{branch}} em {{workspace}}:\n{{clipboard}}", 1);
+        let mut p = QuickPrompt::new(
+            "q",
+            "Review",
+            "Revise {{branch}} em {{workspace}}:\n{{clipboard}}",
+            1,
+        );
         p.confirm_2_clicks = true;
         p.delivery_mode = DeliveryMode::Send;
-        let vars = Variables { branch: Some("feat/x".into()), workspace: Some("prompt-lens".into()), clipboard: Some("diff".into()) };
+        let vars = Variables {
+            branch: Some("feat/x".into()),
+            workspace: Some("prompt-lens".into()),
+            clipboard: Some("diff".into()),
+        };
         let started = Instant::now();
         let run = run_quick(&p, &vars);
-        assert!(started.elapsed().as_millis() < 20, "levou {:?}", started.elapsed());
+        assert!(
+            started.elapsed().as_millis() < 20,
+            "levou {:?}",
+            started.elapsed()
+        );
         assert_eq!(run.text, "Revise feat/x em prompt-lens:\ndiff");
         assert_eq!(run.mode, DeliveryMode::Send);
         assert!(run.needs_confirmation);
@@ -399,11 +509,29 @@ mod tests {
     #[test]
     fn json_shape_is_stable_and_defaults_fill_missing_fields() {
         let p: QuickPrompt = serde_json::from_str(r#"{"id":"1","title":"t","text":"x"}"#).unwrap();
-        assert_eq!((p.scope.clone(), p.pin_slot, p.confirm_2_clicks, p.delivery_mode), (QuickScope::Global, None, false, DeliveryMode::Insert));
-        let scoped = QuickPrompt { scope: QuickScope::project("c:/app"), delivery_mode: DeliveryMode::Send, ..p };
+        assert_eq!(
+            (
+                p.scope.clone(),
+                p.pin_slot,
+                p.confirm_2_clicks,
+                p.delivery_mode
+            ),
+            (QuickScope::Global, None, false, DeliveryMode::Insert)
+        );
+        let scoped = QuickPrompt {
+            scope: QuickScope::project("c:/app"),
+            delivery_mode: DeliveryMode::Send,
+            ..p
+        };
         let json = serde_json::to_string(&scoped).unwrap();
-        assert!(json.contains(r#""scope":{"kind":"project","path":"c:/app"}"#), "{json}");
-        assert!(json.contains(r#""deliveryMode":"send""#) && json.contains(r#""confirm2Clicks":false"#), "{json}");
+        assert!(
+            json.contains(r#""scope":{"kind":"project","path":"c:/app"}"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#""deliveryMode":"send""#) && json.contains(r#""confirm2Clicks":false"#),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<QuickPrompt>(&json).unwrap(), scoped);
     }
 }

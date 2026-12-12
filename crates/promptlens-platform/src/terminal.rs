@@ -84,7 +84,11 @@ fn ps_quote(text: &str) -> String {
 fn clean_dir(dir: &Path) -> String {
     let text = dir.to_string_lossy().into_owned();
     let trimmed = text.trim_end_matches(['\\', '/']);
-    if trimmed.is_empty() || trimmed.ends_with(':') { text } else { trimmed.to_string() }
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        text
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Script PowerShell executado dentro do terminal.
@@ -98,8 +102,14 @@ pub fn powershell_script(request: &LaunchRequest, prompt_file: &Path) -> String 
     );
     match agent {
         CliAgent::Custom(template) => {
-            let dir = request.dir.as_deref().map(|d| ps_quote(&clean_dir(d))).unwrap_or_else(|| "(Get-Location).Path".into());
-            let body = template.replace("{{prompt}}", "$p").replace("{{dir}}", &dir);
+            let dir = request
+                .dir
+                .as_deref()
+                .map(|d| ps_quote(&clean_dir(d)))
+                .unwrap_or_else(|| "(Get-Location).Path".into());
+            let body = template
+                .replace("{{prompt}}", "$p")
+                .replace("{{dir}}", &dir);
             format!("{read}{body}")
         }
         ready => {
@@ -124,10 +134,19 @@ pub fn encode_command(script: &str) -> String {
 }
 
 /// Planos de execução, do preferido ao último recurso. `have` diz se um executável está no `PATH`.
-pub fn plan_launch(request: &LaunchRequest, prompt_file: &Path, have: &dyn Fn(&str) -> bool) -> Vec<LaunchPlan> {
+pub fn plan_launch(
+    request: &LaunchRequest,
+    prompt_file: &Path,
+    have: &dyn Fn(&str) -> bool,
+) -> Vec<LaunchPlan> {
     let encoded = encode_command(&powershell_script(request, prompt_file));
     let shell_args = |_: &str| -> Vec<String> {
-        vec!["-NoLogo".into(), "-NoExit".into(), "-EncodedCommand".into(), encoded.clone()]
+        vec![
+            "-NoLogo".into(),
+            "-NoExit".into(),
+            "-EncodedCommand".into(),
+            encoded.clone(),
+        ]
     };
     let mut shells = Vec::new();
     if have("pwsh.exe") {
@@ -148,7 +167,12 @@ pub fn plan_launch(request: &LaunchRequest, prompt_file: &Path, have: &dyn Fn(&s
         }
         args.push(shells[0].to_string());
         args.extend(shell_args(shells[0]));
-        plans.push(LaunchPlan { program: "wt.exe".into(), args, cwd: None, new_console: false });
+        plans.push(LaunchPlan {
+            program: "wt.exe".into(),
+            args,
+            cwd: None,
+            new_console: false,
+        });
     }
     for shell in shells {
         plans.push(LaunchPlan {
@@ -166,12 +190,22 @@ mod tests {
     use super::*;
 
     fn request(agent: Option<CliAgent>, terminal: &str) -> LaunchRequest {
-        LaunchRequest { dir: Some(PathBuf::from(r"C:\Users\me\meu projeto\")), agent, terminal: terminal.into(), prompt: "oi".into() }
+        LaunchRequest {
+            dir: Some(PathBuf::from(r"C:\Users\me\meu projeto\")),
+            agent,
+            terminal: terminal.into(),
+            prompt: "oi".into(),
+        }
     }
 
     fn decode(encoded: &str) -> String {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
-        let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         String::from_utf16(&units).unwrap()
     }
 
@@ -189,25 +223,47 @@ mod tests {
     #[test]
     fn windows_terminal_comes_first_in_the_project_folder_with_pwsh() {
         let file = Path::new(r"C:\Temp\p.txt");
-        let plans = plan_launch(&request(Some(CliAgent::Claude), "Windows Terminal"), file, &|_| true);
+        let plans = plan_launch(
+            &request(Some(CliAgent::Claude), "Windows Terminal"),
+            file,
+            &|_| true,
+        );
         let wt = &plans[0];
         assert_eq!(wt.program, "wt.exe");
-        assert_eq!(&wt.args[..3], ["-d", r"C:\Users\me\meu projeto", "pwsh.exe"], "sem barra final, que escaparia a aspa");
-        assert!(!wt.args.iter().any(|a| a.contains(';')), "wt.exe trata ';' como separador de comandos");
-        assert_eq!(plans.iter().map(|p| p.program.as_str()).collect::<Vec<_>>(), ["wt.exe", "pwsh.exe", "powershell.exe"]);
+        assert_eq!(
+            &wt.args[..3],
+            ["-d", r"C:\Users\me\meu projeto", "pwsh.exe"],
+            "sem barra final, que escaparia a aspa"
+        );
+        assert!(
+            !wt.args.iter().any(|a| a.contains(';')),
+            "wt.exe trata ';' como separador de comandos"
+        );
+        assert_eq!(
+            plans.iter().map(|p| p.program.as_str()).collect::<Vec<_>>(),
+            ["wt.exe", "pwsh.exe", "powershell.exe"]
+        );
         assert!(plans[1].new_console && plans[1].cwd.is_some());
     }
 
     #[test]
     fn falls_back_to_windows_powershell_when_pwsh_is_missing() {
-        let plans = plan_launch(&request(Some(CliAgent::Codex), "Windows Terminal"), Path::new("p.txt"), &|_| false);
+        let plans = plan_launch(
+            &request(Some(CliAgent::Codex), "Windows Terminal"),
+            Path::new("p.txt"),
+            &|_| false,
+        );
         assert_eq!(plans[0].args[2], "powershell.exe");
         assert_eq!(plans.last().unwrap().program, "powershell.exe");
     }
 
     #[test]
     fn powershell_preference_skips_windows_terminal() {
-        let plans = plan_launch(&request(Some(CliAgent::Agy), "PowerShell"), Path::new("p.txt"), &|_| true);
+        let plans = plan_launch(
+            &request(Some(CliAgent::Agy), "PowerShell"),
+            Path::new("p.txt"),
+            &|_| true,
+        );
         assert_eq!(plans[0].program, "pwsh.exe");
         assert!(plans.iter().all(|p| p.program != "wt.exe"));
     }
@@ -222,9 +278,18 @@ mod tests {
         ] {
             let script = powershell_script(&request(Some(agent), ""), file);
             assert!(script.contains(needle), "{script}");
-            assert!(script.contains(r"'C:\Temp\it''s.txt'"), "aspa simples escapada: {script}");
-            assert!(script.contains("Remove-Item"), "o arquivo com o prompt é apagado");
-            assert!(!script.to_ascii_lowercase().contains("enter"), "nunca envia Enter");
+            assert!(
+                script.contains(r"'C:\Temp\it''s.txt'"),
+                "aspa simples escapada: {script}"
+            );
+            assert!(
+                script.contains("Remove-Item"),
+                "o arquivo com o prompt é apagado"
+            );
+            assert!(
+                !script.to_ascii_lowercase().contains("enter"),
+                "nunca envia Enter"
+            );
         }
         // O comando enviado ao terminal é só Base64.
         let plans = plan_launch(&request(Some(CliAgent::Claude), ""), file, &|_| true);
@@ -235,8 +300,14 @@ mod tests {
     #[test]
     fn custom_template_expands_prompt_and_dir() {
         let template = "aider --message {{prompt}} --cwd {{dir}}".to_string();
-        let script = powershell_script(&request(Some(CliAgent::Custom(template)), ""), Path::new("p.txt"));
-        assert!(script.ends_with(r"aider --message $p --cwd 'C:\Users\me\meu projeto'"), "{script}");
+        let script = powershell_script(
+            &request(Some(CliAgent::Custom(template)), ""),
+            Path::new("p.txt"),
+        );
+        assert!(
+            script.ends_with(r"aider --message $p --cwd 'C:\Users\me\meu projeto'"),
+            "{script}"
+        );
     }
 
     #[test]

@@ -11,12 +11,14 @@ use promptlens_core::presets::{KeySource, Profile, resolve_key};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
-use promptlens_core::storage::{Project, Settings, Storage, backup_corrupt_file, canonical_project_key};
+use promptlens_core::storage::{
+    Project, Settings, Storage, backup_corrupt_file, canonical_project_key,
+};
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::EnvKeyFallback;
-use promptlens_platform::windows::RegistryRunKey;
-use promptlens_platform::traits::SecretStore;
 use promptlens_platform::secrets::WindowsSecretStore;
+use promptlens_platform::traits::SecretStore;
+use promptlens_platform::windows::RegistryRunKey;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,6 +32,10 @@ pub struct Backend {
 /// Fotografia de tudo o que a UI mostra, lida do disco de uma vez.
 #[derive(Clone)]
 pub struct Snapshot {
+    #[expect(
+        dead_code,
+        reason = "pasta de dados exposta no snapshot, ainda sem leitor"
+    )]
     pub dir: PathBuf,
     pub settings: Settings,
     pub prefs: Prefs,
@@ -78,8 +84,17 @@ impl Backend {
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
     /// configurado, ou `Some(Result)` para a UI reportar falhas e reagir a itens recebidos.
     pub fn auto_sync(&self) -> Option<Result<SyncReport, String>> {
-        let path = self.storage.settings().ok()?.sync_file_path.filter(|p| !p.trim().is_empty())?;
-        Some(self.storage.sync_with_file(std::path::Path::new(&path)).map_err(|e| e.to_string()))
+        let path = self
+            .storage
+            .settings()
+            .ok()?
+            .sync_file_path
+            .filter(|p| !p.trim().is_empty())?;
+        Some(
+            self.storage
+                .sync_with_file(std::path::Path::new(&path))
+                .map_err(|e| e.to_string()),
+        )
     }
 
     fn load_store<T: Default>(
@@ -104,18 +119,48 @@ impl Backend {
     /// Relê apenas os domínios sincronizados (`rules`, `structures`, `quick`).
     pub fn synced_domains(&self) -> SyncedDomains {
         let mut warnings = Vec::new();
-        let rules = self.load_store(Some("rules.json"), "rules", || self.storage.rules(), &mut warnings);
-        let structures = self.load_store(Some("structures.json"), "structures", || self.storage.structures(), &mut warnings);
-        let quick = self.load_store(Some("quick.json"), "quick", || self.storage.quick(), &mut warnings);
-        SyncedDomains { rules, structures, quick, warnings }
+        let rules = self.load_store(
+            Some("rules.json"),
+            "rules",
+            || self.storage.rules(),
+            &mut warnings,
+        );
+        let structures = self.load_store(
+            Some("structures.json"),
+            "structures",
+            || self.storage.structures(),
+            &mut warnings,
+        );
+        let quick = self.load_store(
+            Some("quick.json"),
+            "quick",
+            || self.storage.quick(),
+            &mut warnings,
+        );
+        SyncedDomains {
+            rules,
+            structures,
+            quick,
+            warnings,
+        }
     }
 
     /// Relê tudo. Um arquivo corrompido é copiado para `.corrupt.bak`, vira aviso e valor padrão:
     /// a UI nunca falha nem destrói os dados originais por isso.
     pub fn snapshot(&self) -> Snapshot {
         let mut warnings = Vec::new();
-        let settings = self.load_store(Some("settings.json"), "settings", || self.storage.settings(), &mut warnings);
-        let profiles = self.load_store(Some("profiles.json"), "profiles", || self.storage.profiles(), &mut warnings);
+        let settings = self.load_store(
+            Some("settings.json"),
+            "settings",
+            || self.storage.settings(),
+            &mut warnings,
+        );
+        let profiles = self.load_store(
+            Some("profiles.json"),
+            "profiles",
+            || self.storage.profiles(),
+            &mut warnings,
+        );
         let key_sources = self.key_sources(&profiles, settings.allow_env_keys);
         let mut prefs = Prefs::load(self.storage.dir());
         // O registro é a fonte da verdade do "Iniciar com o Windows" (o usuário pode ter mexido).
@@ -124,13 +169,43 @@ impl Backend {
         {
             prefs.start_with_windows = on;
         }
-        let mut projects = self.load_store(Some("projects.json"), "projects", || self.storage.projects(), &mut warnings);
+        let mut projects = self.load_store(
+            Some("projects.json"),
+            "projects",
+            || self.storage.projects(),
+            &mut warnings,
+        );
         backfill_project_keys(&mut projects);
-        let rules = self.load_store(Some("rules.json"), "rules", || self.storage.rules(), &mut warnings);
-        let structures = self.load_store(Some("structures.json"), "structures", || self.storage.structures(), &mut warnings);
-        let quick = self.load_store(Some("quick.json"), "quick", || self.storage.quick(), &mut warnings);
-        let telemetry = self.load_store(Some("telemetry.json"), "telemetry", || self.storage.telemetry(), &mut warnings);
-        let history_count = self.load_store(None, "history", || self.storage.history().and_then(|h| h.count()), &mut warnings);
+        let rules = self.load_store(
+            Some("rules.json"),
+            "rules",
+            || self.storage.rules(),
+            &mut warnings,
+        );
+        let structures = self.load_store(
+            Some("structures.json"),
+            "structures",
+            || self.storage.structures(),
+            &mut warnings,
+        );
+        let quick = self.load_store(
+            Some("quick.json"),
+            "quick",
+            || self.storage.quick(),
+            &mut warnings,
+        );
+        let telemetry = self.load_store(
+            Some("telemetry.json"),
+            "telemetry",
+            || self.storage.telemetry(),
+            &mut warnings,
+        );
+        let history_count = self.load_store(
+            None,
+            "history",
+            || self.storage.history().and_then(|h| h.count()),
+            &mut warnings,
+        );
         Snapshot {
             dir: self.storage.dir().to_path_buf(),
             prefs,
@@ -153,7 +228,12 @@ impl Backend {
         profiles
             .iter()
             .map(|p| {
-                let resolved = resolve_key(p, |k| self.secrets.get(k).ok().flatten(), |v| env.get(v), allow_env);
+                let resolved = resolve_key(
+                    p,
+                    |k| self.secrets.get(k).ok().flatten(),
+                    |v| env.get(v),
+                    allow_env,
+                );
                 (p.id.clone(), resolved.source)
             })
             .collect()
@@ -170,7 +250,13 @@ pub fn level_from_str(s: &str) -> Level {
     }
 }
 
-pub const LEVELS: [Level; 5] = [Level::Off, Level::Basic, Level::Standard, Level::Deep, Level::Max];
+pub const LEVELS: [Level; 5] = [
+    Level::Off,
+    Level::Basic,
+    Level::Standard,
+    Level::Deep,
+    Level::Max,
+];
 
 /// Perfis sintéticos (em memória) para as CLIs detectadas, usados quando nada foi salvo ainda.
 pub fn profiles_from_clis(clis: &[DetectedCli]) -> Vec<Profile> {
@@ -197,18 +283,41 @@ mod tests {
     #[test]
     fn synthetic_profiles_follow_the_cli_order() {
         let clis = vec![
-            DetectedCli { kind: CliKind::AgyCli, binary: "agy".into(), path: "a".into() },
-            DetectedCli { kind: CliKind::ClaudeCode, binary: "claude".into(), path: "c".into() },
+            DetectedCli {
+                kind: CliKind::AgyCli,
+                binary: "agy".into(),
+                path: "a".into(),
+            },
+            DetectedCli {
+                kind: CliKind::ClaudeCode,
+                binary: "claude".into(),
+                path: "c".into(),
+            },
         ];
-        let ids: Vec<_> = profiles_from_clis(&clis).into_iter().map(|p| p.id).collect();
+        let ids: Vec<_> = profiles_from_clis(&clis)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
         assert_eq!(ids, ["auto-claude-code", "auto-agy-cli"]);
     }
 
     #[test]
     fn backfill_project_keys_populates_only_empty_keys() {
         let mut list = vec![
-            Project { key: String::new(), name: "a".into(), path: "C:/Work/App/".into(), pinned: false, last_used_ms: 1 },
-            Project { key: "existing-key".into(), name: "b".into(), path: "C:/Other".into(), pinned: false, last_used_ms: 2 },
+            Project {
+                key: String::new(),
+                name: "a".into(),
+                path: "C:/Work/App/".into(),
+                pinned: false,
+                last_used_ms: 1,
+            },
+            Project {
+                key: "existing-key".into(),
+                name: "b".into(),
+                path: "C:/Other".into(),
+                pinned: false,
+                last_used_ms: 2,
+            },
         ];
         backfill_project_keys(&mut list);
         assert!(!list[0].key.is_empty());
@@ -217,7 +326,8 @@ mod tests {
 
     #[test]
     fn snapshot_backs_up_corrupt_json_and_records_warnings() {
-        let dir = std::env::temp_dir().join(format!("promptlens-backend-corrupt-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-backend-corrupt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let storage = Storage::open(&dir).unwrap();
         std::fs::write(storage.dir().join("rules.json"), "{not valid json").unwrap();
@@ -228,8 +338,16 @@ mod tests {
             engine: Arc::new(ContextEngine::new()),
         };
         let snap = backend.snapshot();
-        assert!(snap.warnings.iter().any(|w| w.starts_with("rules:")), "{:?}", snap.warnings);
-        assert!(snap.warnings.iter().any(|w| w.starts_with("quick:")), "{:?}", snap.warnings);
+        assert!(
+            snap.warnings.iter().any(|w| w.starts_with("rules:")),
+            "{:?}",
+            snap.warnings
+        );
+        assert!(
+            snap.warnings.iter().any(|w| w.starts_with("quick:")),
+            "{:?}",
+            snap.warnings
+        );
         let backups: Vec<_> = std::fs::read_dir(backend.storage.dir())
             .unwrap()
             .flatten()

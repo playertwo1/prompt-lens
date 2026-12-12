@@ -18,7 +18,12 @@ pub enum MiniCorner {
 }
 
 impl MiniCorner {
-    pub const ALL: [MiniCorner; 4] = [MiniCorner::TopLeft, MiniCorner::TopRight, MiniCorner::BottomLeft, MiniCorner::BottomRight];
+    pub const ALL: [MiniCorner; 4] = [
+        MiniCorner::TopLeft,
+        MiniCorner::TopRight,
+        MiniCorner::BottomLeft,
+        MiniCorner::BottomRight,
+    ];
 
     pub fn glyph(self) -> &'static str {
         match self {
@@ -144,7 +149,9 @@ mod tests {
         assert!(prefs.mask_secrets && prefs.save_history && !prefs.paste_shift());
         prefs.paste_shortcut = "ctrl-shift-v".into();
         prefs.cli_template = "aider --message {{prompt}}".into();
-        assert!(prefs.cli_template.contains("{{prompt}}") && Prefs::default().cli_template.is_empty());
+        assert!(
+            prefs.cli_template.contains("{{prompt}}") && Prefs::default().cli_template.is_empty()
+        );
         prefs.save(&dir).unwrap();
         assert_eq!(Prefs::load(&dir), prefs);
         std::fs::write(dir.join(Prefs::FILE), r#"{"theme":"light"}"#).unwrap();
@@ -161,7 +168,8 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"theme":"dark","hotkey":"Ctrl+Alt+P"}"#).unwrap();
         assert_eq!(old.mini_corner, MiniCorner::BottomRight);
         assert!(old.mini_auto_hide);
-        let custom: Prefs = serde_json::from_str(r#"{"miniCorner":"topLeft","miniAutoHide":false}"#).unwrap();
+        let custom: Prefs =
+            serde_json::from_str(r#"{"miniCorner":"topLeft","miniAutoHide":false}"#).unwrap();
         assert_eq!(custom.mini_corner, MiniCorner::TopLeft);
         assert!(!custom.mini_auto_hide);
         let text = serde_json::to_string(&custom).unwrap();
@@ -170,9 +178,13 @@ mod tests {
 
     #[test]
     fn save_rejects_secrets_and_leaves_file_unchanged() {
-        let dir = std::env::temp_dir().join(format!("promptlens-prefs-secret-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-prefs-secret-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let clean = Prefs { theme: "light".into(), ..Prefs::default() };
+        let clean = Prefs {
+            theme: "light".into(),
+            ..Prefs::default()
+        };
         clean.save(&dir).unwrap();
         let before = std::fs::read_to_string(dir.join(Prefs::FILE)).unwrap();
 
@@ -181,7 +193,10 @@ mod tests {
             ..clean
         };
         assert!(leaky.save(&dir).is_err());
-        assert_eq!(std::fs::read_to_string(dir.join(Prefs::FILE)).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(Prefs::FILE)).unwrap(),
+            before
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

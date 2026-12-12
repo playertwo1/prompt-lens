@@ -17,7 +17,9 @@ use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::providers::ModelInfo;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt, sanitize_library};
-use crate::rules::{Rule, Structure, applicable_rules, project_scope, sanitize_rules, sanitize_structures};
+use crate::rules::{
+    Rule, Structure, applicable_rules, project_scope, sanitize_rules, sanitize_structures,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -47,8 +49,14 @@ impl fmt::Display for StorageError {
             StorageError::Io(e) => write!(f, "erro de arquivo: {e}"),
             StorageError::Json(e) => write!(f, "JSON inválido: {e}"),
             StorageError::Sql(e) => write!(f, "erro no histórico: {e}"),
-            StorageError::InsideRepository(p) => write!(f, "o diretório de dados não pode ficar dentro de um repositório Git: {}", p.display()),
-            StorageError::SecretDetected(name) => write!(f, "recusado: {name} parece conter uma chave em texto puro"),
+            StorageError::InsideRepository(p) => write!(
+                f,
+                "o diretório de dados não pode ficar dentro de um repositório Git: {}",
+                p.display()
+            ),
+            StorageError::SecretDetected(name) => {
+                write!(f, "recusado: {name} parece conter uma chave em texto puro")
+            }
             StorageError::InvalidProfile(id) => write!(f, "perfil inválido: {id}"),
             StorageError::NotFound => write!(f, "não encontrado"),
         }
@@ -107,7 +115,11 @@ pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>>
 
 /// Grava JSON de forma atômica (`.tmp` + `rename`), criando diretórios pai quando necessário.
 /// Quando `secret_guard` é `Some(label)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
-pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, secret_guard: Option<&'static str>) -> Result<()> {
+pub fn write_json_atomic<T: Serialize>(
+    path: &Path,
+    value: &T,
+    secret_guard: Option<&'static str>,
+) -> Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     if let Some(label) = secret_guard
         && redact_secrets_counted(&text).1 > 0
@@ -141,16 +153,30 @@ static ID_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Id curto único (relógio + contador), sem depender de `uuid`.
 pub fn new_id() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("{:x}{:03x}", nanos, ID_SEQ.fetch_add(1, Ordering::Relaxed) & 0xfff)
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{:x}{:03x}",
+        nanos,
+        ID_SEQ.fetch_add(1, Ordering::Relaxed) & 0xfff
+    )
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn inside_git_repo(dir: &Path) -> bool {
-    let abs = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir().map(|c| c.join(dir)).unwrap_or_else(|_| dir.to_path_buf()) };
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|c| c.join(dir))
+            .unwrap_or_else(|_| dir.to_path_buf())
+    };
     abs.ancestors().any(|a| a.join(".git").exists())
 }
 
@@ -264,7 +290,10 @@ impl Storage {
         if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
             return PathBuf::from(appdata).join("PromptLens");
         }
-        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_default();
         home.join(".config").join("PromptLens")
     }
 
@@ -275,7 +304,10 @@ impl Storage {
             return Err(StorageError::InsideRepository(dir));
         }
         std::fs::create_dir_all(&dir)?;
-        Ok(Self { dir, history: Mutex::new(None) })
+        Ok(Self {
+            dir,
+            history: Mutex::new(None),
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -310,7 +342,12 @@ impl Storage {
     }
 
     /// Grava atomicamente (`.tmp` + rename). Com `guard_secrets`, recusa conteúdo com cara de segredo.
-    fn save_json<T: Serialize>(&self, name: &'static str, value: &T, guard_secrets: bool) -> Result<()> {
+    fn save_json<T: Serialize>(
+        &self,
+        name: &'static str,
+        value: &T,
+        guard_secrets: bool,
+    ) -> Result<()> {
         write_json_atomic(&self.path(name), value, guard_secrets.then_some(name))
     }
 
@@ -351,7 +388,13 @@ impl Storage {
     }
 
     pub fn save_rules(&self, rules: Vec<Rule>) -> Result<()> {
-        self.save_json("rules.json", &RulesFile { rules: sanitize_rules(rules) }, false)
+        self.save_json(
+            "rules.json",
+            &RulesFile {
+                rules: sanitize_rules(rules),
+            },
+            false,
+        )
     }
 
     /// Cadastra uma regra. `project = None` = global; `Some(pasta)` = só nesse projeto
@@ -360,7 +403,9 @@ impl Storage {
         let rule = Rule {
             id: new_id(),
             text: text.to_string(),
-            scope: project.map(|p| project_scope(&canonical_project_key(p))).unwrap_or_default(),
+            scope: project
+                .map(|p| project_scope(&canonical_project_key(p)))
+                .unwrap_or_default(),
             enabled: true,
         };
         let mut all = self.rules()?;
@@ -387,11 +432,19 @@ impl Storage {
     // --- estruturas personalizadas ---------------------------------------------------------
 
     pub fn structures(&self) -> Result<Vec<Structure>> {
-        Ok(self.load_json::<StructuresFile>("structures.json")?.structures)
+        Ok(self
+            .load_json::<StructuresFile>("structures.json")?
+            .structures)
     }
 
     pub fn save_structures(&self, list: Vec<Structure>) -> Result<()> {
-        self.save_json("structures.json", &StructuresFile { structures: sanitize_structures(list) }, false)
+        self.save_json(
+            "structures.json",
+            &StructuresFile {
+                structures: sanitize_structures(list),
+            },
+            false,
+        )
     }
 
     // --- Quick Prompts e pastas (P5.1) -----------------------------------------------------
@@ -452,7 +505,11 @@ impl Storage {
         lib.folders.retain(|f| f.id != id);
         let removed = lib.folders.len() != before;
         let now = now_ms();
-        for p in lib.prompts.iter_mut().filter(|p| p.folder_id.as_deref() == Some(id)) {
+        for p in lib
+            .prompts
+            .iter_mut()
+            .filter(|p| p.folder_id.as_deref() == Some(id))
+        {
             p.folder_id = None;
             p.updated_at = now;
         }
@@ -465,12 +522,20 @@ impl Storage {
     /// Fixados primeiro, depois do mais recente para o mais antigo.
     pub fn projects(&self) -> Result<Vec<Project>> {
         let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
-        list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_used_ms.cmp(&a.last_used_ms)));
+        list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then(b.last_used_ms.cmp(&a.last_used_ms))
+        });
         Ok(list)
     }
 
     fn save_projects(&self, mut list: Vec<Project>) -> Result<()> {
-        list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_used_ms.cmp(&a.last_used_ms)));
+        list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then(b.last_used_ms.cmp(&a.last_used_ms))
+        });
         let mut recents = 0;
         list.retain(|p| {
             if p.pinned {
@@ -490,8 +555,13 @@ impl Storage {
     pub fn touch_project_at(&self, path: &Path, at_ms: i64) -> Result<Project> {
         let key = canonical_project_key(path);
         let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let display = real.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        let name = real.file_name().map_or_else(|| display.clone(), |n| n.to_string_lossy().into_owned());
+        let display = real
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+        let name = real
+            .file_name()
+            .map_or_else(|| display.clone(), |n| n.to_string_lossy().into_owned());
         let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
         let project = match list.iter_mut().find(|p| p.key == key) {
             Some(existing) => {
@@ -499,7 +569,13 @@ impl Storage {
                 existing.clone()
             }
             None => {
-                let p = Project { key, name, path: display, pinned: false, last_used_ms: at_ms };
+                let p = Project {
+                    key,
+                    name,
+                    path: display,
+                    pinned: false,
+                    last_used_ms: at_ms,
+                };
                 list.push(p.clone());
                 p
             }
@@ -511,7 +587,10 @@ impl Storage {
     pub fn set_project_pinned(&self, path: &Path, pinned: bool) -> Result<()> {
         let key = canonical_project_key(path);
         let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
-        list.iter_mut().find(|p| p.key == key).ok_or(StorageError::NotFound)?.pinned = pinned;
+        list.iter_mut()
+            .find(|p| p.key == key)
+            .ok_or(StorageError::NotFound)?
+            .pinned = pinned;
         self.save_projects(list)
     }
 
@@ -533,12 +612,22 @@ impl Storage {
     }
 
     pub fn catalog(&self, profile_id: &str) -> Result<Option<CatalogEntry>> {
-        Ok(self.load_json::<CatalogFile>("catalog.json")?.catalogs.get(profile_id).cloned())
+        Ok(self
+            .load_json::<CatalogFile>("catalog.json")?
+            .catalogs
+            .get(profile_id)
+            .cloned())
     }
 
     pub fn save_catalog(&self, profile_id: &str, models: Vec<ModelInfo>) -> Result<()> {
         let mut file = self.load_json::<CatalogFile>("catalog.json")?;
-        file.catalogs.insert(profile_id.to_string(), CatalogEntry { fetched_ms: now_ms(), models });
+        file.catalogs.insert(
+            profile_id.to_string(),
+            CatalogEntry {
+                fetched_ms: now_ms(),
+                models,
+            },
+        );
         self.save_json("catalog.json", &file, false)
     }
 }
@@ -585,7 +674,10 @@ mod tests {
             Err(other) => panic!("erro inesperado: {other}"),
             Ok(_) => panic!("não deveria abrir dentro de um repositório"),
         }
-        assert!(!inside.exists(), "nada pode ser criado dentro do repositório");
+        assert!(
+            !inside.exists(),
+            "nada pode ser criado dentro do repositório"
+        );
     }
 
     #[test]
@@ -595,13 +687,21 @@ mod tests {
         assert_eq!(defaults.ui_language, "pt-BR");
         assert!(!defaults.allow_env_keys, "fallback de ambiente é opt-in");
         assert!(defaults.fallback_enabled);
-        let changed = Settings { ui_language: "en".into(), allow_env_keys: true, timeout_seconds: 30, ..defaults };
+        let changed = Settings {
+            ui_language: "en".into(),
+            allow_env_keys: true,
+            timeout_seconds: 30,
+            ..defaults
+        };
         s.save_settings(&changed).unwrap();
         assert_eq!(s.settings().unwrap(), changed);
         // arquivo parcial usa os padrões
         std::fs::write(s.dir().join("settings.json"), r#"{"style":"bugfix"}"#).unwrap();
         let partial = s.settings().unwrap();
-        assert_eq!((partial.style.as_str(), partial.ui_language.as_str()), ("bugfix", "pt-BR"));
+        assert_eq!(
+            (partial.style.as_str(), partial.ui_language.as_str()),
+            ("bugfix", "pt-BR")
+        );
     }
 
     #[test]
@@ -610,14 +710,18 @@ mod tests {
         let mut a = Profile::from_preset("openai-1", "openai");
         a.max_tokens = 5;
         let dup = Profile::from_preset("openai-1", "openai");
-        s.save_profiles(vec![a, dup, Profile::from_preset("cc", "claude-code")]).unwrap();
+        s.save_profiles(vec![a, dup, Profile::from_preset("cc", "claude-code")])
+            .unwrap();
         let back = s.profiles().unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].max_tokens, crate::presets::MIN_MAX_TOKENS);
         let raw = std::fs::read_to_string(s.dir().join("profiles.json")).unwrap();
         assert!(!raw.to_lowercase().contains("apikey"));
         let bad = Profile::from_preset("Bad Id!", "openai");
-        assert!(matches!(s.save_profiles(vec![bad]), Err(StorageError::InvalidProfile(_))));
+        assert!(matches!(
+            s.save_profiles(vec![bad]),
+            Err(StorageError::InvalidProfile(_))
+        ));
     }
 
     #[test]
@@ -626,18 +730,34 @@ mod tests {
         let mut p = Profile::from_preset("leak", "custom");
         p.custom_args = "--token sk-abcdefghijklmnopqrstuvwxyz123456".into();
         let before = s.dir().join("profiles.json").exists();
-        assert!(matches!(s.save_profiles(vec![p]), Err(StorageError::SecretDetected("profiles.json"))));
+        assert!(matches!(
+            s.save_profiles(vec![p]),
+            Err(StorageError::SecretDetected("profiles.json"))
+        ));
         assert_eq!(s.dir().join("profiles.json").exists(), before);
-        let settings = Settings { custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(), ..Settings::default() };
-        assert!(matches!(s.save_settings(&settings), Err(StorageError::SecretDetected("settings.json"))));
+        let settings = Settings {
+            custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(),
+            ..Settings::default()
+        };
+        assert!(matches!(
+            s.save_settings(&settings),
+            Err(StorageError::SecretDetected("settings.json"))
+        ));
     }
 
     #[test]
     fn writes_are_atomic_and_leave_no_tmp_files() {
         let (_d, s) = store();
         s.save_settings(&Settings::default()).unwrap();
-        s.save_settings(&Settings { style: "plan".into(), ..Settings::default() }).unwrap();
-        let names: Vec<String> = std::fs::read_dir(s.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        s.save_settings(&Settings {
+            style: "plan".into(),
+            ..Settings::default()
+        })
+        .unwrap();
+        let names: Vec<String> = std::fs::read_dir(s.dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
     }
 
@@ -649,12 +769,21 @@ mod tests {
         s.add_rule("use pnpm", None).unwrap();
         s.add_rule("only app", Some(&app)).unwrap();
         s.add_rule("only other", Some(&other)).unwrap();
-        assert_eq!(s.rules_for("ws", Some(&app)).unwrap(), ["use pnpm", "only app"]);
-        assert_eq!(s.rules_for("ws", Some(&other)).unwrap(), ["use pnpm", "only other"]);
+        assert_eq!(
+            s.rules_for("ws", Some(&app)).unwrap(),
+            ["use pnpm", "only app"]
+        );
+        assert_eq!(
+            s.rules_for("ws", Some(&other)).unwrap(),
+            ["use pnpm", "only other"]
+        );
         assert_eq!(s.rules_for("ws", None).unwrap(), ["use pnpm"]);
         // o mesmo projeto por um caminho equivalente (com `..`) acha as mesmas regras
         let alias = app.join("..").join("app");
-        assert_eq!(s.rules_for("ws", Some(&alias)).unwrap(), ["use pnpm", "only app"]);
+        assert_eq!(
+            s.rules_for("ws", Some(&alias)).unwrap(),
+            ["use pnpm", "only app"]
+        );
         // remover
         let id = s.rules().unwrap()[0].id.clone();
         assert!(s.remove_rule(&id).unwrap());
@@ -674,8 +803,16 @@ mod tests {
     #[test]
     fn custom_structures_roundtrip_and_cannot_shadow_built_ins() {
         let (_d, s) = store();
-        let mine = Structure { id: "mine".into(), label: "Mine".into(), sections: vec!["A".into(), "B".into()] };
-        let clash = Structure { id: "brief".into(), label: "x".into(), sections: vec!["A".into()] };
+        let mine = Structure {
+            id: "mine".into(),
+            label: "Mine".into(),
+            sections: vec!["A".into(), "B".into()],
+        };
+        let clash = Structure {
+            id: "brief".into(),
+            label: "x".into(),
+            sections: vec!["A".into()],
+        };
         s.save_structures(vec![mine.clone(), clash]).unwrap();
         assert_eq!(s.structures().unwrap(), vec![mine]);
     }
@@ -689,7 +826,13 @@ mod tests {
         s.touch_project_at(&a, 100).unwrap();
         s.touch_project_at(&b, 200).unwrap();
         s.touch_project_at(&c, 300).unwrap();
-        let names = |s: &Storage| s.projects().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let names = |s: &Storage| {
+            s.projects()
+                .unwrap()
+                .into_iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names(&s), ["gamma", "beta", "alpha"]);
         s.set_project_pinned(&a, true).unwrap();
         assert_eq!(names(&s), ["alpha", "gamma", "beta"]);
@@ -701,7 +844,10 @@ mod tests {
         assert!(s.projects().unwrap()[0].pinned);
         s.forget_project(&c).unwrap();
         assert_eq!(names(&s), ["alpha", "beta"]);
-        assert!(matches!(s.set_project_pinned(&c, true), Err(StorageError::NotFound)));
+        assert!(matches!(
+            s.set_project_pinned(&c, true),
+            Err(StorageError::NotFound)
+        ));
     }
 
     #[test]
@@ -741,7 +887,14 @@ mod tests {
         s.save_telemetry(&t).unwrap();
         assert_eq!(s.telemetry().unwrap(), t);
         assert!(s.catalog("a").unwrap().is_none());
-        s.save_catalog("a", vec![ModelInfo { id: "m1".into(), name: "m1".into() }]).unwrap();
+        s.save_catalog(
+            "a",
+            vec![ModelInfo {
+                id: "m1".into(),
+                name: "m1".into(),
+            }],
+        )
+        .unwrap();
         let c = s.catalog("a").unwrap().unwrap();
         assert_eq!(c.models[0].id, "m1");
         assert!(c.fetched_ms > 0);
@@ -752,7 +905,8 @@ mod tests {
         use crate::quick::{DeliveryMode, QuickFolder, QuickPrompt, QuickScope, resolve_slots};
         let (_d, s) = store();
         assert!(s.quick().unwrap().prompts.is_empty());
-        s.upsert_quick_folder(QuickFolder::new("f", "Git", 1)).unwrap();
+        s.upsert_quick_folder(QuickFolder::new("f", "Git", 1))
+            .unwrap();
         for (id, slot) in [("a", 4u8), ("b", 5)] {
             let mut p = QuickPrompt::new(id, id, format!("texto {id}"), 1);
             p.pin_slot = Some(slot);
@@ -770,11 +924,23 @@ mod tests {
         let slots = resolve_slots(&prompts, Some("c:/app"));
         assert_eq!(slots[3].unwrap().id, "c");
         assert_eq!(slots[4].unwrap().id, "b");
-        assert!(prompts.iter().find(|p| p.id == "a").unwrap().pin_slot.is_none());
+        assert!(
+            prompts
+                .iter()
+                .find(|p| p.id == "a")
+                .unwrap()
+                .pin_slot
+                .is_none()
+        );
         // excluir a pasta preserva os snippets
         assert!(s.delete_quick_folder("f").unwrap());
         assert_eq!(s.quick_prompts().unwrap().len(), 3);
-        assert!(s.quick_prompts().unwrap().iter().all(|p| p.folder_id.is_none()));
+        assert!(
+            s.quick_prompts()
+                .unwrap()
+                .iter()
+                .all(|p| p.folder_id.is_none())
+        );
         assert!(s.delete_quick_prompt("c").unwrap() && !s.delete_quick_prompt("c").unwrap());
     }
 
@@ -787,10 +953,20 @@ mod tests {
     #[test]
     fn normalize_project_key_matches_canonical_rules_without_io() {
         let expected_drive = if cfg!(windows) { "c:/" } else { "C:/" };
-        assert_eq!(normalize_project_key(Path::new(r"\\?\C:\Work\App\")), if cfg!(windows) { "c:/work/app" } else { "C:/Work/App" });
+        assert_eq!(
+            normalize_project_key(Path::new(r"\\?\C:\Work\App\")),
+            if cfg!(windows) {
+                "c:/work/app"
+            } else {
+                "C:/Work/App"
+            }
+        );
         assert_eq!(normalize_project_key(Path::new(r"C:\")), expected_drive);
         assert_eq!(normalize_project_key(Path::new("/")), "/");
-        assert_eq!(normalize_project_key(Path::new("/tmp/demo///")), "/tmp/demo");
+        assert_eq!(
+            normalize_project_key(Path::new("/tmp/demo///")),
+            "/tmp/demo"
+        );
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("Sub");
         std::fs::create_dir_all(&p).unwrap();
@@ -804,8 +980,22 @@ mod tests {
         let missing = dir.path().join("nested").join("dir").join("data.json");
         assert_eq!(read_json_optional::<Settings>(&missing).unwrap(), None);
 
-        write_json_atomic(&missing, &Settings { style: "plan".into(), ..Settings::default() }, Some("data.json")).unwrap();
-        assert_eq!(read_json_optional::<Settings>(&missing).unwrap().unwrap().style, "plan");
+        write_json_atomic(
+            &missing,
+            &Settings {
+                style: "plan".into(),
+                ..Settings::default()
+            },
+            Some("data.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_json_optional::<Settings>(&missing)
+                .unwrap()
+                .unwrap()
+                .style,
+            "plan"
+        );
         // No leftover .tmp file
         let tmp_exists = std::fs::read_dir(missing.parent().unwrap())
             .unwrap()
@@ -817,11 +1007,26 @@ mod tests {
         assert_eq!(read_json_optional::<Settings>(&missing).unwrap(), None);
 
         // Secret rejection does not touch disk
-        let clean = Settings { style: "clean".into(), ..Settings::default() };
+        let clean = Settings {
+            style: "clean".into(),
+            ..Settings::default()
+        };
         write_json_atomic(&missing, &clean, Some("data.json")).unwrap();
-        let leaky = Settings { custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(), ..Settings::default() };
-        assert!(matches!(write_json_atomic(&missing, &leaky, Some("data.json")), Err(StorageError::SecretDetected("data.json"))));
-        assert_eq!(read_json_optional::<Settings>(&missing).unwrap().unwrap().style, "clean");
+        let leaky = Settings {
+            custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(),
+            ..Settings::default()
+        };
+        assert!(matches!(
+            write_json_atomic(&missing, &leaky, Some("data.json")),
+            Err(StorageError::SecretDetected("data.json"))
+        ));
+        assert_eq!(
+            read_json_optional::<Settings>(&missing)
+                .unwrap()
+                .unwrap()
+                .style,
+            "clean"
+        );
     }
 
     #[test]
@@ -845,6 +1050,9 @@ mod tests {
 
         let h1 = s.history().unwrap();
         let h2 = s.history().unwrap();
-        assert!(Arc::ptr_eq(&h1, &h2), "Storage::history deve reutilizar a mesma conexão");
+        assert!(
+            Arc::ptr_eq(&h1, &h2),
+            "Storage::history deve reutilizar a mesma conexão"
+        );
     }
 }

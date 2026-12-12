@@ -126,20 +126,44 @@ where
         let hash = fnv(&json_of(&item));
         let stamp = match meta.get(&id) {
             Some(s) if s.hash == hash && !s.deleted => s.clone(),
-            _ => Stamp { hash, updated_at: now, deleted: false },
+            _ => Stamp {
+                hash,
+                updated_at: now,
+                deleted: false,
+            },
         };
         meta.insert(id.clone(), stamp.clone());
         order.push(id.clone());
-        local_map.insert(id.clone(), SyncEntry { id, updated_at: stamp.updated_at, deleted: false, value: Some(item) });
+        local_map.insert(
+            id.clone(),
+            SyncEntry {
+                id,
+                updated_at: stamp.updated_at,
+                deleted: false,
+                value: Some(item),
+            },
+        );
     }
     for (id, stamp) in meta.iter_mut() {
         if local_map.contains_key(id) {
             continue;
         }
         if !stamp.deleted {
-            *stamp = Stamp { hash: String::new(), updated_at: now, deleted: true };
+            *stamp = Stamp {
+                hash: String::new(),
+                updated_at: now,
+                deleted: true,
+            };
         }
-        local_map.insert(id.clone(), SyncEntry { id: id.clone(), updated_at: stamp.updated_at, deleted: true, value: None });
+        local_map.insert(
+            id.clone(),
+            SyncEntry {
+                id: id.clone(),
+                updated_at: stamp.updated_at,
+                deleted: true,
+                value: None,
+            },
+        );
     }
 
     // 2. Remoto: vence o mais novo; segredos nunca entram.
@@ -158,9 +182,19 @@ where
         if !take {
             continue;
         }
-        let entry = if entry.deleted { SyncEntry { value: None, ..entry } } else { entry };
+        let entry = if entry.deleted {
+            SyncEntry {
+                value: None,
+                ..entry
+            }
+        } else {
+            entry
+        };
         if entry.deleted == local_map.get(&entry.id).is_some_and(|m| m.deleted)
-            && entry.value.as_ref().map(json_of) == local_map.get(&entry.id).and_then(|m| m.value.as_ref().map(json_of))
+            && entry.value.as_ref().map(json_of)
+                == local_map
+                    .get(&entry.id)
+                    .and_then(|m| m.value.as_ref().map(json_of))
         {
             // Mesmo conteúdo, só o carimbo mudou: adota o carimbo sem contar como mudança.
         } else {
@@ -177,14 +211,19 @@ where
     let mut items = Vec::new();
     let mut entries = Vec::new();
     let mut pushed = 0;
-    let mut ids: Vec<String> = order.into_iter().filter(|id| order_seen.insert(id.clone())).collect();
+    let mut ids: Vec<String> = order
+        .into_iter()
+        .filter(|id| order_seen.insert(id.clone()))
+        .collect();
     for id in local_map.keys() {
         if order_seen.insert(id.clone()) {
             ids.push(id.clone());
         }
     }
     for id in ids {
-        let Some(entry) = local_map.remove(&id) else { continue };
+        let Some(entry) = local_map.remove(&id) else {
+            continue;
+        };
         let leaky = entry.value.as_ref().is_some_and(has_secret);
         if leaky {
             // Fica na máquina de origem, mas nunca vai para o arquivo compartilhado.
@@ -193,7 +232,11 @@ where
         meta.insert(
             id.clone(),
             Stamp {
-                hash: entry.value.as_ref().map(|v| fnv(&json_of(v))).unwrap_or_default(),
+                hash: entry
+                    .value
+                    .as_ref()
+                    .map(|v| fnv(&json_of(v)))
+                    .unwrap_or_default(),
                 updated_at: entry.updated_at,
                 deleted: entry.deleted,
             },
@@ -209,7 +252,13 @@ where
         }
         entries.push(entry);
     }
-    Merged { items, entries, pulled, pushed, skipped }
+    Merged {
+        items,
+        entries,
+        pulled,
+        pushed,
+        skipped,
+    }
 }
 
 fn read_sync_file(path: &Path) -> Result<Option<SyncFile>> {
@@ -255,11 +304,35 @@ impl Storage {
             quick_folders: Vec::new(),
             quick_prompts: Vec::new(),
         });
-        let rules = merge(self.rules()?, |r| r.id.clone(), &mut meta.rules, remote.rules, now);
-        let structures = merge(self.structures()?, |s| s.id.clone(), &mut meta.structures, remote.structures, now);
+        let rules = merge(
+            self.rules()?,
+            |r| r.id.clone(),
+            &mut meta.rules,
+            remote.rules,
+            now,
+        );
+        let structures = merge(
+            self.structures()?,
+            |s| s.id.clone(),
+            &mut meta.structures,
+            remote.structures,
+            now,
+        );
         let quick = self.quick()?;
-        let folders = merge(quick.folders, |f| f.id.clone(), &mut meta.quick_folders, remote.quick_folders, now);
-        let prompts = merge(quick.prompts, |p| p.id.clone(), &mut meta.quick_prompts, remote.quick_prompts, now);
+        let folders = merge(
+            quick.folders,
+            |f| f.id.clone(),
+            &mut meta.quick_folders,
+            remote.quick_folders,
+            now,
+        );
+        let prompts = merge(
+            quick.prompts,
+            |p| p.id.clone(),
+            &mut meta.quick_prompts,
+            remote.quick_prompts,
+            now,
+        );
         let report = SyncReport {
             pulled: rules.pulled + structures.pulled + folders.pulled + prompts.pulled,
             pushed: rules.pushed + structures.pushed + folders.pushed + prompts.pushed,
@@ -276,7 +349,10 @@ impl Storage {
         Ok(PreparedSync {
             rules: rules.items,
             structures: structures.items,
-            quick: QuickLibrary { folders: folders.items, prompts: prompts.items },
+            quick: QuickLibrary {
+                folders: folders.items,
+                prompts: prompts.items,
+            },
             meta,
             file,
             report,
@@ -340,12 +416,20 @@ mod tests {
     }
 
     fn rule(id: &str, text: &str) -> Rule {
-        Rule { id: id.into(), text: text.into(), scope: String::new(), enabled: true }
+        Rule {
+            id: id.into(),
+            text: text.into(),
+            scope: String::new(),
+            enabled: true,
+        }
     }
 
     #[test]
     fn test_key_is_really_detected_as_a_secret() {
-        assert!(redact_secrets_counted(KEY).1 > 0, "o padrão do teste precisa ser reconhecido");
+        assert!(
+            redact_secrets_counted(KEY).1 > 0,
+            "o padrão do teste precisa ser reconhecido"
+        );
     }
 
     #[test]
@@ -354,21 +438,27 @@ mod tests {
         let (_d2, b) = store();
         let file = dir.path().join("shared").join("sync.json");
 
-        a.save_rules(vec![rule("1", "usar pnpm"), rule("2", "sem emojis")]).unwrap();
+        a.save_rules(vec![rule("1", "usar pnpm"), rule("2", "sem emojis")])
+            .unwrap();
         a.sync_with_file_at(&file, 1_000).unwrap();
         let report = b.sync_with_file_at(&file, 2_000).unwrap();
         assert_eq!(report.pulled, 2);
         assert_eq!(b.rules().unwrap().len(), 2);
 
         // B edita a regra 1 e apaga a 2; A, mais velha, edita a 1 antes.
-        a.save_rules(vec![rule("1", "usar npm"), rule("2", "sem emojis")]).unwrap();
+        a.save_rules(vec![rule("1", "usar npm"), rule("2", "sem emojis")])
+            .unwrap();
         a.sync_with_file_at(&file, 3_000).unwrap();
         b.save_rules(vec![rule("1", "usar yarn")]).unwrap();
         b.sync_with_file_at(&file, 4_000).unwrap();
         a.sync_with_file_at(&file, 5_000).unwrap();
 
         let on_a = a.rules().unwrap();
-        assert_eq!(on_a, vec![rule("1", "usar yarn")], "B (mais novo) vence e a exclusão se propaga");
+        assert_eq!(
+            on_a,
+            vec![rule("1", "usar yarn")],
+            "B (mais novo) vence e a exclusão se propaga"
+        );
         assert_eq!(b.rules().unwrap(), on_a);
     }
 
@@ -390,13 +480,21 @@ mod tests {
         let (_d2, b) = store();
         let file = dir.path().join("export.json");
         a.save_rules(vec![rule("1", "regra")]).unwrap();
-        a.save_structures(vec![Structure { id: "mine".into(), label: "Mine".into(), sections: vec!["A".into()] }]).unwrap();
+        a.save_structures(vec![Structure {
+            id: "mine".into(),
+            label: "Mine".into(),
+            sections: vec!["A".into()],
+        }])
+        .unwrap();
         a.export_json(&file).unwrap();
         let report = b.import_json(&file).unwrap();
         assert_eq!(report.pulled, 2);
         assert_eq!(b.rules().unwrap().len(), 1);
         assert_eq!(b.structures().unwrap()[0].id, "mine");
-        assert!(matches!(b.import_json(&dir.path().join("missing.json")), Err(StorageError::NotFound)));
+        assert!(matches!(
+            b.import_json(&dir.path().join("missing.json")),
+            Err(StorageError::NotFound)
+        ));
     }
 
     #[test]
@@ -404,23 +502,44 @@ mod tests {
         let (dir, a) = store();
         let file = dir.path().join("sync.json");
         // Um perfil (que nunca é sincronizado) e uma regra "suja" com uma chave colada por engano.
-        a.save_profiles(vec![Profile::from_preset("p1", "openai")]).unwrap();
-        a.save_rules(vec![rule("ok", "usar pnpm"), rule("leak", &format!("minha chave é {KEY}"))]).unwrap();
-        a.save_structures(vec![Structure { id: "s".into(), label: format!("x {KEY}"), sections: vec!["A".into()] }]).unwrap();
+        a.save_profiles(vec![Profile::from_preset("p1", "openai")])
+            .unwrap();
+        a.save_rules(vec![
+            rule("ok", "usar pnpm"),
+            rule("leak", &format!("minha chave é {KEY}")),
+        ])
+        .unwrap();
+        a.save_structures(vec![Structure {
+            id: "s".into(),
+            label: format!("x {KEY}"),
+            sections: vec!["A".into()],
+        }])
+        .unwrap();
 
         let report = a.sync_with_file_at(&file, 1).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("sk-proj"), "a chave vazou para o arquivo: {text}");
+        assert!(
+            !text.contains("sk-proj"),
+            "a chave vazou para o arquivo: {text}"
+        );
         assert!(!text.contains("profiles") && !text.contains("openai"));
         assert!(text.contains("usar pnpm"));
         assert_eq!(report.skipped_secrets, 2);
-        assert!(a.rules().unwrap().iter().any(|r| r.id == "leak"), "o item sujo continua só na máquina local");
+        assert!(
+            a.rules().unwrap().iter().any(|r| r.id == "leak"),
+            "o item sujo continua só na máquina local"
+        );
 
         // E um arquivo de terceiros com chave não é importado.
         let hostile = SyncFile {
             version: 1,
             exported_at: 1,
-            rules: vec![SyncEntry { id: "evil".into(), updated_at: 99, deleted: false, value: Some(rule("evil", KEY)) }],
+            rules: vec![SyncEntry {
+                id: "evil".into(),
+                updated_at: 99,
+                deleted: false,
+                value: Some(rule("evil", KEY)),
+            }],
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
@@ -428,7 +547,10 @@ mod tests {
         let hostile_path = dir.path().join("hostile.json");
         std::fs::write(&hostile_path, serde_json::to_string(&hostile).unwrap()).unwrap();
         let report = a.import_json_at(&hostile_path, 100).unwrap();
-        assert_eq!(report.skipped_secrets, 3, "2 itens locais sujos + 1 hostil do arquivo");
+        assert_eq!(
+            report.skipped_secrets, 3,
+            "2 itens locais sujos + 1 hostil do arquivo"
+        );
         assert!(a.rules().unwrap().iter().all(|r| r.id != "evil"));
     }
 
@@ -445,33 +567,58 @@ mod tests {
         ok.scope = QuickScope::project("c:/app");
         ok.folder_id = Some("f".into());
         let leak = QuickPrompt::new("leak", "Chave", format!("use {KEY}"), 1);
-        a.save_quick(QuickLibrary { folders: vec![QuickFolder::new("f", "Git", 1)], prompts: vec![ok.clone(), leak] }).unwrap();
-        a.save_profiles(vec![Profile::from_preset("p1", "openai")]).unwrap();
+        a.save_quick(QuickLibrary {
+            folders: vec![QuickFolder::new("f", "Git", 1)],
+            prompts: vec![ok.clone(), leak],
+        })
+        .unwrap();
+        a.save_profiles(vec![Profile::from_preset("p1", "openai")])
+            .unwrap();
 
         let report = a.sync_with_file_at(&file, 1_000).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("sk-proj") && !text.contains("profiles"), "vazou: {text}");
-        assert!(text.contains("Revise {{branch}}") && text.contains("quickPrompts") && text.contains("quickFolders"));
+        assert!(
+            !text.contains("sk-proj") && !text.contains("profiles"),
+            "vazou: {text}"
+        );
+        assert!(
+            text.contains("Revise {{branch}}")
+                && text.contains("quickPrompts")
+                && text.contains("quickFolders")
+        );
         assert_eq!(report.skipped_secrets, 1);
-        assert!(a.quick_prompts().unwrap().iter().any(|p| p.id == "leak"), "o sujo continua só local");
+        assert!(
+            a.quick_prompts().unwrap().iter().any(|p| p.id == "leak"),
+            "o sujo continua só local"
+        );
 
         let pulled = b.sync_with_file_at(&file, 2_000).unwrap();
         assert_eq!(pulled.pulled, 2, "1 pasta + 1 snippet");
         let lib = b.quick().unwrap();
         assert_eq!(lib.prompts.len(), 1);
-        assert_eq!((lib.prompts[0].pin_slot, lib.prompts[0].confirm_2_clicks), (Some(5), true));
+        assert_eq!(
+            (lib.prompts[0].pin_slot, lib.prompts[0].confirm_2_clicks),
+            (Some(5), true)
+        );
         assert_eq!(lib.folders[0].name, "Git");
 
         // B desafixa o slot e apaga a pasta; A recebe as duas coisas.
         let mut edited = lib.prompts[0].clone();
         edited.pin_slot = None;
         edited.folder_id = None;
-        b.save_quick(QuickLibrary { folders: vec![], prompts: vec![edited] }).unwrap();
+        b.save_quick(QuickLibrary {
+            folders: vec![],
+            prompts: vec![edited],
+        })
+        .unwrap();
         b.sync_with_file_at(&file, 3_000).unwrap();
         a.sync_with_file_at(&file, 4_000).unwrap();
         let on_a = a.quick().unwrap();
         assert!(on_a.folders.is_empty());
-        assert_eq!(on_a.prompts.iter().find(|p| p.id == "ok").unwrap().pin_slot, None);
+        assert_eq!(
+            on_a.prompts.iter().find(|p| p.id == "ok").unwrap().pin_slot,
+            None
+        );
 
         // Arquivo de terceiros com chave num snippet não entra.
         let hostile = SyncFile {
@@ -480,7 +627,12 @@ mod tests {
             rules: vec![],
             structures: vec![],
             quick_folders: vec![],
-            quick_prompts: vec![SyncEntry { id: "evil".into(), updated_at: 99, deleted: false, value: Some(QuickPrompt::new("evil", "x", KEY, 1)) }],
+            quick_prompts: vec![SyncEntry {
+                id: "evil".into(),
+                updated_at: 99,
+                deleted: false,
+                value: Some(QuickPrompt::new("evil", "x", KEY, 1)),
+            }],
         };
         let hp = dir.path().join("hostile.json");
         std::fs::write(&hp, serde_json::to_string(&hostile).unwrap()).unwrap();
@@ -492,7 +644,11 @@ mod tests {
     fn old_sync_files_without_quick_sections_still_load() {
         let (dir, a) = store();
         let file = dir.path().join("old.json");
-        std::fs::write(&file, r#"{"version":1,"exportedAt":0,"rules":[],"structures":[]}"#).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"version":1,"exportedAt":0,"rules":[],"structures":[]}"#,
+        )
+        .unwrap();
         assert!(a.sync_with_file_at(&file, 1).is_ok());
     }
 
@@ -518,7 +674,12 @@ mod tests {
         let remote = SyncFile {
             version: SYNC_VERSION,
             exported_at: 5_000,
-            rules: vec![SyncEntry { id: "remote".into(), updated_at: 5_000, deleted: false, value: Some(rule("remote", "from remote")) }],
+            rules: vec![SyncEntry {
+                id: "remote".into(),
+                updated_at: 5_000,
+                deleted: false,
+                value: Some(rule("remote", "from remote")),
+            }],
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
@@ -531,10 +692,19 @@ mod tests {
         std::fs::create_dir_all(&blocking_tmp).unwrap();
 
         let err = a.sync_with_file_at(&remote_file, 6_000);
-        assert!(err.is_err(), "remote write should fail when .tmp is a directory");
+        assert!(
+            err.is_err(),
+            "remote write should fail when .tmp is a directory"
+        );
 
         // Local files and sync-meta.json must remain untouched
-        assert_eq!(std::fs::read_to_string(a.dir().join("rules.json")).unwrap(), rules_before);
-        assert!(!a.dir().join(META_FILE).exists(), "sync-meta.json must not be created on remote failure");
+        assert_eq!(
+            std::fs::read_to_string(a.dir().join("rules.json")).unwrap(),
+            rules_before
+        );
+        assert!(
+            !a.dir().join(META_FILE).exists(),
+            "sync-meta.json must not be created on remote failure"
+        );
     }
 }
