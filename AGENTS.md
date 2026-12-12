@@ -1,10 +1,14 @@
-# PromptLens Contributor & Agent Guide
+# AGENTS.md
 
-This workspace contains three Rust crates (edition 2024):
+Instructions for developers and coding agents working in `playertwo1/prompt-lens`.
 
-- `crates/promptlens-core` — portable core logic (context gathering, prompts, providers, fallback, storage).
-- `crates/promptlens-platform` — OS integrations (portable traits/helpers plus Windows-only tray, hotkey, paste-back, and credential bindings).
-- `crates/promptlens-app` — Windows GPUI desktop application (depends on Win32 crates and requires a Windows MSVC host to compile).
+## Workspace Overview
+
+This repository is a Cargo workspace (Rust 2024 edition) with three crates:
+
+- `crates/promptlens-core`: Context collection, prompt construction, providers, fallback logic, and local storage. Windows-specific dependencies are gated behind `cfg(windows)`.
+- `crates/promptlens-platform`: System tray, global hotkeys, clipboard/paste integration, and Windows Credential Manager support. Windows-specific dependencies are gated behind `cfg(windows)`.
+- `crates/promptlens-app`: GPUI desktop application binary (`promptlens`). Depends unconditionally on `windows` and uses `winresource` in `build.rs` on Windows, so full workspace builds and tests require a Windows MSVC host.
 
 ## Local Hook Setup
 
@@ -22,7 +26,9 @@ pre-commit run --all-files
 
 Both hooks run in strict mode (`cargo-fmt` and `cargo-clippy`) and fail with a non-zero exit code on any formatting or lint violation. Do not bypass hooks with `--no-verify`.
 
-## Verification Commands
+## Local Verification Commands (CI Parity)
+
+Always pass `--locked` to Cargo so local runs use the exact dependency graph recorded in `Cargo.lock`, matching `.github/workflows/ci.yml`.
 
 ### Formatting (all platforms)
 
@@ -38,22 +44,32 @@ To skip the one-time baseline formatting commit in `git blame`, configure:
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
-### Full Workspace Checks (Windows MSVC host)
+### Linux / macOS — Portable Crate Checks (`linux-core-check`)
 
-Run the full Clippy lint suite and tests across all three crates:
-
-```bash
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-```
-
-### Portable Crate Checks (Linux / macOS hosts)
-
-Because `promptlens-app` depends unconditionally on Windows-only Win32 crates, non-Windows hosts should verify the portable crates directly:
+Because `promptlens-app` depends unconditionally on Windows-only Win32 crates, scope commands on non-Windows hosts to the portable crates (`promptlens-core` and `promptlens-platform`):
 
 ```bash
 cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked -- -D warnings
-cargo test -p promptlens-core -p promptlens-platform --locked
+cargo test --locked -p promptlens-core -p promptlens-platform
+cargo run --locked -p promptlens-core --example avaliar
+```
+
+### Windows — Workspace Checks (`windows-test`)
+
+Run the full Clippy lint suite, workspace unit tests (all three crates), and the offline evaluation check:
+
+```powershell
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run --locked -p promptlens-core --example avaliar
+```
+
+### Windows — Release Build (`windows-release-build`)
+
+Compile the optimized release binary (using the workspace `[profile.release]` settings and Windows resource embedding in `crates/promptlens-app/build.rs`):
+
+```powershell
+cargo build --release --locked
 ```
 
 ## Lint Hygiene Rules
@@ -61,3 +77,8 @@ cargo test -p promptlens-core -p promptlens-platform --locked
 - Workspace lints are configured centrally in `[workspace.lints]` in `Cargo.toml` and inherited via `[lints] workspace = true` in every crate manifest.
 - Do not add crate-wide `#![allow(...)]` suppressions. If an intentional stub requires suppression, use a narrow item-level `#[expect(..., reason = "...")]` attribute.
 - Keep `Cargo.lock` unchanged unless dependencies are intentionally added or updated.
+
+## Notes
+
+- The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
+- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress runs for the same ref.
