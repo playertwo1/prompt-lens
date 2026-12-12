@@ -586,8 +586,9 @@ fn summarize_secret_labels(redactions: &[crate::engine::RedactionGroup]) -> Stri
     let mut labels: Vec<&str> = Vec::new();
     for group in redactions {
         for entry in &group.entries {
-            if !labels.contains(&entry.label) {
-                labels.push(entry.label);
+            let label = entry.label.as_str();
+            if !labels.contains(&label) {
+                labels.push(label);
             }
         }
     }

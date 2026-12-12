@@ -478,8 +478,6 @@ mod tests {
             id: "custom".into(),
             label: "Spec sk-proj-99887766554433221100ffeeddcc".into(),
             sections: vec!["Auth: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9".into()],
-            built_in: false,
-            updated_at: 0,
         };
         let custom = "Header: sk-ant-api03-abcdef1234567890abcdef12";
         let attachments = vec![SavedAttachment {
