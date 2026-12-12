@@ -16,3 +16,13 @@ codegen-units = 1
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16" }
 gpui-component = "=0.13.0"
+
+[workspace.lints.rust]
+dead_code = "warn"
+unused_imports = "warn"
+unused_variables = "warn"
+unused_mut = "warn"
+unreachable_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-core-tests:
+    name: Linux Core & Platform Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run core and platform tests
+        run: cargo test -p promptlens-core -p promptlens-platform --locked
+      - name: Run core example tests
+        run: cargo test -p promptlens-core --examples --locked
+
+  windows-workspace:
+    name: Windows Full Workspace
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+      - name: Run core example tests
+        run: cargo test -p promptlens-core --examples --locked
+      - name: Build workspace
+        run: cargo build --workspace --locked

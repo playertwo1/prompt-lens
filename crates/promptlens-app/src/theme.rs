@@ -2,7 +2,7 @@
 //!
 //! Nenhuma cor fora desta tabela é usada pela interface. O piso tipográfico é `11px`.
 
-use gpui::{App, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
+use gpui::{App, Hsla, Rgba, SharedString, WindowAppearance, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
 /// Menor tamanho de texto funcional permitido pelo design (`label-sm`).
@@ -10,8 +10,6 @@ pub const MIN_TEXT_PX: f32 = 11.0;
 pub const TEXT_BODY: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 pub const TEXT_MICRO: f32 = 11.0;
-pub const TEXT_TITLE_LG: f32 = 18.0;
-pub const TEXT_TITLE_MD: f32 = 15.0;
 
 pub const RADIUS_LG: f32 = 14.0;
 pub const RADIUS_MD: f32 = 10.0;
@@ -131,10 +129,6 @@ pub const LIGHT: Palette = Palette {
 };
 
 impl Palette {
-    pub fn color(&self, hex: u32) -> Rgba {
-        rgb(hex)
-    }
-
     /// `hex` com opacidade `alpha` (0–255).
     pub fn alpha(&self, hex: u32, alpha: u8) -> Rgba {
         rgba((hex << 8) | u32::from(alpha))
@@ -232,13 +226,17 @@ pub fn hsla(c: Rgba) -> Hsla {
     c.into()
 }
 
-pub fn px_f(v: f32) -> Pixels {
-    px(v)
-}
-
 /// Aplica a paleta ao tema do `gpui-component` (campos de texto, scrollbars, cursor).
 pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
-    Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    Theme::change(
+        if p.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
     let (ui, mono) = (fonts.ui.clone(), fonts.mono.clone());
     let p = *p;
     Theme::update(cx, move |theme| {
@@ -280,12 +278,21 @@ mod tests {
     fn tokens_match_design_md() {
         assert_eq!(DARK.primary, 0xFB923C);
         assert_eq!(LIGHT.primary, 0xC2410C);
-        assert_eq!((DARK.surface, DARK.sidebar, DARK.card), (0x0B0B0D, 0x111114, 0x17171C));
-        assert_eq!((LIGHT.surface, LIGHT.sidebar, LIGHT.card), (0xFAFAFA, 0xF4F4F5, 0xFFFFFF));
+        assert_eq!(
+            (DARK.surface, DARK.sidebar, DARK.card),
+            (0x0B0B0D, 0x111114, 0x17171C)
+        );
+        assert_eq!(
+            (LIGHT.surface, LIGHT.sidebar, LIGHT.card),
+            (0xFAFAFA, 0xF4F4F5, 0xFFFFFF)
+        );
         assert_eq!((DARK.border, LIGHT.border), (0x27272F, 0xE4E4E7));
         assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xE4E4E7));
         assert_eq!((DARK.on_surface, LIGHT.on_surface), (0xF4F4F5, 0x18181B));
-        assert_eq!((DARK.success, DARK.warning, DARK.danger), (0x34D399, 0xFBBF24, 0xF87171));
+        assert_eq!(
+            (DARK.success, DARK.warning, DARK.danger),
+            (0x34D399, 0xFBBF24, 0xF87171)
+        );
     }
 
     #[test]
@@ -318,7 +325,11 @@ mod tests {
                     stack.push(p);
                 } else if p.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&p).unwrap().to_lowercase();
-                    assert!(!text.contains(&needle), "{} usa a cor obsoleta", p.display());
+                    assert!(
+                        !text.contains(&needle),
+                        "{} usa a cor obsoleta",
+                        p.display()
+                    );
                     checked += 1;
                 }
             }

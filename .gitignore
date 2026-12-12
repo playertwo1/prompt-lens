@@ -1,3 +1,9 @@
 /target
 /.t3-swarm/
 /dist
+/.impeccable/
+*.exe
+*.dll
+*.zip
+*.pdb
+

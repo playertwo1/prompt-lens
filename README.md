@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/PromptLens-v0.1.2-windows-x64.zip"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20v0.1.2-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador do PromptLens v0.1.2"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/PromptLens-v0.1.2-windows-x64.exe"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20v0.1.2-475569?style=for-the-badge" alt="Baixar executável do PromptLens v0.1.2"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20Latest-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador da versão mais recente do PromptLens"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20Latest-475569?style=for-the-badge" alt="Baixar executável da versão mais recente do PromptLens"></a>
 </p>
 
 <p align="center">
@@ -65,7 +65,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
 
 Abra **PromptLens** pelo Menu Iniciar, pelo atalho na Área de Trabalho ou com <kbd>Win</kbd> + <kbd>R</kbd> → `promptlens`. Em **Configurações**, você pode ativar a inicialização com o Windows, gravar outro atalho e escolher entre português e inglês.
 
-O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/SHA256SUMS.txt).
+O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/latest/download/SHA256SUMS.txt).
+
+### Verificar integridade e procedência
+
+Para conferir o hash SHA-256 no PowerShell:
+
+```powershell
+Get-FileHash .\PromptLens-vX.Y.Z-windows-x64.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+Para validar o atestado SLSA de procedência gerado pelo GitHub Actions (requer [GitHub CLI](https://cli.github.com/)):
+
+```powershell
+gh attestation verify .\PromptLens-vX.Y.Z-windows-x64.zip --repo playertwo1/prompt-lens
+gh attestation verify .\PromptLens-vX.Y.Z-windows-x64.exe --repo playertwo1/prompt-lens
+```
 
 ## Primeiro uso
 
