@@ -14,7 +14,12 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self { x, y, width, height }
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     pub fn right(&self) -> i32 {
@@ -74,33 +79,69 @@ mod tests {
     #[test]
     fn expanded_window_sits_in_each_corner() {
         let (w, h) = (608, 512);
-        assert_eq!(corner_rect(WORK, Corner::TopLeft, w, h, 0), Rect::new(0, 0, 608, 512));
-        assert_eq!(corner_rect(WORK, Corner::TopRight, w, h, 0), Rect::new(1312, 0, 608, 512));
-        assert_eq!(corner_rect(WORK, Corner::BottomLeft, w, h, 0), Rect::new(0, 528, 608, 512));
-        assert_eq!(corner_rect(WORK, Corner::BottomRight, w, h, 0), Rect::new(1312, 528, 608, 512));
+        assert_eq!(
+            corner_rect(WORK, Corner::TopLeft, w, h, 0),
+            Rect::new(0, 0, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::TopRight, w, h, 0),
+            Rect::new(1312, 0, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomLeft, w, h, 0),
+            Rect::new(0, 528, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomRight, w, h, 0),
+            Rect::new(1312, 528, 608, 512)
+        );
     }
 
     #[test]
     fn margin_moves_the_window_inwards() {
-        assert_eq!(corner_rect(WORK, Corner::BottomRight, 100, 50, 12), Rect::new(1808, 978, 100, 50));
-        assert_eq!(corner_rect(WORK, Corner::TopLeft, 100, 50, 12), Rect::new(12, 12, 100, 50));
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomRight, 100, 50, 12),
+            Rect::new(1808, 978, 100, 50)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::TopLeft, 100, 50, 12),
+            Rect::new(12, 12, 100, 50)
+        );
     }
 
     #[test]
     fn collapsed_peek_tab_sits_in_each_corner() {
         let (w, h) = (88, 72);
-        assert_eq!(corner_rect(WORK, Corner::TopLeft, w, h, 0), Rect::new(0, 0, 88, 72));
-        assert_eq!(corner_rect(WORK, Corner::TopRight, w, h, 0), Rect::new(1832, 0, 88, 72));
-        assert_eq!(corner_rect(WORK, Corner::BottomLeft, w, h, 0), Rect::new(0, 968, 88, 72));
-        assert_eq!(corner_rect(WORK, Corner::BottomRight, w, h, 0), Rect::new(1832, 968, 88, 72));
+        assert_eq!(
+            corner_rect(WORK, Corner::TopLeft, w, h, 0),
+            Rect::new(0, 0, 88, 72)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::TopRight, w, h, 0),
+            Rect::new(1832, 0, 88, 72)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomLeft, w, h, 0),
+            Rect::new(0, 968, 88, 72)
+        );
+        assert_eq!(
+            corner_rect(WORK, Corner::BottomRight, w, h, 0),
+            Rect::new(1832, 968, 88, 72)
+        );
     }
 
     #[test]
     fn work_area_with_offset_origin_is_respected() {
         // Monitor secundário à esquerda do principal: x negativo.
         let work = Rect::new(-1920, 0, 1920, 1040);
-        assert_eq!(corner_rect(work, Corner::BottomRight, 10, 10, 0), Rect::new(-10, 1030, 10, 10));
-        assert_eq!(corner_rect(work, Corner::TopLeft, 10, 10, 0), Rect::new(-1920, 0, 10, 10));
+        assert_eq!(
+            corner_rect(work, Corner::BottomRight, 10, 10, 0),
+            Rect::new(-10, 1030, 10, 10)
+        );
+        assert_eq!(
+            corner_rect(work, Corner::TopLeft, 10, 10, 0),
+            Rect::new(-1920, 0, 10, 10)
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Aba **Histórico** (T6): busca FTS5 ao vivo, filtros por projeto/modelo e detalhe.
 
-use crate::app::PromptLens;
 use crate::app::Pop;
+use crate::app::PromptLens;
 use crate::state::{AppState, Tab, ago};
 use crate::theme::{RADIUS_SM, TEXT_MICRO};
 use crate::widgets::Ui;
@@ -55,8 +55,16 @@ fn filter_button(
             .bg(if active { p.primary_tint() } else { p.card() })
             .cursor_pointer()
             .hover(|d| d.bg(if active { p.primary_tint() } else { p.hover() }))
-            .child(ui.label(label).text_color(if active { p.primary() } else { p.text2() }))
-            .child(div().text_size(px(TEXT_MICRO)).text_color(if active { p.primary() } else { p.muted() }).child("▾"))
+            .child(
+                ui.label(label)
+                    .text_color(if active { p.primary() } else { p.text2() }),
+            )
+            .child(
+                div()
+                    .text_size(px(TEXT_MICRO))
+                    .text_color(if active { p.primary() } else { p.muted() })
+                    .child("▾"),
+            )
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 this.open_pop_at(pop, ev.position(), window, cx)
             })),
@@ -84,8 +92,14 @@ fn row(ui: &Ui, s: &AppState, i: usize, e: &Entry, cx: &Context<PromptLens>) -> 
                 div()
                     .flex()
                     .justify_between()
-                    .child(ui.micro(project_name(&e.project, &ui.l.t("ui.no_project_short"))).text_color(p.primary()))
-                    .child(ui.micro(ago(ui.l.lang(), e.created_ms)).text_color(p.muted())),
+                    .child(
+                        ui.micro(project_name(&e.project, &ui.l.t("ui.no_project_short")))
+                            .text_color(p.primary()),
+                    )
+                    .child(
+                        ui.micro(ago(ui.l.lang(), e.created_ms))
+                            .text_color(p.muted()),
+                    ),
             )
             .child(ui.label(short(&e.original, 90)).text_color(p.text()))
             .child(ui.mono(e.model.clone(), TEXT_MICRO).text_color(p.muted()))
@@ -120,41 +134,60 @@ fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> An
                         .flex()
                         .gap(px(8.))
                         .child(ui.status_badge(p.text2(), p.hover(), e.model.clone()))
-                        .child(ui.micro(format!("{} ms", e.duration_ms)).text_color(p.muted())),
+                        .child(
+                            ui.micro(format!("{} ms", e.duration_ms))
+                                .text_color(p.muted()),
+                        ),
                 )
-                .child(ui.micro(ago(ui.l.lang(), e.created_ms)).text_color(p.muted())),
+                .child(
+                    ui.micro(ago(ui.l.lang(), e.created_ms))
+                        .text_color(p.muted()),
+                ),
         )
         .child(ui.field_label(ui.l.t("ui.original")))
-        .child(ui.card().p(px(12.)).child(ui.mono(original, 12.).text_color(p.text2())))
+        .child(
+            ui.card()
+                .p(px(12.))
+                .child(ui.mono(original, 12.).text_color(p.text2())),
+        )
         .child(ui.field_label(ui.l.t("ui.improved")))
-        .child(ui.card().p(px(12.)).child(ui.mono(enhanced, 12.).text_color(p.text())))
+        .child(
+            ui.card()
+                .p(px(12.))
+                .child(ui.mono(enhanced, 12.).text_color(p.text())),
+        )
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(8.))
-                .child(ui.btn_primary("h-reuse", ui.l.t("ui.reuse"), None).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.set_composer(&reuse, window, cx);
-                        this.set_tab(Tab::Improve, window, cx);
-                    },
-                )))
-                .child(ui.btn_secondary("h-copy", ui.l.t("ui.copy")).on_click(cx.listener(move |this, _, _w, cx| {
-                    this.copy_text(copy.clone(), cx)
-                })))
-                .child(ui.btn_secondary("h-paste", ui.l.t("ui.paste_back")).on_click(cx.listener(
-                    move |this, _, window, cx| this.paste_text(paste.clone(), window, cx),
-                )))
+                .child(
+                    ui.btn_primary("h-reuse", ui.l.t("ui.reuse"), None)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_composer(&reuse, window, cx);
+                            this.set_tab(Tab::Improve, window, cx);
+                        })),
+                )
+                .child(
+                    ui.btn_secondary("h-copy", ui.l.t("ui.copy")).on_click(
+                        cx.listener(move |this, _, _w, cx| this.copy_text(copy.clone(), cx)),
+                    ),
+                )
+                .child(
+                    ui.btn_secondary("h-paste", ui.l.t("ui.paste_back"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.paste_text(paste.clone(), window, cx)
+                        })),
+                )
                 .child({
                     let delete_key = delete_confirm_key(id);
                     let armed = this.is_armed(&delete_key);
-                    ui.btn_confirm("h-delete", ui.l.t("ui.delete"), armed).on_click(cx.listener(
-                        move |this, _, _w, cx| {
+                    ui.btn_confirm("h-delete", ui.l.t("ui.delete"), armed)
+                        .on_click(cx.listener(move |this, _, _w, cx| {
                             if this.confirm_click(&delete_key, cx) {
                                 this.st.update(cx, |s, cx| s.delete_history(id, cx))
                             }
-                        },
-                    ))
+                        }))
                 }),
         )
         .into_any_element()
@@ -167,9 +200,14 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         Some(path) => project_name(&Some(path.clone()), &none),
         None => ui.l.t("ui.all_projects").to_string(),
     };
-    let model_label = s.history_model.clone().unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
+    let model_label = s
+        .history_model
+        .clone()
+        .unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
     let selected = s.history.iter().find(|e| Some(e.id) == s.history_selected);
-    let any_filter = !s.history_query.trim().is_empty() || s.history_project.is_some() || s.history_model.is_some();
+    let any_filter = !s.history_query.trim().is_empty()
+        || s.history_project.is_some()
+        || s.history_model.is_some();
 
     div()
         .flex_1()
@@ -190,17 +228,31 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .items_center()
                         .gap(px(10.))
                         .child(
-                            ui.micro(ui.l.f("ui.history_loaded", &[("n", &s.history.len().to_string())]))
-                                .text_color(p.text2()),
+                            ui.micro(
+                                ui.l.f("ui.history_loaded", &[("n", &s.history.len().to_string())]),
+                            )
+                            .text_color(p.text2()),
                         )
-                        .child(ui.micro(ui.l.f("ui.history_count", &[("n", &s.history_count.to_string())])).text_color(p.muted()))
-                        .child(ui.btn_confirm("h-clear", ui.l.t("ui.clear_history"), this.is_armed("h-clear")).on_click(
-                            cx.listener(|this, _, _w, cx| {
-                                if this.confirm_click("h-clear", cx) {
-                                    this.st.update(cx, |s, cx| s.clear_history(cx))
-                                }
-                            }),
-                        )),
+                        .child(
+                            ui.micro(
+                                ui.l.f("ui.history_count", &[("n", &s.history_count.to_string())]),
+                            )
+                            .text_color(p.muted()),
+                        )
+                        .child(
+                            ui.btn_confirm(
+                                "h-clear",
+                                ui.l.t("ui.clear_history"),
+                                this.is_armed("h-clear"),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, _w, cx| {
+                                    if this.confirm_click("h-clear", cx) {
+                                        this.st.update(cx, |s, cx| s.clear_history(cx))
+                                    }
+                                },
+                            )),
+                        ),
                 ),
         )
         .child(
@@ -209,23 +261,44 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    div()
-                        .flex_1()
-                        .child(ui.field_frame().child(Input::new(&this.inp.history_search).appearance(false).bordered(false))),
+                    div().flex_1().child(
+                        ui.field_frame().child(
+                            Input::new(&this.inp.history_search)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
+                    ),
                 )
-                .child(filter_button(ui, "f-project", project_label, s.history_project.is_some(), Pop::HistoryProject, cx))
-                .child(filter_button(ui, "f-model", model_label, s.history_model.is_some(), Pop::HistoryModel, cx))
+                .child(filter_button(
+                    ui,
+                    "f-project",
+                    project_label,
+                    s.history_project.is_some(),
+                    Pop::HistoryProject,
+                    cx,
+                ))
+                .child(filter_button(
+                    ui,
+                    "f-model",
+                    model_label,
+                    s.history_model.is_some(),
+                    Pop::HistoryModel,
+                    cx,
+                ))
                 .when(any_filter, |d| {
                     d.child(
-                        ui.btn_ghost("f-clear", ui.l.t("ui.clear_filters")).on_click(cx.listener(|this, _, window, cx| {
-                            this.inp.history_search.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                            this.st.update(cx, |s, cx| {
-                                s.history_query.clear();
-                                s.history_project = None;
-                                s.history_model = None;
-                                s.search_history(cx);
-                            });
-                        })),
+                        ui.btn_ghost("f-clear", ui.l.t("ui.clear_filters"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.inp
+                                    .history_search
+                                    .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                                this.st.update(cx, |s, cx| {
+                                    s.history_query.clear();
+                                    s.history_project = None;
+                                    s.history_model = None;
+                                    s.search_history(cx);
+                                });
+                            })),
                     )
                 }),
         )
@@ -236,37 +309,47 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .flex()
                 .gap(px(16.))
                 .child(
-                    ui.card()
-                        .w(px(420.))
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .id("hist-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .when(s.history.is_empty(), |d| {
-                                    d.child(div().p(px(16.)).child(ui.body_sm(ui.l.t("ui.history_empty"))))
-                                })
-                                .children(s.history.iter().enumerate().map(|(i, e)| row(ui, s, i, e, cx)))
-                                .when(s.history_has_more, |d| {
-                                    let loading = s.history_loading_more;
-                                    let label = if loading { ui.l.t("ui.loading_more") } else { ui.l.t("ui.load_more") };
-                                    d.child(
-                                        div().flex().justify_center().p(px(10.)).child(
-                                            ui.btn_secondary("h-load-more", label)
-                                                .when(loading, |b| b.opacity(0.6).tab_stop(false))
-                                                .on_click(cx.listener(move |this, _, _w, cx| {
-                                                    if !loading {
-                                                        this.st.update(cx, |s, cx| s.load_more_history(cx));
-                                                    }
-                                                })),
-                                        ),
-                                    )
-                                }),
-                        ),
+                    ui.card().w(px(420.)).min_h_0().flex().flex_col().child(
+                        div()
+                            .id("hist-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(s.history.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .p(px(16.))
+                                        .child(ui.body_sm(ui.l.t("ui.history_empty"))),
+                                )
+                            })
+                            .children(
+                                s.history
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, e)| row(ui, s, i, e, cx)),
+                            )
+                            .when(s.history_has_more, |d| {
+                                let loading = s.history_loading_more;
+                                let label = if loading {
+                                    ui.l.t("ui.loading_more")
+                                } else {
+                                    ui.l.t("ui.load_more")
+                                };
+                                d.child(
+                                    div().flex().justify_center().p(px(10.)).child(
+                                        ui.btn_secondary("h-load-more", label)
+                                            .when(loading, |b| b.opacity(0.6).tab_stop(false))
+                                            .on_click(cx.listener(move |this, _, _w, cx| {
+                                                if !loading {
+                                                    this.st.update(cx, |s, cx| {
+                                                        s.load_more_history(cx)
+                                                    });
+                                                }
+                                            })),
+                                    ),
+                                )
+                            }),
+                    ),
                 )
                 .child(
                     div()

@@ -2,9 +2,11 @@
 
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
-use crate::fallback::{Attempt, ChainOptions, ChainProfile, Completer, CompletionRequest, Telemetry, run_chain};
-use crate::providers::ImageData;
+use crate::fallback::{
+    Attempt, ChainOptions, ChainProfile, Completer, CompletionRequest, Telemetry, run_chain,
+};
 use crate::prompts::{EnhanceInput, finish_output};
+use crate::providers::ImageData;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +43,14 @@ pub async fn run_enhance(
     telemetry: Option<&Mutex<Telemetry>>,
 ) -> Result<EnhanceOutput, EnhanceError> {
     if let Some(text) = &input.bypass {
-        return Ok(EnhanceOutput { text: text.clone(), profile_id: None, model: None, bypassed: true, attempts: Vec::new(), ms: 0 });
+        return Ok(EnhanceOutput {
+            text: text.clone(),
+            profile_id: None,
+            model: None,
+            bypassed: true,
+            attempts: Vec::new(),
+            ms: 0,
+        });
     }
     let req = CompletionRequest {
         system: input.system.clone(),
@@ -60,8 +69,14 @@ pub async fn run_enhance(
                 attempts: outcome.attempts,
                 ms: success.ms,
             }),
-            None => Err(EnhanceError { error: LlmError::new(ErrorCode::ActionFailed, "error.empty_answer"), attempts: outcome.attempts }),
+            None => Err(EnhanceError {
+                error: LlmError::new(ErrorCode::ActionFailed, "error.empty_answer"),
+                attempts: outcome.attempts,
+            }),
         },
-        Err(error) => Err(EnhanceError { error, attempts: outcome.attempts }),
+        Err(error) => Err(EnhanceError {
+            error,
+            attempts: outcome.attempts,
+        }),
     }
 }

@@ -118,7 +118,9 @@ impl History {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     pub fn add(&self, entry: &NewEntry) -> Result<i64> {
@@ -146,11 +148,15 @@ impl History {
 
     pub fn get(&self, id: i64) -> Result<Entry> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row(&format!("SELECT {COLUMNS} FROM history h WHERE h.id = ?1"), [id], row_to_entry)
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound,
-                other => other.into(),
-            })
+        conn.query_row(
+            &format!("SELECT {COLUMNS} FROM history h WHERE h.id = ?1"),
+            [id],
+            row_to_entry,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => StorageError::NotFound,
+            other => other.into(),
+        })
     }
 
     /// Busca com filtros opcionais. Com texto: ordenado por relevância (BM25); sem texto: mais recentes primeiro.
@@ -165,7 +171,11 @@ impl History {
                  WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)
                  ORDER BY f.rank, h.created_ms DESC LIMIT ?4 OFFSET ?5"
             ))?;
-            stmt.query_map(params![fts, q.project, q.model, limit, offset], row_to_entry)?.collect::<rusqlite::Result<Vec<_>>>()?
+            stmt.query_map(
+                params![fts, q.project, q.model, limit, offset],
+                row_to_entry,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
             // texto sem nenhuma palavra pesquisável (só pontuação): nada casa
             Vec::new()
@@ -175,7 +185,8 @@ impl History {
                  WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2)
                  ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3 OFFSET ?4"
             ))?;
-            stmt.query_map(params![q.project, q.model, limit, offset], row_to_entry)?.collect::<rusqlite::Result<Vec<_>>>()?
+            stmt.query_map(params![q.project, q.model, limit, offset], row_to_entry)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
         Ok(rows)
     }
@@ -190,7 +201,10 @@ impl History {
     pub fn clear(&self) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute("DELETE FROM history", [])?;
-        conn.execute("INSERT INTO history_fts(history_fts) VALUES ('rebuild')", [])?;
+        conn.execute(
+            "INSERT INTO history_fts(history_fts) VALUES ('rebuild')",
+            [],
+        )?;
         Ok(n)
     }
 
@@ -202,7 +216,9 @@ impl History {
     fn distinct(&self, column: &str) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!("SELECT DISTINCT {column} FROM history WHERE {column} IS NOT NULL AND {column} <> '' ORDER BY {column}"))?;
-        Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?)
+        Ok(stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     /// Projetos presentes no histórico (para o filtro da UI).
@@ -218,7 +234,12 @@ impl History {
     /// Verifica o índice FTS contra a tabela de conteúdo (`false` = corrompido).
     pub fn integrity_ok(&self) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("INSERT INTO history_fts(history_fts, rank) VALUES ('integrity-check', 1)", []).is_ok())
+        Ok(conn
+            .execute(
+                "INSERT INTO history_fts(history_fts, rank) VALUES ('integrity-check', 1)",
+                [],
+            )
+            .is_ok())
     }
 }
 
@@ -240,10 +261,46 @@ mod tests {
 
     fn seeded() -> History {
         let h = History::open_in_memory().unwrap();
-        h.add_at(&entry(Some("c:/work/app"), "gpt-4.1-mini", "fix the login timeout", "Investigate why src/auth/session.ts expires early."), 100).unwrap();
-        h.add_at(&entry(Some("c:/work/app"), "claude-haiku-4-5", "add dark mode toggle", "Add a toggle in the settings panel."), 200).unwrap();
-        h.add_at(&entry(Some("c:/work/api"), "gpt-4.1-mini", "refatorar o módulo de autenticação", "Refatore o módulo de autenticação em passos pequenos."), 300).unwrap();
-        h.add_at(&entry(None, "haiku", "explain the build", "Explain how the build pipeline works."), 400).unwrap();
+        h.add_at(
+            &entry(
+                Some("c:/work/app"),
+                "gpt-4.1-mini",
+                "fix the login timeout",
+                "Investigate why src/auth/session.ts expires early.",
+            ),
+            100,
+        )
+        .unwrap();
+        h.add_at(
+            &entry(
+                Some("c:/work/app"),
+                "claude-haiku-4-5",
+                "add dark mode toggle",
+                "Add a toggle in the settings panel.",
+            ),
+            200,
+        )
+        .unwrap();
+        h.add_at(
+            &entry(
+                Some("c:/work/api"),
+                "gpt-4.1-mini",
+                "refatorar o módulo de autenticação",
+                "Refatore o módulo de autenticação em passos pequenos.",
+            ),
+            300,
+        )
+        .unwrap();
+        h.add_at(
+            &entry(
+                None,
+                "haiku",
+                "explain the build",
+                "Explain how the build pipeline works.",
+            ),
+            400,
+        )
+        .unwrap();
         h
     }
 
@@ -254,9 +311,19 @@ mod tests {
     #[test]
     fn fts5_is_available_and_finds_words_in_either_column() {
         let h = seeded();
-        let r = h.search(&Query { text: Some("login".into()), ..Default::default() }).unwrap();
+        let r = h
+            .search(&Query {
+                text: Some("login".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(ids(&r), [1]);
-        let r = h.search(&Query { text: Some("session".into()), ..Default::default() }).unwrap();
+        let r = h
+            .search(&Query {
+                text: Some("session".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(ids(&r), [1], "acha no texto melhorado também");
         assert!(h.integrity_ok().unwrap());
     }
@@ -264,39 +331,131 @@ mod tests {
     #[test]
     fn search_supports_prefixes_multiple_words_and_ignores_diacritics() {
         let h = seeded();
-        assert_eq!(ids(&h.search(&Query { text: Some("auth".into()), ..Default::default() }).unwrap()), [1]);
-        assert_eq!(ids(&h.search(&Query { text: Some("autent".into()), ..Default::default() }).unwrap()), [3]);
-        assert_eq!(h.search(&Query { text: Some("the".into()), ..Default::default() }).unwrap().len(), 3);
-        assert_eq!(ids(&h.search(&Query { text: Some("dark toggle".into()), ..Default::default() }).unwrap()), [2]);
-        assert_eq!(ids(&h.search(&Query { text: Some("modulo autenticacao".into()), ..Default::default() }).unwrap()), [3]);
-        assert_eq!(ids(&h.search(&Query { text: Some("módulo".into()), ..Default::default() }).unwrap()), [3]);
-        assert!(h.search(&Query { text: Some("nonexistentword".into()), ..Default::default() }).unwrap().is_empty());
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("auth".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [1]
+        );
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("autent".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [3]
+        );
+        assert_eq!(
+            h.search(&Query {
+                text: Some("the".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            3
+        );
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("dark toggle".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [2]
+        );
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("modulo autenticacao".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [3]
+        );
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("módulo".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [3]
+        );
+        assert!(
+            h.search(&Query {
+                text: Some("nonexistentword".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
     fn search_text_is_never_interpreted_as_fts_syntax() {
         let h = seeded();
-        for hostile in ["\"", "login OR", "NEAR(", "a*b", "col:val", "(((", "-login", "'; DROP TABLE history;--"] {
-            let r = h.search(&Query { text: Some(hostile.into()), ..Default::default() });
+        for hostile in [
+            "\"",
+            "login OR",
+            "NEAR(",
+            "a*b",
+            "col:val",
+            "(((",
+            "-login",
+            "'; DROP TABLE history;--",
+        ] {
+            let r = h.search(&Query {
+                text: Some(hostile.into()),
+                ..Default::default()
+            });
             assert!(r.is_ok(), "{hostile}: {:?}", r.err());
         }
         assert_eq!(h.count().unwrap(), 4);
-        assert!(h.search(&Query { text: Some("***".into()), ..Default::default() }).unwrap().is_empty());
+        assert!(
+            h.search(&Query {
+                text: Some("***".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
     fn filters_by_project_and_model() {
         let h = seeded();
-        let by_project = h.search(&Query { project: Some("c:/work/app".into()), ..Default::default() }).unwrap();
+        let by_project = h
+            .search(&Query {
+                project: Some("c:/work/app".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(ids(&by_project), [2, 1], "mais recente primeiro");
-        let by_model = h.search(&Query { model: Some("gpt-4.1-mini".into()), ..Default::default() }).unwrap();
+        let by_model = h
+            .search(&Query {
+                model: Some("gpt-4.1-mini".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(ids(&by_model), [3, 1]);
         let both = h
-            .search(&Query { project: Some("c:/work/app".into()), model: Some("gpt-4.1-mini".into()), ..Default::default() })
+            .search(&Query {
+                project: Some("c:/work/app".into()),
+                model: Some("gpt-4.1-mini".into()),
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(ids(&both), [1]);
         let text_and_filter = h
-            .search(&Query { text: Some("autent".into()), project: Some("c:/work/api".into()), ..Default::default() })
+            .search(&Query {
+                text: Some("autent".into()),
+                project: Some("c:/work/api".into()),
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(ids(&text_and_filter), [3]);
     }
@@ -304,8 +463,19 @@ mod tests {
     #[test]
     fn pagination_and_ordering_without_text() {
         let h = seeded();
-        let page1 = h.search(&Query { limit: 2, ..Default::default() }).unwrap();
-        let page2 = h.search(&Query { limit: 2, offset: 2, ..Default::default() }).unwrap();
+        let page1 = h
+            .search(&Query {
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        let page2 = h
+            .search(&Query {
+                limit: 2,
+                offset: 2,
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(ids(&page1), [4, 3]);
         assert_eq!(ids(&page2), [2, 1]);
     }
@@ -316,8 +486,22 @@ mod tests {
         assert!(h.delete(1).unwrap());
         assert!(!h.delete(1).unwrap());
         assert!(matches!(h.get(1), Err(StorageError::NotFound)));
-        assert!(h.search(&Query { text: Some("login".into()), ..Default::default() }).unwrap().is_empty());
-        assert!(h.search(&Query { text: Some("session".into()), ..Default::default() }).unwrap().is_empty());
+        assert!(
+            h.search(&Query {
+                text: Some("login".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            h.search(&Query {
+                text: Some("session".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
         assert_eq!(h.count().unwrap(), 3);
         assert!(h.integrity_ok().unwrap());
     }
@@ -327,16 +511,34 @@ mod tests {
         let h = seeded();
         assert_eq!(h.clear().unwrap(), 4);
         assert_eq!(h.count().unwrap(), 0);
-        assert!(h.search(&Query { text: Some("toggle".into()), ..Default::default() }).unwrap().is_empty());
+        assert!(
+            h.search(&Query {
+                text: Some("toggle".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
         let id = h.add(&entry(None, "m", "fresh start", "Fresh.")).unwrap();
-        assert_eq!(ids(&h.search(&Query { text: Some("fresh".into()), ..Default::default() }).unwrap()), [id]);
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("fresh".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [id]
+        );
     }
 
     #[test]
     fn distinct_filters_lists() {
         let h = seeded();
         assert_eq!(h.projects().unwrap(), ["c:/work/api", "c:/work/app"]);
-        assert_eq!(h.models().unwrap(), ["claude-haiku-4-5", "gpt-4.1-mini", "haiku"]);
+        assert_eq!(
+            h.models().unwrap(),
+            ["claude-haiku-4-5", "gpt-4.1-mini", "haiku"]
+        );
     }
 
     #[test]
@@ -346,8 +548,21 @@ mod tests {
         let secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
         {
             let h = History::open(&path).unwrap();
-            h.add(&entry(None, "m", &format!("use OPENAI_API_KEY={secret} to call it"), &format!("Call it with token {secret}"))).unwrap();
-            assert!(h.search(&Query { text: Some("abcdefghijklmnopqrstuvwxyz123456".into()), ..Default::default() }).unwrap().is_empty());
+            h.add(&entry(
+                None,
+                "m",
+                &format!("use OPENAI_API_KEY={secret} to call it"),
+                &format!("Call it with token {secret}"),
+            ))
+            .unwrap();
+            assert!(
+                h.search(&Query {
+                    text: Some("abcdefghijklmnopqrstuvwxyz123456".into()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .is_empty()
+            );
             let e = h.get(1).unwrap();
             assert!(!e.original.contains("sk-abcdef"), "{}", e.original);
             assert!(!e.enhanced.contains("sk-abcdef"), "{}", e.enhanced);
@@ -361,15 +576,29 @@ mod tests {
     fn persists_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("h.sqlite");
-        History::open(&path).unwrap().add_at(&entry(None, "m", "persisted request", "Persisted."), 5).unwrap();
+        History::open(&path)
+            .unwrap()
+            .add_at(&entry(None, "m", "persisted request", "Persisted."), 5)
+            .unwrap();
         let again = History::open(&path).unwrap();
         assert_eq!(again.count().unwrap(), 1);
-        assert_eq!(ids(&again.search(&Query { text: Some("persisted".into()), ..Default::default() }).unwrap()), [1]);
+        assert_eq!(
+            ids(&again
+                .search(&Query {
+                    text: Some("persisted".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [1]
+        );
     }
 
     #[test]
     fn fts_query_builder() {
-        assert_eq!(fts_query("fix login").as_deref(), Some("\"fix\"* \"login\"*"));
+        assert_eq!(
+            fts_query("fix login").as_deref(),
+            Some("\"fix\"* \"login\"*")
+        );
         assert_eq!(fts_query("  ").as_deref(), None);
         assert_eq!(fts_query("a-b_c").as_deref(), Some("\"a\"* \"b\"* \"c\"*"));
     }

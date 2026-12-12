@@ -23,7 +23,10 @@ struct DiffResult {
 // Longest common subsequence, with a hard ceiling on the matrix for large pastes.
 fn changes(a: &str, b: &str) -> DiffResult {
     if a == b {
-        return DiffResult { edits: vec![], truncated_large: false };
+        return DiffResult {
+            edits: vec![],
+            truncated_large: false,
+        };
     }
     let (x, y) = (words(a), words(b));
     let (m, n) = (x.len(), y.len());
@@ -69,7 +72,10 @@ fn changes(a: &str, b: &str) -> DiffResult {
         }
         edits.push((start.0..left(i), start.1..right(j)));
     }
-    DiffResult { edits, truncated_large: false }
+    DiffResult {
+        edits,
+        truncated_large: false,
+    }
 }
 
 pub(super) fn panel(
@@ -125,7 +131,10 @@ pub(super) fn panel(
                         ui.label(if new {
                             format!("+ {}", r.model)
                         } else {
-                            active.map_or_else(|| "− Original".into(), |other| format!("− {}", other.model))
+                            active.map_or_else(
+                                || "− Original".into(),
+                                |other| format!("− {}", other.model),
+                            )
                         })
                         .text_color(color),
                     ),
@@ -212,45 +221,46 @@ pub(super) fn panel(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(ui.micro(ui.l.t("ui.hunk_revert_title")).text_color(p.muted()))
+                    .child(
+                        ui.micro(ui.l.t("ui.hunk_revert_title"))
+                            .text_color(p.muted()),
+                    )
                     .when(overflow_count > 0, |d| {
                         d.child(
-                            ui.micro(ui.l.f("ui.hunk_overflow", &[("n", &overflow_count.to_string())]))
-                                .text_color(p.warning()),
+                            ui.micro(
+                                ui.l.f("ui.hunk_overflow", &[("n", &overflow_count.to_string())]),
+                            )
+                            .text_color(p.warning()),
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .children(edits.iter().enumerate().take(64).map(|(i, (a, b))| {
-                        let replacement = base[a.clone()].to_owned();
-                        let removed = &r.text[b.clone()];
-                        let label = if replacement.is_empty() {
-                            format!("− {removed}")
-                        } else {
-                            format!("↶ {replacement}")
-                        };
-                        let b = b.clone();
-                        ui.btn_ghost(("revert", i), label.chars().take(48).collect::<String>())
-                            .border_1()
-                            .border_color(p.border())
-                            .bg(p.surface())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.st.update(cx, |s, cx| {
-                                    if let Some(result) = &s.result {
-                                        let mut text = result.text.clone();
-                                        if text.get(b.clone()).is_some() {
-                                            text.replace_range(b.clone(), &replacement);
-                                            s.replace_result_text_undoable(text, cx);
-                                        }
+            .child(div().flex().flex_wrap().gap(px(6.)).children(
+                edits.iter().enumerate().take(64).map(|(i, (a, b))| {
+                    let replacement = base[a.clone()].to_owned();
+                    let removed = &r.text[b.clone()];
+                    let label = if replacement.is_empty() {
+                        format!("− {removed}")
+                    } else {
+                        format!("↶ {replacement}")
+                    };
+                    let b = b.clone();
+                    ui.btn_ghost(("revert", i), label.chars().take(48).collect::<String>())
+                        .border_1()
+                        .border_color(p.border())
+                        .bg(p.surface())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.st.update(cx, |s, cx| {
+                                if let Some(result) = &s.result {
+                                    let mut text = result.text.clone();
+                                    if text.get(b.clone()).is_some() {
+                                        text.replace_range(b.clone(), &replacement);
+                                        s.replace_result_text_undoable(text, cx);
                                     }
-                                });
-                            }))
-                    })),
-            )
+                                }
+                            });
+                        }))
+                }),
+            ))
     });
 
     div()
@@ -271,7 +281,10 @@ pub(super) fn panel(
                     .border_1()
                     .border_color(p.warning())
                     .bg(p.warning_tint())
-                    .child(ui.micro(ui.l.t("ui.large_diff_notice")).text_color(p.warning())),
+                    .child(
+                        ui.micro(ui.l.t("ui.large_diff_notice"))
+                            .text_color(p.warning()),
+                    ),
             )
         })
         .child(

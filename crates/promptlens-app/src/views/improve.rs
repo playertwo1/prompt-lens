@@ -5,15 +5,22 @@ use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view, quick_pills, result_badge,
-    result_card, secrets_banner, structure_label, style_key,
+    composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
+    quick_pills, result_badge, result_card, secrets_banner, structure_label, style_key,
 };
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
-fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, pop: Pop, cx: &Context<PromptLens>) -> impl IntoElement {
+fn select_button(
+    ui: &Ui,
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    pop: Pop,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     div()
         .flex()
@@ -37,8 +44,15 @@ fn select_button(ui: &Ui, id: &'static str, label: &'static str, value: String, 
                     .cursor_pointer()
                     .hover(|d| d.bg(p.hover()))
                     .child(ui.label(value).text_color(p.text()).truncate())
-                    .child(div().text_size(px(TEXT_MICRO)).text_color(p.muted()).child("▾"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx))),
+                    .child(
+                        div()
+                            .text_size(px(TEXT_MICRO))
+                            .text_color(p.muted())
+                            .child("▾"),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_pop(pop, window, cx)),
+                    ),
             ),
         )
 }
@@ -55,15 +69,46 @@ fn options_row(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElem
         .structure_id
         .as_deref()
         .and_then(|id| find_structure(id, &s.structures))
-        .map_or_else(|| ui.l.t("ui.structure_none").to_string(), |st| structure_label(ui.l.lang(), &st.id, &st.label));
+        .map_or_else(
+            || ui.l.t("ui.structure_none").to_string(),
+            |st| structure_label(ui.l.lang(), &st.id, &st.label),
+        );
     div()
         .grid()
         .grid_cols(4)
         .gap(px(10.))
-        .child(select_button(ui, "opt-style", "ui.style", ui.l.t(style_key(style)).to_string(), Pop::Style, cx))
-        .child(select_button(ui, "opt-context", "ui.context", level_summary(ui, s.level), Pop::Level, cx))
-        .child(select_button(ui, "opt-output", "ui.output", output.to_string(), Pop::Output, cx))
-        .child(select_button(ui, "opt-structure", "ui.structure", structure, Pop::Structure, cx))
+        .child(select_button(
+            ui,
+            "opt-style",
+            "ui.style",
+            ui.l.t(style_key(style)).to_string(),
+            Pop::Style,
+            cx,
+        ))
+        .child(select_button(
+            ui,
+            "opt-context",
+            "ui.context",
+            level_summary(ui, s.level),
+            Pop::Level,
+            cx,
+        ))
+        .child(select_button(
+            ui,
+            "opt-output",
+            "ui.output",
+            output.to_string(),
+            Pop::Output,
+            cx,
+        ))
+        .child(select_button(
+            ui,
+            "opt-structure",
+            "ui.structure",
+            structure,
+            Pop::Structure,
+            cx,
+        ))
 }
 
 fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
@@ -89,16 +134,35 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                 .border_b_1()
                 .border_color(p.border())
                 .child(ui.label(ui.l.t("ui.project_context")))
-                .when(secrets > 0, |d| d.child(ui.micro(ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())])).text_color(p.warning())))
+                .when(secrets > 0, |d| {
+                    d.child(
+                        ui.micro(ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())]))
+                            .text_color(p.warning()),
+                    )
+                })
                 .child(
                     div()
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(9999.))
-                        .bg(if used > 0 && used >= s.level.budget() { p.warning_tint() } else { p.hover() })
+                        .bg(if used > 0 && used >= s.level.budget() {
+                            p.warning_tint()
+                        } else {
+                            p.hover()
+                        })
                         .child(
-                            ui.micro(format!("{used}/{} chars · ≈{} tokens", s.level.budget(), used.div_ceil(4)))
-                                .text_color(if used > 0 && used >= s.level.budget() { p.warning() } else { p.text2() }),
+                            ui.micro(format!(
+                                "{used}/{} chars · ≈{} tokens",
+                                s.level.budget(),
+                                used.div_ceil(4)
+                            ))
+                            .text_color(
+                                if used > 0 && used >= s.level.budget() {
+                                    p.warning()
+                                } else {
+                                    p.text2()
+                                },
+                            ),
                         ),
                 ),
         )
@@ -112,17 +176,27 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                 .flex()
                 .flex_col()
                 .when(s.context.is_empty(), |d| {
-                    let text = if s.context_busy { ui.l.t("ui.ctx_gathering") } else { ui.l.t("ui.ctx_empty") };
+                    let text = if s.context_busy {
+                        ui.l.t("ui.ctx_gathering")
+                    } else {
+                        ui.l.t("ui.ctx_empty")
+                    };
                     d.child(div().p(px(10.)).child(ui.body_sm(text)))
                 })
                 .children(s.context.iter().enumerate().map(|(i, c)| {
                     let checked = !s.excluded.contains(&c.id);
                     let id = c.id.clone();
-                    let openable = matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
+                    let openable =
+                        matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
                     let open_label = c.label.clone();
                     let trimmed = c.note.as_deref() == Some("trimmed");
-                    let suffix = if trimmed { ui.l.t("ui.truncated").to_string() } else { c.note.clone().unwrap_or_default() };
-                    let note = format!("{} chars · ≈{} tok  {suffix}", c.chars, c.chars.div_ceil(4));
+                    let suffix = if trimmed {
+                        ui.l.t("ui.truncated").to_string()
+                    } else {
+                        c.note.clone().unwrap_or_default()
+                    };
+                    let note =
+                        format!("{} chars · ≈{} tok  {suffix}", c.chars, c.chars.div_ceil(4));
                     ui.menu_row(("ctx-row", i), false)
                         .justify_between()
                         .child(
@@ -145,15 +219,20 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                                 .items_center()
                                 .gap(px(8.))
                                 .when(openable, |d| {
-                                    d.child(
-                                        ui.btn_ghost(("ctx-open", i), "↗").on_click(cx.listener(move |this, _, _w, cx| {
+                                    d.child(ui.btn_ghost(("ctx-open", i), "↗").on_click(
+                                        cx.listener(move |this, _, _w, cx| {
                                             cx.stop_propagation();
                                             let label = open_label.clone();
-                                            this.st.update(cx, |s, cx| s.open_context_file(label, cx));
-                                        })),
-                                    )
+                                            this.st
+                                                .update(cx, |s, cx| s.open_context_file(label, cx));
+                                        }),
+                                    ))
                                 })
-                                .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed { p.warning() } else { p.muted() })),
+                                .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
+                                    p.warning()
+                                } else {
+                                    p.muted()
+                                })),
                         )
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let id = id.clone();
@@ -162,11 +241,23 @@ fn context_checklist(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl In
                 })),
         )
         .when(s.context.len() > 9, |d| {
-            d.child(div().px(px(14.)).py(px(6.)).border_t_1().border_color(p.border()).child(ui.scroll_hint()))
+            d.child(
+                div()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .child(ui.scroll_hint()),
+            )
         })
 }
 
-fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn left_column(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let busy = s.phase.busy();
     div()
         .flex()
@@ -187,7 +278,9 @@ fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                 .child(quick_pills(this, ui, s, cx))
                 .child(if busy {
                     ui.btn_secondary("improve-cancel", ui.l.t("improve.cancel"))
-                        .on_click(cx.listener(|this, _, _window, cx| this.st.update(cx, |s, cx| s.cancel_enhance(cx))))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                        }))
                         .into_any_element()
                 } else {
                     ui.btn_primary("improve", ui.l.t("ui.improve"), Some("Enter"))
@@ -201,7 +294,12 @@ fn left_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
 
 mod comparison;
 
-fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn right_column(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     let p = ui.p;
     let has_result = s.has_visible_result();
     let body: AnyElement = if s.phase.busy() {
@@ -240,12 +338,16 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                         ui.btn_ghost("save-result-quick", "+ Quick Prompt")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.commit_draft(cx);
-                                let Some(text) = this.st.read(cx).result.as_ref().map(|r| r.text.clone()) else {
+                                let Some(text) =
+                                    this.st.read(cx).result.as_ref().map(|r| r.text.clone())
+                                else {
                                     return;
                                 };
                                 this.set_tab(crate::state::Tab::Quick, window, cx);
                                 this.edit_quick(None, None, window, cx);
-                                this.inp.quick_text.update(cx, |i, cx| i.set_value(text, window, cx));
+                                this.inp
+                                    .quick_text
+                                    .update(cx, |i, cx| i.set_value(text, window, cx));
                             })),
                     ),
             )
@@ -298,11 +400,18 @@ fn right_column(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .children(if has_result { result_badge(ui, s) } else { None })
+                        .children(if has_result {
+                            result_badge(ui, s)
+                        } else {
+                            None
+                        })
                         .when(has_result, |d| {
                             d.child(
-                                ui.btn_ghost("regenerate", format!("↻ {}", ui.l.t("ui.regenerate")))
-                                    .on_click(cx.listener(|this, _, _window, cx| this.regenerate(cx))),
+                                ui.btn_ghost(
+                                    "regenerate",
+                                    format!("↻ {}", ui.l.t("ui.regenerate")),
+                                )
+                                .on_click(cx.listener(|this, _, _window, cx| this.regenerate(cx))),
                             )
                         }),
                 ),
