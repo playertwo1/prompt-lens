@@ -1,12 +1,16 @@
 fn main() {
     #[cfg(windows)]
     {
-        let mut res = winresource::WindowsResource::new();
         let ico = std::path::Path::new("../../assets/promptlens.ico");
-        if ico.exists() {
-            res.set_icon(ico.to_str().unwrap());
-            println!("cargo:rerun-if-changed=../../assets/promptlens.ico");
+        println!("cargo:rerun-if-changed={}", ico.display());
+        if !ico.exists() {
+            panic!("Windows icon not found at {}", ico.display());
         }
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon(
+            ico.to_str()
+                .expect("Windows icon path is not valid UTF-8"),
+        );
         res.set("ProductName", "PromptLens");
         res.set(
             "FileDescription",
@@ -14,7 +18,7 @@ fn main() {
         );
         res.set("CompanyName", "PromptLens");
         if let Err(err) = res.compile() {
-            println!("cargo:warning=winresource falhou: {err}");
+            panic!("winresource failed to compile Windows resources: {err}");
         }
     }
 }

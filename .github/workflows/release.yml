@@ -1,0 +1,156 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows x64 release
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml version
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inWorkspacePackage = $false
+          $cargoVersion = $null
+          foreach ($line in Get-Content -LiteralPath 'Cargo.toml') {
+            $trimmed = $line.Trim()
+            if ($trimmed -match '^\[(.+)\]$') {
+              $inWorkspacePackage = ($Matches[1].Trim() -eq 'workspace.package')
+              continue
+            }
+            if ($inWorkspacePackage -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
+              $cargoVersion = $Matches[1].Trim()
+              break
+            }
+          }
+          if (-not $cargoVersion) {
+            Write-Error 'Could not find [workspace.package] version in Cargo.toml.'
+            exit 1
+          }
+          $expectedTag = "v$cargoVersion"
+          if ($env:GITHUB_REF_NAME -cne $expectedTag) {
+            Write-Error "Tag '$($env:GITHUB_REF_NAME)' does not match Cargo.toml version '$cargoVersion' (expected '$expectedTag')."
+            exit 1
+          }
+          Write-Host "Verified tag $($env:GITHUB_REF_NAME) matches Cargo.toml version $cargoVersion."
+
+      - name: Install Rust MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p promptlens-app
+
+      - name: Stage release assets and checksums
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $binaryPath = 'target\release\promptlens.exe'
+          $iconPath = 'assets\promptlens.ico'
+          $installerPath = 'scripts\install-local.ps1'
+
+          foreach ($required in @($binaryPath, $iconPath, $installerPath)) {
+            if (-not (Test-Path -LiteralPath $required)) {
+              throw "Required release input not found: $required"
+            }
+          }
+
+          $distDir = Join-Path $PWD 'dist\release'
+          $zipStageDir = Join-Path $PWD 'dist\zip-stage'
+          New-Item -ItemType Directory -Force -Path $distDir, $zipStageDir | Out-Null
+
+          $exeName = "PromptLens-$tag-windows-x64.exe"
+          $zipName = "PromptLens-$tag-windows-x64.zip"
+          $exeDest = Join-Path $distDir $exeName
+          $zipDest = Join-Path $distDir $zipName
+
+          Copy-Item -LiteralPath $binaryPath -Destination $exeDest -Force
+
+          Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $zipStageDir 'promptlens.exe') -Force
+          Copy-Item -LiteralPath $iconPath -Destination (Join-Path $zipStageDir 'promptlens.ico') -Force
+          Copy-Item -LiteralPath $installerPath -Destination (Join-Path $zipStageDir 'install-local.ps1') -Force
+          Compress-Archive -Path (Join-Path $zipStageDir '*') -DestinationPath $zipDest -Force
+
+          $checksumLines = foreach ($fileName in @($exeName, $zipName)) {
+            $filePath = Join-Path $distDir $fileName
+            $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $fileName"
+          }
+          $checksumPath = Join-Path $distDir 'SHA256SUMS.txt'
+          $checksumContent = ($checksumLines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText($checksumPath, $checksumContent, [System.Text.UTF8Encoding]::new($false))
+
+          Get-ChildItem -LiteralPath $distDir
+          Get-Content -LiteralPath $checksumPath
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: promptlens-windows-x64-${{ github.ref_name }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attest and publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: promptlens-windows-x64-${{ github.ref_name }}
+          path: release
+
+      - name: Verify SHA256 checksums
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/PromptLens-${{ github.ref_name }}-windows-x64.exe
+            release/PromptLens-${{ github.ref_name }}-windows-x64.zip
+            release/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "release/PromptLens-${GITHUB_REF_NAME}-windows-x64.exe" \
+            "release/PromptLens-${GITHUB_REF_NAME}-windows-x64.zip" \
+            "release/SHA256SUMS.txt" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "PromptLens ${GITHUB_REF_NAME}" \
+            --generate-notes
