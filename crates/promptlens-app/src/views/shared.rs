@@ -267,14 +267,8 @@ pub fn composer_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prom
                                 .child(div().text_size(px(TEXT_MICRO)).text_color(p.text2()).child("⎘"))
                                 .child(ui.mono(a.name.clone(), TEXT_MICRO))
                                 .child(
-                                    div()
-                                        .id(("rm-attachment", i))
-                                        .cursor_pointer()
-                                        .px(px(2.))
-                                        .text_size(px(TEXT_SMALL))
-                                        .text_color(p.text2())
-                                        .hover(|d| d.text_color(p.danger()))
-                                        .child("✕")
+                                    ui.icon_btn(("rm-attachment", i), "✕", ui.l.t("ui.remove_attachment"), true)
+                                        .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
                                         .on_click(cx.listener(move |this, _, _window, cx| {
                                             this.st.update(cx, |s, cx| s.remove_attachment(i, cx));
                                         })),
@@ -645,7 +639,7 @@ pub fn failure_view(ui: &Ui, message: &str, cx: &Context<PromptLens>) -> AnyElem
 }
 
 /// Barra de entrega: `Disparar CLI ▾`, `Copiar`, `Colar de volta  Ctrl+Enter`.
-pub fn delivery_bar(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+pub fn delivery_bar(ui: &Ui, enabled: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     // Botões `flex_none` para nunca encolher o texto; `flex_wrap` quebra linha em vez de cortar.
     div()
         .flex()
@@ -654,20 +648,24 @@ pub fn delivery_bar(ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
         .items_center()
         .gap(px(8.))
         .child(
-            ui.btn_secondary("fire-cli", format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")))
+            ui.btn_secondary_state("fire-cli", format!("⌨ {}  ▾", ui.l.t("ui.fire_cli")), enabled)
                 .flex_none()
-                .on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx))),
+                .when(enabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.open_pop(Pop::Cli, window, cx)))),
         )
-        .child(ui.btn_secondary("copy", format!("⧉ {}", ui.l.t("ui.copy"))).flex_none().on_click(cx.listener(
-            |this, _, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
-            },
-        )))
         .child(
-            ui.btn_primary("paste-back", ui.l.t("ui.paste_back"), Some("Ctrl+Enter"))
+            ui.btn_secondary_state("copy", format!("⧉ {}", ui.l.t("ui.copy")), enabled)
                 .flex_none()
-                .on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))),
+                .when(enabled, |d| {
+                    d.on_click(cx.listener(|this, _, _window, cx| {
+                        let text = this.delivery_text(cx);
+                        this.copy_text(text, cx);
+                    }))
+                }),
+        )
+        .child(
+            ui.btn_primary_state("paste-back", ui.l.t("ui.paste_back"), Some("Ctrl+Enter"), enabled)
+                .flex_none()
+                .when(enabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx)))),
         )
 }
 
@@ -928,17 +926,18 @@ pub fn projects_popover(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<P
                         ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms)).into_any_element()
                     })
                     .child(
-                        div()
-                            .id(("pin", i))
-                            .px(px(4.))
-                            .cursor_pointer()
-                            .text_color(if pinned_section { p.primary() } else { p.muted() })
-                            .child("★")
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                let project = pin_target.clone();
-                                cx.stop_propagation();
-                                this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
-                            })),
+                        ui.icon_btn(
+                            ("pin", i),
+                            "★",
+                            if pinned_section { ui.l.t("ui.unpin_project") } else { ui.l.t("ui.pin_project") },
+                            true,
+                        )
+                        .text_color(if pinned_section { p.primary() } else { p.muted() })
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let project = pin_target.clone();
+                            cx.stop_propagation();
+                            this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
+                        })),
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {

@@ -282,6 +282,9 @@ fn chain_section(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                         format!("{} · {} · {}", model_text, key_text(ui, profile, source), url.trim_start_matches("https://"))
                     };
                     let latency = s.average_ms(&profile.id).map(|ms| ui.l.f("models.latency", &[("ms", &ms.to_string())]));
+                    let can_up = i > 0;
+                    let can_down = i + 1 < count;
+                    let testing = matches!(s.conn.get(&profile.id), Some(Conn::Testing));
                     div()
                         .flex()
                         .items_center()
@@ -300,31 +303,20 @@ fn chain_section(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                                     div()
                                         .flex()
                                         .flex_col()
+                                        .gap(px(2.))
                                         .child(
-                                            div()
-                                                .id(("up", i))
-                                                .cursor_pointer()
-                                                .px(px(4.))
-                                                .text_size(px(TEXT_SMALL))
-                                                .text_color(if i > 0 { p.text2() } else { p.border() })
-                                                .hover(|d| d.text_color(p.primary()))
-                                                .child("▲")
-                                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                            ui.icon_btn(("up", i), "▲", ui.l.t("ui.move_up"), can_up).when(can_up, |d| {
+                                                d.on_click(cx.listener(move |this, _, _window, cx| {
                                                     this.st.update(cx, |s, cx| s.move_profile(i, -1, cx))
-                                                })),
+                                                }))
+                                            }),
                                         )
                                         .child(
-                                            div()
-                                                .id(("down", i))
-                                                .cursor_pointer()
-                                                .px(px(4.))
-                                                .text_size(px(TEXT_SMALL))
-                                                .text_color(if i + 1 < count { p.text2() } else { p.border() })
-                                                .hover(|d| d.text_color(p.primary()))
-                                                .child("▼")
-                                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                            ui.icon_btn(("down", i), "▼", ui.l.t("ui.move_down"), can_down).when(can_down, |d| {
+                                                d.on_click(cx.listener(move |this, _, _window, cx| {
                                                     this.st.update(cx, |s, cx| s.move_profile(i, 1, cx))
-                                                })),
+                                                }))
+                                            }),
                                         ),
                                 )
                                 .child(ui.mono(format!("#{}", i + 1), TEXT_SMALL).text_color(p.primary()))
@@ -347,13 +339,15 @@ fn chain_section(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                                 .items_center()
                                 .gap(px(8.))
                                 .children(conn_label(ui, s.conn.get(&profile.id)))
-                                .child(ui.btn_secondary(("test", i), ui.l.t("ui.test")).on_click(cx.listener(
-                                    move |this, _, _window, cx| {
-                                        let profile = test_profile.clone();
-                                        let _ = &id_test;
-                                        this.st.update(cx, |s, cx| s.test_profile(profile, None, false, cx));
-                                    },
-                                )))
+                                .child(
+                                    ui.btn_secondary_state(("test", i), ui.l.t("ui.test"), !testing).when(!testing, |d| {
+                                        d.on_click(cx.listener(move |this, _, _window, cx| {
+                                            let profile = test_profile.clone();
+                                            let _ = &id_test;
+                                            this.st.update(cx, |s, cx| s.test_profile(profile, None, false, cx));
+                                        }))
+                                    }),
+                                )
                                 .child(ui.btn_ghost(("edit", i), ui.l.t("ui.edit")).on_click(cx.listener(
                                     move |this, _, window, cx| this.open_provider_modal(Some(edit_profile.clone()), window, cx),
                                 )))
@@ -536,13 +530,7 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
                 .border_color(p.border())
                 .child(ui.headline_md(title))
                 .child(
-                    div()
-                        .id("modal-x")
-                        .cursor_pointer()
-                        .px(px(6.))
-                        .text_color(p.text2())
-                        .hover(|d| d.text_color(p.text()))
-                        .child("✕")
+                    ui.icon_btn("modal-x", "✕", ui.l.t("ui.close"), true)
                         .on_click(cx.listener(|this, _, window, cx| this.close_provider_modal(window, cx))),
                 ),
         )
@@ -610,21 +598,23 @@ pub fn provider_modal(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Pro
                             },
                         ))),
                 )
-                .child(
+                .child({
+                    let testing = matches!(draft.conn, Some(Conn::Testing));
                     div()
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .child(ui.btn_secondary("modal-test", ui.l.t("ui.test_conn")).on_click(cx.listener(
-                            |this, _, _window, cx| {
-                                let Some(profile) = this.draft_profile(cx) else { return };
-                                let key = this.inp.prov_key.read(cx).value().to_string();
-                                this.st.update(cx, |s, cx| s.test_profile(profile, Some(key), true, cx));
-                            },
-                        )))
+                        .child(
+                            ui.btn_secondary_state("modal-test", ui.l.t("ui.test_conn"), !testing).when(!testing, |d| {
+                                d.on_click(cx.listener(|this, _, _window, cx| {
+                                    let Some(profile) = this.draft_profile(cx) else { return };
+                                    let key = this.inp.prov_key.read(cx).value().to_string();
+                                    this.st.update(cx, |s, cx| s.test_profile(profile, Some(key), true, cx));
+                                }))
+                            }),
+                        )
                         .children(conn_label(ui, draft.conn.as_ref()))
-                        .when(matches!(draft.conn, Some(Conn::Testing)), |d| d),
-                ),
+                }),
         )
         .child(
             div()

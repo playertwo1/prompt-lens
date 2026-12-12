@@ -178,6 +178,16 @@ impl Ui {
     }
 
     pub fn btn_primary(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, key: Option<&str>) -> Stateful<Div> {
+        self.btn_primary_state(id, label, key, true)
+    }
+
+    pub fn btn_primary_state(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        key: Option<&str>,
+        enabled: bool,
+    ) -> Stateful<Div> {
         let p = self.p;
         div()
             .id(id)
@@ -185,22 +195,32 @@ impl Ui {
             .items_center()
             .gap(px(8.))
             .px(px(14.))
-            .py(px(7.))
+            .py(px(6.))
             .rounded(px(RADIUS_SM))
-            .bg(p.primary())
-            .cursor_pointer()
+            .border_1()
             .text_size(px(TEXT_SMALL))
             .line_height(px(16.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.on_primary())
-            .hover(|s| s.opacity(0.9))
+            .when(enabled, |d| {
+                d.border_color(p.primary())
+                    .bg(p.primary())
+                    .cursor_pointer()
+                    .text_color(p.on_primary())
+                    .hover(|s| s.opacity(0.9))
+            })
+            .when(!enabled, |d| {
+                d.border_color(p.border())
+                    .bg(p.card())
+                    .text_color(p.muted())
+                    .opacity(0.45)
+            })
             .child(label.into())
             .when_some(key.map(str::to_string), |d, key| {
                 d.child(
                     div()
                         .px(px(5.))
                         .rounded(px(4.))
-                        .bg(p.alpha(p.on_primary, 0x26))
+                        .bg(if enabled { p.alpha(p.on_primary, 0x26) } else { p.hover() })
                         .font_family(self.fonts.mono.clone())
                         .text_size(px(TEXT_MICRO))
                         .line_height(px(14.))
@@ -210,6 +230,15 @@ impl Ui {
     }
 
     pub fn btn_secondary(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        self.btn_secondary_state(id, label, true)
+    }
+
+    pub fn btn_secondary_state(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        enabled: bool,
+    ) -> Stateful<Div> {
         let p = self.p;
         div()
             .id(id)
@@ -222,21 +251,30 @@ impl Ui {
             .border_1()
             .border_color(p.border())
             .bg(p.card())
-            .cursor_pointer()
             .text_size(px(TEXT_SMALL))
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(p.text())
-            .hover(|s| s.bg(p.hover()))
+            .when(enabled, |d| d.cursor_pointer().text_color(p.text()).hover(move |s| s.bg(p.hover())))
+            .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
             .child(label.into())
     }
 
     pub fn btn_ghost(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-        let p = self.p;
-        self.ghost_base(id, label).hover(|s| s.bg(p.hover()).text_color(p.text()))
+        self.btn_ghost_state(id, label, true)
     }
 
-    fn ghost_base(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    pub fn btn_ghost_state(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        self.ghost_base(id, label, enabled)
+            .when(enabled, |d| d.hover(move |s| s.bg(p.hover()).text_color(p.text())))
+    }
+
+    fn ghost_base(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
         let p = self.p;
         div()
             .id(id)
@@ -246,11 +284,11 @@ impl Ui {
             .px(px(8.))
             .py(px(5.))
             .rounded(px(RADIUS_SM))
-            .cursor_pointer()
             .text_size(px(TEXT_SMALL))
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(p.text2())
+            .when(enabled, |d| d.cursor_pointer().text_color(p.text2()))
+            .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
             .child(label.into())
     }
 
@@ -262,19 +300,72 @@ impl Ui {
         label: impl Into<SharedString>,
         armed: bool,
     ) -> Stateful<Div> {
+        self.btn_confirm_state(id, label, armed, true)
+    }
+
+    pub fn btn_confirm_state(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        armed: bool,
+        enabled: bool,
+    ) -> Stateful<Div> {
         let p = self.p;
+        if !enabled {
+            return self.btn_danger_state(id, label, false);
+        }
         if !armed {
             return self.btn_danger(id, label);
         }
-        self.ghost_base(id, self.l.t("ui.confirm_again"))
+        self.ghost_base(id, self.l.t("ui.confirm_again"), true)
             .bg(p.danger())
             .text_color(p.on_semantic())
             .hover(move |s| s.bg(p.danger()).text_color(p.on_semantic()))
     }
 
     pub fn btn_danger(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        self.btn_danger_state(id, label, true)
+    }
+
+    pub fn btn_danger_state(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        enabled: bool,
+    ) -> Stateful<Div> {
         let p = self.p;
-        self.ghost_base(id, label).text_color(p.danger()).hover(move |s| s.bg(p.danger_tint()).text_color(p.danger()))
+        self.ghost_base(id, label, enabled)
+            .when(enabled, |d| d.text_color(p.danger()).hover(move |s| s.bg(p.danger_tint()).text_color(p.danger())))
+    }
+
+    /// Botão compacto só com ícone: área mínima de clique `24×24`, suporte a desabilitado e tooltip.
+    pub fn icon_btn(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        glyph: impl Into<SharedString>,
+        tooltip: impl Into<SharedString>,
+        enabled: bool,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        let tip: SharedString = tooltip.into();
+        div()
+            .id(id)
+            .min_w(px(24.))
+            .min_h(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_SM))
+            .text_size(px(TEXT_SMALL))
+            .line_height(px(16.))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .text_color(p.text2())
+                    .hover(move |s| s.bg(p.hover()).text_color(p.text()))
+            })
+            .when(!enabled, |d| d.text_color(p.muted()).opacity(0.35))
+            .child(glyph.into())
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
     }
 
     /// Interruptor (`Switch`) de `36×20`.
@@ -367,7 +458,32 @@ impl Ui {
 
     /// Campo de texto com hairline (envolve um `Input`/`Textarea` do gpui-component).
     pub fn field_frame(&self) -> Div {
-        div().rounded(px(RADIUS_SM)).border_1().border_color(self.p.border()).bg(self.p.card()).px(px(8.)).py(px(4.))
+        self.field_frame_state(false)
+    }
+
+    /// Campo de texto com destaque de erro (`p.danger()`) quando `invalid` é verdadeiro.
+    pub fn field_frame_state(&self, invalid: bool) -> Div {
+        div()
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(if invalid { self.p.danger() } else { self.p.border() })
+            .bg(self.p.card())
+            .px(px(8.))
+            .py(px(4.))
+    }
+
+    /// Mensagem inline de validação abaixo do campo (`11px`, cor `danger`).
+    pub fn field_error(&self, msg: impl Into<SharedString>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(TEXT_MICRO))
+            .line_height(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(self.p.danger())
+            .child("⚠")
+            .child(msg.into())
     }
 
     pub fn boxed(&self, el: impl IntoElement) -> AnyElement {

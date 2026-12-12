@@ -21,6 +21,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
     let p = ui.p;
     let busy = s.phase.busy();
     let has_result = s.result.is_some() && s.phase == Phase::Done;
+    let has_delivery_text = this.has_delivery_text(cx);
 
     let panel = div()
         .size_full()
@@ -33,7 +34,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .bg(p.surface())
         .child(header(ui, s, cx))
         .child(body(this, ui, s, busy, has_result, cx))
-        .child(footer(ui, has_result, busy, cx));
+        .child(footer(ui, has_result, busy, has_delivery_text, cx));
 
     div()
         .size_full()
@@ -46,6 +47,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
 /// Aba recolhida: só o ícone da lente com um brilho tangerina sutil.
 fn peek(ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
+    let tip = ui.l.t("ui.mini_peek");
     div()
         .id("mini-peek")
         .size_full()
@@ -58,6 +60,7 @@ fn peek(ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
         .bg(p.primary_tint())
         .cursor_pointer()
         .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(cx.listener(|this, _, window, cx| this.mini_expand(window, cx)))
         .into_any_element()
 }
@@ -193,19 +196,21 @@ fn body(
         }))
 }
 
-fn footer(ui: &Ui, has_result: bool, busy: bool, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer(ui: &Ui, has_result: bool, busy: bool, has_delivery_text: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
+    let can_enhance = !busy;
+    let can_deliver = !busy && has_delivery_text;
     let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
     let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
     let enhance = if has_result || busy {
-        ui.btn_secondary("mini-enhance", enhance_label)
+        ui.btn_secondary_state("mini-enhance", enhance_label, can_enhance)
     } else {
-        ui.btn_primary("mini-enhance", enhance_label, None)
+        ui.btn_primary_state("mini-enhance", enhance_label, None, can_enhance)
     };
     let paste = if has_result {
-        ui.btn_primary("mini-paste", paste_label, None)
+        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver)
     } else {
-        ui.btn_secondary("mini-paste", paste_label)
+        ui.btn_secondary_state("mini-paste", paste_label, can_deliver)
     };
     div()
         .flex()
@@ -217,12 +222,24 @@ fn footer(ui: &Ui, has_result: bool, busy: bool, cx: &Context<PromptLens>) -> im
         .py(px(8.))
         .border_t_1()
         .border_color(p.border())
-        .child(enhance.flex_none().on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))))
-        .child(paste.flex_none().on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))))
-        .child(ui.btn_ghost("mini-copy", ui.l.t("ui.copy")).flex_none().on_click(cx.listener(
-            |this, _, _window, cx| {
-                let text = this.delivery_text(cx);
-                this.copy_text(text, cx);
-            },
-        )))
+        .child(
+            enhance
+                .flex_none()
+                .when(can_enhance, |d| d.on_click(cx.listener(|this, _, _window, cx| this.enhance(cx)))),
+        )
+        .child(
+            paste
+                .flex_none()
+                .when(can_deliver, |d| d.on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx)))),
+        )
+        .child(
+            ui.btn_ghost_state("mini-copy", ui.l.t("ui.copy"), can_deliver)
+                .flex_none()
+                .when(can_deliver, |d| {
+                    d.on_click(cx.listener(|this, _, _window, cx| {
+                        let text = this.delivery_text(cx);
+                        this.copy_text(text, cx);
+                    }))
+                }),
+        )
 }

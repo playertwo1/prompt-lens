@@ -5,7 +5,7 @@
 //! `Shift+Clique` (ou o toggle Append) anexa ao rascunho em vez de substituí-lo; snippets de alto
 //! impacto (`confirm_2_clicks`) pedem dois cliques, reutilizando a trava de D13.
 
-use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input};
+use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input, framed_input_state};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::Ui;
@@ -72,6 +72,7 @@ pub struct PendingForm {
     inputs: Vec<(String, gpui::Entity<gpui_component::input::InputState>)>,
     choices: Vec<(String, Vec<String>)>,
     values: FormValues,
+    missing_inputs: std::collections::BTreeSet<String>,
 }
 
 pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<AnyElement> {
@@ -85,7 +86,11 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
         .flex_col()
         .gap(px(6.));
     for (name, input) in &form.inputs {
-        body = body.child(ui.label(name.clone())).child(framed_input(ui, input));
+        let invalid = form.missing_inputs.contains(name);
+        body = body
+            .child(ui.label(name.clone()))
+            .child(framed_input_state(ui, input, invalid))
+            .when(invalid, |d| d.child(ui.field_error(ui.l.t("ui.err_field_required"))));
     }
     for (i, (key, options)) in form.choices.iter().enumerate() {
         body = body
@@ -144,13 +149,23 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
                                 ui.btn_primary("form-go", labels.continue_label, None)
                                     .on_click(cx.listener(|this, _, w, cx| {
                                         let Some(form) = &mut this.quick_form else { return };
+                                        form.missing_inputs.clear();
+                                        let mut first_empty = None;
                                         for (key, input) in &form.inputs {
                                             let value = input.read(cx).value().to_string();
                                             if value.trim().is_empty() {
-                                                input.update(cx, |input, cx| input.focus(w, cx));
-                                                return;
+                                                form.missing_inputs.insert(key.clone());
+                                                if first_empty.is_none() {
+                                                    first_empty = Some(input.clone());
+                                                }
+                                            } else {
+                                                form.values.insert(key.clone(), value);
                                             }
-                                            form.values.insert(key.clone(), value);
+                                        }
+                                        if let Some(input) = first_empty {
+                                            input.update(cx, |input, cx| input.focus(w, cx));
+                                            cx.notify();
+                                            return;
                                         }
                                         if let Some(form) = this.quick_form.take() {
                                             this.run_quick_with_form(&form.id, form.append, &form.values, w, cx);
@@ -201,6 +216,7 @@ impl PromptLens {
                     inputs: vec![],
                     choices: vec![],
                     values: FormValues::new(),
+                    missing_inputs: std::collections::BTreeSet::new(),
                 };
                 let labels = form_labels(self.st.read(cx).lang);
                 for field in fields {
@@ -292,6 +308,7 @@ impl PromptLens {
                     project_only: !p.scope.is_global(),
                     confirm_2_clicks: p.confirm_2_clicks,
                     send: p.delivery_mode == DeliveryMode::Send,
+                    error: None,
                 },
             ),
             None => (
@@ -306,6 +323,7 @@ impl PromptLens {
                     project_only: false,
                     confirm_2_clicks: false,
                     send: false,
+                    error: None,
                 },
             ),
         };
@@ -318,21 +336,30 @@ impl PromptLens {
     }
 
     pub fn save_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.quick_edit.take() else { return };
+        if self.quick_edit.is_none() {
+            return;
+        }
         let title = self.inp.quick_title.read(cx).value().trim().to_string();
         let text = self.inp.quick_text.read(cx).value().to_string();
-        if !text.trim().is_empty() {
-            let scope = self.st.read(cx).quick_scope(edit.project_only);
-            let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
-            prompt.folder_id = edit.folder_id;
-            prompt.pin_slot = edit.slot;
-            prompt.icon = edit.icon;
-            prompt.color = edit.color;
-            prompt.scope = scope;
-            prompt.confirm_2_clicks = edit.confirm_2_clicks;
-            prompt.delivery_mode = if edit.send { DeliveryMode::Send } else { DeliveryMode::Insert };
-            self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
+        if text.trim().is_empty() {
+            if let Some(edit) = &mut self.quick_edit {
+                edit.error = Some("ui.err_quick_text_required");
+            }
+            self.inp.quick_text.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
         }
+        let Some(edit) = self.quick_edit.take() else { return };
+        let scope = self.st.read(cx).quick_scope(edit.project_only);
+        let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
+        prompt.folder_id = edit.folder_id;
+        prompt.pin_slot = edit.slot;
+        prompt.icon = edit.icon;
+        prompt.color = edit.color;
+        prompt.scope = scope;
+        prompt.confirm_2_clicks = edit.confirm_2_clicks;
+        prompt.delivery_mode = if edit.send { DeliveryMode::Send } else { DeliveryMode::Insert };
+        self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -341,9 +368,18 @@ impl PromptLens {
         let (name, edit) = match folder {
             Some(f) => (
                 f.name.clone(),
-                FolderEdit { id: Some(f.id.clone()), icon: f.icon.clone(), color: f.color.clone(), project_only: !f.scope.is_global() },
+                FolderEdit {
+                    id: Some(f.id.clone()),
+                    icon: f.icon.clone(),
+                    color: f.color.clone(),
+                    project_only: !f.scope.is_global(),
+                    error: None,
+                },
             ),
-            None => (String::new(), FolderEdit { id: None, icon: String::new(), color: String::new(), project_only: false }),
+            None => (
+                String::new(),
+                FolderEdit { id: None, icon: String::new(), color: String::new(), project_only: false, error: None },
+            ),
         };
         self.quick_edit = None;
         self.folder_edit = Some(edit);
@@ -353,18 +389,27 @@ impl PromptLens {
     }
 
     pub fn save_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.folder_edit.take() else { return };
-        let name = self.inp.quick_folder.read(cx).value().trim().to_string();
-        if !name.is_empty() {
-            let scope = self.st.read(cx).quick_scope(edit.project_only);
-            let existing = edit.id.as_ref().and_then(|id| self.st.read(cx).quick_lib.folders.iter().find(|f| &f.id == id).cloned());
-            let mut folder = existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
-            folder.name = name;
-            folder.icon = edit.icon;
-            folder.color = edit.color;
-            folder.scope = scope;
-            self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        if self.folder_edit.is_none() {
+            return;
         }
+        let name = self.inp.quick_folder.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            if let Some(edit) = &mut self.folder_edit {
+                edit.error = Some("ui.err_folder_name_required");
+            }
+            self.inp.quick_folder.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let Some(edit) = self.folder_edit.take() else { return };
+        let scope = self.st.read(cx).quick_scope(edit.project_only);
+        let existing = edit.id.as_ref().and_then(|id| self.st.read(cx).quick_lib.folders.iter().find(|f| &f.id == id).cloned());
+        let mut folder = existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
+        folder.name = name;
+        folder.icon = edit.icon;
+        folder.color = edit.color;
+        folder.scope = scope;
+        self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
         self.refocus(window, cx);
         cx.notify();
     }
@@ -615,7 +660,11 @@ fn quick_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &QuickEdit, cx: 
         .child(framed_input(ui, &this.inp.quick_title))
         .child(ui.micro("{{input:…}}    {{select:A,B,C}}"))
         .child(ui.field_label(ui.l.t("ui.quick_text_label")))
-        .child(ui.field_frame().child(Textarea::new(&this.inp.quick_text).appearance(false).bordered(false)))
+        .child(
+            ui.field_frame_state(edit.error.is_some())
+                .child(Textarea::new(&this.inp.quick_text).appearance(false).bordered(false)),
+        )
+        .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
         .child(pick_row(ui, "ui.quick_folder_label", folder_chips))
         .child(pick_row(ui, "ui.quick_slot_label", slot_chips))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
@@ -692,7 +741,8 @@ fn folder_editor(this: &PromptLens, ui: &Ui, s: &AppState, edit: &FolderEdit, cx
         .border_color(p.primary())
         .bg(p.card())
         .child(ui.field_label(ui.l.t("ui.quick_folder_name")))
-        .child(framed_input(ui, &this.inp.quick_folder))
+        .child(framed_input_state(ui, &this.inp.quick_folder, edit.error.is_some()))
+        .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(
             div().flex().items_center().gap(px(8.)).child(
@@ -811,20 +861,25 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
                     })),
             )
-            .child(
+            .child({
+                let can_up = fi > 0;
+                let can_down = fi < last_folder;
                 div()
                     .flex()
+                    .items_center()
                     .gap(px(4.))
-                    .child(ui.btn_ghost(("qf-up", fi), "▲").when(fi == 0, |d| d.opacity(0.4)).on_click(cx.listener(move |this, _, _w, cx| {
-                        let id = id_up.clone();
-                        this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
-                    })))
-                    .child(ui.btn_ghost(("qf-down", fi), "▼").when(fi == last_folder, |d| d.opacity(0.4)).on_click(cx.listener(
-                        move |this, _, _w, cx| {
+                    .child(ui.icon_btn(("qf-up", fi), "▲", ui.l.t("ui.move_up"), can_up).when(can_up, |d| {
+                        d.on_click(cx.listener(move |this, _, _w, cx| {
+                            let id = id_up.clone();
+                            this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
+                        }))
+                    }))
+                    .child(ui.icon_btn(("qf-down", fi), "▼", ui.l.t("ui.move_down"), can_down).when(can_down, |d| {
+                        d.on_click(cx.listener(move |this, _, _w, cx| {
                             let id = id_down.clone();
                             this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
-                        },
-                    )))
+                        }))
+                    }))
                     .child(ui.btn_ghost(("qf-add", fi), format!("+ {}", ui.l.t("ui.quick_new"))).on_click(cx.listener(
                         move |this, _, window, cx| this.edit_quick(None, Some(id_new.clone()), window, cx),
                     )))
@@ -840,8 +895,8 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                 }
                             }),
                         ),
-                    ),
-            );
+                    )
+            });
         sections.push(
             div()
                 .flex()
