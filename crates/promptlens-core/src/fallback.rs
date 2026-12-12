@@ -54,7 +54,9 @@ pub struct DefaultCompleter {
 
 impl DefaultCompleter {
     pub fn new() -> Result<Self, LlmError> {
-        Ok(Self { client: build_client()? })
+        Ok(Self {
+            client: build_client()?,
+        })
     }
 }
 
@@ -72,11 +74,15 @@ impl Completer for DefaultCompleter {
                 return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
             }
             if profile.provider == ProviderKind::Cli {
-                let kind = CliKind::from_preset(&profile.preset)
-                    .ok_or_else(|| LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile"))?;
+                let kind = CliKind::from_preset(&profile.preset).ok_or_else(|| {
+                    LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile")
+                })?;
                 let executable = resolve_executable_async(kind, profile.command.clone())
                     .await
-                    .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found").with_detail(profile.preset.clone()))?;
+                    .ok_or_else(|| {
+                        LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
+                            .with_detail(profile.preset.clone())
+                    })?;
                 if cancel.is_cancelled() {
                     return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
                 }
@@ -92,7 +98,16 @@ impl Completer for DefaultCompleter {
                 return run_cli(&cfg, &req.system, &req.user, cancel).await;
             }
             let cfg = ApiConfig::from_profile(profile, key.map(str::to_string));
-            complete_cancellable(&self.client, &cfg, &req.system, &req.user, &req.images, limit, cancel).await
+            complete_cancellable(
+                &self.client,
+                &cfg,
+                &req.system,
+                &req.user,
+                &req.images,
+                limit,
+                cancel,
+            )
+            .await
         })
     }
 }
@@ -143,7 +158,7 @@ pub struct ProfileStats {
 
 impl ProfileStats {
     pub fn average_ms(&self) -> u64 {
-        if self.runs == 0 { 0 } else { self.total_ms / self.runs }
+        self.total_ms.checked_div(self.runs).unwrap_or(0)
     }
 }
 
@@ -194,7 +209,11 @@ pub struct ChainOptions {
 
 impl Default for ChainOptions {
     fn default() -> Self {
-        Self { timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS), total: None, fallback_on: FallbackOn::Transient }
+        Self {
+            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS),
+            total: None,
+            fallback_on: FallbackOn::Transient,
+        }
     }
 }
 
@@ -273,8 +292,15 @@ pub async fn run_chain(
             break;
         }
         if !entry.can_run() {
-            attempts.push(Attempt { profile_id: profile.id.clone(), ok: false, error: Some("no API key".into()), class: Some(ErrorClass::Auth), ms: 0 });
-            last_error.get_or_insert_with(|| LlmError::new(ErrorCode::InvalidParams, "error.no_key"));
+            attempts.push(Attempt {
+                profile_id: profile.id.clone(),
+                ok: false,
+                error: Some("no API key".into()),
+                class: Some(ErrorClass::Auth),
+                ms: 0,
+            });
+            last_error
+                .get_or_insert_with(|| LlmError::new(ErrorCode::InvalidParams, "error.no_key"));
             continue;
         }
         let limit = match remaining {
@@ -284,7 +310,11 @@ pub async fn run_chain(
         };
         let t0 = Instant::now();
         let outer_limit = limit.saturating_add(CLEANUP_GRACE);
-        let outcome = tokio::time::timeout(outer_limit, completer.complete(profile, entry.key.as_deref(), req, limit, cancel)).await;
+        let outcome = tokio::time::timeout(
+            outer_limit,
+            completer.complete(profile, entry.key.as_deref(), req, limit, cancel),
+        )
+        .await;
         let ms = as_ms(t0.elapsed());
         let result = if cancel.is_cancelled() {
             Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"))
@@ -296,10 +326,24 @@ pub async fn run_chain(
         };
         match result {
             Ok(text) => {
-                attempts.push(Attempt { profile_id: profile.id.clone(), ok: true, error: None, class: None, ms });
+                attempts.push(Attempt {
+                    profile_id: profile.id.clone(),
+                    ok: true,
+                    error: None,
+                    class: None,
+                    ms,
+                });
                 record(&profile.id, ms, None);
                 let model = crate::presets::effective_model(profile);
-                return ChainOutcome { result: Ok(ChainSuccess { text, profile_id: profile.id.clone(), model, ms }), attempts };
+                return ChainOutcome {
+                    result: Ok(ChainSuccess {
+                        text,
+                        profile_id: profile.id.clone(),
+                        model,
+                        ms,
+                    }),
+                    attempts,
+                };
             }
             Err(mut err) => {
                 // um CLI que estourou o próprio limite também é "timeout do modelo"
@@ -307,7 +351,13 @@ pub async fn run_chain(
                     err.message = "error.model_timeout".into();
                 }
                 let class = classify_error(&err);
-                attempts.push(Attempt { profile_id: profile.id.clone(), ok: false, error: Some(err.to_string()), class: Some(class), ms });
+                attempts.push(Attempt {
+                    profile_id: profile.id.clone(),
+                    ok: false,
+                    error: Some(err.to_string()),
+                    class: Some(class),
+                    ms,
+                });
                 if class != ErrorClass::Cancelled {
                     record(&profile.id, ms, Some(class));
                 }
@@ -321,8 +371,12 @@ pub async fn run_chain(
             }
         }
     }
-    let error = last_error.unwrap_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.no_model_ran"));
-    ChainOutcome { result: Err(error), attempts }
+    let error =
+        last_error.unwrap_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.no_model_ran"));
+    ChainOutcome {
+        result: Err(error),
+        attempts,
+    }
 }
 
 #[cfg(test)]
@@ -349,12 +403,22 @@ mod tests {
         fn with(list: Vec<(&str, Step)>) -> Self {
             let s = Script::default();
             for (id, step) in list {
-                s.steps.lock().unwrap().entry(id.to_string()).or_default().push_back(step);
+                s.steps
+                    .lock()
+                    .unwrap()
+                    .entry(id.to_string())
+                    .or_default()
+                    .push_back(step);
             }
             s
         }
         fn calls(&self) -> Vec<String> {
-            self.calls.lock().unwrap().iter().map(|(id, _)| id.clone()).collect()
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect()
         }
     }
 
@@ -369,7 +433,12 @@ mod tests {
         ) -> BoxFuture<'a, Result<String, LlmError>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push((profile.id.clone(), limit));
-                let step = self.steps.lock().unwrap().get_mut(&profile.id).and_then(VecDeque::pop_front);
+                let step = self
+                    .steps
+                    .lock()
+                    .unwrap()
+                    .get_mut(&profile.id)
+                    .and_then(VecDeque::pop_front);
                 match step {
                     Some(Step::Reply(r)) => r,
                     Some(Step::Hang) => {
@@ -384,7 +453,10 @@ mod tests {
 
     fn chain(ids: &[(&str, &str)]) -> Vec<ChainProfile> {
         ids.iter()
-            .map(|(id, preset)| ChainProfile { profile: Profile::from_preset(id, preset), key: Some("k".into()) })
+            .map(|(id, preset)| ChainProfile {
+                profile: Profile::from_preset(id, preset),
+                key: Some("k".into()),
+            })
             .collect()
     }
 
@@ -393,25 +465,50 @@ mod tests {
     }
 
     fn http_err(status: u16) -> Step {
-        let code = if status == 429 { ErrorCode::RateLimited } else { ErrorCode::ActionFailed };
+        let code = if status == 429 {
+            ErrorCode::RateLimited
+        } else {
+            ErrorCode::ActionFailed
+        };
         Step::Reply(Err(LlmError::new(code, "error.http").with_status(status)))
     }
 
     fn opts(ms: u64) -> ChainOptions {
-        ChainOptions { timeout: Duration::from_millis(ms), total: None, fallback_on: FallbackOn::Transient }
+        ChainOptions {
+            timeout: Duration::from_millis(ms),
+            total: None,
+            fallback_on: FallbackOn::Transient,
+        }
     }
 
     fn run(list: &[ChainProfile], script: &Script, o: &ChainOptions) -> ChainOutcome {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        rt.block_on(run_chain(list, script, &CompletionRequest::default(), o, &CancellationToken::new(), None))
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(run_chain(
+            list,
+            script,
+            &CompletionRequest::default(),
+            o,
+            &CancellationToken::new(),
+            None,
+        ))
     }
 
     #[test]
     fn first_profile_wins_when_it_works() {
         let script = Script::with(vec![("a", ok("answer")), ("b", ok("never"))]);
-        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let out = run(
+            &chain(&[("a", "openai"), ("b", "groq")]),
+            &script,
+            &opts(1000),
+        );
         let s = out.result.unwrap();
-        assert_eq!((s.text.as_str(), s.profile_id.as_str(), s.model.as_str()), ("answer", "a", "gpt-4.1-mini"));
+        assert_eq!(
+            (s.text.as_str(), s.profile_id.as_str(), s.model.as_str()),
+            ("answer", "a", "gpt-4.1-mini")
+        );
         assert_eq!(script.calls(), ["a"]);
         assert_eq!(out.attempts.len(), 1);
         assert!(out.attempts[0].ok);
@@ -420,7 +517,11 @@ mod tests {
     #[test]
     fn falls_back_on_http_500() {
         let script = Script::with(vec![("a", http_err(500)), ("b", ok("from b"))]);
-        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let out = run(
+            &chain(&[("a", "openai"), ("b", "groq")]),
+            &script,
+            &opts(1000),
+        );
         assert_eq!(out.result.unwrap().profile_id, "b");
         assert_eq!(out.attempts[0].class, Some(ErrorClass::ServerError));
         assert!(!out.attempts[0].ok);
@@ -429,7 +530,11 @@ mod tests {
     #[test]
     fn falls_back_on_rate_limit_429() {
         let script = Script::with(vec![("a", http_err(429)), ("b", ok("from b"))]);
-        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let out = run(
+            &chain(&[("a", "openai"), ("b", "groq")]),
+            &script,
+            &opts(1000),
+        );
         assert_eq!(out.result.unwrap().text, "from b");
         assert_eq!(out.attempts[0].class, Some(ErrorClass::RateLimited));
     }
@@ -438,25 +543,46 @@ mod tests {
     fn falls_back_on_timeout() {
         let script = Script::with(vec![("a", Step::Hang), ("b", ok("from b"))]);
         let started = Instant::now();
-        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(150));
+        let out = run(
+            &chain(&[("a", "openai"), ("b", "groq")]),
+            &script,
+            &opts(150),
+        );
         assert_eq!(out.result.unwrap().profile_id, "b");
         assert_eq!(out.attempts[0].class, Some(ErrorClass::Timeout));
-        assert!(out.attempts[0].error.as_deref().unwrap().contains("error.model_timeout"));
+        assert!(
+            out.attempts[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("error.model_timeout")
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
     fn auth_error_stops_the_chain_in_transient_mode_but_not_in_any_mode() {
-        let auth = || Step::Reply(Err(LlmError::new(ErrorCode::ActionFailed, "error.http").with_status(401)));
+        let auth = || {
+            Step::Reply(Err(
+                LlmError::new(ErrorCode::ActionFailed, "error.http").with_status(401)
+            ))
+        };
         let script = Script::with(vec![("a", auth()), ("b", ok("from b"))]);
-        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let out = run(
+            &chain(&[("a", "openai"), ("b", "groq")]),
+            &script,
+            &opts(1000),
+        );
         let err = out.result.unwrap_err();
         assert_eq!(err.status, Some(401));
         assert_eq!(script.calls(), ["a"]);
         assert_eq!(out.attempts[0].class, Some(ErrorClass::Auth));
 
         let script = Script::with(vec![("a", auth()), ("b", ok("from b"))]);
-        let any = ChainOptions { fallback_on: FallbackOn::Any, ..opts(1000) };
+        let any = ChainOptions {
+            fallback_on: FallbackOn::Any,
+            ..opts(1000)
+        };
         let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &any);
         assert_eq!(out.result.unwrap().profile_id, "b");
     }
@@ -476,7 +602,11 @@ mod tests {
     #[test]
     fn all_failing_returns_the_last_error_and_every_attempt() {
         let script = Script::with(vec![("a", http_err(500)), ("b", http_err(503))]);
-        let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &opts(1000));
+        let out = run(
+            &chain(&[("a", "openai"), ("b", "groq")]),
+            &script,
+            &opts(1000),
+        );
         assert_eq!(out.result.unwrap_err().status, Some(503));
         assert_eq!(out.attempts.len(), 2);
     }
@@ -494,8 +624,14 @@ mod tests {
     #[test]
     fn local_and_cli_profiles_run_without_keys() {
         let list = vec![
-            ChainProfile { profile: Profile::from_preset("ol", "ollama"), key: None },
-            ChainProfile { profile: Profile::from_preset("cc", "claude-code"), key: None },
+            ChainProfile {
+                profile: Profile::from_preset("ol", "ollama"),
+                key: None,
+            },
+            ChainProfile {
+                profile: Profile::from_preset("cc", "claude-code"),
+                key: None,
+            },
         ];
         let script = Script::with(vec![("ol", http_err(500)), ("cc", ok("from cli"))]);
         let out = run(&list, &script, &opts(1000));
@@ -505,16 +641,31 @@ mod tests {
     #[test]
     fn total_budget_caps_attempts_and_gives_the_last_runner_the_rest() {
         let script = Script::with(vec![("a", http_err(500)), ("b", ok("ok"))]);
-        let o = ChainOptions { timeout: Duration::from_secs(10), total: Some(Duration::from_secs(2)), fallback_on: FallbackOn::Transient };
+        let o = ChainOptions {
+            timeout: Duration::from_secs(10),
+            total: Some(Duration::from_secs(2)),
+            fallback_on: FallbackOn::Transient,
+        };
         let out = run(&chain(&[("a", "openai"), ("b", "groq")]), &script, &o);
         assert!(out.result.is_ok());
         let calls = script.calls.lock().unwrap().clone();
-        assert!(calls[0].1 <= Duration::from_secs(2), "primeiro limitado pelo total: {:?}", calls[0].1);
-        assert!(calls[1].1 > Duration::from_millis(1500), "último recebe o que sobrou: {:?}", calls[1].1);
+        assert!(
+            calls[0].1 <= Duration::from_secs(2),
+            "primeiro limitado pelo total: {:?}",
+            calls[0].1
+        );
+        assert!(
+            calls[1].1 > Duration::from_millis(1500),
+            "último recebe o que sobrou: {:?}",
+            calls[1].1
+        );
 
         // orçamento já esgotado: nada roda
         let script = Script::default();
-        let none = ChainOptions { total: Some(Duration::from_millis(10)), ..opts(1000) };
+        let none = ChainOptions {
+            total: Some(Duration::from_millis(10)),
+            ..opts(1000)
+        };
         let out = run(&chain(&[("a", "openai")]), &script, &none);
         assert!(out.result.is_err());
         assert!(script.calls().is_empty());
@@ -526,8 +677,18 @@ mod tests {
         let token = CancellationToken::new();
         token.cancel();
         let script = Script::with(vec![("a", ok("x"))]);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        let out = rt.block_on(run_chain(&list, &script, &CompletionRequest::default(), &opts(1000), &token, None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let out = rt.block_on(run_chain(
+            &list,
+            &script,
+            &CompletionRequest::default(),
+            &opts(1000),
+            &token,
+            None,
+        ));
         assert_eq!(out.result.unwrap_err().code, ErrorCode::Cancelled);
         assert!(script.calls().is_empty());
     }
@@ -536,13 +697,26 @@ mod tests {
     fn telemetry_records_latency_and_failures() {
         let script = Script::with(vec![("a", http_err(500)), ("b", ok("ok"))]);
         let t = Mutex::new(Telemetry::default());
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
         let list = chain(&[("a", "openai"), ("b", "groq")]);
-        let out = rt.block_on(run_chain(&list, &script, &CompletionRequest::default(), &opts(1000), &CancellationToken::new(), Some(&t)));
+        let out = rt.block_on(run_chain(
+            &list,
+            &script,
+            &CompletionRequest::default(),
+            &opts(1000),
+            &CancellationToken::new(),
+            Some(&t),
+        ));
         assert!(out.result.is_ok());
         let t = t.lock().unwrap();
         assert_eq!(t.stats("a").unwrap().failures, 1);
-        assert_eq!(t.stats("a").unwrap().last_error, Some(ErrorClass::ServerError));
+        assert_eq!(
+            t.stats("a").unwrap().last_error,
+            Some(ErrorClass::ServerError)
+        );
         assert_eq!(t.stats("b").unwrap().failures, 0);
         assert_eq!(t.stats("b").unwrap().runs, 1);
         let json = serde_json::to_string(&*t).unwrap();
@@ -558,16 +732,46 @@ mod tests {
             e.status = status;
             e
         };
-        assert_eq!(classify_error(&e(ErrorCode::Timeout, None)), ErrorClass::Timeout);
-        assert_eq!(classify_error(&e(ErrorCode::RateLimited, Some(429))), ErrorClass::RateLimited);
-        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(429))), ErrorClass::RateLimited);
-        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(500))), ErrorClass::ServerError);
-        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(401))), ErrorClass::Auth);
-        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(403))), ErrorClass::Auth);
-        assert_eq!(classify_error(&LlmError::new(ErrorCode::ActionFailed, "error.cli_sign_in")), ErrorClass::Auth);
-        assert_eq!(classify_error(&e(ErrorCode::Unavailable, None)), ErrorClass::ServerError);
-        assert_eq!(classify_error(&e(ErrorCode::ActionFailed, Some(400))), ErrorClass::Other);
-        assert_eq!(classify_error(&e(ErrorCode::Cancelled, None)), ErrorClass::Cancelled);
+        assert_eq!(
+            classify_error(&e(ErrorCode::Timeout, None)),
+            ErrorClass::Timeout
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::RateLimited, Some(429))),
+            ErrorClass::RateLimited
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::ActionFailed, Some(429))),
+            ErrorClass::RateLimited
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::ActionFailed, Some(500))),
+            ErrorClass::ServerError
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::ActionFailed, Some(401))),
+            ErrorClass::Auth
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::ActionFailed, Some(403))),
+            ErrorClass::Auth
+        );
+        assert_eq!(
+            classify_error(&LlmError::new(ErrorCode::ActionFailed, "error.cli_sign_in")),
+            ErrorClass::Auth
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::Unavailable, None)),
+            ErrorClass::ServerError
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::ActionFailed, Some(400))),
+            ErrorClass::Other
+        );
+        assert_eq!(
+            classify_error(&e(ErrorCode::Cancelled, None)),
+            ErrorClass::Cancelled
+        );
     }
 
     // --- ponta a ponta contra servidores HTTP de mentira --------------------------------------
@@ -576,16 +780,34 @@ mod tests {
         let mut p = Profile::from_preset(id, preset);
         p.base_url = format!("{base}/v1");
         p.model = model.into();
-        ChainProfile { profile: p, key: Some("sk-test-123".into()) }
+        ChainProfile {
+            profile: p,
+            key: Some("sk-test-123".into()),
+        }
     }
 
-    const OK_BODY: &str = r#"{"choices":[{"message":{"content":"Final prompt."},"finish_reason":"stop"}]}"#;
+    const OK_BODY: &str =
+        r#"{"choices":[{"message":{"content":"Final prompt."},"finish_reason":"stop"}]}"#;
 
     fn real(list: Vec<ChainProfile>, o: ChainOptions) -> ChainOutcome {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let completer = DefaultCompleter::new().unwrap();
-        let req = CompletionRequest { system: "SYS".into(), user: "USR".into(), ..Default::default() };
-        rt.block_on(run_chain(&list, &completer, &req, &o, &CancellationToken::new(), None))
+        let req = CompletionRequest {
+            system: "SYS".into(),
+            user: "USR".into(),
+            ..Default::default()
+        };
+        rt.block_on(run_chain(
+            &list,
+            &completer,
+            &req,
+            &o,
+            &CancellationToken::new(),
+            None,
+        ))
     }
 
     #[test]
@@ -593,11 +815,17 @@ mod tests {
         let bad = serve(vec![Canned::status(500, r#"{"error":{"message":"boom"}}"#)]);
         let good = serve(vec![Canned::ok(OK_BODY)]);
         let out = real(
-            vec![api_profile("one", "custom", &bad.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            vec![
+                api_profile("one", "custom", &bad.base, "m1"),
+                api_profile("two", "custom", &good.base, "m2"),
+            ],
             opts(5000),
         );
         let s = out.result.unwrap();
-        assert_eq!((s.text.as_str(), s.profile_id.as_str(), s.model.as_str()), ("Final prompt.", "two", "m2"));
+        assert_eq!(
+            (s.text.as_str(), s.profile_id.as_str(), s.model.as_str()),
+            ("Final prompt.", "two", "m2")
+        );
         assert_eq!(out.attempts[0].class, Some(ErrorClass::ServerError));
         assert!(bad.requests.lock().unwrap()[0].contains("\"model\":\"m1\""));
         assert!(good.requests.lock().unwrap()[0].contains("\"model\":\"m2\""));
@@ -605,10 +833,16 @@ mod tests {
 
     #[test]
     fn http_fallback_from_a_429_provider() {
-        let limited = serve(vec![Canned::status(429, r#"{"error":{"message":"rate limit"}}"#)]);
+        let limited = serve(vec![Canned::status(
+            429,
+            r#"{"error":{"message":"rate limit"}}"#,
+        )]);
         let good = serve(vec![Canned::ok(OK_BODY)]);
         let out = real(
-            vec![api_profile("one", "custom", &limited.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            vec![
+                api_profile("one", "custom", &limited.base, "m1"),
+                api_profile("two", "custom", &good.base, "m2"),
+            ],
             opts(5000),
         );
         assert_eq!(out.result.unwrap().profile_id, "two");
@@ -620,8 +854,14 @@ mod tests {
         let slow = serve(vec![Canned::slow(Duration::from_secs(4))]);
         let good = serve(vec![Canned::ok(OK_BODY)]);
         let out = real(
-            vec![api_profile("one", "custom", &slow.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
-            ChainOptions { timeout: Duration::from_millis(300), ..opts(0) },
+            vec![
+                api_profile("one", "custom", &slow.base, "m1"),
+                api_profile("two", "custom", &good.base, "m2"),
+            ],
+            ChainOptions {
+                timeout: Duration::from_millis(300),
+                ..opts(0)
+            },
         );
         assert_eq!(out.result.unwrap().profile_id, "two");
         assert_eq!(out.attempts[0].class, Some(ErrorClass::Timeout));
@@ -629,10 +869,16 @@ mod tests {
 
     #[test]
     fn http_auth_failure_does_not_cascade_by_default() {
-        let unauthorized = serve(vec![Canned::status(401, r#"{"error":{"message":"invalid key"}}"#)]);
+        let unauthorized = serve(vec![Canned::status(
+            401,
+            r#"{"error":{"message":"invalid key"}}"#,
+        )]);
         let good = serve(vec![Canned::ok(OK_BODY)]);
         let out = real(
-            vec![api_profile("one", "custom", &unauthorized.base, "m1"), api_profile("two", "custom", &good.base, "m2")],
+            vec![
+                api_profile("one", "custom", &unauthorized.base, "m1"),
+                api_profile("two", "custom", &good.base, "m2"),
+            ],
             opts(5000),
         );
         assert_eq!(out.result.unwrap_err().status, Some(401));
@@ -642,10 +888,18 @@ mod tests {
 
     #[test]
     fn anthropic_profile_runs_through_the_chain() {
-        let server = serve(vec![Canned::ok(r#"{"content":[{"type":"text","text":"From Claude."}],"stop_reason":"end_turn"}"#)]);
+        let server = serve(vec![Canned::ok(
+            r#"{"content":[{"type":"text","text":"From Claude."}],"stop_reason":"end_turn"}"#,
+        )]);
         let mut p = Profile::from_preset("an", "anthropic");
         p.base_url = server.base.clone();
-        let out = real(vec![ChainProfile { profile: p, key: Some("sk-ant-test".into()) }], opts(5000));
+        let out = real(
+            vec![ChainProfile {
+                profile: p,
+                key: Some("sk-ant-test".into()),
+            }],
+            opts(5000),
+        );
         assert_eq!(out.result.unwrap().text, "From Claude.");
         let req = server.requests.lock().unwrap()[0].clone();
         assert!(req.starts_with("POST /v1/messages"), "{req}");
@@ -657,9 +911,16 @@ mod tests {
     fn http_cancellation_aborts_promptly_and_skips_fallback() {
         let slow = serve(vec![Canned::slow(Duration::from_secs(10))]);
         let backup = serve(vec![Canned::ok(OK_BODY)]);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let completer = DefaultCompleter::new().unwrap();
-        let req = CompletionRequest { system: "SYS".into(), user: "USR".into(), ..Default::default() };
+        let req = CompletionRequest {
+            system: "SYS".into(),
+            user: "USR".into(),
+            ..Default::default()
+        };
         let token = CancellationToken::new();
         let trigger = token.clone();
         let t = Mutex::new(Telemetry::default());
@@ -676,9 +937,19 @@ mod tests {
             run_chain(&list, &completer, &req, &opts(60_000), &token, Some(&t)).await
         });
         assert_eq!(out.result.unwrap_err().code, ErrorCode::Cancelled);
-        assert!(started.elapsed() < Duration::from_millis(200), "took {:?}", started.elapsed());
-        assert!(backup.requests.lock().unwrap().is_empty(), "backup profile must not be called");
-        assert!(t.lock().unwrap().stats("one").is_none(), "cancelled attempt must not record failure telemetry");
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            backup.requests.lock().unwrap().is_empty(),
+            "backup profile must not be called"
+        );
+        assert!(
+            t.lock().unwrap().stats("one").is_none(),
+            "cancelled attempt must not record failure telemetry"
+        );
     }
 
     #[cfg(unix)]
@@ -689,7 +960,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cwd_file = dir.path().join("scratch.path");
         let exe = dir.path().join("hang-cli");
-        std::fs::write(&exe, format!("#!/bin/sh\npwd > \"{}\"\nsleep 30\n", cwd_file.display())).unwrap();
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\npwd > \"{}\"\nsleep 30\n", cwd_file.display()),
+        )
+        .unwrap();
         let mut perms = std::fs::metadata(&exe).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&exe, perms).unwrap();
@@ -700,15 +975,26 @@ mod tests {
 
         let out = real(
             vec![
-                ChainProfile { profile: cli, key: None },
+                ChainProfile {
+                    profile: cli,
+                    key: None,
+                },
                 api_profile("two", "custom", &good.base, "m2"),
             ],
-            ChainOptions { timeout: Duration::from_millis(250), ..opts(0) },
+            ChainOptions {
+                timeout: Duration::from_millis(250),
+                ..opts(0)
+            },
         );
         assert_eq!(out.result.unwrap().profile_id, "two");
         assert_eq!(out.attempts[0].class, Some(ErrorClass::Timeout));
-        let scratch_path = std::path::PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
-        assert!(!scratch_path.exists(), "scratch dir leaked: {}", scratch_path.display());
+        let scratch_path =
+            std::path::PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+        assert!(
+            !scratch_path.exists(),
+            "scratch dir leaked: {}",
+            scratch_path.display()
+        );
     }
 
     #[test]
@@ -752,7 +1038,10 @@ mod tests {
                 jobs.push(tokio::spawn(async move {
                     let _ = s.image_data_async().await;
                     let _ = resolve_executable_async(CliKind::ClaudeCode, String::new()).await;
-                    let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(60))).await;
+                    let _ = tokio::task::spawn_blocking(|| {
+                        std::thread::sleep(Duration::from_millis(60))
+                    })
+                    .await;
                 }));
             }
             for j in jobs {
@@ -760,7 +1049,10 @@ mod tests {
             }
             timer.await.unwrap();
             let peak = *max_jitter.lock().unwrap();
-            assert!(peak < Duration::from_millis(80), "2-thread worker starvation detected: peak jitter {peak:?}");
+            assert!(
+                peak < Duration::from_millis(80),
+                "2-thread worker starvation detected: peak jitter {peak:?}"
+            );
         });
     }
 

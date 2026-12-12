@@ -5,9 +5,13 @@ use promptlens_core::attachments::{ImageSupport, SavedAttachment, image_support}
 use promptlens_core::cli_runner::{CliKind, DetectedCli, probe_cli_auth, resolve_executable_async};
 use promptlens_core::context::{AttachedImage, CancellationToken, ContextBlock};
 use promptlens_core::error::{ErrorCode, LlmError};
-use promptlens_core::fallback::{ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry};
+use promptlens_core::fallback::{
+    ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry,
+};
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
-use promptlens_core::presets::{EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key};
+use promptlens_core::presets::{
+    EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
+};
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
 use promptlens_core::providers::{ApiConfig, ModelInfo, build_client, fetch_models};
 use promptlens_core::rules::Structure;
@@ -46,9 +50,16 @@ pub struct RunOutcome {
     pub sent_prompt: String,
 }
 
-fn cancelled_outcome(labels: HashMap<String, String>, prompt_secrets: usize, sent_prompt: String) -> RunOutcome {
+fn cancelled_outcome(
+    labels: HashMap<String, String>,
+    prompt_secrets: usize,
+    sent_prompt: String,
+) -> RunOutcome {
     RunOutcome {
-        result: Err(EnhanceError { error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"), attempts: Vec::new() }),
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+            attempts: Vec::new(),
+        }),
         labels,
         prompt_secrets,
         sent_prompt,
@@ -71,7 +82,10 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     if profiles.is_empty() {
         profiles = env_profiles(0, job.allow_env, |v| env.get(v));
     }
-    let labels: HashMap<String, String> = profiles.iter().map(|p| (p.id.clone(), p.label.clone())).collect();
+    let labels: HashMap<String, String> = profiles
+        .iter()
+        .map(|p| (p.id.clone(), p.label.clone()))
+        .collect();
     if cancel.is_cancelled() {
         return cancelled_outcome(labels, prompt_secrets, sent_prompt);
     }
@@ -104,8 +118,12 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     }
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
-    let wants_data = chain.iter().any(|c| image_support(&c.profile) == ImageSupport::Data);
-    let wants_files = chain.iter().any(|c| image_support(&c.profile) == ImageSupport::File);
+    let wants_data = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::Data);
+    let wants_files = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::File);
     let mut attached = Attachments::default();
     let mut images = Vec::new();
     let mut other_files = Vec::new();
@@ -114,14 +132,18 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
             return cancelled_outcome(labels, prompt_secrets, sent_prompt);
         }
         if a.is_image() {
-            images.push(AttachedImage { path: a.path.to_string_lossy().into_owned(), name: a.name.clone(), bytes: a.bytes });
-            if wants_data
-                && let Ok(data) = a.image_data_async().await
-            {
+            images.push(AttachedImage {
+                path: a.path.to_string_lossy().into_owned(),
+                name: a.name.clone(),
+                bytes: a.bytes,
+            });
+            if wants_data && let Ok(data) = a.image_data_async().await {
                 attached.images.push(data);
             }
             if wants_files {
-                attached.image_paths.push(a.path.to_string_lossy().into_owned());
+                attached
+                    .image_paths
+                    .push(a.path.to_string_lossy().into_owned());
             }
         } else {
             other_files.push(a.path.to_string_lossy().into_owned());
@@ -151,8 +173,21 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
                 .await
                 .unwrap_or_default();
             let telemetry = Mutex::new(initial_telemetry);
-            let opts = ChainOptions { timeout: Duration::from_secs(job.timeout_s.max(5)), total: None, fallback_on: job.fallback_on };
-            let result = run_enhance(&input, &chain, &completer, &attached, &opts, &cancel, Some(&telemetry)).await;
+            let opts = ChainOptions {
+                timeout: Duration::from_secs(job.timeout_s.max(5)),
+                total: None,
+                fallback_on: job.fallback_on,
+            };
+            let result = run_enhance(
+                &input,
+                &chain,
+                &completer,
+                &attached,
+                &opts,
+                &cancel,
+                Some(&telemetry),
+            )
+            .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
             let backend_save = job.backend.clone();
             let _ = promptlens_core::runtime::shared()
@@ -162,9 +197,17 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
                 .await;
             result
         }
-        Err(error) => Err(EnhanceError { error, attempts: Vec::new() }),
+        Err(error) => Err(EnhanceError {
+            error,
+            attempts: Vec::new(),
+        }),
     };
-    RunOutcome { result, labels, prompt_secrets, sent_prompt }
+    RunOutcome {
+        result,
+        labels,
+        prompt_secrets,
+        sent_prompt,
+    }
 }
 
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
@@ -183,7 +226,14 @@ pub async fn test_connection(
             .await
             .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found"))?;
         let cancel = CancellationToken::new();
-        probe_cli_auth(kind, executable, effective_model(&profile), profile.custom_args.clone(), &cancel).await?;
+        probe_cli_auth(
+            kind,
+            executable,
+            effective_model(&profile),
+            profile.custom_args.clone(),
+            &cancel,
+        )
+        .await?;
         return Ok((started.elapsed().as_millis() as u64, Vec::new()));
     }
     let key = match key_override.filter(|k| !k.trim().is_empty()) {
@@ -193,10 +243,19 @@ pub async fn test_connection(
             promptlens_core::runtime::shared()
                 .spawn_blocking(move || {
                     let env = EnvKeyFallback::new(allow_env);
-                    resolve_key(&profile_for_key, |k| backend.secrets.get(k).ok().flatten(), |v| env.get(v), allow_env).key
+                    resolve_key(
+                        &profile_for_key,
+                        |k| backend.secrets.get(k).ok().flatten(),
+                        |v| env.get(v),
+                        allow_env,
+                    )
+                    .key
                 })
                 .await
-                .map_err(|e| LlmError::new(ErrorCode::ActionFailed, "error.network").with_detail(e.to_string()))?
+                .map_err(|e| {
+                    LlmError::new(ErrorCode::ActionFailed, "error.network")
+                        .with_detail(e.to_string())
+                })?
         }
     };
     let cfg = ApiConfig::from_profile(&profile, key);

@@ -20,7 +20,10 @@ impl SecretStore for MemorySecretStore {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.values.lock().unwrap().insert(key.to_string(), value.to_string());
+        self.values
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), value.to_string());
         Ok(())
     }
 
@@ -40,12 +43,16 @@ pub struct WindowsSecretStore {
 impl WindowsSecretStore {
     /// Usa o serviço padrão `PromptLens`.
     pub fn new() -> Self {
-        Self { service: SERVICE.to_string() }
+        Self {
+            service: SERVICE.to_string(),
+        }
     }
 
     /// Serviço personalizado (testes usam um nome único para não tocar nas chaves reais).
     pub fn with_service(service: impl Into<String>) -> Self {
-        Self { service: service.into() }
+        Self {
+            service: service.into(),
+        }
     }
 
     fn entry(&self, key: &str) -> Result<keyring::Entry, String> {
@@ -74,7 +81,9 @@ impl SecretStore for WindowsSecretStore {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.entry(key)?.set_password(value).map_err(|e| format!("Credential Manager: {e}"))
+        self.entry(key)?
+            .set_password(value)
+            .map_err(|e| format!("Credential Manager: {e}"))
     }
 
     fn delete(&self, key: &str) -> Result<(), String> {
@@ -117,8 +126,17 @@ mod tests {
         }
 
         fn scoped(keys: &'static [&'static str]) -> Scoped {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            Scoped(WindowsSecretStore::with_service(format!("PromptLens-test-{}-{nanos}", std::process::id())), keys)
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Scoped(
+                WindowsSecretStore::with_service(format!(
+                    "PromptLens-test-{}-{nanos}",
+                    std::process::id()
+                )),
+                keys,
+            )
         }
 
         #[test]
@@ -128,14 +146,26 @@ mod tests {
             assert_eq!(store.get("apiKey.openai-1").unwrap(), None);
             store.set("apiKey.openai-1", "sk-test-secret-123").unwrap();
             store.set("apiKey.groq", "gsk-other").unwrap();
-            assert_eq!(store.get("apiKey.openai-1").unwrap().as_deref(), Some("sk-test-secret-123"));
-            assert_eq!(store.get("apiKey.groq").unwrap().as_deref(), Some("gsk-other"));
+            assert_eq!(
+                store.get("apiKey.openai-1").unwrap().as_deref(),
+                Some("sk-test-secret-123")
+            );
+            assert_eq!(
+                store.get("apiKey.groq").unwrap().as_deref(),
+                Some("gsk-other")
+            );
             store.set("apiKey.openai-1", "sk-rotated").unwrap();
-            assert_eq!(store.get("apiKey.openai-1").unwrap().as_deref(), Some("sk-rotated"));
+            assert_eq!(
+                store.get("apiKey.openai-1").unwrap().as_deref(),
+                Some("sk-rotated")
+            );
             store.delete("apiKey.openai-1").unwrap();
             assert_eq!(store.get("apiKey.openai-1").unwrap(), None);
             store.delete("apiKey.openai-1").unwrap();
-            assert_eq!(store.get("apiKey.groq").unwrap().as_deref(), Some("gsk-other"));
+            assert_eq!(
+                store.get("apiKey.groq").unwrap().as_deref(),
+                Some("gsk-other")
+            );
         }
 
         #[test]
@@ -143,9 +173,13 @@ mod tests {
             let s = scoped(&["apiKey.disk-check"]);
             let dir = tempfile::tempdir().unwrap();
             let before = std::fs::read_dir(dir.path()).unwrap().count();
-            s.0.set("apiKey.disk-check", "sk-never-on-disk-987654321").unwrap();
+            s.0.set("apiKey.disk-check", "sk-never-on-disk-987654321")
+                .unwrap();
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
-            assert_eq!(s.0.get("apiKey.disk-check").unwrap().as_deref(), Some("sk-never-on-disk-987654321"));
+            assert_eq!(
+                s.0.get("apiKey.disk-check").unwrap().as_deref(),
+                Some("sk-never-on-disk-987654321")
+            );
         }
 
         #[test]

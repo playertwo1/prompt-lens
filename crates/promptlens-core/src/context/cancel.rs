@@ -50,7 +50,11 @@ impl CancellationToken {
 
     /// `Err(Cancelled)` se o cancelamento foi pedido (para uso com `?`).
     pub fn check(&self) -> Result<(), Cancelled> {
-        if self.is_cancelled() { Err(Cancelled) } else { Ok(()) }
+        if self.is_cancelled() {
+            Err(Cancelled)
+        } else {
+            Ok(())
+        }
     }
 }
 

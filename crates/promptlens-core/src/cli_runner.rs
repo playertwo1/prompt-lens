@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-pub const INSTRUCTION: &str = "Follow the instructions in the input exactly and output only the final prompt.";
+pub const INSTRUCTION: &str =
+    "Follow the instructions in the input exactly and output only the final prompt.";
 pub const NOT_THE_PROJECT: &str = "You are running in an empty temporary folder that is not the user's project. What you know about your own working directory, whether it is a git repository, your platform, your shell or your tools says nothing about that project: never mention it and never rely on it. The agent that receives your prompt works inside the user's project and can read all of it.";
 
 #[cfg(windows)]
@@ -67,7 +68,13 @@ impl CliKind {
 /// `SAFE_TOKEN = /^[\w.:/=@+,-]{1,200}$/` (`\w` do JS é só ASCII).
 pub fn is_safe_token(s: &str) -> bool {
     (1..=200).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'/' | b'=' | b'@' | b'+' | b',' | b'-'))
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'.' | b':' | b'/' | b'=' | b'@' | b'+' | b',' | b'-'
+                )
+        })
 }
 
 /// `cliArgs`: argumentos do modo one-shot. `model` e argumentos custom fora do `SAFE_TOKEN` são
@@ -86,10 +93,21 @@ pub fn cli_args(
     let effort = effort.filter(|e| matches!(*e, "low" | "medium" | "high"));
     match kind {
         CliKind::ClaudeCode => {
-            let mut a: Vec<String> = ["-p", "--output-format", "text", "--tools", "", "--no-session-persistence", "--setting-sources", "", "--system-prompt", INSTRUCTION]
-                .iter()
-                .map(|v| s(v))
-                .collect();
+            let mut a: Vec<String> = [
+                "-p",
+                "--output-format",
+                "text",
+                "--tools",
+                "",
+                "--no-session-persistence",
+                "--setting-sources",
+                "",
+                "--system-prompt",
+                INSTRUCTION,
+            ]
+            .iter()
+            .map(|v| s(v))
+            .collect();
             if model_ok {
                 a.extend([s("--model"), s(model)]);
             }
@@ -99,10 +117,19 @@ pub fn cli_args(
             a
         }
         CliKind::Codex => {
-            let mut a: Vec<String> = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--ignore-rules", "--color", "never"]
-                .iter()
-                .map(|v| s(v))
-                .collect();
+            let mut a: Vec<String> = [
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--sandbox",
+                "read-only",
+                "--ignore-rules",
+                "--color",
+                "never",
+            ]
+            .iter()
+            .map(|v| s(v))
+            .collect();
             if let Some(out) = out_file {
                 a.extend([s("-o"), s(out)]);
             }
@@ -119,7 +146,10 @@ pub fn cli_args(
             a
         }
         CliKind::AgyCli => {
-            let mut a: Vec<String> = ["-p", "--output-format", "text", "--disable-slash-commands"].iter().map(|v| s(v)).collect();
+            let mut a: Vec<String> = ["-p", "--output-format", "text", "--disable-slash-commands"]
+                .iter()
+                .map(|v| s(v))
+                .collect();
             if model_ok {
                 a.extend([s("--model"), s(model)]);
             }
@@ -128,7 +158,11 @@ pub fn cli_args(
             }
             a
         }
-        CliKind::CustomCli => custom_args.split_whitespace().filter(|t| is_safe_token(t)).map(s).collect(),
+        CliKind::CustomCli => custom_args
+            .split_whitespace()
+            .filter(|t| is_safe_token(t))
+            .map(s)
+            .collect(),
     }
 }
 
@@ -149,7 +183,11 @@ pub struct DetectedCli {
 }
 
 fn pathext_list(pathext: &str) -> Vec<String> {
-    pathext.split(';').map(|e| e.trim().to_lowercase()).filter(|e| e.starts_with('.')).collect()
+    pathext
+        .split(';')
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| e.starts_with('.'))
+        .collect()
 }
 
 /// Extensões que o `CreateProcess` consegue executar, na ordem de preferência: o binário nativo
@@ -160,8 +198,15 @@ const WINDOWS_RUNNABLE_EXTS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
 /// No Windows, `PATHEXT` vazio ou sem nada executável cai na lista padrão.
 fn runnable_exts(pathext: &str) -> Vec<&'static str> {
     let listed = pathext_list(pathext);
-    let exts: Vec<&'static str> = WINDOWS_RUNNABLE_EXTS.into_iter().filter(|e| listed.iter().any(|l| l == e)).collect();
-    if exts.is_empty() && cfg!(windows) { WINDOWS_RUNNABLE_EXTS.to_vec() } else { exts }
+    let exts: Vec<&'static str> = WINDOWS_RUNNABLE_EXTS
+        .into_iter()
+        .filter(|e| listed.iter().any(|l| l == e))
+        .collect();
+    if exts.is_empty() && cfg!(windows) {
+        WINDOWS_RUNNABLE_EXTS.to_vec()
+    } else {
+        exts
+    }
 }
 
 /// Procura `name` em `path_var` (lista de pastas).
@@ -172,32 +217,43 @@ fn runnable_exts(pathext: &str) -> Vec<&'static str> {
 /// `.com`) em todas as pastas, e só depois pela ordem do `PATH`. Nos demais sistemas exige o bit
 /// de execução.
 pub fn find_executable(name: &str, path_var: &OsStr, pathext: &str) -> Option<PathBuf> {
-    let dirs: Vec<PathBuf> = std::env::split_paths(path_var).filter(|d| !d.as_os_str().is_empty()).collect();
+    let dirs: Vec<PathBuf> = std::env::split_paths(path_var)
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
     let exts = runnable_exts(pathext);
     if cfg!(windows) || !exts.is_empty() {
         // Nome já com extensão executável (`tool.exe`): vale como está.
         let explicit = Path::new(name)
             .extension()
             .and_then(OsStr::to_str)
-            .is_some_and(|e| WINDOWS_RUNNABLE_EXTS.contains(&format!(".{}", e.to_lowercase()).as_str()));
+            .is_some_and(|e| {
+                WINDOWS_RUNNABLE_EXTS.contains(&format!(".{}", e.to_lowercase()).as_str())
+            });
         if explicit && let Some(found) = dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()) {
             return Some(found);
         }
         for ext in exts {
-            if let Some(found) = dirs.iter().map(|d| d.join(format!("{name}{ext}"))).find(|p| p.is_file()) {
+            if let Some(found) = dirs
+                .iter()
+                .map(|d| d.join(format!("{name}{ext}")))
+                .find(|p| p.is_file())
+            {
                 return Some(found);
             }
         }
         None
     } else {
-        dirs.iter().map(|d| d.join(name)).find(|p| is_executable_file(p))
+        dirs.iter()
+            .map(|d| d.join(name))
+            .find(|p| is_executable_file(p))
     }
 }
 
 #[cfg(unix)]
 fn is_executable_file(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    p.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
@@ -211,7 +267,11 @@ pub fn detect_clis(path_var: &OsStr, pathext: &str) -> Vec<DetectedCli> {
         .into_iter()
         .filter_map(|kind| {
             let binary = kind.binary()?;
-            find_executable(binary, path_var, pathext).map(|path| DetectedCli { kind, binary: binary.to_string(), path })
+            find_executable(binary, path_var, pathext).map(|path| DetectedCli {
+                kind,
+                binary: binary.to_string(),
+                path,
+            })
         })
         .collect()
 }
@@ -234,7 +294,11 @@ pub fn windows_cli_dirs(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> 
         .iter()
         .filter_map(|(var, parts)| {
             let base = env(var).filter(|b| !b.is_empty())?;
-            Some(parts.iter().fold(PathBuf::from(base), |dir, part| dir.join(part)))
+            Some(
+                parts
+                    .iter()
+                    .fold(PathBuf::from(base), |dir, part| dir.join(part)),
+            )
         })
         .collect()
 }
@@ -242,13 +306,19 @@ pub fn windows_cli_dirs(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> 
 fn dir_key(dir: &Path) -> String {
     let text = dir.to_string_lossy();
     let trimmed = text.trim_end_matches(['\\', '/']);
-    if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_string() }
+    if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// `base` (um `PATH`) seguido de `extra`, sem repetir pastas (no Windows ignora maiúsculas e a
 /// barra final).
 pub fn merge_search_paths(base: &OsStr, extra: impl IntoIterator<Item = PathBuf>) -> OsString {
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(base).filter(|d| !d.as_os_str().is_empty()).collect();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(base)
+        .filter(|d| !d.as_os_str().is_empty())
+        .collect();
     let mut seen: std::collections::HashSet<String> = dirs.iter().map(|d| dir_key(d)).collect();
     for dir in extra {
         if !dir.as_os_str().is_empty() && seen.insert(dir_key(&dir)) {
@@ -287,13 +357,18 @@ pub fn expand_env_vars(text: &str, lookup: impl Fn(&str) -> Option<String>) -> S
 fn registry_path_dirs() -> Vec<PathBuf> {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     let user = read_registry_path(HKEY_CURRENT_USER, "Environment");
-    let machine = read_registry_path(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    let machine = read_registry_path(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    );
     [user, machine]
         .into_iter()
         .flatten()
         .flat_map(|raw| {
             let expanded = expand_env_vars(&raw, |v| std::env::var(v).ok());
-            std::env::split_paths(&expanded).filter(|d| !d.as_os_str().is_empty()).collect::<Vec<_>>()
+            std::env::split_paths(&expanded)
+                .filter(|d| !d.as_os_str().is_empty())
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -304,24 +379,60 @@ fn registry_path_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn read_registry_path(root: windows::Win32::System::Registry::HKEY, subkey: &str) -> Option<String> {
-    use windows::Win32::System::Registry::{KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW};
+fn read_registry_path(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+) -> Option<String> {
+    use windows::Win32::System::Registry::{
+        KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
     use windows::core::PCWSTR;
     let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
     let name: Vec<u16> = "Path".encode_utf16().chain(Some(0)).collect();
     let mut key = windows::Win32::System::Registry::HKEY::default();
     unsafe {
-        if RegOpenKeyExW(root, PCWSTR(subkey.as_ptr()), None, KEY_QUERY_VALUE, &mut key).is_err() {
+        if RegOpenKeyExW(
+            root,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+        .is_err()
+        {
             return None;
         }
         let mut bytes = 0u32;
         let mut value = None;
-        if RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, None, Some(&mut bytes)).is_ok() && bytes > 0 {
+        if RegQueryValueExW(
+            key,
+            PCWSTR(name.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut bytes),
+        )
+        .is_ok()
+            && bytes > 0
+        {
             let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
             let mut size = (buf.len() * 2) as u32;
-            if RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)).is_ok() {
+            if RegQueryValueExW(
+                key,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+            .is_ok()
+            {
                 let units = (size as usize / 2).min(buf.len());
-                value = Some(String::from_utf16_lossy(&buf[..units]).trim_end_matches('\0').to_string());
+                value = Some(
+                    String::from_utf16_lossy(&buf[..units])
+                        .trim_end_matches('\0')
+                        .to_string(),
+                );
             }
         }
         let _ = RegCloseKey(key);
@@ -330,7 +441,13 @@ fn read_registry_path(root: windows::Win32::System::Registry::HKEY, subkey: &str
 }
 
 fn default_pathext() -> String {
-    std::env::var("PATHEXT").unwrap_or_else(|_| if cfg!(windows) { ".COM;.EXE;.BAT;.CMD".into() } else { String::new() })
+    std::env::var("PATHEXT").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            ".COM;.EXE;.BAT;.CMD".into()
+        } else {
+            String::new()
+        }
+    })
 }
 
 /// Onde procurar CLIs: o `PATH` do processo; no Windows, também o `Path` do Registro e as pastas
@@ -343,7 +460,9 @@ fn search_path_from(base: &OsStr) -> OsString {
     if !cfg!(windows) {
         return base.to_os_string();
     }
-    let known = windows_cli_dirs(|var| std::env::var_os(var)).into_iter().filter(|d| d.is_dir());
+    let known = windows_cli_dirs(|var| std::env::var_os(var))
+        .into_iter()
+        .filter(|d| d.is_dir());
     merge_search_paths(base, registry_path_dirs().into_iter().chain(known))
 }
 
@@ -366,7 +485,11 @@ pub fn resolve_executable(kind: CliKind, command: &str) -> Option<PathBuf> {
                 return None;
             }
             let p = Path::new(c);
-            if p.is_absolute() { p.is_file().then(|| p.to_path_buf()) } else { find_executable(c, &path_var, &pathext) }
+            if p.is_absolute() {
+                p.is_file().then(|| p.to_path_buf())
+            } else {
+                find_executable(c, &path_var, &pathext)
+            }
         }
     }
 }
@@ -407,7 +530,9 @@ pub async fn probe_cli_auth(
         image_paths: Vec::new(),
         timeout: AUTH_PROBE_TIMEOUT,
     };
-    run_cli(&cfg, "Reply with OK.", "ping", cancel).await.map(|_| ())
+    run_cli(&cfg, "Reply with OK.", "ping", cancel)
+        .await
+        .map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -427,12 +552,18 @@ pub struct CliRunConfig {
     pub timeout: Duration,
 }
 
-static SIGN_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)log ?in|auth|sign in|credential|unauthori[sz]ed|401").unwrap());
+static SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)log ?in|auth|sign in|credential|unauthori[sz]ed|401").unwrap()
+});
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)limit|quota|429|rate").unwrap());
 
 /// Classifica a saída de um CLI que terminou com código diferente de zero.
 pub fn classify_failure(stdout: &str, stderr: &str) -> LlmError {
-    let source = if stderr.trim().is_empty() { stdout } else { stderr };
+    let source = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
     let lines: Vec<&str> = source.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(3)..].join("\n");
     let detail: String = tail.chars().take(300).collect();
@@ -447,14 +578,24 @@ pub fn classify_failure(stdout: &str, stderr: &str) -> LlmError {
 
 /// `cmdQuote`: aspas para o `cmd.exe`, recusando o que ele reinterpretaria.
 pub fn cmd_quote(arg: &str) -> Result<String, LlmError> {
-    if arg.chars().any(|c| matches!(c, '"' | '%' | '^' | '&' | '|' | '<' | '>' | '!' | '\r' | '\n')) {
-        return Err(LlmError::new(ErrorCode::InvalidParams, "error.cli_unsafe_arg").with_detail(arg.chars().take(60).collect::<String>()));
+    if arg.chars().any(|c| {
+        matches!(
+            c,
+            '"' | '%' | '^' | '&' | '|' | '<' | '>' | '!' | '\r' | '\n'
+        )
+    }) {
+        return Err(
+            LlmError::new(ErrorCode::InvalidParams, "error.cli_unsafe_arg")
+                .with_detail(arg.chars().take(60).collect::<String>()),
+        );
     }
     Ok(format!("\"{arg}\""))
 }
 
 fn is_cmd_shim(path: &Path) -> bool {
-    path.extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
 /// Pasta temporária vazia (`enhance-prompt-*`), removida de forma assíncrona ao terminar ou no
@@ -465,7 +606,9 @@ static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 impl ScratchDir {
     fn next_path() -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         std::env::temp_dir().join(format!(
             "enhance-prompt-{}-{:x}-{}",
             std::process::id(),
@@ -553,7 +696,12 @@ fn kill_tree_sync(pid: u32) {
     }
 }
 
-fn build_command(executable: &Path, args: &[String], cwd: &Path, path_env: &OsStr) -> Result<tokio::process::Command, LlmError> {
+fn build_command(
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    path_env: &OsStr,
+) -> Result<tokio::process::Command, LlmError> {
     let mut cmd;
     if cfg!(windows) && is_cmd_shim(executable) {
         // `cmd.exe /d /s /c ""shim" "arg" ..."`: cada pedaço entre aspas, validado por `cmd_quote`.
@@ -562,11 +710,15 @@ fn build_command(executable: &Path, args: &[String], cwd: &Path, path_env: &OsSt
             line.push(' ');
             line.push_str(&cmd_quote(a)?);
         }
-        cmd = tokio::process::Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe")));
+        cmd = tokio::process::Command::new(
+            std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe")),
+        );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.as_std_mut().args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+            cmd.as_std_mut()
+                .args(["/d", "/s", "/c"])
+                .raw_arg(format!("\"{line}\""));
         }
         #[cfg(not(windows))]
         {
@@ -579,7 +731,11 @@ fn build_command(executable: &Path, args: &[String], cwd: &Path, path_env: &OsSt
     // Um app aberto pelo Menu Iniciar herda um `PATH` antigo: o shim `.cmd` do npm precisa achar o
     // `node` (e a CLI as ferramentas dela), então o filho recebe o mesmo `PATH` da detecção.
     cmd.env("PATH", path_env);
-    cmd.current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     #[cfg(unix)]
@@ -593,7 +749,9 @@ async fn kill_tree(pid: Option<u32>) {
     #[cfg(windows)]
     {
         let mut k = tokio::process::Command::new("taskkill");
-        k.args(["/pid", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+        k.args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         k.creation_flags(CREATE_NO_WINDOW);
         let _ = k.status().await;
     }
@@ -617,7 +775,12 @@ async fn read_all<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> Vec<u8> {
 }
 
 /// Executa o CLI uma vez e devolve o prompt melhorado.
-pub async fn run_cli(cfg: &CliRunConfig, system: &str, user: &str, cancel: &CancellationToken) -> Result<String, LlmError> {
+pub async fn run_cli(
+    cfg: &CliRunConfig,
+    system: &str,
+    user: &str,
+    cancel: &CancellationToken,
+) -> Result<String, LlmError> {
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
@@ -625,9 +788,9 @@ pub async fn run_cli(cfg: &CliRunConfig, system: &str, user: &str, cancel: &Canc
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
-    let scratch = ScratchDir::create_async()
-        .await
-        .map_err(|e| LlmError::new(ErrorCode::ActionFailed, "error.cli_failed").with_detail(e.to_string()))?;
+    let scratch = ScratchDir::create_async().await.map_err(|e| {
+        LlmError::new(ErrorCode::ActionFailed, "error.cli_failed").with_detail(e.to_string())
+    })?;
     if cancel.is_cancelled() {
         scratch.cleanup().await;
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
@@ -637,7 +800,10 @@ pub async fn run_cli(cfg: &CliRunConfig, system: &str, user: &str, cancel: &Canc
         cfg.kind,
         &cfg.model,
         cfg.effort.as_deref(),
-        out_file.as_deref().map(|p| p.to_string_lossy().into_owned()).as_deref(),
+        out_file
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .as_deref(),
         &cfg.image_paths,
         &cfg.custom_args,
     );
@@ -652,8 +818,10 @@ pub async fn run_cli(cfg: &CliRunConfig, system: &str, user: &str, cancel: &Canc
         Ok(c) => c,
         Err(e) => {
             scratch.cleanup().await;
-            return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
-                .with_detail(format!("{}: {e}", cfg.executable.display())));
+            return Err(
+                LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found")
+                    .with_detail(format!("{}: {e}", cfg.executable.display())),
+            );
         }
     };
     let pid = child.id();
@@ -699,7 +867,8 @@ pub async fn run_cli(cfg: &CliRunConfig, system: &str, user: &str, cancel: &Canc
         Ok(s) => s,
         Err(e) => {
             scratch.cleanup().await;
-            return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_failed").with_detail(e.to_string()));
+            return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_failed")
+                .with_detail(e.to_string()));
         }
     };
     if !status.success() {
@@ -730,50 +899,184 @@ mod tests {
     fn cli_args_fixture_cases() {
         assert_eq!(
             cli_args(CliKind::ClaudeCode, "haiku", None, None, &[], ""),
-            v(&["-p", "--output-format", "text", "--tools", "", "--no-session-persistence", "--setting-sources", "", "--system-prompt", INSTRUCTION, "--model", "haiku"])
+            v(&[
+                "-p",
+                "--output-format",
+                "text",
+                "--tools",
+                "",
+                "--no-session-persistence",
+                "--setting-sources",
+                "",
+                "--system-prompt",
+                INSTRUCTION,
+                "--model",
+                "haiku"
+            ])
         );
         let unsafe_model = cli_args(CliKind::ClaudeCode, "x; rm -rf /", None, None, &[], "");
         assert!(!unsafe_model.contains(&"--model".to_string()));
         assert_eq!(
-            cli_args(CliKind::Codex, "gpt-5", None, Some("/tmp/last-message.txt"), &v(&["/tmp/a.png"]), ""),
-            v(&["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--ignore-rules", "--color", "never", "-o", "/tmp/last-message.txt", "-m", "gpt-5", "-i", "/tmp/a.png", "-"])
+            cli_args(
+                CliKind::Codex,
+                "gpt-5",
+                None,
+                Some("/tmp/last-message.txt"),
+                &v(&["/tmp/a.png"]),
+                ""
+            ),
+            v(&[
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--sandbox",
+                "read-only",
+                "--ignore-rules",
+                "--color",
+                "never",
+                "-o",
+                "/tmp/last-message.txt",
+                "-m",
+                "gpt-5",
+                "-i",
+                "/tmp/a.png",
+                "-"
+            ])
         );
-        assert_eq!(cli_args(CliKind::AgyCli, "", None, None, &[], ""), v(&["-p", "--output-format", "text", "--disable-slash-commands"]));
+        assert_eq!(
+            cli_args(CliKind::AgyCli, "", None, None, &[], ""),
+            v(&["-p", "--output-format", "text", "--disable-slash-commands"])
+        );
         assert_eq!(
             cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], ""),
-            v(&["-p", "--output-format", "text", "--disable-slash-commands", "--model", "gemini-4-neon"])
+            v(&[
+                "-p",
+                "--output-format",
+                "text",
+                "--disable-slash-commands",
+                "--model",
+                "gemini-4-neon"
+            ])
         );
-        assert!(!cli_args(CliKind::AgyCli, "x; rm -rf /", None, None, &[], "").contains(&"--model".to_string()));
-        assert_eq!(cli_args(CliKind::CustomCli, "", None, None, &[], "run --quiet $(evil) \"x\""), v(&["run", "--quiet"]));
+        assert!(
+            !cli_args(CliKind::AgyCli, "x; rm -rf /", None, None, &[], "")
+                .contains(&"--model".to_string())
+        );
+        assert_eq!(
+            cli_args(
+                CliKind::CustomCli,
+                "",
+                None,
+                None,
+                &[],
+                "run --quiet $(evil) \"x\""
+            ),
+            v(&["run", "--quiet"])
+        );
     }
 
     #[test]
     fn effort_maps_to_each_cli_flag() {
         let cc = cli_args(CliKind::ClaudeCode, "sonnet", Some("high"), None, &[], "");
-        assert_eq!(&cc[cc.len() - 4..], ["--model", "sonnet", "--effort", "high"]);
+        assert_eq!(
+            &cc[cc.len() - 4..],
+            ["--model", "sonnet", "--effort", "high"]
+        );
         // Auto (None) e valores fora da lista não emitem a flag.
-        assert!(!cli_args(CliKind::ClaudeCode, "sonnet", None, None, &[], "").contains(&"--effort".to_string()));
-        assert!(!cli_args(CliKind::ClaudeCode, "sonnet", Some("max; x"), None, &[], "").contains(&"--effort".to_string()));
+        assert!(
+            !cli_args(CliKind::ClaudeCode, "sonnet", None, None, &[], "")
+                .contains(&"--effort".to_string())
+        );
+        assert!(
+            !cli_args(CliKind::ClaudeCode, "sonnet", Some("max; x"), None, &[], "")
+                .contains(&"--effort".to_string())
+        );
 
-        let cx = cli_args(CliKind::Codex, "gpt-5", Some("low"), Some("/tmp/o.txt"), &[], "");
+        let cx = cli_args(
+            CliKind::Codex,
+            "gpt-5",
+            Some("low"),
+            Some("/tmp/o.txt"),
+            &[],
+            "",
+        );
         assert_eq!(
             cx,
-            v(&["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--ignore-rules", "--color", "never", "-o", "/tmp/o.txt", "-m", "gpt-5", "-c", "model_reasoning_effort=low", "-"])
+            v(&[
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--sandbox",
+                "read-only",
+                "--ignore-rules",
+                "--color",
+                "never",
+                "-o",
+                "/tmp/o.txt",
+                "-m",
+                "gpt-5",
+                "-c",
+                "model_reasoning_effort=low",
+                "-"
+            ])
         );
-        assert!(!cli_args(CliKind::Codex, "", None, None, &[], "").iter().any(|a| a == "-c"));
+        assert!(
+            !cli_args(CliKind::Codex, "", None, None, &[], "")
+                .iter()
+                .any(|a| a == "-c")
+        );
 
         // Agy CLI: `--model` e `--effort` depois dos argumentos fixos.
         assert_eq!(
-            cli_args(CliKind::AgyCli, "gemini-4-neon", Some("medium"), None, &[], ""),
-            v(&["-p", "--output-format", "text", "--disable-slash-commands", "--model", "gemini-4-neon", "--effort", "medium"])
+            cli_args(
+                CliKind::AgyCli,
+                "gemini-4-neon",
+                Some("medium"),
+                None,
+                &[],
+                ""
+            ),
+            v(&[
+                "-p",
+                "--output-format",
+                "text",
+                "--disable-slash-commands",
+                "--model",
+                "gemini-4-neon",
+                "--effort",
+                "medium"
+            ])
         );
         assert_eq!(
             cli_args(CliKind::AgyCli, "", Some("high"), None, &[], ""),
-            v(&["-p", "--output-format", "text", "--disable-slash-commands", "--effort", "high"])
+            v(&[
+                "-p",
+                "--output-format",
+                "text",
+                "--disable-slash-commands",
+                "--effort",
+                "high"
+            ])
         );
-        assert!(!cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "").contains(&"--effort".to_string()));
-        assert!(!cli_args(CliKind::AgyCli, "gemini-4-neon", Some("xhigh"), None, &[], "").contains(&"--effort".to_string()));
-        assert_eq!(cli_args(CliKind::CustomCli, "", Some("high"), None, &[], "run"), v(&["run"]));
+        assert!(
+            !cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "")
+                .contains(&"--effort".to_string())
+        );
+        assert!(
+            !cli_args(
+                CliKind::AgyCli,
+                "gemini-4-neon",
+                Some("xhigh"),
+                None,
+                &[],
+                ""
+            )
+            .contains(&"--effort".to_string())
+        );
+        assert_eq!(
+            cli_args(CliKind::CustomCli, "", Some("high"), None, &[], "run"),
+            v(&["run"])
+        );
     }
 
     #[test]
@@ -797,7 +1100,10 @@ mod tests {
     #[test]
     fn stdin_payload_shape() {
         let p = stdin_payload("SYS", "USR");
-        assert_eq!(p, format!("<instructions>\nSYS\n\n{NOT_THE_PROJECT}\n</instructions>\n\nUSR"));
+        assert_eq!(
+            p,
+            format!("<instructions>\nSYS\n\n{NOT_THE_PROJECT}\n</instructions>\n\nUSR")
+        );
     }
 
     #[test]
@@ -807,20 +1113,35 @@ mod tests {
         let e = classify_failure("", "HTTP 401 unauthorized");
         assert_eq!(e.message, "error.cli_sign_in");
         let e = classify_failure("", "you hit the usage limit");
-        assert_eq!((e.code, e.message.as_str()), (ErrorCode::RateLimited, "error.cli_failed"));
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (ErrorCode::RateLimited, "error.cli_failed")
+        );
         let e = classify_failure("segfault", "");
-        assert_eq!((e.code, e.message.as_str(), e.detail.as_deref()), (ErrorCode::ActionFailed, "error.cli_failed", Some("segfault")));
+        assert_eq!(
+            (e.code, e.message.as_str(), e.detail.as_deref()),
+            (
+                ErrorCode::ActionFailed,
+                "error.cli_failed",
+                Some("segfault")
+            )
+        );
         let long = "x".repeat(900);
         assert_eq!(classify_failure("", &long).detail.unwrap().len(), 300);
         let many = "a\nb\nc\nd\ne";
-        assert_eq!(classify_failure("", many).detail.as_deref(), Some("c\nd\ne"));
+        assert_eq!(
+            classify_failure("", many).detail.as_deref(),
+            Some("c\nd\ne")
+        );
     }
 
     #[test]
     fn cmd_quote_rejects_metacharacters() {
         assert_eq!(cmd_quote("--model").unwrap(), "\"--model\"");
         assert_eq!(cmd_quote("").unwrap(), "\"\"");
-        for bad in ["a\"b", "100%", "a^b", "a&b", "a|b", "a<b", "a>b", "a!b", "a\nb"] {
+        for bad in [
+            "a\"b", "100%", "a^b", "a&b", "a|b", "a<b", "a>b", "a!b", "a\nb",
+        ] {
             assert!(cmd_quote(bad).is_err(), "{bad}");
         }
     }
@@ -836,7 +1157,10 @@ mod tests {
         let path = std::env::join_paths([dir.path(), other.path()]).unwrap();
         let found = detect_clis(&path, ".COM;.EXE;.BAT;.CMD");
         let kinds: Vec<_> = found.iter().map(|d| d.kind).collect();
-        assert_eq!(kinds, [CliKind::ClaudeCode, CliKind::Codex, CliKind::AgyCli]);
+        assert_eq!(
+            kinds,
+            [CliKind::ClaudeCode, CliKind::Codex, CliKind::AgyCli]
+        );
         assert_eq!(found[0].path, dir.path().join("claude.exe"));
         assert_eq!(found[1].path, other.path().join("codex.bat"));
         assert!(detect_clis(OsStr::new(""), ".EXE").is_empty());
@@ -857,7 +1181,10 @@ mod tests {
         touch(dir.path(), "claude.cmd");
         touch(dir.path(), "claude.exe");
         let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(find_executable("claude", &path, WIN_EXT), Some(dir.path().join("claude.exe")));
+        assert_eq!(
+            find_executable("claude", &path, WIN_EXT),
+            Some(dir.path().join("claude.exe"))
+        );
     }
 
     #[test]
@@ -865,11 +1192,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "claude");
         let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(find_executable("claude", &path, WIN_EXT), None, "só o arquivo sem extensão");
+        assert_eq!(
+            find_executable("claude", &path, WIN_EXT),
+            None,
+            "só o arquivo sem extensão"
+        );
         touch(dir.path(), "claude.bat");
-        assert_eq!(find_executable("claude", &path, WIN_EXT), Some(dir.path().join("claude.bat")));
+        assert_eq!(
+            find_executable("claude", &path, WIN_EXT),
+            Some(dir.path().join("claude.bat"))
+        );
         touch(dir.path(), "claude.cmd");
-        assert_eq!(find_executable("claude", &path, WIN_EXT), Some(dir.path().join("claude.cmd")), ".cmd vence .bat");
+        assert_eq!(
+            find_executable("claude", &path, WIN_EXT),
+            Some(dir.path().join("claude.cmd")),
+            ".cmd vence .bat"
+        );
         // .vbs/.js do PATHEXT não rodam via CreateProcess
         touch(dir.path(), "agy.vbs");
         assert_eq!(find_executable("agy", &path, WIN_EXT), None);
@@ -882,7 +1220,10 @@ mod tests {
         touch(npm.path(), "codex.cmd");
         touch(local.path(), "codex.exe");
         let path = std::env::join_paths([npm.path(), local.path()]).unwrap();
-        assert_eq!(find_executable("codex", &path, WIN_EXT), Some(local.path().join("codex.exe")));
+        assert_eq!(
+            find_executable("codex", &path, WIN_EXT),
+            Some(local.path().join("codex.exe"))
+        );
     }
 
     #[test]
@@ -890,7 +1231,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "mytool.exe");
         let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(find_executable("mytool.exe", &path, WIN_EXT), Some(dir.path().join("mytool.exe")));
+        assert_eq!(
+            find_executable("mytool.exe", &path, WIN_EXT),
+            Some(dir.path().join("mytool.exe"))
+        );
     }
 
     #[test]
@@ -900,13 +1244,29 @@ mod tests {
         touch(extra.path(), "claude.exe");
         touch(extra.path(), "codex.cmd");
         let base = std::env::join_paths([on_path.path()]).unwrap();
-        assert!(detect_clis(&base, WIN_EXT).is_empty(), "PATH herdado sem as pastas das CLIs");
+        assert!(
+            detect_clis(&base, WIN_EXT).is_empty(),
+            "PATH herdado sem as pastas das CLIs"
+        );
 
-        let merged = merge_search_paths(&base, [extra.path().to_path_buf(), on_path.path().to_path_buf(), extra.path().to_path_buf()]);
+        let merged = merge_search_paths(
+            &base,
+            [
+                extra.path().to_path_buf(),
+                on_path.path().to_path_buf(),
+                extra.path().to_path_buf(),
+            ],
+        );
         let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
-        assert_eq!(dirs, [on_path.path().to_path_buf(), extra.path().to_path_buf()]);
+        assert_eq!(
+            dirs,
+            [on_path.path().to_path_buf(), extra.path().to_path_buf()]
+        );
         let found = detect_clis(&merged, WIN_EXT);
-        assert_eq!(found.iter().map(|d| d.kind).collect::<Vec<_>>(), [CliKind::ClaudeCode, CliKind::Codex]);
+        assert_eq!(
+            found.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            [CliKind::ClaudeCode, CliKind::Codex]
+        );
         assert_eq!(found[0].path, extra.path().join("claude.exe"));
         assert_eq!(found[1].path, extra.path().join("codex.cmd"));
     }
@@ -914,7 +1274,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn merge_ignores_case_and_trailing_slash_on_windows() {
-        let merged = merge_search_paths(OsStr::new(r"C:\Users\Me\.local\bin"), [PathBuf::from(r"c:\users\me\.LOCAL\bin\")]);
+        let merged = merge_search_paths(
+            OsStr::new(r"C:\Users\Me\.local\bin"),
+            [PathBuf::from(r"c:\users\me\.LOCAL\bin\")],
+        );
         assert_eq!(std::env::split_paths(&merged).count(), 1);
     }
 
@@ -946,8 +1309,12 @@ mod tests {
 
     #[test]
     fn expand_env_vars_handles_registry_paths() {
-        let lookup = |v: &str| (v.eq_ignore_ascii_case("USERPROFILE")).then(|| r"C:\Users\Me".to_string());
-        assert_eq!(expand_env_vars(r"%USERPROFILE%\.local\bin;C:\x", lookup), r"C:\Users\Me\.local\bin;C:\x");
+        let lookup =
+            |v: &str| (v.eq_ignore_ascii_case("USERPROFILE")).then(|| r"C:\Users\Me".to_string());
+        assert_eq!(
+            expand_env_vars(r"%USERPROFILE%\.local\bin;C:\x", lookup),
+            r"C:\Users\Me\.local\bin;C:\x"
+        );
         assert_eq!(expand_env_vars(r"%NOPE%\bin", lookup), r"%NOPE%\bin");
         assert_eq!(expand_env_vars("100%", lookup), "100%");
         assert_eq!(expand_env_vars("%%x", lookup), "%%x");
@@ -967,19 +1334,44 @@ mod tests {
             println!("{:?} -> {}", cli.kind, cli.path.display());
         }
         let kinds: Vec<_> = found.iter().map(|d| d.kind).collect();
-        assert!(kinds.contains(&CliKind::ClaudeCode), "claude não encontrado: {found:?}");
-        assert!(kinds.contains(&CliKind::Codex), "codex não encontrado: {found:?}");
-        assert!(kinds.contains(&CliKind::AgyCli), "agy não encontrado: {found:?}");
+        assert!(
+            kinds.contains(&CliKind::ClaudeCode),
+            "claude não encontrado: {found:?}"
+        );
+        assert!(
+            kinds.contains(&CliKind::Codex),
+            "codex não encontrado: {found:?}"
+        );
+        assert!(
+            kinds.contains(&CliKind::AgyCli),
+            "agy não encontrado: {found:?}"
+        );
         let agy = found.iter().find(|d| d.kind == CliKind::AgyCli).unwrap();
-        assert_eq!(agy.path.file_name().and_then(OsStr::to_str), Some("agy.exe"), "{:?}", agy.path);
+        assert_eq!(
+            agy.path.file_name().and_then(OsStr::to_str),
+            Some("agy.exe"),
+            "{:?}",
+            agy.path
+        );
         for cli in &found {
-            let ext = cli.path.extension().and_then(OsStr::to_str).unwrap_or_default().to_lowercase();
-            assert!(["exe", "cmd", "bat", "com"].contains(&ext.as_str()), "{:?}", cli.path);
+            let ext = cli
+                .path
+                .extension()
+                .and_then(OsStr::to_str)
+                .unwrap_or_default()
+                .to_lowercase();
+            assert!(
+                ["exe", "cmd", "bat", "com"].contains(&ext.as_str()),
+                "{:?}",
+                cli.path
+            );
         }
         // E o `detect_installed_clis()` do processo atual enxerga o mesmo.
         let real: Vec<_> = detect_installed_clis().iter().map(|d| d.kind).collect();
         assert!(
-            real.contains(&CliKind::ClaudeCode) && real.contains(&CliKind::Codex) && real.contains(&CliKind::AgyCli),
+            real.contains(&CliKind::ClaudeCode)
+                && real.contains(&CliKind::Codex)
+                && real.contains(&CliKind::AgyCli),
             "{real:?}"
         );
     }
@@ -987,7 +1379,11 @@ mod tests {
     #[test]
     fn kinds_map_to_presets() {
         assert_eq!(CliKind::from_preset("agy-cli"), Some(CliKind::AgyCli));
-        assert_eq!(CliKind::from_preset("gemini-cli"), Some(CliKind::AgyCli), "nome antigo continua valendo");
+        assert_eq!(
+            CliKind::from_preset("gemini-cli"),
+            Some(CliKind::AgyCli),
+            "nome antigo continua valendo"
+        );
         assert_eq!(CliKind::AgyCli.preset_id(), "agy-cli");
         assert_eq!(CliKind::AgyCli.binary(), Some("agy"));
         assert_eq!(CliKind::from_preset("openai"), None);
@@ -1009,7 +1405,15 @@ mod tests {
         }
 
         fn cfg(kind: CliKind, exe: PathBuf) -> CliRunConfig {
-            CliRunConfig { kind, executable: exe, model: String::new(), effort: None, custom_args: String::new(), image_paths: vec![], timeout: Duration::from_secs(20) }
+            CliRunConfig {
+                kind,
+                executable: exe,
+                model: String::new(),
+                effort: None,
+                custom_args: String::new(),
+                image_paths: vec![],
+                timeout: Duration::from_secs(20),
+            }
         }
 
         #[tokio::test]
@@ -1017,7 +1421,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             // `more` copia o stdin (o payload) para o stdout.
             let exe = script(dir.path(), "claude", "more");
-            let out = run_cli(&cfg(CliKind::ClaudeCode, exe), "SYSTEM-TEXT", "USER-TEXT", &CancellationToken::new()).await.unwrap();
+            let out = run_cli(
+                &cfg(CliKind::ClaudeCode, exe),
+                "SYSTEM-TEXT",
+                "USER-TEXT",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert!(out.contains("<instructions>"), "{out}");
             assert!(out.contains("SYSTEM-TEXT"));
             assert!(out.contains("USER-TEXT"));
@@ -1029,7 +1440,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             // ecoa os três primeiros argumentos para provar que `-p --output-format text` chegou, e consome o stdin
             let exe = script(dir.path(), "agy", "more > nul\r\necho flag=%~1 %~2 %~3");
-            let out = run_cli(&cfg(CliKind::AgyCli, exe), "S", "U", &CancellationToken::new()).await.unwrap();
+            let out = run_cli(
+                &cfg(CliKind::AgyCli, exe),
+                "S",
+                "U",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert_eq!(out, "flag=-p --output-format text");
         }
 
@@ -1050,15 +1468,33 @@ mod tests {
             ]
             .join("\r\n");
             let exe = script(dir.path(), "codex", &body);
-            let out = run_cli(&cfg(CliKind::Codex, exe), "S", "U", &CancellationToken::new()).await.unwrap();
+            let out = run_cli(
+                &cfg(CliKind::Codex, exe),
+                "S",
+                "U",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert_eq!(out, "from-file");
         }
 
         #[tokio::test]
         async fn nonzero_exit_is_classified() {
             let dir = tempfile::tempdir().unwrap();
-            let exe = script(dir.path(), "claude", "more > nul\r\necho Please log in 1>&2\r\nexit /b 1");
-            let e = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &CancellationToken::new()).await.unwrap_err();
+            let exe = script(
+                dir.path(),
+                "claude",
+                "more > nul\r\necho Please log in 1>&2\r\nexit /b 1",
+            );
+            let e = run_cli(
+                &cfg(CliKind::ClaudeCode, exe),
+                "S",
+                "U",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(e.message, "error.cli_sign_in");
         }
 
@@ -1066,7 +1502,14 @@ mod tests {
         async fn empty_output_is_an_error() {
             let dir = tempfile::tempdir().unwrap();
             let exe = script(dir.path(), "claude", "more > nul");
-            let e = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &CancellationToken::new()).await.unwrap_err();
+            let e = run_cli(
+                &cfg(CliKind::ClaudeCode, exe),
+                "S",
+                "U",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(e.message, "error.cli_empty");
         }
 
@@ -1076,7 +1519,9 @@ mod tests {
             let exe = script(dir.path(), "mytool", "more > nul\r\necho args=%~1 %~2 %~3");
             let mut c = cfg(CliKind::CustomCli, exe);
             c.custom_args = "run --quiet $(evil)".into();
-            let out = run_cli(&c, "S", "U", &CancellationToken::new()).await.unwrap();
+            let out = run_cli(&c, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap();
             assert_eq!(out, "args=run --quiet");
         }
 
@@ -1087,7 +1532,9 @@ mod tests {
             let mut c = cfg(CliKind::ClaudeCode, exe);
             c.timeout = Duration::from_millis(400);
             let started = std::time::Instant::now();
-            let e = run_cli(&c, "S", "U", &CancellationToken::new()).await.unwrap_err();
+            let e = run_cli(&c, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
             assert_eq!(e.code, ErrorCode::Timeout);
             assert!(started.elapsed() < Duration::from_secs(10));
         }
@@ -1103,15 +1550,22 @@ mod tests {
                 t2.cancel();
             });
             let started = std::time::Instant::now();
-            let e = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &token).await.unwrap_err();
+            let e = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &token)
+                .await
+                .unwrap_err();
             assert_eq!(e.code, ErrorCode::Cancelled);
             assert!(started.elapsed() < Duration::from_secs(10));
         }
 
         #[tokio::test]
         async fn missing_executable_reports_not_found() {
-            let cfg = cfg(CliKind::ClaudeCode, PathBuf::from("C:/definitely/not/here/claude.exe"));
-            let e = run_cli(&cfg, "S", "U", &CancellationToken::new()).await.unwrap_err();
+            let cfg = cfg(
+                CliKind::ClaudeCode,
+                PathBuf::from("C:/definitely/not/here/claude.exe"),
+            );
+            let e = run_cli(&cfg, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
             assert_eq!(e.message, "error.cli_not_found");
         }
 
@@ -1119,8 +1573,14 @@ mod tests {
         async fn already_cancelled_token_never_spawns() {
             let token = CancellationToken::new();
             token.cancel();
-            let cfg = cfg(CliKind::ClaudeCode, PathBuf::from("C:/definitely/not/here/claude.exe"));
-            assert_eq!(run_cli(&cfg, "S", "U", &token).await.unwrap_err().code, ErrorCode::Cancelled);
+            let cfg = cfg(
+                CliKind::ClaudeCode,
+                PathBuf::from("C:/definitely/not/here/claude.exe"),
+            );
+            assert_eq!(
+                run_cli(&cfg, "S", "U", &token).await.unwrap_err().code,
+                ErrorCode::Cancelled
+            );
         }
     }
 
@@ -1175,16 +1635,25 @@ mod tests {
             );
             let mut c = cfg(CliKind::ClaudeCode, exe);
             c.timeout = Duration::from_millis(250);
-            let err = run_cli(&c, "S", "U", &CancellationToken::new()).await.unwrap_err();
+            let err = run_cli(&c, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
             assert_eq!(err.code, ErrorCode::Timeout);
 
             tokio::time::sleep(Duration::from_millis(50)).await;
             let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
-            assert!(!scratch_path.exists(), "scratch dir leaked: {}", scratch_path.display());
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked: {}",
+                scratch_path.display()
+            );
             if let Ok(pid_str) = std::fs::read_to_string(&pid_file)
                 && let Ok(pid) = pid_str.trim().parse::<u32>()
             {
-                assert!(!pid_alive(pid), "grandchild process {pid} still alive after timeout");
+                assert!(
+                    !pid_alive(pid),
+                    "grandchild process {pid} still alive after timeout"
+                );
             }
         }
 
@@ -1210,7 +1679,10 @@ mod tests {
                 // Poll until the script has written its pid file, then drop the future.
                 let wait_ready = async {
                     for _ in 0..40 {
-                        if pid_file.exists() && std::fs::read_to_string(&pid_file).is_ok_and(|s| !s.trim().is_empty()) {
+                        if pid_file.exists()
+                            && std::fs::read_to_string(&pid_file)
+                                .is_ok_and(|s| !s.trim().is_empty())
+                        {
                             return;
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1223,16 +1695,31 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
             let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
-            assert!(!scratch_path.exists(), "scratch dir leaked on drop: {}", scratch_path.display());
-            let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
-            assert!(!pid_alive(pid), "grandchild process {pid} still alive after drop");
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked on drop: {}",
+                scratch_path.display()
+            );
+            let pid: u32 = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                !pid_alive(pid),
+                "grandchild process {pid} still alive after drop"
+            );
         }
 
         #[tokio::test]
         async fn cancellation_stops_running_cli_and_cleans_scratch() {
             let dir = tempfile::tempdir().unwrap();
             let cwd_file = dir.path().join("scratch.path");
-            let exe = script(dir.path(), "hang-cancel", &format!("pwd > \"{}\"\nsleep 30", cwd_file.display()));
+            let exe = script(
+                dir.path(),
+                "hang-cancel",
+                &format!("pwd > \"{}\"\nsleep 30", cwd_file.display()),
+            );
             let token = CancellationToken::new();
             let trigger = token.clone();
             tokio::spawn(async move {
@@ -1240,27 +1727,49 @@ mod tests {
                 trigger.cancel();
             });
             let started = std::time::Instant::now();
-            let err = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &token).await.unwrap_err();
+            let err = run_cli(&cfg(CliKind::ClaudeCode, exe), "S", "U", &token)
+                .await
+                .unwrap_err();
             assert_eq!(err.code, ErrorCode::Cancelled);
             assert!(started.elapsed() < Duration::from_secs(2));
             let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
-            assert!(!scratch_path.exists(), "scratch dir leaked on cancel: {}", scratch_path.display());
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked on cancel: {}",
+                scratch_path.display()
+            );
         }
 
         #[tokio::test]
         async fn probe_cli_auth_classifies_sign_in_and_success() {
             let dir = tempfile::tempdir().unwrap();
-            let signed_out = script(dir.path(), "cli-out", "echo 'Please log in first' >&2\nexit 1");
-            let err = probe_cli_auth(CliKind::ClaudeCode, signed_out, String::new(), String::new(), &CancellationToken::new())
-                .await
-                .unwrap_err();
+            let signed_out = script(
+                dir.path(),
+                "cli-out",
+                "echo 'Please log in first' >&2\nexit 1",
+            );
+            let err = probe_cli_auth(
+                CliKind::ClaudeCode,
+                signed_out,
+                String::new(),
+                String::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(err.message, "error.cli_sign_in");
 
             let signed_in = script(dir.path(), "cli-ok", "cat >/dev/null\necho OK");
             assert!(
-                probe_cli_auth(CliKind::ClaudeCode, signed_in, String::new(), String::new(), &CancellationToken::new())
-                    .await
-                    .is_ok()
+                probe_cli_auth(
+                    CliKind::ClaudeCode,
+                    signed_in,
+                    String::new(),
+                    String::new(),
+                    &CancellationToken::new()
+                )
+                .await
+                .is_ok()
             );
         }
     }

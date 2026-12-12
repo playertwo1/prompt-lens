@@ -1,6 +1,9 @@
 //! Montagem do prompt completo (sistema + usuário) integrada ao motor de contexto.
 
-use super::command::{LeadCommand, clean_output, is_bare_command, restore_lead_command, split_lead_command, strip_think};
+use super::command::{
+    LeadCommand, clean_output, is_bare_command, restore_lead_command, split_lead_command,
+    strip_think,
+};
 use super::{Style, SystemPromptInput, build_system_prompt};
 use crate::context::{AttachedImage, ContextBlock, build_user_message};
 use crate::rules::Structure;
@@ -57,7 +60,12 @@ pub struct EnhanceInput {
 
 /// Pedido + contexto + regras do usuário viram o par `system`/`user`.
 pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
-    let known: Vec<String> = p.context.capabilities.iter().map(|c| c.trigger.clone()).collect();
+    let known: Vec<String> = p
+        .context
+        .capabilities
+        .iter()
+        .map(|c| c.trigger.clone())
+        .collect();
     let trimmed = p.prompt.trim();
     let no_files = p.images.is_empty() && p.other_files.is_empty();
     if no_files && is_bare_command(trimmed, &known) {
@@ -86,7 +94,13 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         rules: &p.rules,
     });
     let user = build_user_message(&p.context.items, &request, p.images, p.other_files);
-    EnhanceInput { system, user, active_command, request, bypass: None }
+    EnhanceInput {
+        system,
+        user,
+        active_command,
+        request,
+        bypass: None,
+    }
 }
 
 /// Pós-processa a resposta do modelo: tira `<think>`, limpa preâmbulo/cercas e recoloca o comando.
@@ -106,7 +120,12 @@ mod tests {
 
     fn block() -> ContextBlock {
         ContextBlock {
-            items: vec![Item::new("stack", "stack", "Stack & commands", "Test: cargo test".into())],
+            items: vec![Item::new(
+                "stack",
+                "stack",
+                "Stack & commands",
+                "Test: cargo test".into(),
+            )],
             capabilities: vec![Capability {
                 kind: CapKind::Skill,
                 name: "tdd".into(),
@@ -127,7 +146,11 @@ mod tests {
         assert!(input.system.starts_with(super::super::BASE));
         assert!(input.user.contains("<project_context>"));
         assert!(input.user.contains("Test: cargo test"));
-        assert!(input.user.contains("<request>\nfix the login page\n</request>"));
+        assert!(
+            input
+                .user
+                .contains("<request>\nfix the login page\n</request>")
+        );
         assert_eq!(input.active_command, None);
         assert_eq!(input.bypass, None);
     }
@@ -138,8 +161,16 @@ mod tests {
         let input = build_enhance_input(&EnhanceParams::new("/tdd fix login timeout", &ctx));
         assert_eq!(input.active_command.as_deref(), Some("/tdd"));
         assert_eq!(input.request, "fix login timeout");
-        assert!(input.user.contains("<request>\nfix login timeout\n</request>"));
-        assert!(input.system.contains("The prompt invokes the agent command or skill `/tdd`"));
+        assert!(
+            input
+                .user
+                .contains("<request>\nfix login timeout\n</request>")
+        );
+        assert!(
+            input
+                .system
+                .contains("The prompt invokes the agent command or skill `/tdd`")
+        );
     }
 
     #[test]
@@ -152,13 +183,23 @@ mod tests {
         p.other_files = &files;
         let input = build_enhance_input(&p);
         assert_eq!(input.bypass, None);
-        assert!(input.user.contains("<attached_files>\n1. C:/tmp/a.txt\n</attached_files>"));
+        assert!(
+            input
+                .user
+                .contains("<attached_files>\n1. C:/tmp/a.txt\n</attached_files>")
+        );
     }
 
     #[test]
     fn finish_output_restores_command_and_rejects_empty() {
-        assert_eq!(finish_output("```\nFix login timeout.\n```", Some("/tdd")).as_deref(), Some("/tdd Fix login timeout."));
-        assert_eq!(finish_output("<think>x</think>Do it.", None).as_deref(), Some("Do it."));
+        assert_eq!(
+            finish_output("```\nFix login timeout.\n```", Some("/tdd")).as_deref(),
+            Some("/tdd Fix login timeout.")
+        );
+        assert_eq!(
+            finish_output("<think>x</think>Do it.", None).as_deref(),
+            Some("Do it.")
+        );
         assert_eq!(finish_output("  <think>only</think> ", None), None);
         assert_eq!(finish_output("", Some("/plan")).as_deref(), Some("/plan"));
     }
