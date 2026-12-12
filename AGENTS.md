@@ -64,7 +64,7 @@ cargo build --release --locked
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
 ```
 
-Before tagging a release (`vX.Y.Z`), ensure the version matches in both `Cargo.toml` (`[workspace.package] version`) and `scripts/install-local.ps1` (`$appVersion`).
+Before tagging a release (`vX.Y.Z`), ensure the tag matches `[workspace.package] version` in `Cargo.toml` (`scripts/install-local.ps1` reads the version dynamically from `promptlens.exe` / `Cargo.toml`).
 
 ## Notes
 
