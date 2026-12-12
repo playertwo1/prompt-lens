@@ -123,18 +123,19 @@ pub(super) fn panel(
                     } else {
                         ui.l.t("ui.previous_version")
                     },
+                    this.focus.get("compare-base", cx),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_activate(cx, |this, _, cx| {
                     this.compare_previous = !this.compare_previous;
                     cx.notify();
-                })),
+                }),
             )
         })
         .when_some(active, |d, other| {
             let other = other.clone();
             d.child(
-                ui.btn_secondary("use-previous", ui.l.t("ui.use_version"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                ui.btn_secondary("use-previous", ui.l.t("ui.use_version"), this.focus.get("use-previous", cx))
+                    .on_activate(cx, move |this, _, cx| {
                         this.st.update(cx, |s, cx| {
                             if let Some(current) = s.result.replace(other.clone()) {
                                 s.undo.push(crate::state::UndoEntry {
@@ -146,7 +147,7 @@ pub(super) fn panel(
                         });
                         this.comparing = false;
                         cx.notify();
-                    })),
+                    }),
             )
         })
         .flex_1()
@@ -160,8 +161,8 @@ pub(super) fn panel(
                 .child(side(true, &r.text)),
         )
         .child(
-            ui.btn_secondary("restore", ui.l.t("ui.restore_original"))
-                .on_click(cx.listener(|this, _, _, cx| {
+            ui.btn_secondary("restore", ui.l.t("ui.restore_original"), this.focus.get("restore", cx))
+                .on_activate(cx, |this, _, cx| {
                     this.st.update(cx, |s, cx| {
                         if let Some(r) = &s.result {
                             s.set_result_text(r.original.clone(), cx);
@@ -169,7 +170,7 @@ pub(super) fn panel(
                     });
                     this.comparing = false;
                     cx.notify();
-                })),
+                }),
         )
         .children(edits.iter().enumerate().take(64).map(|(i, (a, b))| {
             let replacement = base[a.clone()].to_owned();
@@ -180,8 +181,8 @@ pub(super) fn panel(
                 format!("↶ {replacement}")
             };
             let b = b.clone();
-            ui.btn_ghost(("revert", i), label.chars().take(48).collect::<String>())
-                .on_click(cx.listener(move |this, _, _, cx| {
+            ui.btn_ghost(("revert", i), label.chars().take(48).collect::<String>(), this.focus.get(format!("revert:{i}"), cx))
+                .on_activate(cx, move |this, _, cx| {
                     this.st.update(cx, |s, cx| {
                         if let Some(result) = &s.result {
                             let mut text = result.text.clone();
@@ -191,7 +192,7 @@ pub(super) fn panel(
                             }
                         }
                     });
-                }))
+                })
         }))
         .into_any_element()
 }

@@ -4,7 +4,7 @@
 use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 use promptlens_core::rules::{Rule, Structure, built_in_structures, project_scope};
@@ -67,26 +67,33 @@ impl PromptLens {
     }
 }
 
-fn tabs(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+fn tabs(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     div()
         .flex()
         .gap(px(8.))
-        .child(ui.pill("tab-rules", ui.l.t("rules.tab_rules"), s.rules_tab == RulesTab::Rules).on_click(cx.listener(
-            |this, _, _w, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.rules_tab = RulesTab::Rules;
-                    cx.notify();
-                })
-            },
-        )))
-        .child(ui.pill("tab-structs", ui.l.t("rules.tab_structures"), s.rules_tab == RulesTab::Structures).on_click(
-            cx.listener(|this, _, _w, cx| {
+        .child(
+            ui.pill("tab-rules", ui.l.t("rules.tab_rules"), s.rules_tab == RulesTab::Rules, this.focus.get("tab-rules", cx))
+                .on_activate(cx, |this, _w, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.rules_tab = RulesTab::Rules;
+                        cx.notify();
+                    })
+                }),
+        )
+        .child(
+            ui.pill(
+                "tab-structs",
+                ui.l.t("rules.tab_structures"),
+                s.rules_tab == RulesTab::Structures,
+                this.focus.get("tab-structs", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
                 this.st.update(cx, |s, cx| {
                     s.rules_tab = RulesTab::Structures;
                     cx.notify();
                 })
             }),
-        ))
+        )
 }
 
 fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
@@ -123,10 +130,13 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .items_center()
                     .gap(px(10.))
                     .min_w_0()
-                    .child(ui.toggle(("rule-toggle", i), rule.enabled).on_click(cx.listener(move |this, _, _w, cx| {
-                        let id = id_toggle.clone();
-                        this.st.update(cx, |s, cx| s.toggle_rule(&id, cx));
-                    })))
+                    .child(
+                        ui.toggle(("rule-toggle", i), rule.enabled, this.focus.get(format!("rule-toggle:{}", rule.id), cx))
+                            .on_activate(cx, move |this, _w, cx| {
+                                let id = id_toggle.clone();
+                                this.st.update(cx, |s, cx| s.toggle_rule(&id, cx));
+                            }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -143,17 +153,24 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 div()
                     .flex()
                     .gap(px(4.))
-                    .child(ui.btn_ghost(("rule-edit", i), ui.l.t("ui.edit")).on_click(cx.listener(
-                        move |this, _, window, cx| this.edit_rule(Some(&edit_rule), false, window, cx),
-                    )))
-                    .child(ui.btn_confirm(("rule-del", i), ui.l.t("ui.remove"), this.is_armed(&format!("rule-del:{id_delete}"))).on_click(
-                        cx.listener(move |this, _, _w, cx| {
+                    .child(
+                        ui.btn_ghost(("rule-edit", i), ui.l.t("ui.edit"), this.focus.get(format!("rule-edit:{}", rule.id), cx))
+                            .on_activate(cx, move |this, window, cx| this.edit_rule(Some(&edit_rule), false, window, cx)),
+                    )
+                    .child(
+                        ui.btn_confirm(
+                            ("rule-del", i),
+                            ui.l.t("ui.remove"),
+                            this.is_armed(&format!("rule-del:{id_delete}")),
+                            this.focus.get(format!("rule-del:{}", rule.id), cx),
+                        )
+                        .on_activate(cx, move |this, _w, cx| {
                             let id = id_delete.clone();
                             if this.confirm_click(&format!("rule-del:{id}"), cx) {
                                 this.st.update(cx, |s, cx| s.delete_rule(&id, cx));
                             }
                         }),
-                    )),
+                    ),
             )
     }));
 
@@ -172,28 +189,35 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .items_center()
                     .justify_between()
                     .child(
-                        ui.check_chip("rule-scope", ui.l.t("rules.scope_project"), project_scope_on || edit.project_only)
-                            .on_click(cx.listener(|this, _, _w, cx| {
-                                if let Some(e) = &mut this.rule_edit {
-                                    e.project_only = !e.project_only;
-                                }
-                                cx.notify();
-                            })),
+                        ui.check_chip(
+                            "rule-scope",
+                            ui.l.t("rules.scope_project"),
+                            project_scope_on || edit.project_only,
+                            this.focus.get("rule-scope", cx),
+                        )
+                        .on_activate(cx, |this, _w, cx| {
+                            if let Some(e) = &mut this.rule_edit {
+                                e.project_only = !e.project_only;
+                            }
+                            cx.notify();
+                        }),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(ui.btn_secondary("rule-cancel", ui.l.t("ui.cancel")).on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.rule_edit = None;
-                                    this.refocus(window, cx);
-                                    cx.notify();
-                                },
-                            )))
-                            .child(ui.btn_primary("rule-save", ui.l.t("ui.save"), None).on_click(cx.listener(
-                                |this, _, window, cx| this.save_rule_edit(window, cx),
-                            ))),
+                            .child(
+                                ui.btn_secondary("rule-cancel", ui.l.t("ui.cancel"), this.focus.get("rule-cancel", cx))
+                                    .on_activate(cx, |this, window, cx| {
+                                        this.rule_edit = None;
+                                        this.refocus(window, cx);
+                                        cx.notify();
+                                    }),
+                            )
+                            .child(
+                                ui.btn_primary("rule-save", ui.l.t("ui.save"), None, this.focus.get("rule-save", cx))
+                                    .on_activate(cx, |this, window, cx| this.save_rule_edit(window, cx)),
+                            ),
                     ),
             )
     });
@@ -212,12 +236,14 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(ui.btn_secondary("rule-new-project", ui.l.t("rules.new_project")).on_click(cx.listener(
-                            |this, _, window, cx| this.edit_rule(None, true, window, cx),
-                        )))
-                        .child(ui.btn_primary("rule-new", ui.l.t("rules.new"), None).on_click(cx.listener(
-                            |this, _, window, cx| this.edit_rule(None, false, window, cx),
-                        ))),
+                        .child(
+                            ui.btn_secondary("rule-new-project", ui.l.t("rules.new_project"), this.focus.get("rule-new-project", cx))
+                                .on_activate(cx, |this, window, cx| this.edit_rule(None, true, window, cx)),
+                        )
+                        .child(
+                            ui.btn_primary("rule-new", ui.l.t("rules.new"), None, this.focus.get("rule-new", cx))
+                                .on_activate(cx, |this, window, cx| this.edit_rule(None, false, window, cx)),
+                        ),
                 ),
         )
         .child(list)
@@ -260,25 +286,33 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
                         d.child(ui.status_badge(p.primary(), p.primary_tint(), ui.l.t("rules.default")))
                     })
                     .when(!is_default, |d| {
-                        d.child(ui.btn_ghost(("st-default", i), ui.l.t("rules.set_default")).on_click(cx.listener(
-                            move |this, _, _w, cx| {
-                                let id = id_default.clone();
-                                this.st.update(cx, |s, cx| s.set_default_structure(Some(id), cx));
-                            },
-                        )))
+                        d.child(
+                            ui.btn_ghost(("st-default", i), ui.l.t("rules.set_default"), this.focus.get(format!("st-default:{}", st.id), cx))
+                                .on_activate(cx, move |this, _w, cx| {
+                                    let id = id_default.clone();
+                                    this.st.update(cx, |s, cx| s.set_default_structure(Some(id), cx));
+                                }),
+                        )
                     })
                     .when(!builtin, |d| {
-                        d.child(ui.btn_ghost(("st-edit", i), ui.l.t("ui.edit")).on_click(cx.listener(
-                            move |this, _, window, cx| this.edit_structure(Some(&edit_st), window, cx),
-                        )))
-                        .child(ui.btn_confirm(("st-del", i), ui.l.t("ui.remove"), this.is_armed(&format!("st-del:{id_delete}"))).on_click(
-                            cx.listener(move |this, _, _w, cx| {
+                        d.child(
+                            ui.btn_ghost(("st-edit", i), ui.l.t("ui.edit"), this.focus.get(format!("st-edit:{}", st.id), cx))
+                                .on_activate(cx, move |this, window, cx| this.edit_structure(Some(&edit_st), window, cx)),
+                        )
+                        .child(
+                            ui.btn_confirm(
+                                ("st-del", i),
+                                ui.l.t("ui.remove"),
+                                this.is_armed(&format!("st-del:{id_delete}")),
+                                this.focus.get(format!("st-del:{}", st.id), cx),
+                            )
+                            .on_activate(cx, move |this, _w, cx| {
                                 let id = id_delete.clone();
                                 if this.confirm_click(&format!("st-del:{id}"), cx) {
                                     this.st.update(cx, |s, cx| s.delete_structure(&id, cx));
                                 }
                             }),
-                        ))
+                        )
                     }),
             )
     }));
@@ -301,16 +335,18 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(ui.btn_secondary("st-cancel", ui.l.t("ui.cancel")).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.struct_edit = None;
-                            this.refocus(window, cx);
-                            cx.notify();
-                        },
-                    )))
-                    .child(ui.btn_primary("st-save", ui.l.t("ui.save"), None).on_click(cx.listener(
-                        |this, _, window, cx| this.save_structure_edit(window, cx),
-                    ))),
+                    .child(
+                        ui.btn_secondary("st-cancel", ui.l.t("ui.cancel"), this.focus.get("st-cancel", cx))
+                            .on_activate(cx, |this, window, cx| {
+                                this.struct_edit = None;
+                                this.refocus(window, cx);
+                                cx.notify();
+                            }),
+                    )
+                    .child(
+                        ui.btn_primary("st-save", ui.l.t("ui.save"), None, this.focus.get("st-save", cx))
+                            .on_activate(cx, |this, window, cx| this.save_structure_edit(window, cx)),
+                    ),
             )
     });
 
@@ -324,9 +360,10 @@ fn structures_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prompt
                 .items_center()
                 .justify_between()
                 .child(ui.body_sm(ui.l.t("rules.struct_sub")))
-                .child(ui.btn_primary("st-new", ui.l.t("rules.struct_new"), None).on_click(cx.listener(
-                    |this, _, window, cx| this.edit_structure(None, window, cx),
-                ))),
+                .child(
+                    ui.btn_primary("st-new", ui.l.t("rules.struct_new"), None, this.focus.get("st-new", cx))
+                        .on_activate(cx, |this, window, cx| this.edit_structure(None, window, cx)),
+                ),
         )
         .child(list)
         .children(editor)
@@ -344,7 +381,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .flex_col()
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("rules.title")))
-        .child(tabs(ui, s, cx))
+        .child(tabs(this, ui, s, cx))
         .child(match s.rules_tab {
             RulesTab::Rules => rules_list(this, ui, s, cx),
             RulesTab::Structures => structures_list(this, ui, s, cx),
