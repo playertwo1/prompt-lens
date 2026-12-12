@@ -5,15 +5,15 @@
 //! T9–T12: popovers de skills, CLI, projetos e nível de contexto (`views::shared::overlay`).
 
 use crate::app::PromptLens;
-use crate::state::{AppState, Mode, Phase};
-use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
+use crate::state::{AppState, Mode, Phase, Tab};
+use crate::theme::{RADIUS_LG, RADIUS_SM, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, expand_button, failure_view, fallback_log, level_pill,
     model_indicator, overlay, progress_view, project_pill, quick_pills, result_badge, result_card, secrets_banner,
     settings_button, shortcut_hint, drag_region, window_controls,
 };
 use crate::widgets::Ui;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<PromptLens>) -> AnyElement {
     let s = this.st.read(cx);
@@ -79,7 +79,48 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .into_any_element()
 }
 
+fn setup_card(ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let has_clis = !s.clis.is_empty();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.primary_tint())
+        .child(ui.title_md(ui.l.t("ui.setup_title")))
+        .child(ui.body_sm(ui.l.t("ui.setup_desc")).text_color(p.text2()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    ui.btn_primary("floating-setup-configure", ui.l.t("ui.setup_configure"), None)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx))),
+                )
+                .when(has_clis, |d| {
+                    d.child(
+                        ui.btn_secondary("floating-setup-add-clis", ui.l.t("ui.cli_add_all")).on_click(cx.listener(
+                            |this, _, _window, cx| {
+                                this.st.update(cx, |s, cx| {
+                                    s.add_detected_clis(None, cx);
+                                });
+                            },
+                        )),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
 fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .flex()
         .flex_col()
@@ -91,6 +132,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .child(crate::views::quick::slots_bar(this, ui, s, cx))
         .child(match &s.phase {
             Phase::Failed(message) => failure_view(ui, message, cx),
+            _ if unconfigured => setup_card(ui, s, cx),
             _ => context_strip(this, ui, s, cx, 8).into_any_element(),
         })
         .into_any_element()

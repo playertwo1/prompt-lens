@@ -76,6 +76,40 @@ pub fn env_var_names() -> Vec<&'static str> {
     PRESETS.iter().map(|p| p.env).filter(|e| !e.is_empty()).collect()
 }
 
+/// Leitura opt-in de chaves do ambiente. Desligado (`allowed = false`), sempre devolve `None`.
+#[derive(Debug, Clone, Copy)]
+pub struct EnvKeyFallback {
+    allowed: bool,
+}
+
+impl EnvKeyFallback {
+    pub fn new(allowed: bool) -> Self {
+        Self { allowed }
+    }
+
+    pub fn is_allowed(&self) -> bool {
+        self.allowed
+    }
+
+    /// Valor de `var` se o fallback está ligado, `var` está na lista permitida e não está vazia.
+    pub fn get(&self, var: &str) -> Option<String> {
+        self.get_from(var, |v| std::env::var(v).ok())
+    }
+
+    /// Igual a [`get`](Self::get) com um ambiente injetável (testes).
+    pub fn get_from(&self, var: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        if !self.allowed || !env_var_names().contains(&var) {
+            return None;
+        }
+        env(var).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    }
+
+    /// Variáveis permitidas que existem agora no ambiente (para mostrar na UI: nunca os valores).
+    pub fn present(&self) -> Vec<&'static str> {
+        env_var_names().into_iter().filter(|v| self.get(v).is_some()).collect()
+    }
+}
+
 /// Perfil de modelo salvo pelo usuário. **Nunca** carrega a chave: ela mora no `SecretStore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -420,5 +454,41 @@ mod tests {
         let json = serde_json::to_string(&Profile::from_preset("oa", "openai")).unwrap();
         assert!(!json.to_lowercase().contains("apikey"), "{json}");
         assert!(!json.contains("temperature"));
+    }
+
+    fn env_of(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let map: HashMap<&'static str, &'static str> = pairs.iter().copied().collect();
+        move |k| map.get(k).map(|v| v.to_string())
+    }
+
+    #[test]
+    fn env_fallback_is_off_unless_opted_in() {
+        let env = env_of(&[("OPENAI_API_KEY", "sk-from-env")]);
+        assert_eq!(EnvKeyFallback::new(false).get_from("OPENAI_API_KEY", &env), None);
+        assert_eq!(EnvKeyFallback::new(true).get_from("OPENAI_API_KEY", &env).as_deref(), Some("sk-from-env"));
+        assert!(!EnvKeyFallback::new(false).is_allowed());
+    }
+
+    #[test]
+    fn env_fallback_only_reads_the_allow_list() {
+        let env = env_of(&[("AWS_SECRET_ACCESS_KEY", "nope"), ("PATH", "x"), ("GROQ_API_KEY", "  gsk-1  "), ("MISTRAL_API_KEY", "   ")]);
+        let f = EnvKeyFallback::new(true);
+        assert_eq!(f.get_from("AWS_SECRET_ACCESS_KEY", &env), None);
+        assert_eq!(f.get_from("PATH", &env), None);
+        assert_eq!(f.get_from("GROQ_API_KEY", &env).as_deref(), Some("gsk-1"), "aparado");
+        assert_eq!(f.get_from("MISTRAL_API_KEY", &env), None, "vazia não conta");
+        assert_eq!(f.get_from("OPENROUTER_API_KEY", &env), None);
+    }
+
+    #[test]
+    fn env_fallback_accepts_every_non_empty_preset_env_var() {
+        let f = EnvKeyFallback::new(true);
+        let expected: Vec<&str> = PRESETS.iter().map(|p| p.env).filter(|e| !e.is_empty()).collect();
+        assert_eq!(expected, env_var_names());
+        for var in expected {
+            let val = f.get_from(var, |k| (k == var).then(|| format!("key-{k}")));
+            assert_eq!(val.as_deref(), Some(format!("key-{var}").as_str()), "{var}");
+        }
+        assert_eq!(f.get_from("UNLISTED_API_KEY", |_| Some("secret".into())), None);
     }
 }

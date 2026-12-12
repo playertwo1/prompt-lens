@@ -132,6 +132,7 @@ pub struct Inputs {
     pub prov_model: Entity<InputState>,
     pub prov_url: Entity<InputState>,
     pub prov_cmd: Entity<InputState>,
+    pub prov_args: Entity<InputState>,
     pub terminal: Entity<InputState>,
     pub editor: Entity<InputState>,
     pub sync_path: Entity<InputState>,
@@ -289,6 +290,7 @@ impl PromptLens {
             prov_model: input(window, cx, ""),
             prov_url: input(window, cx, "https://"),
             prov_cmd: input(window, cx, "claude"),
+            prov_args: input(window, cx, "--model ..."),
             terminal: input(window, cx, "Windows Terminal"),
             editor: input(window, cx, "VS Code"),
             sync_path: input(window, cx, r"C:\Users\você\OneDrive\PromptLens\sync.json"),
@@ -617,26 +619,41 @@ impl PromptLens {
     }
 
     pub fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (draft_open, mode) = {
+        let (draft_open, mode, busy) = {
             let s = self.st.read(cx);
-            (s.draft.is_some(), s.mode)
+            (s.draft.is_some(), s.mode, s.phase.busy())
         };
-        if self.quick_form.take().is_some() {
-            self.refocus(window, cx);
-            cx.notify();
-        } else if self.pop.is_some() {
-            self.close_pop(window, cx);
-        } else if draft_open {
-            self.st.update(cx, |s, cx| {
-                s.draft = None;
+        match escape_action(
+            self.quick_form.is_some(),
+            self.pop.is_some(),
+            draft_open,
+            self.editing_draft,
+            busy,
+            mode,
+        ) {
+            EscapeAction::CloseQuickForm => {
+                self.quick_form = None;
+                self.refocus(window, cx);
                 cx.notify();
-            });
-            self.refocus(window, cx);
-        } else if self.editing_draft {
-            self.editing_draft = false;
-            cx.notify();
-        } else if mode != Mode::Workbench {
-            close_window(window, cx, self.previous, PasteKind::None);
+            }
+            EscapeAction::ClosePop => self.close_pop(window, cx),
+            EscapeAction::CloseDraft => {
+                self.st.update(cx, |s, cx| {
+                    s.draft = None;
+                    cx.notify();
+                });
+                self.refocus(window, cx);
+            }
+            EscapeAction::StopEditingDraft => {
+                self.editing_draft = false;
+                cx.notify();
+            }
+            EscapeAction::CancelEnhance => {
+                self.st.update(cx, |s, cx| s.cancel_enhance(cx));
+                self.refocus(window, cx);
+            }
+            EscapeAction::CloseWindow => close_window(window, cx, self.previous, PasteKind::None),
+            EscapeAction::None => {}
         }
     }
 
@@ -1062,4 +1079,60 @@ pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
 /// Quick mode atual → rótulo curto.
 pub fn quick_label(l: L, quick: &QuickSel) -> SharedString {
     l.t(quick.label_key())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscapeAction {
+    CloseQuickForm,
+    ClosePop,
+    CloseDraft,
+    StopEditingDraft,
+    CancelEnhance,
+    CloseWindow,
+    None,
+}
+
+fn escape_action(
+    quick_form_open: bool,
+    pop_open: bool,
+    draft_open: bool,
+    editing_draft: bool,
+    busy: bool,
+    mode: Mode,
+) -> EscapeAction {
+    if quick_form_open {
+        EscapeAction::CloseQuickForm
+    } else if pop_open {
+        EscapeAction::ClosePop
+    } else if draft_open {
+        EscapeAction::CloseDraft
+    } else if editing_draft {
+        EscapeAction::StopEditingDraft
+    } else if busy {
+        EscapeAction::CancelEnhance
+    } else if mode != Mode::Workbench {
+        EscapeAction::CloseWindow
+    } else {
+        EscapeAction::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
+        assert_eq!(escape_action(false, false, false, false, true, Mode::Floating), EscapeAction::CancelEnhance);
+        assert_eq!(escape_action(false, false, false, false, true, Mode::Mini), EscapeAction::CancelEnhance);
+        assert_eq!(escape_action(false, false, false, false, true, Mode::Workbench), EscapeAction::CancelEnhance);
+        assert_eq!(escape_action(false, false, false, false, false, Mode::Floating), EscapeAction::CloseWindow);
+        assert_eq!(escape_action(false, false, false, false, false, Mode::Mini), EscapeAction::CloseWindow);
+        assert_eq!(escape_action(false, false, false, false, false, Mode::Workbench), EscapeAction::None);
+        // Overlays still dismiss before cancelling enhancement
+        assert_eq!(escape_action(true, false, false, false, true, Mode::Floating), EscapeAction::CloseQuickForm);
+        assert_eq!(escape_action(false, true, false, false, true, Mode::Floating), EscapeAction::ClosePop);
+        assert_eq!(escape_action(false, false, true, false, true, Mode::Floating), EscapeAction::CloseDraft);
+        assert_eq!(escape_action(false, false, false, true, true, Mode::Floating), EscapeAction::StopEditingDraft);
+    }
 }

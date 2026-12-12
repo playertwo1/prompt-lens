@@ -4,7 +4,7 @@
 
 use crate::app::PromptLens;
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Mode, Phase};
+use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{drag_region, model_indicator, window_close};
 use crate::widgets::Ui;
@@ -33,7 +33,7 @@ pub fn render(this: &PromptLens, ui: &Ui, _window: &mut Window, cx: &Context<Pro
         .bg(p.surface())
         .child(header(ui, s, cx))
         .child(body(this, ui, s, busy, has_result, cx))
-        .child(footer(ui, has_result, busy, cx));
+        .child(footer(ui, s, has_result, busy, cx));
 
     div()
         .size_full()
@@ -148,7 +148,20 @@ fn body(
     let status: Option<AnyElement> = if busy {
         Some(ui.micro(ui.l.t("ui.mini_working")).text_color(p.primary()).into_any_element())
     } else if let Phase::Failed(message) = &s.phase {
-        Some(ui.micro(message.clone()).text_color(p.danger()).into_any_element())
+        Some(
+            div()
+                .id("mini-error")
+                .max_h(px(96.))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.danger())
+                .bg(p.danger_tint())
+                .px(px(10.))
+                .py(px(6.))
+                .child(ui.body_sm(message.clone()).text_color(p.text()))
+                .into_any_element(),
+        )
     } else {
         None
     };
@@ -193,11 +206,42 @@ fn body(
         }))
 }
 
-fn footer(ui: &Ui, has_result: bool, busy: bool, cx: &Context<PromptLens>) -> impl IntoElement {
+fn footer(ui: &Ui, s: &AppState, has_result: bool, busy: bool, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
+    let bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .flex_none()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(p.border());
+    if busy {
+        return bar.child(
+            ui.btn_secondary("mini-cancel", ui.l.t("improve.cancel"))
+                .child(ui.kbd("Esc"))
+                .flex_none()
+                .on_click(cx.listener(|this, _, _window, cx| this.st.update(cx, |s, cx| s.cancel_enhance(cx)))),
+        );
+    }
+    if matches!(s.phase, Phase::Failed(_)) {
+        return bar
+            .child(
+                ui.btn_primary("mini-retry", ui.l.t("common.retry"), None)
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))),
+            )
+            .child(
+                ui.btn_secondary("mini-configure", ui.l.t("ui.configure_models"))
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_workbench_at(Tab::Models, window, cx))),
+            );
+    }
     let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
     let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
-    let enhance = if has_result || busy {
+    let enhance = if has_result {
         ui.btn_secondary("mini-enhance", enhance_label)
     } else {
         ui.btn_primary("mini-enhance", enhance_label, None)
@@ -207,17 +251,7 @@ fn footer(ui: &Ui, has_result: bool, busy: bool, cx: &Context<PromptLens>) -> im
     } else {
         ui.btn_secondary("mini-paste", paste_label)
     };
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .flex_none()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(8.))
-        .border_t_1()
-        .border_color(p.border())
-        .child(enhance.flex_none().on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))))
+    bar.child(enhance.flex_none().on_click(cx.listener(|this, _, _window, cx| this.enhance(cx))))
         .child(paste.flex_none().on_click(cx.listener(|this, _, window, cx| this.paste_back(window, cx))))
         .child(ui.btn_ghost("mini-copy", ui.l.t("ui.copy")).flex_none().on_click(cx.listener(
             |this, _, _window, cx| {
