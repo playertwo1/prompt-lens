@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/PromptLens-v0.1.2-windows-x64.zip"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20v0.1.2-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador do PromptLens v0.1.2"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/PromptLens-v0.1.2-windows-x64.exe"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20v0.1.2-475569?style=for-the-badge" alt="Baixar executável do PromptLens v0.1.2"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20latest-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador da versão mais recente do PromptLens"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20latest-475569?style=for-the-badge" alt="Baixar executável da versão mais recente do PromptLens"></a>
 </p>
 
 <p align="center">
@@ -65,7 +65,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
 
 Abra **PromptLens** pelo Menu Iniciar, pelo atalho na Área de Trabalho ou com <kbd>Win</kbd> + <kbd>R</kbd> → `promptlens`. Em **Configurações**, você pode ativar a inicialização com o Windows, gravar outro atalho e escolher entre português e inglês.
 
-O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/download/v0.1.2/SHA256SUMS.txt).
+O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/latest).
 
 ## Primeiro uso
 
@@ -164,10 +164,15 @@ O PromptLens usa Rust e GPUI. Para compilar no Windows, instale Git, Rust com Ca
 ```powershell
 git clone https://github.com/playertwo1/prompt-lens.git
 cd prompt-lens
+pre-commit install
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
 ```
+
+Antes de enviar alterações, consulte [AGENTS.md](AGENTS.md) para ver os comandos de formatação, Clippy, testes e hooks de `pre-commit` (incluindo os comandos para crates portáveis fora do Windows).
 
 Para atualizar a partir de um clone, rode `git pull --ff-only` e repita a compilação e a instalação.
 

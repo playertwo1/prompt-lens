@@ -106,7 +106,10 @@ pub(super) fn panel(
                 ui.label(if new {
                     format!("+ {}", r.model)
                 } else {
-                    active.map_or_else(|| format!("− {}", ui.l.t("ui.original")), |other| format!("− {}", other.model))
+                    active.map_or_else(
+                        || format!("− {}", ui.l.t("ui.original")),
+                        |other| format!("− {}", other.model),
+                    )
                 })
                 .text_color(color),
             )

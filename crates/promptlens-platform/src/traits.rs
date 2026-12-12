@@ -6,8 +6,14 @@ pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
 
 /// Atalhos sugeridos nas Configurações (um clique escolhe, salva e registra). Todos em forma
 /// canônica, para comparar com `HotkeySpec::to_string`.
-pub const PRESET_HOTKEYS: [&str; 6] =
-    ["Ctrl+Shift+Space", "Ctrl+Alt+P", "Ctrl+Shift+P", "Ctrl+Shift+E", "Alt+Shift+Space", "Ctrl+Alt+L"];
+pub const PRESET_HOTKEYS: [&str; 6] = [
+    "Ctrl+Shift+Space",
+    "Ctrl+Alt+P",
+    "Ctrl+Shift+P",
+    "Ctrl+Shift+E",
+    "Alt+Shift+Space",
+    "Ctrl+Alt+L",
+];
 
 /// Por que uma combinação gravada não vira atalho global.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +37,19 @@ pub struct HotkeySpec {
 }
 
 const NAMED_KEYS: &[&str] = &[
-    "Space", "Enter", "Tab", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "Up", "Down", "Left",
+    "Space",
+    "Enter",
+    "Tab",
+    "Backspace",
+    "Delete",
+    "Insert",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Up",
+    "Down",
+    "Left",
     "Right",
 ];
 
@@ -40,7 +58,13 @@ impl HotkeySpec {
     /// (maiúsculas, espaços e ordem são livres). Exige ao menos um modificador entre Ctrl, Alt e
     /// Win (Shift sozinho atrapalharia a digitação) e exatamente uma tecla.
     pub fn parse(value: &str) -> Result<Self, String> {
-        let mut spec = Self { ctrl: false, alt: false, shift: false, win: false, key: String::new() };
+        let mut spec = Self {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            win: false,
+            key: String::new(),
+        };
         for raw in value.split('+') {
             let part = raw.trim();
             if part.is_empty() {
@@ -56,15 +80,21 @@ impl HotkeySpec {
             match flag {
                 Some(flag) => {
                     if *flag {
-                        return Err(format!("atalho inválido '{value}': modificador repetido '{part}'"));
+                        return Err(format!(
+                            "atalho inválido '{value}': modificador repetido '{part}'"
+                        ));
                     }
                     *flag = true;
                 }
                 None => {
                     if !spec.key.is_empty() {
-                        return Err(format!("atalho inválido '{value}': mais de uma tecla ('{}' e '{part}')", spec.key));
+                        return Err(format!(
+                            "atalho inválido '{value}': mais de uma tecla ('{}' e '{part}')",
+                            spec.key
+                        ));
                     }
-                    spec.key = canonical_key(part).ok_or_else(|| format!("tecla não suportada '{part}'"))?;
+                    spec.key = canonical_key(part)
+                        .ok_or_else(|| format!("tecla não suportada '{part}'"))?;
                 }
             }
         }
@@ -72,7 +102,9 @@ impl HotkeySpec {
             return Err(format!("atalho inválido '{value}': falta a tecla"));
         }
         if !(spec.ctrl || spec.alt || spec.win) {
-            return Err(format!("atalho inválido '{value}': use ao menos Ctrl, Alt ou Win"));
+            return Err(format!(
+                "atalho inválido '{value}': use ao menos Ctrl, Alt ou Win"
+            ));
         }
         Ok(spec)
     }
@@ -80,18 +112,32 @@ impl HotkeySpec {
     /// Monta o atalho a partir de uma tecla pressionada (`key` no formato do gpui: `p`, `1`, `space`,
     /// `f5`) e dos modificadores seguros no momento. Aceita `A`–`Z`, `0`–`9`, `Space` e `F1`–`F12`,
     /// com ao menos Ctrl, Alt ou Win (a mesma regra de `parse`).
-    pub fn from_capture(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> Result<Self, CaptureError> {
+    pub fn from_capture(
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        win: bool,
+        key: &str,
+    ) -> Result<Self, CaptureError> {
         let canonical = canonical_key(key.trim())
             .filter(|k| {
                 k == "Space"
                     || (k.len() == 1)
-                    || k.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n))
+                    || k.strip_prefix('F')
+                        .and_then(|n| n.parse::<u8>().ok())
+                        .is_some_and(|n| (1..=12).contains(&n))
             })
             .ok_or_else(|| CaptureError::UnsupportedKey(key.to_string()))?;
         if !(ctrl || alt || win) {
             return Err(CaptureError::NeedsModifier);
         }
-        Ok(Self { ctrl, alt, shift, win, key: canonical })
+        Ok(Self {
+            ctrl,
+            alt,
+            shift,
+            win,
+            key: canonical,
+        })
     }
 
     pub fn fallback() -> Self {
@@ -105,7 +151,12 @@ impl HotkeySpec {
 
 impl fmt::Display for HotkeySpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (on, name) in [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift"), (self.win, "Win")] {
+        for (on, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.win, "Win"),
+        ] {
             if on {
                 write!(f, "{name}+")?;
             }
@@ -138,7 +189,10 @@ fn canonical_key(part: &str) -> Option<String> {
         "spacebar" => "space",
         other => other,
     };
-    NAMED_KEYS.iter().find(|k| k.eq_ignore_ascii_case(lower)).map(|k| (*k).to_string())
+    NAMED_KEYS
+        .iter()
+        .find(|k| k.eq_ignore_ascii_case(lower))
+        .map(|k| (*k).to_string())
 }
 
 /// Detalhes estruturados quando foi preciso usar o atalho de reserva (para localização na UI).
@@ -167,7 +221,13 @@ pub fn register_with_fallback(
     mut register: impl FnMut(&HotkeySpec) -> Result<(), String>,
 ) -> Result<HotkeyOutcome, String> {
     let first = match register(requested) {
-        Ok(()) => return Ok(HotkeyOutcome { active: requested.clone(), warning: None, fallback: None }),
+        Ok(()) => {
+            return Ok(HotkeyOutcome {
+                active: requested.clone(),
+                warning: None,
+                fallback: None,
+            });
+        }
         Err(e) => e,
     };
     let fallback = HotkeySpec::fallback();
@@ -228,7 +288,11 @@ pub enum PasteMode {
 impl PasteMode {
     /// Valores das preferências: `ctrl-v` e `ctrl-shift-v`; qualquer outro vira `Ctrl+V`.
     pub fn from_pref(value: &str) -> Self {
-        if value.trim().eq_ignore_ascii_case("ctrl-shift-v") { Self::CtrlShiftV } else { Self::CtrlV }
+        if value.trim().eq_ignore_ascii_case("ctrl-shift-v") {
+            Self::CtrlShiftV
+        } else {
+            Self::CtrlV
+        }
     }
 
     pub fn label(self) -> &'static str {
@@ -292,7 +356,11 @@ mod tests {
         for (input, canonical) in cases {
             let spec = HotkeySpec::parse(input).unwrap_or_else(|e| panic!("{input}: {e}"));
             assert_eq!(spec.to_string(), canonical, "{input}");
-            assert_eq!(HotkeySpec::parse(canonical).unwrap(), spec, "canônico faz round-trip");
+            assert_eq!(
+                HotkeySpec::parse(canonical).unwrap(),
+                spec,
+                "canônico faz round-trip"
+            );
         }
         let spec = HotkeySpec::parse("Ctrl+Alt+P").unwrap();
         assert!(spec.ctrl && spec.alt && !spec.shift && !spec.win && spec.key == "P");
@@ -310,7 +378,8 @@ mod tests {
             let spec = HotkeySpec::parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
             assert_eq!(spec.to_string(), text);
             // o que o gravador manda (minúsculas, como o gpui) dá o mesmo atalho
-            let captured = HotkeySpec::from_capture(true, true, false, false, &key.to_lowercase()).unwrap();
+            let captured =
+                HotkeySpec::from_capture(true, true, false, false, &key.to_lowercase()).unwrap();
             assert_eq!(captured, spec, "{key}");
         }
     }
@@ -319,14 +388,46 @@ mod tests {
     fn capture_requires_a_modifier_and_a_supported_key() {
         let ok = HotkeySpec::from_capture(true, true, false, false, "p").unwrap();
         assert_eq!(ok.to_string(), "Ctrl+Alt+P");
-        assert_eq!(HotkeySpec::from_capture(true, false, true, false, "space").unwrap().to_string(), "Ctrl+Shift+Space");
-        assert_eq!(HotkeySpec::from_capture(false, true, false, false, "f12").unwrap().to_string(), "Alt+F12");
-        assert_eq!(HotkeySpec::from_capture(false, false, false, true, "1").unwrap().to_string(), "Win+1");
+        assert_eq!(
+            HotkeySpec::from_capture(true, false, true, false, "space")
+                .unwrap()
+                .to_string(),
+            "Ctrl+Shift+Space"
+        );
+        assert_eq!(
+            HotkeySpec::from_capture(false, true, false, false, "f12")
+                .unwrap()
+                .to_string(),
+            "Alt+F12"
+        );
+        assert_eq!(
+            HotkeySpec::from_capture(false, false, false, true, "1")
+                .unwrap()
+                .to_string(),
+            "Win+1"
+        );
         // sem Ctrl/Alt/Win (Shift sozinho não conta)
-        assert_eq!(HotkeySpec::from_capture(false, false, true, false, "p"), Err(CaptureError::NeedsModifier));
-        assert_eq!(HotkeySpec::from_capture(false, false, false, false, "f5"), Err(CaptureError::NeedsModifier));
+        assert_eq!(
+            HotkeySpec::from_capture(false, false, true, false, "p"),
+            Err(CaptureError::NeedsModifier)
+        );
+        assert_eq!(
+            HotkeySpec::from_capture(false, false, false, false, "f5"),
+            Err(CaptureError::NeedsModifier)
+        );
         // teclas fora do conjunto do gravador
-        for bad in ["enter", "tab", "up", "escape", "f13", "f0", "ç", "", "pageup", "backspace"] {
+        for bad in [
+            "enter",
+            "tab",
+            "up",
+            "escape",
+            "f13",
+            "f0",
+            "ç",
+            "",
+            "pageup",
+            "backspace",
+        ] {
             assert_eq!(
                 HotkeySpec::from_capture(true, false, false, false, bad),
                 Err(CaptureError::UnsupportedKey(bad.to_string())),
@@ -340,7 +441,9 @@ mod tests {
         for preset in PRESET_HOTKEYS {
             assert_eq!(HotkeySpec::parse(preset).unwrap().to_string(), preset);
         }
-        assert!(PRESET_HOTKEYS.contains(&DEFAULT_HOTKEY) && PRESET_HOTKEYS.contains(&FALLBACK_HOTKEY));
+        assert!(
+            PRESET_HOTKEYS.contains(&DEFAULT_HOTKEY) && PRESET_HOTKEYS.contains(&FALLBACK_HOTKEY)
+        );
     }
 
     #[test]
@@ -368,20 +471,47 @@ mod tests {
             |k| log.borrow_mut().push(format!("unregister {k}")),
             |k| {
                 log.borrow_mut().push(format!("register {k}"));
-                if k == "busy" { Err("em uso".into()) } else { Ok(()) }
+                if k == "busy" {
+                    Err("em uso".into())
+                } else {
+                    Ok(())
+                }
             },
         );
         assert_eq!(result, Err("em uso".to_string()));
-        assert_eq!(*log.borrow(), ["unregister old", "register busy", "register old"]);
+        assert_eq!(
+            *log.borrow(),
+            ["unregister old", "register busy", "register old"]
+        );
         // sem anterior: só tenta o novo
         log.borrow_mut().clear();
         let none: Option<&String> = None;
-        assert!(swap_registration(none, &"busy".to_string(), |_| unreachable!(), |_| Err("x".into())).is_err());
+        assert!(
+            swap_registration(
+                none,
+                &"busy".to_string(),
+                |_| unreachable!(),
+                |_| Err("x".into())
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn rejects_invalid_hotkeys() {
-        for bad in ["", "Space", "P", "Shift+P", "Ctrl+", "Ctrl+Shift", "Ctrl+Ctrl+P", "Ctrl+A+B", "Ctrl+Ç", "Ctrl+F25", "Ctrl++"] {
+        for bad in [
+            "",
+            "Space",
+            "P",
+            "Shift+P",
+            "Ctrl+",
+            "Ctrl+Shift",
+            "Ctrl+Ctrl+P",
+            "Ctrl+A+B",
+            "Ctrl+Ç",
+            "Ctrl+F25",
+            "Ctrl++",
+        ] {
             assert!(HotkeySpec::parse(bad).is_err(), "deveria rejeitar '{bad}'");
         }
     }
@@ -392,13 +522,21 @@ mod tests {
         let mut tried = Vec::new();
         let outcome = register_with_fallback(&requested, |spec| {
             tried.push(spec.to_string());
-            if spec.to_string() == "Ctrl+Shift+Space" { Err("em uso".into()) } else { Ok(()) }
+            if spec.to_string() == "Ctrl+Shift+Space" {
+                Err("em uso".into())
+            } else {
+                Ok(())
+            }
         })
         .unwrap();
         assert_eq!(tried, ["Ctrl+Shift+Space", "Ctrl+Alt+P"]);
         assert_eq!(outcome.active, HotkeySpec::fallback());
         let warning = outcome.warning.unwrap();
-        assert!(warning.contains("Ctrl+Shift+Space") && warning.contains("Ctrl+Alt+P") && warning.contains("ocupado"));
+        assert!(
+            warning.contains("Ctrl+Shift+Space")
+                && warning.contains("Ctrl+Alt+P")
+                && warning.contains("ocupado")
+        );
     }
 
     #[test]
@@ -423,6 +561,8 @@ mod tests {
         assert_eq!(PasteMode::from_pref("ctrl-v"), PasteMode::CtrlV);
         assert_eq!(PasteMode::from_pref("???"), PasteMode::CtrlV);
         assert!(uipi_blocks(true, false));
-        assert!(!uipi_blocks(true, true) && !uipi_blocks(false, false) && !uipi_blocks(false, true));
+        assert!(
+            !uipi_blocks(true, true) && !uipi_blocks(false, false) && !uipi_blocks(false, true)
+        );
     }
 }

@@ -47,12 +47,18 @@ impl EnvKeyFallback {
         if !self.allowed || !ENV_KEY_VARS.contains(&var) {
             return None;
         }
-        env(var).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        env(var)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     }
 
     /// Variáveis permitidas que existem agora no ambiente (para mostrar na UI: nunca os valores).
     pub fn present(&self) -> Vec<&'static str> {
-        ENV_KEY_VARS.iter().copied().filter(|v| self.get(v).is_some()).collect()
+        ENV_KEY_VARS
+            .iter()
+            .copied()
+            .filter(|v| self.get(v).is_some())
+            .collect()
     }
 }
 
@@ -68,7 +74,10 @@ impl SecretStore for MemorySecretStore {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.values.lock().unwrap().insert(key.to_string(), value.to_string());
+        self.values
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), value.to_string());
         Ok(())
     }
 
@@ -114,12 +123,16 @@ impl SecretStore for WindowsSecretStore {
 impl WindowsSecretStore {
     /// Usa o serviço padrão `PromptLens`.
     pub fn new() -> Self {
-        Self { service: SERVICE.to_string() }
+        Self {
+            service: SERVICE.to_string(),
+        }
     }
 
     /// Serviço personalizado (testes usam um nome único para não tocar nas chaves reais).
     pub fn with_service(service: impl Into<String>) -> Self {
-        Self { service: service.into() }
+        Self {
+            service: service.into(),
+        }
     }
 
     fn entry(&self, key: &str) -> Result<keyring::Entry, String> {
@@ -148,7 +161,9 @@ impl SecretStore for WindowsSecretStore {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.entry(key)?.set_password(value).map_err(|e| format!("Credential Manager: {e}"))
+        self.entry(key)?
+            .set_password(value)
+            .map_err(|e| format!("Credential Manager: {e}"))
     }
 
     fn delete(&self, key: &str) -> Result<(), String> {
@@ -171,25 +186,47 @@ mod tests {
     #[test]
     fn env_fallback_is_off_unless_opted_in() {
         let env = env_of(&[("OPENAI_API_KEY", "sk-from-env")]);
-        assert_eq!(EnvKeyFallback::new(false).get_from("OPENAI_API_KEY", &env), None);
-        assert_eq!(EnvKeyFallback::new(true).get_from("OPENAI_API_KEY", &env).as_deref(), Some("sk-from-env"));
+        assert_eq!(
+            EnvKeyFallback::new(false).get_from("OPENAI_API_KEY", &env),
+            None
+        );
+        assert_eq!(
+            EnvKeyFallback::new(true)
+                .get_from("OPENAI_API_KEY", &env)
+                .as_deref(),
+            Some("sk-from-env")
+        );
         assert!(!EnvKeyFallback::new(false).is_allowed());
     }
 
     #[test]
     fn env_fallback_only_reads_the_allow_list() {
-        let env = env_of(&[("AWS_SECRET_ACCESS_KEY", "nope"), ("PATH", "x"), ("GROQ_API_KEY", "  gsk-1  "), ("MISTRAL_API_KEY", "   ")]);
+        let env = env_of(&[
+            ("AWS_SECRET_ACCESS_KEY", "nope"),
+            ("PATH", "x"),
+            ("GROQ_API_KEY", "  gsk-1  "),
+            ("MISTRAL_API_KEY", "   "),
+        ]);
         let f = EnvKeyFallback::new(true);
         assert_eq!(f.get_from("AWS_SECRET_ACCESS_KEY", &env), None);
         assert_eq!(f.get_from("PATH", &env), None);
-        assert_eq!(f.get_from("GROQ_API_KEY", &env).as_deref(), Some("gsk-1"), "aparado");
+        assert_eq!(
+            f.get_from("GROQ_API_KEY", &env).as_deref(),
+            Some("gsk-1"),
+            "aparado"
+        );
         assert_eq!(f.get_from("MISTRAL_API_KEY", &env), None, "vazia não conta");
         assert_eq!(f.get_from("OPENROUTER_API_KEY", &env), None);
     }
 
     #[test]
     fn env_var_list_matches_the_presets() {
-        for var in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"] {
+        for var in [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "OPENROUTER_API_KEY",
+        ] {
             assert!(ENV_KEY_VARS.contains(&var), "{var}");
         }
         assert_eq!(ENV_KEY_VARS.len(), 7);
@@ -223,8 +260,17 @@ mod tests {
         }
 
         fn scoped(keys: &'static [&'static str]) -> Scoped {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            Scoped(WindowsSecretStore::with_service(format!("PromptLens-test-{}-{nanos}", std::process::id())), keys)
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Scoped(
+                WindowsSecretStore::with_service(format!(
+                    "PromptLens-test-{}-{nanos}",
+                    std::process::id()
+                )),
+                keys,
+            )
         }
 
         #[test]
@@ -234,14 +280,26 @@ mod tests {
             assert_eq!(store.get("apiKey.openai-1").unwrap(), None);
             store.set("apiKey.openai-1", "sk-test-secret-123").unwrap();
             store.set("apiKey.groq", "gsk-other").unwrap();
-            assert_eq!(store.get("apiKey.openai-1").unwrap().as_deref(), Some("sk-test-secret-123"));
-            assert_eq!(store.get("apiKey.groq").unwrap().as_deref(), Some("gsk-other"));
+            assert_eq!(
+                store.get("apiKey.openai-1").unwrap().as_deref(),
+                Some("sk-test-secret-123")
+            );
+            assert_eq!(
+                store.get("apiKey.groq").unwrap().as_deref(),
+                Some("gsk-other")
+            );
             store.set("apiKey.openai-1", "sk-rotated").unwrap();
-            assert_eq!(store.get("apiKey.openai-1").unwrap().as_deref(), Some("sk-rotated"));
+            assert_eq!(
+                store.get("apiKey.openai-1").unwrap().as_deref(),
+                Some("sk-rotated")
+            );
             store.delete("apiKey.openai-1").unwrap();
             assert_eq!(store.get("apiKey.openai-1").unwrap(), None);
             store.delete("apiKey.openai-1").unwrap();
-            assert_eq!(store.get("apiKey.groq").unwrap().as_deref(), Some("gsk-other"));
+            assert_eq!(
+                store.get("apiKey.groq").unwrap().as_deref(),
+                Some("gsk-other")
+            );
         }
 
         #[test]
@@ -249,9 +307,13 @@ mod tests {
             let s = scoped(&["apiKey.disk-check"]);
             let dir = tempfile::tempdir().unwrap();
             let before = std::fs::read_dir(dir.path()).unwrap().count();
-            s.0.set("apiKey.disk-check", "sk-never-on-disk-987654321").unwrap();
+            s.0.set("apiKey.disk-check", "sk-never-on-disk-987654321")
+                .unwrap();
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
-            assert_eq!(s.0.get("apiKey.disk-check").unwrap().as_deref(), Some("sk-never-on-disk-987654321"));
+            assert_eq!(
+                s.0.get("apiKey.disk-check").unwrap().as_deref(),
+                Some("sk-never-on-disk-987654321")
+            );
         }
 
         #[test]

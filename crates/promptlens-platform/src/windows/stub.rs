@@ -4,7 +4,9 @@ use crate::autostart::RunKeyStore;
 use crate::geometry::Corner;
 use crate::opener::OpenRequest;
 use crate::terminal::LaunchRequest;
-use crate::traits::{FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher};
+use crate::traits::{
+    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayLabels {
@@ -108,7 +110,7 @@ impl FileOpener for WindowsFileOpener {
 }
 
 #[derive(Default)]
-pub struct RegistryRunKey;
+pub struct RegistryRunKey(());
 
 impl RunKeyStore for RegistryRunKey {
     fn get(&self, _name: &str) -> Result<Option<String>, String> {

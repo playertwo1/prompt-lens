@@ -91,12 +91,18 @@ pub fn built_in_structures() -> Vec<Structure> {
 
 /// Procura primeiro nas embutidas e depois nas personalizadas.
 pub fn find_structure(id: &str, custom: &[Structure]) -> Option<Structure> {
-    built_in_structures().into_iter().find(|s| s.id == id).or_else(|| custom.iter().find(|s| s.id == id).cloned())
+    built_in_structures()
+        .into_iter()
+        .find(|s| s.id == id)
+        .or_else(|| custom.iter().find(|s| s.id == id).cloned())
 }
 
 /// Escopo de um projeto a partir da chave canônica (ver `storage::canonical_project_key`).
 pub fn project_scope(canonical_path: &str) -> String {
-    let path: String = canonical_path.chars().take(SCOPE_CHARS - PROJECT_SCOPE.len()).collect();
+    let path: String = canonical_path
+        .chars()
+        .take(SCOPE_CHARS - PROJECT_SCOPE.len())
+        .collect();
     format!("{PROJECT_SCOPE}{path}")
 }
 
@@ -139,8 +145,13 @@ pub fn sanitize_structures(list: Vec<Structure>) -> Vec<Structure> {
     let mut out = Vec::new();
     for mut s in list {
         s.label = s.label.trim().to_string();
-        s.sections =
-            s.sections.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(MAX_SECTIONS).collect();
+        s.sections = s
+            .sections
+            .iter()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .take(MAX_SECTIONS)
+            .collect();
         if s.id.is_empty() || s.label.is_empty() || s.sections.is_empty() || seen.contains(&s.id) {
             continue;
         }
@@ -156,8 +167,14 @@ pub fn sanitize_structures(list: Vec<Structure>) -> Vec<Structure> {
 /// Modo rápido exibido na barra flutuante: um estilo ou uma estrutura.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickMode {
-    Style { id: &'static str, label: &'static str },
-    Structure { id: String, label: String },
+    Style {
+        id: &'static str,
+        label: &'static str,
+    },
+    Structure {
+        id: String,
+        label: String,
+    },
 }
 
 impl QuickMode {
@@ -175,13 +192,19 @@ pub fn quick_modes(custom: &[Structure]) -> Vec<QuickMode> {
     let mut modes: Vec<QuickMode> = crate::prompts::Style::ALL
         .iter()
         .filter(|s| **s != crate::prompts::Style::Custom)
-        .map(|s| QuickMode::Style { id: s.as_str(), label: s.label() })
+        .map(|s| QuickMode::Style {
+            id: s.as_str(),
+            label: s.label(),
+        })
         .collect();
     modes.extend(
         built_in_structures()
             .into_iter()
             .chain(custom.iter().cloned())
-            .map(|s| QuickMode::Structure { id: s.id, label: s.label }),
+            .map(|s| QuickMode::Structure {
+                id: s.id,
+                label: s.label,
+            }),
     );
     modes
 }
@@ -191,13 +214,21 @@ mod tests {
     use super::*;
 
     fn rule(scope: &str) -> Rule {
-        Rule { id: "r1".into(), text: "use pnpm".into(), scope: scope.into(), enabled: true }
+        Rule {
+            id: "r1".into(),
+            text: "use pnpm".into(),
+            scope: scope.into(),
+            enabled: true,
+        }
     }
 
     #[test]
     fn built_in_structures_match_the_fork() {
         let s = built_in_structures();
-        assert_eq!(s.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["brief", "steps", "spec", "plan"]);
+        assert_eq!(
+            s.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["brief", "steps", "spec", "plan"]
+        );
         assert_eq!(s[0].label, "Task brief");
         assert_eq!(s[0].sections.len(), 7);
         assert_eq!(s[1].sections, ["Goal", "Steps", "Verify"]);
@@ -224,17 +255,32 @@ mod tests {
         let mut off = rule("");
         off.enabled = false;
         off.text = "disabled".into();
-        let proj = Rule { text: "only here".into(), ..rule(&project_scope("p")) };
-        let elsewhere = Rule { text: "elsewhere".into(), ..rule(&project_scope("q")) };
+        let proj = Rule {
+            text: "only here".into(),
+            ..rule(&project_scope("p"))
+        };
+        let elsewhere = Rule {
+            text: "elsewhere".into(),
+            ..rule(&project_scope("q"))
+        };
         let list = vec![rule(""), off, proj, elsewhere];
-        assert_eq!(applicable_rules(&list, "ws", Some("p")), ["use pnpm", "only here"]);
+        assert_eq!(
+            applicable_rules(&list, "ws", Some("p")),
+            ["use pnpm", "only here"]
+        );
         assert_eq!(applicable_rules(&list, "ws", None), ["use pnpm"]);
     }
 
     #[test]
     fn sanitize_rules_enforces_limits() {
-        let long = Rule { text: "x".repeat(900), ..rule("") };
-        let empty = Rule { text: "   ".into(), ..rule("") };
+        let long = Rule {
+            text: "x".repeat(900),
+            ..rule("")
+        };
+        let empty = Rule {
+            text: "   ".into(),
+            ..rule("")
+        };
         let out = sanitize_rules(vec![long, empty, rule("")]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].text.chars().count(), MAX_RULE_CHARS);
@@ -244,9 +290,21 @@ mod tests {
 
     #[test]
     fn sanitize_structures_rejects_conflicts_and_caps_sections() {
-        let ok = Structure { id: "mine".into(), label: "Mine".into(), sections: (0..20).map(|i| format!("S{i}")).collect() };
-        let clash = Structure { id: "spec".into(), label: "x".into(), sections: vec!["a".into()] };
-        let blank = Structure { id: "b".into(), label: "b".into(), sections: vec!["  ".into()] };
+        let ok = Structure {
+            id: "mine".into(),
+            label: "Mine".into(),
+            sections: (0..20).map(|i| format!("S{i}")).collect(),
+        };
+        let clash = Structure {
+            id: "spec".into(),
+            label: "x".into(),
+            sections: vec!["a".into()],
+        };
+        let blank = Structure {
+            id: "b".into(),
+            label: "b".into(),
+            sections: vec!["  ".into()],
+        };
         let out = sanitize_structures(vec![ok, clash, blank]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].sections.len(), MAX_SECTIONS);

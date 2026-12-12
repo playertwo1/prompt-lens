@@ -3,7 +3,10 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     // --- app / navigation ---
     ("app.name", "PromptLens"),
-    ("app.tagline", "Turn rough ideas into prompts your coding agent can run"),
+    (
+        "app.tagline",
+        "Turn rough ideas into prompts your coding agent can run",
+    ),
     ("nav.improve", "Improve"),
     ("nav.models", "Models & fallback"),
     ("nav.rules", "Rules & structures"),
@@ -13,7 +16,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tray.toggle_mode", "Switch mode"),
     ("tray.exit", "Exit"),
     // --- improve ---
-    ("improve.placeholder", "Describe what you want the agent to do…"),
+    (
+        "improve.placeholder",
+        "Describe what you want the agent to do…",
+    ),
     ("improve.button", "Improve"),
     ("improve.improving", "Improving…"),
     ("improve.cancel", "Cancel"),
@@ -23,7 +29,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("improve.result", "Improved prompt"),
     ("improve.original", "Original request"),
     ("improve.used_model", "Model: {model} ({ms} ms)"),
-    ("improve.fallback_used", "{from} failed ({reason}); answered by {to}"),
+    (
+        "improve.fallback_used",
+        "{from} failed ({reason}); answered by {to}",
+    ),
     ("improve.copied", "Copied to the clipboard"),
     ("improve.pasted", "Pasted into the previous window"),
     // --- quick modes / styles ---
@@ -55,7 +64,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("context.pin", "Pin project"),
     ("context.unpin", "Unpin project"),
     ("context.items", "{count} context items"),
-    ("context.secrets_masked", "{count} secrets masked before sending"),
+    (
+        "context.secrets_masked",
+        "{count} secrets masked before sending",
+    ),
     ("context.skills", "Skills and commands"),
     ("context.attach", "Attach image or file"),
     ("context.attach_limit", "Up to {max} images, {mb} MB each"),
@@ -68,7 +80,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("models.preferred", "Preferred"),
     ("models.fallback", "Fallback chain"),
     ("models.fallback_on", "Fall back on"),
-    ("models.fallback_transient", "Timeouts, rate limits and server errors"),
+    (
+        "models.fallback_transient",
+        "Timeouts, rate limits and server errors",
+    ),
     ("models.fallback_any", "Any error"),
     ("models.timeout", "Timeout per model (seconds)"),
     ("models.refresh_catalog", "Refresh model list"),
@@ -76,11 +91,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("models.cli_found", "{name} found at {path}"),
     ("models.cli_missing", "{name} not found in PATH"),
     ("models.latency", "Average latency: {ms} ms"),
-    ("models.key_stored", "API key stored in Windows Credential Manager"),
+    (
+        "models.key_stored",
+        "API key stored in Windows Credential Manager",
+    ),
     ("models.key_env", "Using the {var} environment variable"),
     ("models.key_missing", "No API key"),
     ("models.key_subscription", "Uses your subscription (no key)"),
-    ("models.allow_env", "Allow API keys from environment variables"),
+    (
+        "models.allow_env",
+        "Allow API keys from environment variables",
+    ),
     ("models.test", "Test connection"),
     // --- rules & structures ---
     ("rules.tab_rules", "Rules"),
@@ -93,7 +114,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.scope_project", "Project"),
     ("rules.empty", "No rules yet."),
     ("rules.struct_new", "New structure"),
-    ("rules.struct_sub", "Choose the sections of the final prompt."),
+    (
+        "rules.struct_sub",
+        "Choose the sections of the final prompt.",
+    ),
     ("rules.struct_name", "Structure name"),
     ("rules.struct_sections", "Sections, one per line"),
     ("rules.default", "Default"),
@@ -102,11 +126,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.global", "Global rules"),
     ("rules.project", "Rules for this project"),
     ("rules.add", "Add rule"),
-    ("rules.placeholder", "A rule the improved prompt must always follow"),
+    (
+        "rules.placeholder",
+        "A rule the improved prompt must always follow",
+    ),
     ("rules.limit", "Up to {max} characters"),
     ("structures.title", "Prompt structures"),
     ("structures.add", "New structure"),
-    ("structures.sections", "Sections (one per line, up to {max})"),
+    (
+        "structures.sections",
+        "Sections (one per line, up to {max})",
+    ),
     // --- history ---
     ("history.title", "History"),
     ("history.search", "Search history"),
@@ -125,7 +155,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.hotkey", "Global shortcut"),
     ("settings.theme", "Theme"),
     ("settings.privacy", "Privacy"),
-    ("settings.privacy_note", "Everything stays on this computer. Keys live in Windows Credential Manager and never in files."),
+    (
+        "settings.privacy_note",
+        "Everything stays on this computer. Keys live in Windows Credential Manager and never in files.",
+    ),
     ("settings.data_folder", "Data folder"),
     ("settings.open_folder", "Open folder"),
     ("settings.export", "Export history"),
@@ -138,29 +171,71 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("common.retry", "Try again"),
     ("common.loading", "Loading…"),
     // --- notes ---
-    ("note.command_only", "The prompt is just a command, so it was left as it is."),
-    ("note.project_files_off", "Project files are turned off; only your request was used."),
-    ("note.no_project", "No project selected; the prompt was improved without project context."),
+    (
+        "note.command_only",
+        "The prompt is just a command, so it was left as it is.",
+    ),
+    (
+        "note.project_files_off",
+        "Project files are turned off; only your request was used.",
+    ),
+    (
+        "note.no_project",
+        "No project selected; the prompt was improved without project context.",
+    ),
     // --- errors ---
-    ("error.https_only", "Only https:// addresses are allowed (http:// works only for localhost)."),
-    ("error.key_in_url", "Put the API key in the key field, not in the address."),
+    (
+        "error.https_only",
+        "Only https:// addresses are allowed (http:// works only for localhost).",
+    ),
+    (
+        "error.key_in_url",
+        "Put the API key in the key field, not in the address.",
+    ),
     ("error.invalid_url", "The address is not a valid URL."),
     ("error.no_key", "This model needs an API key."),
-    ("error.no_key_env", "No API key found. Add one, or allow the {var} environment variable."),
+    (
+        "error.no_key_env",
+        "No API key found. Add one, or allow the {var} environment variable.",
+    ),
     ("error.refused", "The model refused to answer this request."),
-    ("error.cut_off", "The answer was cut off at the token limit. Raise the limit or shorten the request."),
+    (
+        "error.cut_off",
+        "The answer was cut off at the token limit. Raise the limit or shorten the request.",
+    ),
     ("error.empty_answer", "The model returned an empty answer."),
     ("error.http", "The provider returned an error."),
     ("error.network", "Could not reach the provider."),
-    ("error.bad_response", "The provider sent an unexpected response."),
+    (
+        "error.bad_response",
+        "The provider sent an unexpected response.",
+    ),
     ("error.model_timeout", "The model took too long to answer."),
     ("error.cancelled", "Cancelled."),
-    ("error.no_model_ran", "No model was available to run. Check the enabled models."),
-    ("error.not_api_profile", "This profile is not an API provider."),
-    ("error.not_cli_profile", "This profile is not a command-line tool."),
+    (
+        "error.no_model_ran",
+        "No model was available to run. Check the enabled models.",
+    ),
+    (
+        "error.not_api_profile",
+        "This profile is not an API provider.",
+    ),
+    (
+        "error.not_cli_profile",
+        "This profile is not a command-line tool.",
+    ),
     ("error.cli_empty", "The command-line tool returned nothing."),
-    ("error.cli_sign_in", "Sign in to the command-line tool first, then try again."),
+    (
+        "error.cli_sign_in",
+        "Sign in to the command-line tool first, then try again.",
+    ),
     ("error.cli_failed", "The command-line tool failed."),
-    ("error.cli_not_found", "The command-line tool was not found. Install it or add it to PATH."),
-    ("error.cli_unsafe_arg", "An argument contains characters that are not allowed."),
+    (
+        "error.cli_not_found",
+        "The command-line tool was not found. Install it or add it to PATH.",
+    ),
+    (
+        "error.cli_unsafe_arg",
+        "An argument contains characters that are not allowed.",
+    ),
 ];

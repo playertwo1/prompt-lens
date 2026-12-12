@@ -1,5 +1,4 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![allow(dead_code)]
 mod app;
 mod backend;
 mod engine;
@@ -13,12 +12,15 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, StartupWarning, bind_keys, close_window, focus_editor, install_rebind_channel,
-    install_tray_label_channel, mode_min_size, mode_size, push_startup_warning, set_active_hotkey, tray_labels,
-    trim_when_idle,
+    PasteKind, PromptLens, StartupWarning, bind_keys, close_window, focus_editor,
+    install_rebind_channel, install_tray_label_channel, mode_min_size, mode_size,
+    push_startup_warning, set_active_hotkey, tray_labels, trim_when_idle,
 };
 use async_channel::Sender;
-use gpui::{App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, prelude::*};
+use gpui::{
+    App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
+    prelude::*,
+};
 use gpui_component::Root;
 use promptlens_platform::{
     traits::HotkeySpec,
@@ -173,7 +175,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     });
     if let Err(error) = &*hotkey {
         eprintln!("PromptLens: {error}");
-        push_startup_warning(StartupWarning::HotkeyFailed { error: error.clone() });
+        push_startup_warning(StartupWarning::HotkeyFailed {
+            error: error.clone(),
+        });
     }
     if tray_only {
         trim_when_idle(cx).await;
@@ -181,9 +185,11 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     let mut handle = None::<WindowHandle<Root>>;
     if !tray_only {
         handle = Some(
-            cx.update(|cx| open_window(cx, Mode::Floating, WindowsPasteBack::capture(), None, None))
-                .await
-                .map_err(|e| e.to_string())?,
+            cx.update(|cx| {
+                open_window(cx, Mode::Floating, WindowsPasteBack::capture(), None, None)
+            })
+            .await
+            .map_err(|e| e.to_string())?,
         );
     }
 
@@ -197,7 +203,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
         // Precisa rodar antes de o PromptLens tomar o foco.
         let selection = if !toggle && !mini && ui_prefs().capture_selection {
-            cx.background_executor().spawn(async move { target.capture_selected_text() }).await
+            cx.background_executor()
+                .spawn(async move { target.capture_selected_text() })
+                .await
         } else {
             None
         };
@@ -308,7 +316,7 @@ fn main() -> std::process::ExitCode {
                     eprintln!("PromptLens: {error}");
                     run_failed.set(true);
                 }
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });

@@ -21,13 +21,19 @@ pub fn run_command(exe: &Path) -> String {
 }
 
 pub fn set_autostart(store: &dyn RunKeyStore, enabled: bool, exe: &Path) -> Result<(), String> {
-    if enabled { store.set(RUN_VALUE_NAME, &run_command(exe)) } else { store.remove(RUN_VALUE_NAME) }
+    if enabled {
+        store.set(RUN_VALUE_NAME, &run_command(exe))
+    } else {
+        store.remove(RUN_VALUE_NAME)
+    }
 }
 
 /// Ligado só se o valor existe **e** aponta para este executável (um caminho antigo conta como
 /// desligado, e religar corrige).
 pub fn is_autostart_enabled(store: &dyn RunKeyStore, exe: &Path) -> Result<bool, String> {
-    Ok(store.get(RUN_VALUE_NAME)?.is_some_and(|v| v.eq_ignore_ascii_case(&run_command(exe))))
+    Ok(store
+        .get(RUN_VALUE_NAME)?
+        .is_some_and(|v| v.eq_ignore_ascii_case(&run_command(exe))))
 }
 
 #[cfg(test)]
@@ -59,7 +65,10 @@ mod tests {
         let exe = Path::new(r"C:\Apps\PromptLens\promptlens.exe");
         assert!(!is_autostart_enabled(&store, exe).unwrap());
         set_autostart(&store, true, exe).unwrap();
-        assert_eq!(store.get(RUN_VALUE_NAME).unwrap().unwrap(), r#""C:\Apps\PromptLens\promptlens.exe" --tray"#);
+        assert_eq!(
+            store.get(RUN_VALUE_NAME).unwrap().unwrap(),
+            r#""C:\Apps\PromptLens\promptlens.exe" --tray"#
+        );
         assert!(is_autostart_enabled(&store, exe).unwrap());
         set_autostart(&store, false, exe).unwrap();
         assert!(!is_autostart_enabled(&store, exe).unwrap());

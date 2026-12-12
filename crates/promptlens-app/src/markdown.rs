@@ -3,8 +3,8 @@
 
 use crate::theme::{Fonts, Palette, TEXT_BODY, TEXT_SMALL};
 use gpui::{
-    AnyElement, Div, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, div,
-    px,
+    AnyElement, Div, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString, Styled,
+    StyledText, div, px,
 };
 use std::ops::Range;
 
@@ -41,9 +41,17 @@ pub fn parse(text: &str) -> Vec<Block> {
                 out.push(Block::Gap);
             }
         } else if trimmed.starts_with('#') {
-            out.push(Block::Heading(trimmed.trim_start_matches('#').trim().trim_end_matches(':').to_string()));
-        } else if let Some(rest) =
-            trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• "))
+            out.push(Block::Heading(
+                trimmed
+                    .trim_start_matches('#')
+                    .trim()
+                    .trim_end_matches(':')
+                    .to_string(),
+            ));
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
         {
             out.push(Block::Bullet(rest.to_string()));
         } else if let Some((num, rest)) = numbered(trimmed) {
@@ -66,7 +74,9 @@ fn numbered(line: &str) -> Option<(String, String)> {
     if digits.is_empty() || digits.len() > 3 {
         return None;
     }
-    let rest = line[digits.len()..].strip_prefix(". ").or_else(|| line[digits.len()..].strip_prefix(") "))?;
+    let rest = line[digits.len()..]
+        .strip_prefix(". ")
+        .or_else(|| line[digits.len()..].strip_prefix(") "))?;
     Some((format!("{digits}."), rest.to_string()))
 }
 
@@ -104,7 +114,10 @@ pub struct ParsedInline {
 impl ParsedInline {
     pub fn parse(text: &str) -> Self {
         let (plain, code_ranges) = inline_code(text);
-        Self { plain: SharedString::from(plain), code_ranges }
+        Self {
+            plain: SharedString::from(plain),
+            code_ranges,
+        }
     }
 }
 
@@ -132,7 +145,9 @@ impl ParsedMarkdown {
             .map(|block| match block {
                 Block::Heading(h) => ParsedBlock::Heading(SharedString::from(h)),
                 Block::Bullet(t) => ParsedBlock::Bullet(ParsedInline::parse(&t)),
-                Block::Numbered(n, t) => ParsedBlock::Numbered(SharedString::from(n), ParsedInline::parse(&t)),
+                Block::Numbered(n, t) => {
+                    ParsedBlock::Numbered(SharedString::from(n), ParsedInline::parse(&t))
+                }
                 Block::Paragraph(t) => ParsedBlock::Paragraph(ParsedInline::parse(&t)),
                 Block::Code(lines) => ParsedBlock::Code(
                     lines
@@ -143,7 +158,10 @@ impl ParsedMarkdown {
                 Block::Gap => ParsedBlock::Gap,
             })
             .collect();
-        Self { blocks, is_long: text.chars().count() > 900 }
+        Self {
+            blocks,
+            is_long: text.chars().count() > 900,
+        }
     }
 }
 
@@ -189,7 +207,13 @@ pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> Any
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(div().text_size(px(TEXT_BODY)).line_height(px(20.)).text_color(p.muted()).child("•"))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_BODY))
+                            .line_height(px(20.))
+                            .text_color(p.muted())
+                            .child("•"),
+                    )
                     .child(render_inline(p, t, TEXT_BODY, p.text()).flex_1().min_w_0()),
             ),
             ParsedBlock::Numbered(n, t) => col.child(
@@ -229,18 +253,15 @@ pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> Any
     col.into_any_element()
 }
 
-/// Desenha o markdown como uma coluna de blocos.
-pub fn render(p: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
-    render_parsed(p, fonts, &ParsedMarkdown::parse(text))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_the_stitch_result_structure() {
-        let blocks = parse("## Goal\nFix `paste` now.\n\n## Requirements\n1. First\n2. Second\n- bullet\n```\ncode\n```");
+        let blocks = parse(
+            "## Goal\nFix `paste` now.\n\n## Requirements\n1. First\n2. Second\n- bullet\n```\ncode\n```",
+        );
         assert_eq!(blocks[0], Block::Heading("Goal".into()));
         assert_eq!(blocks[1], Block::Paragraph("Fix `paste` now.".into()));
         assert_eq!(blocks[2], Block::Gap);
