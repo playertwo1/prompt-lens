@@ -134,20 +134,24 @@ pub(super) fn panel(
         .when_some(active, |d, other| {
             let other = other.clone();
             d.child(
-                ui.btn_secondary("use-previous", ui.l.t("ui.use_version"), this.focus.get("use-previous", cx))
-                    .on_activate(cx, move |this, _, cx| {
-                        this.st.update(cx, |s, cx| {
-                            if let Some(current) = s.result.replace(other.clone()) {
-                                s.undo.push(crate::state::UndoEntry {
-                                    text: current.original.clone(),
-                                    result: Some(current),
-                                });
-                            }
-                            cx.notify();
-                        });
-                        this.comparing = false;
+                ui.btn_secondary(
+                    "use-previous",
+                    ui.l.t("ui.use_version"),
+                    this.focus.get("use-previous", cx),
+                )
+                .on_activate(cx, move |this, _, cx| {
+                    this.st.update(cx, |s, cx| {
+                        if let Some(current) = s.result.replace(other.clone()) {
+                            s.undo.push(crate::state::UndoEntry {
+                                text: current.original.clone(),
+                                result: Some(current),
+                            });
+                        }
                         cx.notify();
-                    }),
+                    });
+                    this.comparing = false;
+                    cx.notify();
+                }),
             )
         })
         .flex_1()
@@ -161,16 +165,20 @@ pub(super) fn panel(
                 .child(side(true, &r.text)),
         )
         .child(
-            ui.btn_secondary("restore", ui.l.t("ui.restore_original"), this.focus.get("restore", cx))
-                .on_activate(cx, |this, _, cx| {
-                    this.st.update(cx, |s, cx| {
-                        if let Some(r) = &s.result {
-                            s.set_result_text(r.original.clone(), cx);
-                        }
-                    });
-                    this.comparing = false;
-                    cx.notify();
-                }),
+            ui.btn_secondary(
+                "restore",
+                ui.l.t("ui.restore_original"),
+                this.focus.get("restore", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    if let Some(r) = &s.result {
+                        s.set_result_text(r.original.clone(), cx);
+                    }
+                });
+                this.comparing = false;
+                cx.notify();
+            }),
         )
         .children(edits.iter().enumerate().take(64).map(|(i, (a, b))| {
             let replacement = base[a.clone()].to_owned();
@@ -181,18 +189,22 @@ pub(super) fn panel(
                 format!("↶ {replacement}")
             };
             let b = b.clone();
-            ui.btn_ghost(("revert", i), label.chars().take(48).collect::<String>(), this.focus.get(format!("revert:{i}"), cx))
-                .on_activate(cx, move |this, _, cx| {
-                    this.st.update(cx, |s, cx| {
-                        if let Some(result) = &s.result {
-                            let mut text = result.text.clone();
-                            if text.get(b.clone()).is_some() {
-                                text.replace_range(b.clone(), &replacement);
-                                s.set_result_text(text, cx);
-                            }
+            ui.btn_ghost(
+                ("revert", i),
+                label.chars().take(48).collect::<String>(),
+                this.focus.get(format!("revert:{i}"), cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    if let Some(result) = &s.result {
+                        let mut text = result.text.clone();
+                        if text.get(b.clone()).is_some() {
+                            text.replace_range(b.clone(), &replacement);
+                            s.set_result_text(text, cx);
                         }
-                    });
-                })
+                    }
+                });
+            })
         }))
         .into_any_element()
 }
