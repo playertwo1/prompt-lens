@@ -4,9 +4,8 @@
 //! ignora maiúsculas/minúsculas e espaços internos (`{{ Branch }}` = `{{branch}}`). Variável
 //! desconhecida, ou conhecida mas sem valor, fica como o usuário escreveu: nunca some em silêncio.
 
-use crate::context::CancellationToken;
-use crate::context::git::current_branch;
 use crate::rules::Structure;
+use std::borrow::Cow;
 use std::path::Path;
 
 /// Valores atuais das variáveis. `None` = indisponível (o texto da variável é preservado).
@@ -19,13 +18,13 @@ pub struct Variables {
 
 impl Variables {
     /// `branch` e `workspace` vêm da pasta do projeto; o clipboard é informado por quem chama
-    /// (a UI lê o clipboard na thread dela).
+    /// (a UI lê o clipboard na thread dela). Lê `.git/HEAD` diretamente sem spawnar `git`.
     pub fn from_project(
         root: Option<&Path>,
         workspace_name: &str,
         clipboard: Option<String>,
     ) -> Self {
-        let branch = root.and_then(|r| current_branch(r, &CancellationToken::new()).ok().flatten());
+        let branch = root.and_then(read_branch_fast);
         let workspace = if !workspace_name.trim().is_empty() {
             Some(workspace_name.trim().to_string())
         } else {
@@ -46,14 +45,7 @@ impl Variables {
         workspace_name: &str,
         clipboard: Option<String>,
     ) -> Self {
-        let mut v = Self::from_project(None, workspace_name, clipboard);
-        if let Some(root) = root {
-            v.branch = read_branch_fast(root);
-            if v.workspace.is_none() {
-                v.workspace = root.file_name().map(|n| n.to_string_lossy().into_owned());
-            }
-        }
-        v
+        Self::from_project(root, workspace_name, clipboard)
     }
 
     fn value(&self, name: &str) -> Option<&str> {
@@ -69,7 +61,14 @@ impl Variables {
 /// Branch atual lida de `.git/HEAD` (sobe pelas pastas; entende `.git` de worktree). HEAD
 /// destacado ou ausente = `None`.
 pub fn read_branch_fast(root: &Path) -> Option<String> {
-    let dot_git = root
+    let start: Cow<'_, Path> = if root.is_absolute() {
+        Cow::Borrowed(root)
+    } else {
+        std::fs::canonicalize(root)
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(root))
+    };
+    let dot_git = start
         .ancestors()
         .map(|a| a.join(".git"))
         .find(|g| g.exists())?;
@@ -216,6 +215,20 @@ mod tests {
         );
         std::fs::write(repo.join(".git").join("HEAD"), "0123456789abcdef\n").unwrap();
         assert_eq!(read_branch_fast(&repo), None, "HEAD destacado");
+
+        // Linked worktree (`.git` file pointing via relative `gitdir:`)
+        let wt_gitdir = dir.path().join("common_git").join("worktrees").join("wt1");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat/worktree\n").unwrap();
+        let wt = dir.path().join("wt1");
+        std::fs::create_dir_all(wt.join("nested/sub")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../common_git/worktrees/wt1\n").unwrap();
+        assert_eq!(
+            read_branch_fast(&wt.join("nested/sub")).as_deref(),
+            Some("feat/worktree")
+        );
+        let v_from = Variables::from_project(Some(&wt), "", None);
+        assert_eq!(v_from.branch.as_deref(), Some("feat/worktree"));
     }
 
     #[test]

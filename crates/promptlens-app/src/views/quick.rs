@@ -186,7 +186,7 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
             .absolute()
             .inset_0()
             .occlude()
-            .bg(gpui::black().opacity(0.6))
+            .bg(ui.p.overlay())
             .flex()
             .justify_center()
             .items_center()
@@ -270,6 +270,7 @@ impl PromptLens {
     pub fn close_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_form = None;
         self.refocus(window, cx);
+        self.reconcile_mini_collapse(window, cx);
         cx.notify();
     }
 
@@ -319,6 +320,7 @@ impl PromptLens {
         }
         if let Some(form) = self.quick_form.take() {
             self.run_quick_with_form(&form.id, form.append, &form.values, window, cx);
+            self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
     }
@@ -654,22 +656,30 @@ impl PromptLens {
 // Barra de slots 1–8 (Modo Flutuante e topo da aba)
 // ------------------------------------------------------------------------------------------
 
-/// Barra compacta dos slots fixos `1–8` (`Ctrl+1..8`) + toggle Append.
+/// Barra dos slots fixos `1–8` (`Ctrl+1..8`) + toggle Append. Sem `show_empty` (Modo Flutuante)
+/// só entram os slots preenchidos, e a barra some quando não há nenhum.
 pub fn slots_bar(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    show_empty: bool,
     cx: &Context<PromptLens>,
-) -> impl IntoElement {
+) -> Option<AnyElement> {
     let p = ui.p;
     let slots = s.quick_slots();
-    div()
+    if !show_empty && slots.iter().all(Option::is_none) {
+        return None;
+    }
+    let bar = div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(6.))
         .child(ui.micro(ui.l.t("ui.quick_slots_bar")).text_color(p.muted()))
-        .children(slots.into_iter().enumerate().map(|(i, slot)| {
+        .children(slots.into_iter().enumerate().filter_map(|(i, slot)| {
+            if !show_empty && slot.is_none() {
+                return None;
+            }
             let n = i + 1;
             let armed = slot
                 .as_ref()
@@ -681,52 +691,54 @@ pub fn slots_bar(
                 |q| first_line(&q.title, 14),
             );
             let accent = slot.as_ref().map_or(p.primary(), |q| tone(p, &q.color));
-            div()
-                .id(("slot", i))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .max_w(px(112.))
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .cursor_pointer()
-                .when(filled && !armed, |d| {
-                    d.border_color(p.border())
-                        .bg(p.card())
-                        .hover(|d| d.bg(p.primary_tint()).border_color(p.primary()))
-                })
-                .when(!filled, |d| {
-                    d.border_color(p.border()).hover(|d| d.bg(p.hover()))
-                })
-                .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
-                .focusable_ring(this.focus.get(format!("slot:{i}"), cx), p)
-                .child(ui.kbd(n.to_string()))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(TEXT_MICRO))
-                        .text_color(if armed {
-                            p.danger()
-                        } else if filled {
-                            accent
-                        } else {
-                            p.muted()
-                        })
-                        .truncate()
-                        .child(label),
-                )
-                .on_activate_shift(cx, move |this, shift, window, cx| match &id {
-                    Some(id) => this.run_quick(id, shift, window, cx),
-                    None => {
-                        // Slot vazio: leva para a aba Quick Prompts, onde se atribui o slot.
-                        if this.st.read(cx).mode == Mode::Floating {
-                            this.toggle_mode(window, cx);
+            Some(
+                div()
+                    .id(("slot", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .max_w(px(112.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .cursor_pointer()
+                    .when(filled && !armed, |d| {
+                        d.border_color(p.border())
+                            .bg(p.card())
+                            .hover(|d| d.bg(p.primary_tint()).border_color(p.primary()))
+                    })
+                    .when(!filled, |d| {
+                        d.border_color(p.border()).hover(|d| d.bg(p.hover()))
+                    })
+                    .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
+                    .focusable_ring(this.focus.get(format!("slot:{i}"), cx), p)
+                    .child(ui.kbd(n.to_string()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(TEXT_MICRO))
+                            .text_color(if armed {
+                                p.danger()
+                            } else if filled {
+                                accent
+                            } else {
+                                p.muted()
+                            })
+                            .truncate()
+                            .child(label),
+                    )
+                    .on_activate_shift(cx, move |this, shift, window, cx| match &id {
+                        Some(id) => this.run_quick(id, shift, window, cx),
+                        None => {
+                            // Slot vazio: leva para a aba Quick Prompts, onde se atribui o slot.
+                            if this.st.read(cx).mode == Mode::Floating {
+                                this.toggle_mode(window, cx);
+                            }
+                            this.set_tab(Tab::Quick, window, cx);
                         }
-                        this.set_tab(Tab::Quick, window, cx);
-                    }
-                })
+                    }),
+            )
         }))
         .child(
             ui.check_chip(
@@ -741,7 +753,8 @@ pub fn slots_bar(
                     cx.notify();
                 });
             }),
-        )
+        );
+    Some(bar.into_any_element())
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1519,7 +1532,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("ui.quick_title")))
         .child(ui.body_sm(ui.l.t("ui.quick_sub")))
-        .child(slots_bar(this, ui, s, cx))
+        .children(slots_bar(this, ui, s, true, cx))
         .child(toolbar)
         .children(
             this.quick_edit
