@@ -2357,3 +2357,354 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
         }
     }
 }
+
+#[test]
+fn warm_gather_reuses_content_and_redaction_cache_with_identical_output() {
+    let d = sample_project();
+    let ghp = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";
+    d.write(
+        "src/auth/token.rs",
+        &format!(
+            "pub fn validate_token() -> &'static str {{\n    let key = \"{FAKE_OPENAI}\";\n    let gh = \"{ghp}\";\n    key\n}}\n"
+        ),
+    );
+    d.write(
+        "src/auth/refresh.rs",
+        "pub fn refresh_token_flow() -> bool {\n    validate_token().len() > 0\n}\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix validate_token and refresh_token_flow",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.disk_reads.load(Ordering::Relaxed) > 0,
+        "cold gather should read files from disk"
+    );
+    assert!(
+        engine.stats.redactions.load(Ordering::Relaxed) > 0,
+        "cold gather should redact selected files"
+    );
+    assert!(cold.secrets_masked >= 2);
+    assert!(
+        !cold.to_xml().contains(FAKE_OPENAI) && !cold.to_xml().contains(ghp),
+        "cold gather must mask secrets"
+    );
+
+    // Warm refresh: zero redundant disk reads and zero redundant redactions, byte-identical output.
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "warm gather should perform zero disk reads for unchanged files"
+    );
+    assert_eq!(
+        engine.stats.redactions.load(Ordering::Relaxed),
+        0,
+        "warm gather should perform zero redactions for unchanged files"
+    );
+    assert_eq!(warm.items, cold.items);
+    assert_eq!(warm.secrets_masked, cold.secrets_masked);
+    assert_eq!(warm.to_xml(), cold.to_xml());
+
+    // Toggle mask_secrets = false: serves unmasked output from raw cache without cross-contamination.
+    let mut unmasked_req = req.clone();
+    unmasked_req.options.mask_secrets = false;
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let unmasked = engine.gather(&unmasked_req, &cancel).unwrap();
+    assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.redactions.load(Ordering::Relaxed), 0);
+    assert_eq!(unmasked.secrets_masked, 0);
+    assert!(unmasked.to_xml().contains(FAKE_OPENAI));
+
+    // Toggle mask_secrets = true again: still hits redaction cache and matches cold output.
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let warm_again = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.redactions.load(Ordering::Relaxed), 0);
+    assert_eq!(warm_again.items, cold.items);
+    assert_eq!(warm_again.secrets_masked, cold.secrets_masked);
+}
+
+#[test]
+fn content_cache_invalidates_on_length_and_mtime_changes() {
+    let d = sample_project();
+    let path = "src/service.rs";
+    d.write(
+        path,
+        &format!("pub fn handle_sync() {{ let _ = \"{FAKE_OPENAI}\"; }}\n// marker_v1\n"),
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "inspect handle_sync in src/service.rs", Level::Deep);
+    req.options.allow_git = false;
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert!(first.to_xml().contains("marker_v1"));
+    assert!(!first.to_xml().contains(FAKE_OPENAI));
+
+    // 1. Length change invalidates cache.
+    d.write(
+        path,
+        &format!(
+            "pub fn handle_sync() {{ let _ = \"{FAKE_OPENAI}\"; }}\n// marker_v2_longer_content\n"
+        ),
+    );
+    let second = engine.gather(&req, &cancel).unwrap();
+    assert!(second.to_xml().contains("marker_v2_longer_content"));
+    assert!(!second.to_xml().contains("marker_v1"));
+    assert!(!second.to_xml().contains(FAKE_OPENAI));
+
+    // 2. Same byte length with updated mtime invalidates cache.
+    let same_len = format!(
+        "pub fn handle_sync() {{ let _ = \"{FAKE_OPENAI}\"; }}\n// marker_v3_longer_content\n"
+    );
+    assert_eq!(
+        same_len.len(),
+        std::fs::metadata(d.0.join(path)).unwrap().len() as usize
+    );
+    d.write(path, &same_len);
+    let future = SystemTime::now() + Duration::from_secs(5);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(d.0.join(path))
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+
+    let third = engine.gather(&req, &cancel).unwrap();
+    assert!(third.to_xml().contains("marker_v3_longer_content"));
+    assert!(!third.to_xml().contains("marker_v2_longer_content"));
+    assert!(!third.to_xml().contains(FAKE_OPENAI));
+}
+
+#[test]
+fn content_cache_bypasses_symlinks() {
+    let mut cc = ContentCache::default();
+    let symlink_stamp = FileStamp {
+        modified: Some(SystemTime::now()),
+        len: 42,
+        is_symlink: true,
+    };
+    let regular_stamp = FileStamp {
+        modified: symlink_stamp.modified,
+        len: 42,
+        is_symlink: false,
+    };
+
+    // Never stores raw or redacted entries when is_symlink == true.
+    assert!(!cc.insert_raw("src/link.rs".into(), symlink_stamp, Arc::from("secret")));
+    assert!(cc.get_raw("src/link.rs", symlink_stamp).is_none());
+    assert!(!cc.upsert_redacted(
+        "src/link.rs".into(),
+        symlink_stamp,
+        Arc::from("secret"),
+        RedactedContent {
+            text: Arc::from("[redacted]"),
+            count: 1,
+            entries: Arc::from([]),
+        }
+    ));
+    assert!(cc.get_redacted("src/link.rs", symlink_stamp).is_none());
+
+    // If a regular file becomes a symlink, querying or inserting with is_symlink evicts it.
+    assert!(cc.insert_raw("src/link.rs".into(), regular_stamp, Arc::from("old")));
+    assert!(cc.get_raw("src/link.rs", regular_stamp).is_some());
+    assert!(cc.get_raw("src/link.rs", symlink_stamp).is_none());
+    assert!(cc.entries.is_empty());
+
+    #[cfg(unix)]
+    if git_available() {
+        let d = sample_project();
+        d.write(
+            "src/target_a.rs",
+            "pub fn sym_probe() { /* alpha_val */ }\n",
+        );
+        d.write(
+            "src/target_b.rs",
+            "pub fn sym_probe() { /* bravo_val */ }\n",
+        );
+        let link_path = d.0.join("src/active.rs");
+        std::os::unix::fs::symlink(d.0.join("src/target_a.rs"), &link_path).unwrap();
+        git(&d.0, &["init", "-q", "-b", "main"]);
+        git(&d.0, &["add", "-A"]);
+        git(&d.0, &["commit", "-q", "-m", "init"]);
+
+        let engine = ContextEngine::new();
+        let cancel = CancellationToken::new();
+        let req = request(&d.0, "inspect sym_probe in src/active.rs", Level::Deep);
+
+        let first = engine.gather(&req, &cancel).unwrap();
+        let active_first = first
+            .items
+            .iter()
+            .find(|i| i.id == "file:src/active.rs")
+            .expect("active.rs item");
+        assert!(active_first.content.contains("alpha_val"));
+
+        // Verify symlink was never stored in ContentCache.
+        {
+            let cc_arc = engine.content_cache(&d.0);
+            let cc_guard = cc_arc.lock().unwrap();
+            assert!(!cc_guard.entries.contains_key("src/active.rs"));
+        }
+
+        // Retarget symlink without touching static cache; warm gather must read fresh target.
+        std::fs::remove_file(&link_path).unwrap();
+        std::os::unix::fs::symlink(d.0.join("src/target_b.rs"), &link_path).unwrap();
+
+        let second = engine.gather(&req, &cancel).unwrap();
+        let active_second = second
+            .items
+            .iter()
+            .find(|i| i.id == "file:src/active.rs")
+            .expect("active.rs item");
+        assert!(active_second.content.contains("bravo_val"));
+        assert!(!active_second.content.contains("alpha_val"));
+    }
+}
+
+#[test]
+fn content_cache_enforces_memory_cap_and_evicts_oldest() {
+    let stamp = FileStamp {
+        modified: Some(SystemTime::now()),
+        len: 100,
+        is_symlink: false,
+    };
+    let payload_a: Arc<str> = Arc::from("a".repeat(120));
+    let payload_b: Arc<str> = Arc::from("b".repeat(120));
+    let payload_c: Arc<str> = Arc::from("c".repeat(120));
+
+    // Each entry is ~190 bytes (path + 120 + 64); cap of 420 bytes fits 2 entries, not 3.
+    let mut cc = ContentCache::with_max_bytes(420);
+    assert!(cc.insert_raw("src/a.rs".into(), stamp, Arc::clone(&payload_a)));
+    assert!(cc.insert_raw("src/b.rs".into(), stamp, Arc::clone(&payload_b)));
+    assert!(cc.approx_bytes <= 420);
+    assert!(cc.get_raw("src/a.rs", stamp).is_some());
+    assert!(cc.get_raw("src/b.rs", stamp).is_some());
+
+    // Inserting c.rs evicts oldest (a.rs).
+    assert!(cc.insert_raw("src/c.rs".into(), stamp, Arc::clone(&payload_c)));
+    assert!(cc.approx_bytes <= 420);
+    assert!(cc.get_raw("src/a.rs", stamp).is_none());
+    assert!(cc.get_raw("src/b.rs", stamp).is_some());
+    assert!(cc.get_raw("src/c.rs", stamp).is_some());
+
+    // Adding redacted content to c.rs (~150 extra bytes) evicts b.rs to stay under cap.
+    assert!(cc.upsert_redacted(
+        "src/c.rs".into(),
+        stamp,
+        Arc::clone(&payload_c),
+        RedactedContent {
+            text: Arc::from("r".repeat(100)),
+            count: 1,
+            entries: Arc::from([]),
+        }
+    ));
+    assert!(cc.approx_bytes <= 420);
+    assert!(cc.get_raw("src/b.rs", stamp).is_none());
+    assert!(cc.get_redacted("src/c.rs", stamp).is_some());
+
+    // Single entry exceeding max_bytes is skipped without panicking or exceeding cap.
+    assert!(!cc.insert_raw("src/huge.rs".into(), stamp, Arc::from("x".repeat(500))));
+    assert!(cc.approx_bytes <= 420);
+}
+
+#[test]
+fn clear_cache_resets_content_and_redaction_cache() {
+    let d = sample_project();
+    d.write(
+        "src/reset_target.rs",
+        &format!("pub fn reset_probe() {{ let _ = \"{FAKE_OPENAI}\"; }}\n"),
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "check reset_probe in src/reset_target.rs",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+
+    engine.gather(&req, &cancel).unwrap();
+    assert!(!engine.contents.lock().unwrap().is_empty());
+
+    engine.clear_cache();
+    assert!(engine.contents.lock().unwrap().is_empty());
+    assert!(engine.trigrams.lock().unwrap().is_empty());
+    assert!(engine.cache.lock().unwrap().is_empty());
+
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    engine.gather(&req, &cancel).unwrap();
+    assert!(engine.stats.disk_reads.load(Ordering::Relaxed) > 0);
+    assert!(engine.stats.redactions.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn git_diff_with_mask_preslices_oversized_chunks_without_leaking_or_splitting_keys() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+
+    // Build a >250 KB file with:
+    // 1. An API secret near the top (within the 2000-char diff budget)
+    // 2. Padding up to near the preslice boundary (2000 * 2 + 4096 = 8096 chars)
+    // 3. A multi-line PRIVATE KEY block that straddles the preslice boundary
+    // 4. ~250 KB of trailing code lines so the full diff chunk is multi-hundred-KB
+    let mut content = String::with_capacity(280_000);
+    content.push_str(&format!("const TOP_SECRET: &str = \"{FAKE_OPENAI}\";\n"));
+    for i in 0..145 {
+        content.push_str(&format!(
+            "pub fn padding_before_key_{i:04}() -> usize {{ {i} }}\n"
+        ));
+    }
+    content.push_str("const PEM: &str = \"\n-----BEGIN RSA PRIVATE KEY-----\n");
+    for _ in 0..40 {
+        content.push_str("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n");
+    }
+    content.push_str("-----END RSA PRIVATE KEY-----\n\";\n");
+    for i in 0..4500 {
+        content.push_str(&format!(
+            "pub fn trailing_generated_line_{i:04}() -> usize {{ {i} + 1 }}\n"
+        ));
+    }
+    assert!(content.len() > 250_000);
+    d.write("src/huge_diff.rs", &content);
+    git(&d.0, &["add", "-A"]);
+
+    let diff = git::git_diff_with_mask(
+        &d.0,
+        2000,
+        &files::Excludes::default(),
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap()
+    .expect("oversized diff");
+
+    assert!(diff.text.ends_with("…(diff truncated)"), "{}", diff.text);
+    assert!(!diff.text.contains(FAKE_OPENAI), "secret leaked in diff");
+    assert!(
+        !diff.text.contains("MIIEvQIBADAN"),
+        "private key leaked in diff"
+    );
+    assert!(diff.masked >= 2, "expected top secret + private key masked");
+}

@@ -458,15 +458,22 @@ pub(super) fn git_diff_with_mask(
         }
         let remaining = max_chars - acc_chars;
         let path = diff_b_path(part).unwrap_or_default();
-        let chunk_text = if mask_secrets {
-            let report = redact_file_with_entries(&path, part);
+        let (chunk_text, chunk_chars) = if mask_secrets {
+            let (slice, was_presliced) = preslice_diff_chunk(part, remaining);
+            let mut report = redact_file_with_entries(&path, slice);
+            let mut chars = report.text.chars().count();
+            if was_presliced && chars <= remaining {
+                report = redact_file_with_entries(&path, part);
+                chars = report.text.chars().count();
+            }
             masked += report.count;
             entries.extend(report.entries);
-            report.text
+            (report.text, chars)
         } else {
-            part.to_string()
+            let (slice, _) = preslice_diff_chunk(part, remaining);
+            let chars = slice.chars().count();
+            (slice.to_string(), chars)
         };
-        let chunk_chars = chunk_text.chars().count();
         if acc_chars + chunk_chars > max_chars {
             redacted.extend(chunk_text.chars().take(remaining));
             truncated = true;
@@ -531,6 +538,106 @@ fn diff_b_path(part: &str) -> Option<String> {
     Some(rest[idx + 3..].to_string())
 }
 
+/// Recorta um bloco de diff muito maior que `remaining_chars` em uma fronteira de linha
+/// com margem de segurança antes de chamar `redact_file_with_entries`.
+/// Se o prefixo recortado abrir um bloco `PRIVATE KEY-----` sem fechá-lo, estende o recorte
+/// até depois da linha de fechamento correspondente ou recua para o bloco inteiro.
+fn preslice_diff_chunk(part: &str, remaining_chars: usize) -> (&str, bool) {
+    let budget_chars = remaining_chars.saturating_mul(2).saturating_add(4096);
+    if part.len() <= budget_chars {
+        return (part, false);
+    }
+    let Some((byte_idx, _)) = part.char_indices().nth(budget_chars) else {
+        return (part, false);
+    };
+    let mut cut = match part[byte_idx..].find('\n') {
+        Some(rel) => byte_idx + rel + 1,
+        None => return (part, false),
+    };
+    if cut >= part.len() {
+        return (part, false);
+    }
+
+    if has_unclosed_private_key(&part[..cut]) {
+        let mut offset = cut;
+        let mut closed = false;
+        while offset < part.len() {
+            let line_end = match part[offset..].find('\n') {
+                Some(rel) => offset + rel + 1,
+                None => part.len(),
+            };
+            let line = &part[offset..line_end];
+            offset = line_end;
+            if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                cut = offset;
+                closed = true;
+                break;
+            }
+        }
+        if !closed || cut >= part.len() {
+            return (part, false);
+        }
+    } else if part[..cut]
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(is_key_tail_line)
+    {
+        let mut offset = cut;
+        while offset < part.len() {
+            let line_end = match part[offset..].find('\n') {
+                Some(rel) => offset + rel + 1,
+                None => part.len(),
+            };
+            let line = &part[offset..line_end];
+            offset = line_end;
+            if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                cut = offset;
+                break;
+            }
+            if !is_key_tail_line(line) {
+                break;
+            }
+        }
+        if cut >= part.len() {
+            return (part, false);
+        }
+    }
+
+    (&part[..cut], true)
+}
+
+fn is_key_tail_line(line: &str) -> bool {
+    let trimmed = line.trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n');
+    let body = trimmed
+        .strip_prefix('+')
+        .or_else(|| trimmed.strip_prefix('-'))
+        .unwrap_or(trimmed)
+        .trim_start_matches([' ', '\t']);
+    !body.is_empty()
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn has_unclosed_private_key(prefix: &str) -> bool {
+    let mut unclosed = false;
+    for line in prefix.lines() {
+        if !line.contains("PRIVATE KEY-----") {
+            continue;
+        }
+        let last_begin = line.rfind("-----BEGIN ");
+        let last_end = line.rfind("-----END ");
+        match (last_begin, last_end) {
+            (Some(_), None) => unclosed = true,
+            (None, Some(_)) => unclosed = false,
+            (Some(b), Some(e)) => unclosed = b > e,
+            (None, None) => {}
+        }
+    }
+    unclosed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +653,42 @@ mod tests {
         assert!(cut.contains("[redacted]"));
         assert!(!cut.contains("sk-abcdef"));
         assert!(cut.chars().count() <= 64);
+    }
+
+    #[test]
+    fn preslice_diff_chunk_extends_past_unclosed_private_key_and_falls_back_if_unterminated() {
+        // 1. Oversized chunk with a PRIVATE KEY straddling the preslice boundary (~5096 chars for remaining=500).
+        let mut with_closed_key = String::new();
+        for i in 0..100 {
+            with_closed_key.push_str(&format!("+pub fn pad_{i:04}() -> usize {{ {i} }}\n"));
+        }
+        with_closed_key.push_str("+-----BEGIN RSA PRIVATE KEY-----\n");
+        for _ in 0..40 {
+            with_closed_key.push_str("+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n");
+        }
+        with_closed_key.push_str("+-----END RSA PRIVATE KEY-----\n");
+        for i in 0..3000 {
+            with_closed_key.push_str(&format!("+pub fn tail_{i:04}() -> usize {{ {i} }}\n"));
+        }
+
+        let (slice, was_presliced) = preslice_diff_chunk(&with_closed_key, 500);
+        assert!(was_presliced);
+        assert!(slice.len() < with_closed_key.len() / 2);
+        assert!(slice.contains("+-----BEGIN RSA PRIVATE KEY-----"));
+        assert!(slice.contains("+-----END RSA PRIVATE KEY-----"));
+        assert!(slice.ends_with('\n'));
+
+        // 2. Unterminated PRIVATE KEY falls back to the full chunk.
+        let mut unterminated = String::new();
+        for i in 0..100 {
+            unterminated.push_str(&format!("+pub fn pad_{i:04}() -> usize {{ {i} }}\n"));
+        }
+        unterminated.push_str("+-----BEGIN PRIVATE KEY-----\n");
+        for _ in 0..400 {
+            unterminated.push_str("+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n");
+        }
+        let (fallback, was_presliced) = preslice_diff_chunk(&unterminated, 500);
+        assert!(!was_presliced);
+        assert_eq!(fallback, unterminated);
     }
 }
