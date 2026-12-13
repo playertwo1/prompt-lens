@@ -139,7 +139,7 @@ mod tests {
         assert!(only_en.is_empty(), "faltam em PT-BR: {only_en:?}");
         assert!(only_pt.is_empty(), "faltam em EN: {only_pt:?}");
         assert_eq!(en.len(), pt.len());
-        assert!(en.len() >= 100, "dicionário completo: {} chaves", en.len());
+        assert!(en.len() >= 81, "dicionário completo: {} chaves", en.len());
     }
 
     #[test]
@@ -186,7 +186,6 @@ mod tests {
             "error.key_in_url",
             "error.invalid_url",
             "error.no_key",
-            "error.no_key_env",
             "error.refused",
             "error.cut_off",
             "error.empty_answer",
@@ -245,28 +244,24 @@ mod tests {
 
     #[test]
     fn lookup_and_interpolation() {
-        assert_eq!(t(Lang::En, "nav.history"), "History");
-        assert_eq!(t(Lang::PtBr, "nav.history"), "Histórico");
+        assert_eq!(t(Lang::En, "common.retry"), "Try again");
+        assert_eq!(t(Lang::PtBr, "common.retry"), "Tentar de novo");
         assert_eq!(t(Lang::En, "no.such.key"), "no.such.key");
         assert_eq!(
-            tr(
-                Lang::En,
-                "improve.used_model",
-                &[("model", "gpt-4.1-mini"), ("ms", "812")]
-            ),
-            "Model: gpt-4.1-mini (812 ms)"
+            tr(Lang::En, "models.latency", &[("ms", "812")]),
+            "Average latency: 812 ms"
         );
         assert_eq!(
-            tr(
-                Lang::PtBr,
-                "context.attach_limit",
-                &[("max", "4"), ("mb", "5")]
-            ),
-            "Até 4 imagens, 5 MB cada"
+            tr(Lang::PtBr, "models.latency", &[("ms", "812")]),
+            "Latência média: 812 ms"
         );
         assert_eq!(
-            tr(Lang::En, "history.no_results", &[("query", "login")]),
-            "No results for “login”"
+            tr(Lang::En, "error.http_rate_limited_wait", &[("secs", "15")]),
+            "Rate limit reached. Wait 15s or switch models."
+        );
+        assert_eq!(
+            tr(Lang::PtBr, "error.wait_secs", &[("secs", "15")]),
+            "aguarde 15s"
         );
     }
 
@@ -332,5 +327,243 @@ mod tests {
             error_text(Lang::PtBr, &refused),
             "Conexão recusada. Verifique se o servidor local está em execução e acessível."
         );
+    }
+
+    fn scan_line_braces(
+        line: &str,
+        depth: &mut usize,
+        started: &mut bool,
+        block_comment: &mut usize,
+    ) -> bool {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut ended_with_semicolon = false;
+        while i < bytes.len() {
+            if *block_comment > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    *block_comment += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    *block_comment -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                *block_comment += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            match bytes[i] {
+                b'{' => {
+                    *depth += 1;
+                    *started = true;
+                }
+                b'}' => {
+                    *depth = depth.saturating_sub(1);
+                }
+                b';' if !*started => {
+                    ended_with_semicolon = true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        ended_with_semicolon
+    }
+
+    fn strip_test_code(source: &str) -> String {
+        let lines: Vec<&str> = source.lines().collect();
+        let mut out = String::with_capacity(source.len());
+        let mut i = 0;
+        while i < lines.len() {
+            let trimmed = lines[i].trim();
+            if trimmed == "#[cfg(test)]" || trimmed == "#[test]" {
+                i += 1;
+                while i < lines.len() {
+                    let t = lines[i].trim();
+                    if t.is_empty() || t.starts_with("#[") {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut depth = 0usize;
+                let mut started = false;
+                let mut block_comment = 0usize;
+                while i < lines.len() {
+                    let ended_semi =
+                        scan_line_braces(lines[i], &mut depth, &mut started, &mut block_comment);
+                    i += 1;
+                    if (started && depth == 0) || (!started && ended_semi) {
+                        break;
+                    }
+                }
+            } else {
+                out.push_str(lines[i]);
+                out.push('\n');
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn extract_key_literals(source: &str, used: &mut BTreeSet<String>) {
+        let bytes = source.as_bytes();
+        let mut i = 0;
+        let mut block_comment = 0usize;
+        while i < bytes.len() {
+            if block_comment > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_comment += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_comment -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_comment += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                let start = i + 1;
+                i += 1;
+                let mut escaped = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        escaped = true;
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        if !escaped {
+                            let candidate = &source[start..i];
+                            if candidate.contains('.')
+                                && candidate.chars().all(|c| {
+                                    c.is_ascii_lowercase()
+                                        || c.is_ascii_digit()
+                                        || c == '.'
+                                        || c == '_'
+                                })
+                            {
+                                used.insert(candidate.to_string());
+                            }
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    fn collect_used_core_keys() -> BTreeSet<String> {
+        let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates directory");
+        let mut stack = Vec::new();
+        for entry in std::fs::read_dir(crates_dir).unwrap().flatten() {
+            let src = entry.path().join("src");
+            if src.is_dir() {
+                stack.push(src);
+            }
+        }
+        let mut used = BTreeSet::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| matches!(n, "en.rs" | "pt_br.rs" | "tests.rs" | "evals.rs"))
+                {
+                    continue;
+                }
+                let raw = std::fs::read_to_string(&path).unwrap();
+                let prod = strip_test_code(&raw);
+                extract_key_literals(&prod, &mut used);
+            }
+        }
+        used
+    }
+
+    #[test]
+    fn every_core_key_is_used_in_production_sources() {
+        let used = collect_used_core_keys();
+        let unused: Vec<&str> = keys().filter(|k| !used.contains(*k)).collect();
+        assert!(unused.is_empty(), "chaves sem uso no núcleo: {unused:?}");
     }
 }
