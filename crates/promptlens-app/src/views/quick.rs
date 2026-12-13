@@ -17,10 +17,11 @@ use gpui::{
 };
 use gpui_component::input::{InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
-    DeliveryMode, QuickFolder, QuickPrompt, QuickRun, SLOT_COUNT, append_to_draft, run_quick,
-    visible_folders, visible_prompts,
+    DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
+    append_to_draft, run_quick, search_quick_prompts, visible_folders, visible_prompts,
 };
 use promptlens_core::variables::extract_cursor;
+use std::collections::HashSet;
 
 #[path = "quick_form.rs"]
 mod quick_form;
@@ -881,6 +882,7 @@ pub fn slots_bar(
     ui: &Ui,
     s: &AppState,
     show_empty: bool,
+    trailing: Option<AnyElement>,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let p = ui.p;
@@ -888,7 +890,7 @@ pub fn slots_bar(
     if !show_empty && slots.iter().all(Option::is_none) {
         return None;
     }
-    let bar = div()
+    let slots_group = div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -972,6 +974,17 @@ pub fn slots_bar(
                 });
             }),
         );
+    let bar = match trailing {
+        Some(el) => div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(slots_group)
+            .child(el),
+        None => slots_group,
+    };
     Some(bar.into_any_element())
 }
 
@@ -1537,73 +1550,142 @@ pub fn render(
             260.0,
         )
     });
+    let query = this.inp.quick_library_search.read(cx).value().to_string();
+    let scope = s.quick_library_scope;
+    let query_active = !query.trim().is_empty();
+    let filtering = query_active || scope != QuickScopeFilter::All;
+    let matched_ids: HashSet<&str> = if filtering {
+        search_quick_prompts(&s.quick_lib, key.as_deref(), scope, &query)
+            .into_iter()
+            .map(|m| m.prompt.id.as_str())
+            .collect()
+    } else {
+        HashSet::new()
+    };
 
-    let toolbar = ui.section_header(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .min_w_0()
-            .child(
-                ui.pill(
-                    "qv-grid",
-                    ui.l.t("ui.quick_grid"),
-                    grid,
-                    this.focus.get("qv-grid", cx),
+    let scopes = [
+        (QuickScopeFilter::All, "ui.quick_scope_all", "ql-scope-all"),
+        (
+            QuickScopeFilter::Project,
+            "ui.quick_scope_badge_project",
+            "ql-scope-project",
+        ),
+        (
+            QuickScopeFilter::Global,
+            "ui.quick_scope_global",
+            "ql-scope-global",
+        ),
+    ];
+
+    let toolbar = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(280.))
+                                .child(framed_input(ui, &this.inp.quick_library_search)),
+                        )
+                        .children(scopes.into_iter().map(|(target, label_key, id)| {
+                            ui.pill(
+                                id,
+                                ui.l.t(label_key),
+                                scope == target,
+                                this.focus.get(id, cx),
+                            )
+                            .on_activate(cx, move |this, _w, cx| {
+                                this.st.update(cx, |s, cx| {
+                                    s.quick_library_scope = target;
+                                    cx.notify();
+                                });
+                            })
+                        })),
                 )
-                .on_activate(cx, |this, _w, cx| {
-                    this.st.update(cx, |s, cx| {
-                        s.quick_grid = true;
-                        cx.notify();
-                    })
-                }),
-            )
-            .child(
-                ui.pill(
-                    "qv-list",
-                    ui.l.t("ui.quick_list"),
-                    !grid,
-                    this.focus.get("qv-list", cx),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            ui.btn_secondary(
+                                "q-import",
+                                ui.l.t("ui.quick_import"),
+                                this.focus.get("q-import", cx),
+                            )
+                            .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "q-new-folder",
+                                ui.l.t("ui.quick_new_folder"),
+                                this.focus.get("q-new-folder", cx),
+                            )
+                            .on_activate(cx, |this, window, cx| this.edit_folder(None, window, cx)),
+                        )
+                        .child(
+                            ui.btn_primary(
+                                "q-new",
+                                ui.l.t("ui.quick_new"),
+                                None,
+                                this.focus.get("q-new", cx),
+                            )
+                            .on_activate(cx, |this, window, cx| {
+                                this.edit_quick(None, None, window, cx)
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    ui.pill(
+                        "qv-grid",
+                        ui.l.t("ui.quick_grid"),
+                        grid,
+                        this.focus.get("qv-grid", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.quick_grid = true;
+                            cx.notify();
+                        })
+                    }),
                 )
-                .on_activate(cx, |this, _w, cx| {
-                    this.st.update(cx, |s, cx| {
-                        s.quick_grid = false;
-                        cx.notify();
-                    })
-                }),
-            )
-            .child(
-                ui.micro(ui.l.t("ui.quick_append_hint"))
-                    .text_color(p.muted()),
-            ),
-        [
-            ui.btn_secondary(
-                "q-import",
-                ui.l.t("ui.quick_import"),
-                this.focus.get("q-import", cx),
-            )
-            .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx))
-            .into_any_element(),
-            ui.btn_secondary(
-                "q-new-folder",
-                ui.l.t("ui.quick_new_folder"),
-                this.focus.get("q-new-folder", cx),
-            )
-            .on_activate(cx, |this, window, cx| this.edit_folder(None, window, cx))
-            .into_any_element(),
-            ui.btn_primary(
-                "q-new",
-                ui.l.t("ui.quick_new"),
-                None,
-                this.focus.get("q-new", cx),
-            )
-            .on_activate(cx, |this, window, cx| {
-                this.edit_quick(None, None, window, cx)
-            })
-            .into_any_element(),
-        ],
-    );
+                .child(
+                    ui.pill(
+                        "qv-list",
+                        ui.l.t("ui.quick_list"),
+                        !grid,
+                        this.focus.get("qv-list", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.quick_grid = false;
+                            cx.notify();
+                        })
+                    }),
+                )
+                .child(
+                    ui.micro(ui.l.t("ui.quick_append_hint"))
+                        .text_color(p.muted()),
+                ),
+        );
 
     let mut sections: Vec<AnyElement> = Vec::new();
     let mut n = 0usize;
@@ -1611,9 +1693,18 @@ pub fn render(
     for (fi, folder) in folders.iter().enumerate() {
         let items: Vec<&&QuickPrompt> = prompts
             .iter()
-            .filter(|q| q.folder_id.as_deref() == Some(folder.id.as_str()))
+            .filter(|q| {
+                q.folder_id.as_deref() == Some(folder.id.as_str())
+                    && (!filtering || matched_ids.contains(q.id.as_str()))
+            })
             .collect();
-        let cards: Vec<AnyElement> = if folder.collapsed {
+        if filtering && items.is_empty() {
+            continue;
+        }
+        // Enquanto há busca textual ativa, expande pastas com resultados sem sobrescrever
+        // `folder.collapsed`, para que limpar a busca restaure o estado original.
+        let collapsed = !query_active && folder.collapsed;
+        let cards: Vec<AnyElement> = if collapsed {
             Vec::new()
         } else {
             items
@@ -1659,7 +1750,7 @@ pub fn render(
                         .w(px(12.))
                         .text_size(px(TEXT_SMALL))
                         .text_color(p.text2())
-                        .child(if folder.collapsed { "▸" } else { "▾" }),
+                        .child(if collapsed { "▸" } else { "▾" }),
                 )
                 .child(
                     div()
@@ -1763,7 +1854,10 @@ pub fn render(
     let known: Vec<&str> = folders.iter().map(|f| f.id.as_str()).collect();
     let root: Vec<&&QuickPrompt> = prompts
         .iter()
-        .filter(|q| q.folder_id.as_deref().is_none_or(|id| !known.contains(&id)))
+        .filter(|q| {
+            q.folder_id.as_deref().is_none_or(|id| !known.contains(&id))
+                && (!filtering || matched_ids.contains(q.id.as_str()))
+        })
         .collect();
     if !root.is_empty() {
         let cards: Vec<AnyElement> = root
@@ -1786,7 +1880,8 @@ pub fn render(
         );
     }
 
-    let empty = prompts.is_empty() && folders.is_empty();
+    let empty = !filtering && prompts.is_empty() && folders.is_empty();
+    let filtered_empty = filtering && sections.is_empty();
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .id("quick-scroll")
@@ -1802,7 +1897,7 @@ pub fn render(
         .when(unconfigured, |d| {
             d.child(setup_card(this, ui, s, "quick", cx))
         })
-        .children(slots_bar(this, ui, s, true, cx))
+        .children(slots_bar(this, ui, s, true, None, cx))
         .child(toolbar)
         .children(
             this.quick_edit
@@ -1858,6 +1953,33 @@ pub fn render(
                                 )
                                 .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
                             ),
+                    ),
+            )
+        })
+        .when(filtered_empty, |d| {
+            d.child(
+                ui.card()
+                    .p(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(ui.body_sm(ui.l.t("ui.quick_search_empty")))
+                    .child(
+                        ui.btn_secondary(
+                            "q-clear-filters",
+                            ui.l.t("ui.clear_filters"),
+                            this.focus.get("q-clear-filters", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| {
+                            this.inp
+                                .quick_library_search
+                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.st.update(cx, |s, cx| {
+                                s.quick_library_scope = QuickScopeFilter::All;
+                                cx.notify();
+                            });
+                        }),
                     ),
             )
         })

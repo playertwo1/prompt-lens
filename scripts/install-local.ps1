@@ -72,21 +72,17 @@ function Get-AppVersion {
         return $productVersion.Trim()
     }
 
-    $cargoCandidates = @(
-        (Join-Path $PSScriptRoot '..\Cargo.toml'),
-        (Join-Path $PSScriptRoot 'Cargo.toml')
-    )
-    foreach ($cargoPath in $cargoCandidates) {
-        if (Test-Path -LiteralPath $cargoPath) {
-            $inWorkspacePackage = $false
-            foreach ($line in Get-Content -LiteralPath $cargoPath) {
-                $trimmed = $line.Trim()
-                if ($trimmed -match '^\[(.+)\]$') {
-                    $inWorkspacePackage = ($Matches[1].Trim() -eq 'workspace.package')
-                    continue
-                }
-                if ($inWorkspacePackage -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
-                    return $Matches[1].Trim()
+    $versionParserPath = Join-Path $PSScriptRoot 'get-workspace-version.ps1'
+    if (Test-Path -LiteralPath $versionParserPath -PathType Leaf) {
+        $cargoCandidates = @(
+            (Join-Path $PSScriptRoot '..\Cargo.toml'),
+            (Join-Path $PSScriptRoot 'Cargo.toml')
+        )
+        foreach ($cargoPath in $cargoCandidates) {
+            if (Test-Path -LiteralPath $cargoPath -PathType Leaf) {
+                $cargoVersion = & $versionParserPath -ManifestPath $cargoPath
+                if (-not [string]::IsNullOrWhiteSpace($cargoVersion)) {
+                    return $cargoVersion
                 }
             }
         }

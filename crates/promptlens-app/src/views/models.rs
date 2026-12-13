@@ -15,6 +15,7 @@ use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
     KeySource, Profile, ProviderKind, effective_base_url, effective_model, preset_or_custom,
 };
+use promptlens_core::providers::is_local_url;
 use promptlens_core::storage::new_id;
 
 /// Provedores oferecidos no modal (ordem do Stitch + os que o núcleo já suporta).
@@ -764,12 +765,20 @@ fn validate_provider_fields(
     Option<&'static str>,
 ) {
     let api = kind != ProviderKind::Cli;
+    let trimmed_url = url.trim();
+    let effective_url = if trimmed_url.is_empty() {
+        preset_or_custom(preset_id).base_url
+    } else {
+        trimmed_url
+    };
+    let local_openai = kind == ProviderKind::OpenAi && is_local_url(effective_url);
     let key_missing = show_api_key(preset_id, kind)
+        && !local_openai
         && api_key.trim().is_empty()
         && !has_saved_secret
         && !has_active_env_key;
     (
-        (preset_id == "custom" && url.trim().is_empty()).then_some("ui.base_url_required"),
+        (preset_id == "custom" && trimmed_url.is_empty()).then_some("ui.base_url_required"),
         key_missing.then_some("ui.api_key_required"),
         (api && model.trim().is_empty()).then_some("ui.model_required"),
         (preset_id == "custom-cli" && cmd.trim().is_empty()).then_some("ui.command_required"),
@@ -1519,6 +1528,66 @@ mod tests {
                 ""
             ),
             (None, None, None, None)
+        );
+        for local_url in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:8000/v1",
+            "http://[::1]:8080/v1",
+            "  http://localhost:8000/v1  ",
+        ] {
+            assert_eq!(
+                validate_provider_fields(
+                    "custom",
+                    ProviderKind::OpenAi,
+                    local_url,
+                    "",
+                    false,
+                    false,
+                    "local-model",
+                    ""
+                ),
+                (None, None, None, None),
+                "{local_url}"
+            );
+        }
+        assert_eq!(
+            validate_provider_fields(
+                "custom",
+                ProviderKind::OpenAi,
+                "https://example.com/v1",
+                "",
+                false,
+                false,
+                "gpt-4o-mini",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom",
+                ProviderKind::OpenAi,
+                "not a url",
+                "",
+                false,
+                false,
+                "local-model",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "anthropic",
+                ProviderKind::Anthropic,
+                "http://localhost:8080",
+                "",
+                false,
+                false,
+                "claude-haiku-4-5",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
         );
     }
 
