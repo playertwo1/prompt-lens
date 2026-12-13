@@ -32,8 +32,9 @@ use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
     TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
-    copy_to_clipboard, cursor_pos, paste_keys_released, position_window_corner,
-    set_window_min_size, trim_working_set, window_rect,
+    clipboard_sequence_number, copy_to_clipboard, cursor_pos, paste_keys_released,
+    position_window_corner, read_clipboard_text, set_window_min_size, trim_working_set,
+    window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -427,10 +428,27 @@ pub struct Inputs {
     pub cli_template: Entity<InputState>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardBackup {
+    pub previous_text: String,
+    pub expected_sequence: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteKind {
     None,
-    Paste { mode: PasteMode, window_mode: Mode },
+    Paste {
+        mode: PasteMode,
+        window_mode: Mode,
+        backup: Option<ClipboardBackup>,
+    },
+}
+
+const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
+
+fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
+    let backup = backup?;
+    (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
 }
 
 /// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
@@ -1714,23 +1732,38 @@ impl PromptLens {
             return;
         }
         self.commit_draft(cx);
-        let mode = PasteMode::from_pref(&self.st.read(cx).prefs.paste_shortcut);
-        let lang = self.st.read(cx).lang;
+        let (mode, lang, preserve_clipboard) = {
+            let s = self.st.read(cx);
+            (
+                PasteMode::from_pref(&s.prefs.paste_shortcut),
+                s.lang,
+                s.prefs.preserve_clipboard,
+            )
+        };
         let result = self.previous.validate_target().and_then(|()| {
             let handle = window.window_handle().map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
                 return Err(tx(lang, "ui.paste_win32_unavailable").into());
             };
-            copy_to_clipboard(handle.hwnd.get(), &text)
+            let elevated = self.previous.is_target_elevated();
+            let previous_text = (preserve_clipboard && !elevated)
+                .then(read_clipboard_text)
+                .flatten();
+            copy_to_clipboard(handle.hwnd.get(), &text)?;
+            let backup = previous_text.map(|previous_text| ClipboardBackup {
+                previous_text,
+                expected_sequence: clipboard_sequence_number(),
+            });
+            Ok((elevated, backup))
         });
         match result {
             // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard e a
             // janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-            Ok(()) if self.previous.is_target_elevated() => {
+            Ok((true, _)) => {
                 let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
-            Ok(()) => {
+            Ok((false, backup)) => {
                 let (window_mode, guards) = self.st.update(cx, |s, _| {
                     s.paste_recovery = None;
                     s.paste_manual_retry_only = false;
@@ -1747,7 +1780,11 @@ impl PromptLens {
                     window,
                     cx,
                     self.previous,
-                    PasteKind::Paste { mode, window_mode },
+                    PasteKind::Paste {
+                        mode,
+                        window_mode,
+                        backup,
+                    },
                 );
             }
             Err(error) => {
@@ -2216,7 +2253,11 @@ pub fn close_window(
             PasteKind::None => {
                 let _ = previous.restore_focus();
             }
-            PasteKind::Paste { mode, window_mode } => {
+            PasteKind::Paste {
+                mode,
+                window_mode,
+                backup,
+            } => {
                 let outcome = match previous.restore_focus() {
                     Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
                     Ok(()) => {
@@ -2245,7 +2286,23 @@ pub fn close_window(
                         }
                     }
                 };
-                reopened = !finalize_paste_outcome(outcome, window_mode, previous);
+                if finalize_paste_outcome(outcome, window_mode, previous) {
+                    if let Some(backup) = backup {
+                        cx.background_executor()
+                            .timer(CLIPBOARD_RESTORE_DELAY)
+                            .await;
+                        if let Some(previous_text) =
+                            clipboard_restore_text(Some(&backup), clipboard_sequence_number())
+                            && let Err(error) = copy_to_clipboard(0, previous_text)
+                        {
+                            eprintln!(
+                                "PromptLens: falha ao restaurar a área de transferência: {error}"
+                            );
+                        }
+                    }
+                } else {
+                    reopened = true;
+                }
             }
         }
         if !reopened {
@@ -2608,6 +2665,20 @@ mod tests {
         ));
         assert!(take_session_snapshot().is_none());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn clipboard_restore_text_requires_matching_sequence_number() {
+        let backup = ClipboardBackup {
+            previous_text: "original clipboard".into(),
+            expected_sequence: 17,
+        };
+        assert_eq!(
+            clipboard_restore_text(Some(&backup), 17),
+            Some("original clipboard")
+        );
+        assert_eq!(clipboard_restore_text(Some(&backup), 18), None);
+        assert_eq!(clipboard_restore_text(None, 17), None);
     }
 
     #[test]
