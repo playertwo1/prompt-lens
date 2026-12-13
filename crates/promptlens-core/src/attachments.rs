@@ -223,16 +223,38 @@ fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
+/// Guarda o caminho de uma cópia temporária mascarada e a remove no `Drop`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RedactedFileGuard {
+    path: PathBuf,
+}
+
+impl RedactedFileGuard {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for RedactedFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Anexo de texto pronto para envio: quando segredos são encontrados, grava uma cópia
 /// temporária mascarada e a remove automaticamente no `Drop`.
 #[derive(Debug)]
 pub struct RedactedAttachment {
     pub path: PathBuf,
     pub report: crate::context::secrets::RedactionReport,
-    temp_path: Option<PathBuf>,
+    guard: Option<RedactedFileGuard>,
 }
 
 impl RedactedAttachment {
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join("promptlens-redacted")
+    }
+
     /// Lê um anexo de texto e aplica redação de segredos.
     /// Se nenhum segredo for encontrado (ou se for imagem), mantém o caminho original.
     pub fn prepare(attachment: &SavedAttachment) -> Result<Self, AttachmentError> {
@@ -244,7 +266,7 @@ impl RedactedAttachment {
                     count: 0,
                     entries: Vec::new(),
                 },
-                temp_path: None,
+                guard: None,
             });
         }
         let raw = decode_text(&std::fs::read(&attachment.path)?);
@@ -253,10 +275,10 @@ impl RedactedAttachment {
             return Ok(Self {
                 path: attachment.path.clone(),
                 report,
-                temp_path: None,
+                guard: None,
             });
         }
-        let dir = std::env::temp_dir().join("promptlens-redacted");
+        let dir = Self::temp_dir();
         std::fs::create_dir_all(&dir)?;
         let safe = sanitize_file_name(&attachment.name);
         let temp_path = dir.join(format!("{}-{safe}", new_id()));
@@ -264,17 +286,37 @@ impl RedactedAttachment {
         Ok(Self {
             path: temp_path.clone(),
             report,
-            temp_path: Some(temp_path),
+            guard: Some(RedactedFileGuard { path: temp_path }),
         })
+    }
+
+    /// Transfere a posse da cópia temporária sem reter o texto do relatório em memória.
+    pub fn into_guard(self) -> Option<RedactedFileGuard> {
+        self.guard
+    }
+
+    /// Remove cópias temporárias mascaradas órfãs com mais de `max_age`.
+    pub fn prune_older_than(max_age: std::time::Duration) -> usize {
+        prune_dir_older_than(&Self::temp_dir(), max_age)
     }
 }
 
-impl Drop for RedactedAttachment {
-    fn drop(&mut self) {
-        if let Some(path) = self.temp_path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+fn prune_dir_older_than(dir: &Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    entries
+        .filter_map(std::result::Result::ok)
+        .filter(|e| {
+            e.metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > max_age)
+        })
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count()
 }
 
 /// Pasta `attachments/` do diretório de dados.
@@ -344,21 +386,7 @@ impl AttachmentStore {
 
     /// Apaga tudo o que tem mais de `max_age` (limpeza periódica). Devolve quantos arquivos saíram.
     pub fn prune_older_than(&self, max_age: std::time::Duration) -> usize {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return 0;
-        };
-        let now = std::time::SystemTime::now();
-        entries
-            .filter_map(std::result::Result::ok)
-            .filter(|e| {
-                e.metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| now.duration_since(t).ok())
-                    .is_some_and(|age| age > max_age)
-            })
-            .filter(|e| std::fs::remove_file(e.path()).is_ok())
-            .count()
+        prune_dir_older_than(&self.dir, max_age)
     }
 }
 
@@ -640,5 +668,77 @@ mod tests {
         let prepared_img = RedactedAttachment::prepare(&img).unwrap();
         assert_eq!(prepared_img.report.count, 0);
         assert_eq!(prepared_img.path, img.path);
+        assert!(prepared.into_guard().is_none());
+        assert!(prepared_img.into_guard().is_none());
+    }
+
+    #[test]
+    fn redacted_attachment_into_guard_keeps_temp_file_until_last_arc_drops() {
+        use std::sync::Arc;
+
+        let (_d, s) = store();
+        let raw = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        let saved = s.save("secret.env", raw.as_bytes()).unwrap();
+        let prepared = RedactedAttachment::prepare(&saved).unwrap();
+        let expected_path = prepared.path.clone();
+        let guard = Arc::new(
+            prepared
+                .into_guard()
+                .expect("redacted file should have guard"),
+        );
+        assert_eq!(guard.path(), expected_path.as_path());
+        assert!(expected_path.exists());
+
+        let clone = Arc::clone(&guard);
+        drop(guard);
+        assert!(
+            expected_path.exists(),
+            "temp file should stay alive while another Arc holds the guard"
+        );
+
+        drop(clone);
+        assert!(
+            !expected_path.exists(),
+            "temp file should be deleted when the last Arc drops"
+        );
+    }
+
+    #[test]
+    fn redacted_prune_removes_only_expired_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_file = dir.path().join("old-secret.txt");
+        std::fs::write(&old_file, "redacted old").unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old_file)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        let fresh_file = dir.path().join("fresh-secret.txt");
+        std::fs::write(&fresh_file, "redacted fresh").unwrap();
+
+        assert_eq!(
+            prune_dir_older_than(dir.path(), std::time::Duration::from_secs(3 * 3600)),
+            0
+        );
+        assert!(old_file.exists());
+        assert!(fresh_file.exists());
+
+        assert_eq!(
+            prune_dir_older_than(dir.path(), std::time::Duration::from_secs(3600)),
+            1
+        );
+        assert!(!old_file.exists());
+        assert!(fresh_file.exists());
+
+        // Also verify RedactedAttachment::prune_older_than leaves fresh files untouched.
+        let (_d, s) = store();
+        let raw = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        let saved = s.save("live.txt", raw.as_bytes()).unwrap();
+        let prepared = RedactedAttachment::prepare(&saved).unwrap();
+        let _guard = prepared.into_guard().unwrap();
+        let _ = RedactedAttachment::prune_older_than(std::time::Duration::from_secs(3600));
+        assert!(_guard.path().exists());
     }
 }

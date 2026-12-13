@@ -2,7 +2,7 @@
 
 use crate::backend::{Backend, profiles_from_clis};
 use promptlens_core::attachments::{
-    ImageSupport, RedactedAttachment, SavedAttachment, image_support,
+    ImageSupport, RedactedAttachment, RedactedFileGuard, SavedAttachment, image_support,
 };
 use promptlens_core::cli_runner::{CliKind, DetectedCli, probe_cli_auth, resolve_executable_async};
 use promptlens_core::context::secrets::{RedactionEntry, redact_secrets_detailed};
@@ -86,6 +86,7 @@ pub struct RunOutcome {
     pub prompt_secrets: usize,
     pub sent_prompt: String,
     pub redactions: Vec<RedactionGroup>,
+    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
 }
 
 fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>) {
@@ -107,8 +108,8 @@ struct PreparedInputs {
     structure: Option<Structure>,
     custom_instructions: String,
     other_files: Vec<String>,
-    /// Mantém cópias temporárias mascaradas vivas até o fim de `run_enhance`.
-    _redacted_files: Vec<RedactedAttachment>,
+    /// Mantém cópias temporárias mascaradas vivas até serem transferidas para `RunOutcome`.
+    redacted_files: Vec<RedactedAttachment>,
     redactions: Vec<RedactionGroup>,
     total_secrets: usize,
 }
@@ -133,7 +134,7 @@ fn prepare_inputs(
             structure: structure.cloned(),
             custom_instructions: custom_instructions.to_string(),
             other_files,
-            _redacted_files: Vec::new(),
+            redacted_files: Vec::new(),
             redactions: Vec::new(),
             total_secrets: 0,
         };
@@ -223,7 +224,7 @@ fn prepare_inputs(
         structure: sent_structure,
         custom_instructions: instr_rep.text,
         other_files,
-        _redacted_files: redacted_files,
+        redacted_files,
         redactions,
         total_secrets,
     }
@@ -245,6 +246,39 @@ fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) 
         prompt_secrets,
         sent_prompt,
         redactions,
+        redacted_files: Vec::new(),
+    }
+}
+
+fn finish_outcome(
+    result: Result<EnhanceOutput, EnhanceError>,
+    labels: HashMap<String, String>,
+    prepared: PreparedInputs,
+) -> RunOutcome {
+    let PreparedInputs {
+        prompt: sent_prompt,
+        redacted_files,
+        redactions,
+        total_secrets: prompt_secrets,
+        ..
+    } = prepared;
+    let redacted_files = if result.is_ok() {
+        redacted_files
+            .into_iter()
+            .filter_map(RedactedAttachment::into_guard)
+            .map(Arc::new)
+            .collect()
+    } else {
+        drop(redacted_files);
+        Vec::new()
+    };
+    RunOutcome {
+        result,
+        labels,
+        prompt_secrets,
+        sent_prompt,
+        redactions,
+        redacted_files,
     }
 }
 
@@ -389,19 +423,7 @@ pub async fn run_job(
             attempts: Vec::new(),
         }),
     };
-    let PreparedInputs {
-        prompt: sent_prompt,
-        redactions,
-        total_secrets: prompt_secrets,
-        ..
-    } = prepared;
-    RunOutcome {
-        result,
-        labels,
-        prompt_secrets,
-        sent_prompt,
-        redactions,
-    }
+    finish_outcome(result, labels, prepared)
 }
 
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
@@ -561,6 +583,69 @@ mod tests {
         assert_eq!(unmasked.custom_instructions, custom);
         assert_eq!(unmasked.total_secrets, 0);
         assert!(unmasked.redactions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_outcome_keeps_redacted_files_on_ok_and_deletes_on_error_or_cancel() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-guard-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("creds.env");
+        let file_secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        std::fs::write(&file_path, file_secret).unwrap();
+        let attachments = vec![SavedAttachment {
+            path: file_path,
+            name: "creds.env".into(),
+            bytes: file_secret.len() as u64,
+            kind: AttachmentKind::Text,
+        }];
+
+        // Ok outcome transfers guard ownership and keeps the masked file alive until drop.
+        let prepared_ok = prepare_inputs("p", &[], None, "", &attachments, true);
+        let ok_temp = std::path::PathBuf::from(&prepared_ok.other_files[0]);
+        let outcome_ok = finish_outcome(
+            Ok(EnhanceOutput {
+                text: "enhanced".into(),
+                truncated: false,
+                profile_id: None,
+                model: None,
+                ms: 10,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            HashMap::new(),
+            prepared_ok,
+        );
+        assert_eq!(outcome_ok.redacted_files.len(), 1);
+        assert!(ok_temp.exists());
+        drop(outcome_ok);
+        assert!(!ok_temp.exists());
+
+        // Err outcome deletes masked files immediately.
+        let prepared_err = prepare_inputs("p", &[], None, "", &attachments, true);
+        let err_temp = std::path::PathBuf::from(&prepared_err.other_files[0]);
+        let outcome_err = finish_outcome(
+            Err(EnhanceError {
+                error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+                attempts: Vec::new(),
+            }),
+            HashMap::new(),
+            prepared_err,
+        );
+        assert!(outcome_err.redacted_files.is_empty());
+        assert!(!err_temp.exists());
+
+        // Cancelled outcome deletes masked files immediately.
+        let prepared_cancel = prepare_inputs("p", &[], None, "", &attachments, true);
+        let cancel_temp = std::path::PathBuf::from(&prepared_cancel.other_files[0]);
+        let outcome_cancel = cancelled_outcome(HashMap::new(), prepared_cancel);
+        assert!(outcome_cancel.redacted_files.is_empty());
+        assert!(!cancel_temp.exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
