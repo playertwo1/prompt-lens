@@ -780,6 +780,10 @@ mod tests {
     #[test]
     fn modal_tab_cycles_forward_and_backward_with_wraparound() {
         assert_eq!(next_tab_index(None, 0, false), None);
+        assert_eq!(next_tab_index(None, 1, false), Some(0));
+        assert_eq!(next_tab_index(None, 1, true), Some(0));
+        assert_eq!(next_tab_index(Some(0), 1, false), Some(0));
+        assert_eq!(next_tab_index(Some(0), 1, true), Some(0));
         assert_eq!(next_tab_index(None, 3, false), Some(0));
         assert_eq!(next_tab_index(None, 3, true), Some(2));
         assert_eq!(next_tab_index(Some(0), 3, false), Some(1));
