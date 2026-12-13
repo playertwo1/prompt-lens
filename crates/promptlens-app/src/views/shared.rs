@@ -78,6 +78,7 @@ fn short_name(path: &str) -> String {
 pub fn brand(ui: &Ui) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(8.))
         .child(
@@ -96,10 +97,14 @@ pub fn project_pill(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let name = s.project_name();
+    let tip = name.clone();
     div()
         .id("project-pill")
         .flex()
         .items_center()
+        .min_w_0()
+        .max_w(px(180.))
         .gap(px(6.))
         .px(px(10.))
         .py(px(4.))
@@ -110,15 +115,20 @@ pub fn project_pill(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(this.focus.get("project-pill", cx), p)
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .child(
             div()
+                .flex_none()
                 .text_size(px(TEXT_SMALL))
                 .text_color(p.text2())
                 .child("▣"),
         )
-        .child(ui.label(s.project_name()).text_color(p.text()))
+        .child(ui.label(name).text_color(p.text()).min_w_0().truncate())
         .child(
             div()
+                .flex_none()
                 .text_size(px(TEXT_MICRO))
                 .text_color(p.muted())
                 .child("▾"),
@@ -138,6 +148,7 @@ pub fn level_pill(
     div()
         .id("level-pill")
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(6.))
         .px(px(10.))
@@ -179,6 +190,7 @@ pub fn expand_button(
         format!("{glyph}  {}", ui.l.t(key)),
         this.focus.get("toggle-mode", cx),
     )
+    .flex_none()
     .on_activate(cx, |this, window, cx| this.toggle_mode(window, cx))
 }
 
@@ -205,6 +217,7 @@ pub fn settings_button(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> 
         format!("⚙  {}", ui.l.t("ui.nav_settings")),
         this.focus.get("open-settings", cx),
     )
+    .flex_none()
     .on_activate(cx, |this, window, cx| {
         this.open_workbench_at(Tab::Settings, window, cx)
     })
@@ -904,14 +917,14 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     let r = s.result.as_ref()?;
     let p = ui.p;
     let secs = format!("{:.1}", r.ms as f64 / 1000.0);
-    let badge = if r.bypassed {
-        ui.status_badge(
+    let (color, tint, text) = if r.bypassed {
+        (
             p.text2(),
             p.hover(),
             ui.l.f("ui.kept_as_is", &[("model", &ui.l.t("note.command_only"))]),
         )
     } else if r.fell_back.is_some() {
-        ui.status_badge(
+        (
             p.warning(),
             p.warning_tint(),
             ui.l.f(
@@ -920,13 +933,23 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
             ),
         )
     } else {
-        ui.status_badge(
+        (
             p.success(),
             p.success_tint(),
             ui.l.f("ui.improved_in", &[("secs", &secs), ("model", &r.model)]),
         )
     };
-    Some(badge.into_any_element())
+    let tip = text.clone();
+    Some(
+        ui.status_badge(color, tint, text)
+            .id("result-badge")
+            .min_w_0()
+            .max_w(px(210.))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .into_any_element(),
+    )
 }
 
 /// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
@@ -2212,22 +2235,48 @@ pub fn overlay(
 }
 
 /// `Testar` / estado da conexão como texto curto colorido.
-pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
+pub fn conn_label(
+    id: impl Into<gpui::ElementId>,
+    ui: &Ui,
+    conn: Option<&Conn>,
+) -> Option<AnyElement> {
     let p = ui.p;
     Some(match conn? {
-        Conn::Testing => ui.micro(ui.l.t("ui.testing")).into_any_element(),
+        Conn::Testing => ui
+            .micro(ui.l.t("ui.testing"))
+            .flex_none()
+            .into_any_element(),
         Conn::Ok(ms) => ui
             .micro(ui.l.f("ui.conn_ok", &[("ms", &ms.to_string())]))
             .text_color(p.success())
+            .flex_none()
             .into_any_element(),
-        Conn::AuthRequired(error) => ui
-            .micro(error.clone())
-            .text_color(p.warning())
-            .into_any_element(),
-        Conn::Failed(error) => ui
-            .micro(ui.l.f("ui.conn_fail", &[("error", error)]))
-            .text_color(p.danger())
-            .into_any_element(),
+        Conn::AuthRequired(error) => {
+            let text = error.clone();
+            let tip = text.clone();
+            div()
+                .id(id)
+                .min_w_0()
+                .max_w(px(360.))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(ui.micro(text).text_color(p.warning()).min_w_0().truncate())
+                .into_any_element()
+        }
+        Conn::Failed(error) => {
+            let text = ui.l.f("ui.conn_fail", &[("error", error)]);
+            let tip = text.clone();
+            div()
+                .id(id)
+                .min_w_0()
+                .max_w(px(360.))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(ui.micro(text).text_color(p.danger()).min_w_0().truncate())
+                .into_any_element()
+        }
     })
 }
 
