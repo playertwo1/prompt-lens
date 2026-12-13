@@ -86,6 +86,12 @@ pub struct Prefs {
     pub chain_auto_seeded: bool,
     /// O usuário removeu o último modelo da cadeia: o app não a semeia de novo sozinho.
     pub chain_user_emptied: bool,
+    /// Os Quick Prompts iniciais já foram semeados (ou o usuário já tinha itens).
+    #[serde(default)]
+    pub quick_auto_seeded: bool,
+    /// O usuário removeu todos os Quick Prompts: o app não os semeia de novo sozinho.
+    #[serde(default)]
+    pub quick_user_emptied: bool,
     /// Modo Mini: canto da área de trabalho onde a janela se encaixa.
     #[serde(default)]
     pub mini_corner: MiniCorner,
@@ -113,6 +119,8 @@ impl Default for Prefs {
             last_project: None,
             chain_auto_seeded: false,
             chain_user_emptied: false,
+            quick_auto_seeded: false,
+            quick_user_emptied: false,
             mini_corner: MiniCorner::BottomRight,
             mini_auto_hide: true,
         }
@@ -180,10 +188,12 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"theme":"dark","hotkey":"Ctrl+Alt+P"}"#).unwrap();
         assert_eq!(old.mini_corner, MiniCorner::BottomRight);
         assert!(old.mini_auto_hide);
+        assert!(!old.quick_auto_seeded && !old.quick_user_emptied);
         let custom: Prefs =
-            serde_json::from_str(r#"{"miniCorner":"topLeft","miniAutoHide":false}"#).unwrap();
+            serde_json::from_str(r#"{"miniCorner":"topLeft","miniAutoHide":false,"quickAutoSeeded":true,"quickUserEmptied":true}"#).unwrap();
         assert_eq!(custom.mini_corner, MiniCorner::TopLeft);
         assert!(!custom.mini_auto_hide);
+        assert!(custom.quick_auto_seeded && custom.quick_user_emptied);
         let text = serde_json::to_string(&custom).unwrap();
         assert!(text.contains("\"miniCorner\":\"topLeft\""));
     }

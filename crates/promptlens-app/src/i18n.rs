@@ -205,6 +205,19 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Não foi possível melhorar",
         "Could not enhance",
     ),
+    ("ui.copy_error", "Copiar erro", "Copy error"),
+    ("ui.switch_model", "Trocar modelo", "Switch model"),
+    ("ui.switch_model_title", "Selecionar modelo", "Select model"),
+    ("ui.model_ready", "Pronto", "Ready"),
+    ("ui.model_offline", "Offline", "Offline"),
+    ("ui.dismiss_error", "Dispensar", "Dismiss"),
+    (
+        "ui.back_to_result",
+        "Voltar ao resultado anterior",
+        "Back to previous result",
+    ),
+    ("ui.shortcut_retry", "Tentar", "Retry"),
+    ("ui.shortcut_model", "Modelo", "Model"),
     (
         "ui.chain_summary",
         "{first} · Fallback: {next}",
@@ -480,6 +493,47 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.setup_configure",
         "Configurar provedor",
         "Configure provider",
+    ),
+    (
+        "ui.setup_use_env_keys",
+        "Usar chaves do ambiente",
+        "Use Env API Keys",
+    ),
+    (
+        "ui.env_keys_enabled",
+        "Chaves de ambiente ativadas.",
+        "Environment API keys enabled.",
+    ),
+    ("ui.quick_import", "Importar snippets", "Import Snippets"),
+    (
+        "ui.quick_restore_starters",
+        "Restaurar pacote inicial",
+        "Restore Starter Pack",
+    ),
+    (
+        "ui.quick_restored",
+        "Pacote inicial restaurado.",
+        "Starter pack restored.",
+    ),
+    (
+        "ui.quick_imported",
+        "{count} snippet(s) importado(s).",
+        "Imported {count} snippet(s).",
+    ),
+    (
+        "ui.quick_import_empty",
+        "Nenhum snippet novo encontrado no arquivo.",
+        "No new snippets found in the file.",
+    ),
+    (
+        "ui.quick_import_error",
+        "Não foi possível importar snippets: {error}",
+        "Could not import snippets: {error}",
+    ),
+    (
+        "ui.api_key_required",
+        "Informe a chave de API deste provedor.",
+        "Enter an API key for this provider.",
     ),
     (
         "ui.modal_title_cli",
@@ -816,8 +870,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_title", "Quick Prompts", "Quick Prompts"),
     (
         "ui.quick_sub",
-        "Snippets prontos disparados na hora, sem LLM e sem rede. Variáveis: {{branch}}, {{workspace}}, {{clipboard}}.",
-        "Ready-made snippets fired instantly, no LLM and no network. Variables: {{branch}}, {{workspace}}, {{clipboard}}.",
+        "Snippets prontos disparados na hora, sem LLM e sem rede. Variáveis: {{branch}}, {{workspace}}, {{clipboard}}, {{date}}, {{time}}, {{datetime}}, {{selection}}, {{cursor}}.",
+        "Ready-made snippets fired instantly, no LLM and no network. Variables: {{branch}}, {{workspace}}, {{clipboard}}, {{date}}, {{time}}, {{datetime}}, {{selection}}, {{cursor}}.",
     ),
     ("ui.quick_new", "Novo snippet", "New snippet"),
     ("ui.quick_new_folder", "Nova pasta", "New folder"),
@@ -840,6 +894,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_folder_label", "Pasta", "Folder"),
     ("ui.quick_folder_name", "Nome da pasta", "Folder name"),
     ("ui.quick_title_label", "Título", "Title"),
+    (
+        "ui.quick_insert_placeholder",
+        "Inserir marcador",
+        "Insert placeholder",
+    ),
     ("ui.quick_text_label", "Texto do snippet", "Snippet text"),
     (
         "ui.quick_slot_label",

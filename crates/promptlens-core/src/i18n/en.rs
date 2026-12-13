@@ -205,6 +205,34 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("error.empty_answer", "The model returned an empty answer."),
     ("error.http", "The provider returned an error."),
+    ("error.http_auth", "Invalid or expired API key."),
+    (
+        "error.http_not_found",
+        "Model or endpoint not found. Check the model ID and address.",
+    ),
+    (
+        "error.http_rate_limited",
+        "Rate limit reached. Wait a moment or switch models.",
+    ),
+    (
+        "error.http_rate_limited_wait",
+        "Rate limit reached. Wait {secs}s or switch models.",
+    ),
+    (
+        "error.http_server",
+        "The provider server is temporarily unavailable. Try again or switch models.",
+    ),
+    (
+        "error.connection_refused",
+        "Connection refused. Make sure the local server is running and reachable.",
+    ),
+    ("error.wait_secs", "wait {secs}s"),
+    ("error.class_timeout", "Timed out"),
+    ("error.class_rate_limited", "Rate limit reached"),
+    ("error.class_server", "Provider server error"),
+    ("error.class_auth", "Authentication error"),
+    ("error.class_cancelled", "Cancelled"),
+    ("error.class_other", "Provider error"),
     ("error.network", "Could not reach the provider."),
     (
         "error.bad_response",
