@@ -2368,6 +2368,7 @@ mod tests {
             masked_labels: Vec::new(),
             redactions: Vec::new(),
             notes: Vec::new(),
+            redacted_files: Vec::new(),
         });
         state.phase = Phase::Failed("HTTP 429".into());
         let visible = state.visible_result().map(|r| r.text.as_str());
