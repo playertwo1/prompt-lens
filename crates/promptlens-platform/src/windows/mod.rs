@@ -3,8 +3,8 @@ use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
-    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteBack, PasteMode, SystemTray,
-    TerminalLauncher, register_with_fallback, swap_registration, uipi_blocks,
+    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, Notifier, PasteBack, PasteMode,
+    SystemTray, TerminalLauncher, register_with_fallback, swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -48,7 +48,11 @@ use windows::{
                 SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
                 VK_SHIFT, VK_V,
             },
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
+            Shell::{
+                DefSubclassProc, NIF_INFO, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+                NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+                ShellExecuteW,
+            },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
                 GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
@@ -956,6 +960,114 @@ fn write_prompt_file(prompt: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+const NOTIFY_CLEANUP_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
+static NEXT_NOTIFY_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Codifica `text` em UTF-16 dentro de um buffer fixo terminado em NUL, sem cortar pares substitutos.
+fn encode_wide_fixed<const N: usize>(text: &str) -> [u16; N] {
+    let mut out = [0u16; N];
+    if N <= 1 {
+        return out;
+    }
+    let max_units = N - 1;
+    let mut pos = 0;
+    for ch in text.chars() {
+        let mut buf = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut buf);
+        if pos + encoded.len() > max_units {
+            break;
+        }
+        out[pos..pos + encoded.len()].copy_from_slice(encoded);
+        pos += encoded.len();
+    }
+    out
+}
+
+fn build_notify_icon_data(hwnd: HWND, id: u32, title: &str, body: &str) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: id,
+        uFlags: NIF_INFO | NIF_TIP,
+        szTip: encode_wide_fixed::<128>("PromptLens"),
+        szInfo: encode_wide_fixed::<256>(body),
+        szInfoTitle: encode_wide_fixed::<64>(title),
+        dwInfoFlags: NIIF_WARNING,
+        ..Default::default()
+    }
+}
+
+/// Envia notificações do Windows via `Shell_NotifyIconW` sem bloquear a thread de UI.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsNotifier;
+
+impl WindowsNotifier {
+    fn notify_with_cleanup_delay(
+        &self,
+        title: &str,
+        body: &str,
+        cleanup_delay: std::time::Duration,
+    ) -> Result<(), String> {
+        let title = title.to_string();
+        let body = body.to_string();
+        let id = NEXT_NOTIFY_ID.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("promptlens-notify".into())
+            .spawn(move || {
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        w!("STATIC"),
+                        w!(""),
+                        WINDOW_STYLE(0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                let hwnd = match hwnd {
+                    Ok(hwnd) => hwnd,
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("CreateWindowExW: {e}")));
+                        return;
+                    }
+                };
+                let data = build_notify_icon_data(hwnd, id, &title, &body);
+                let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() };
+                if !added {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    let _ = tx.send(Err("Shell_NotifyIconW(NIM_ADD) falhou".into()));
+                    return;
+                }
+                let _ = tx.send(Ok(()));
+                if !cleanup_delay.is_zero() {
+                    std::thread::sleep(cleanup_delay);
+                }
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+                    let _ = DestroyWindow(hwnd);
+                }
+            })
+            .map_err(|e| format!("não foi possível criar thread de notificação: {e}"))?;
+        rx.recv()
+            .map_err(|_| "thread de notificação encerrou inesperadamente".to_string())?
+    }
+}
+
+impl Notifier for WindowsNotifier {
+    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+        self.notify_with_cleanup_delay(title, body, NOTIFY_CLEANUP_DELAY)
+    }
+}
+
 /// Abre arquivos no VS Code/Cursor (`-g caminho:linha`) ou no editor padrão do Windows.
 pub struct WindowsFileOpener;
 
@@ -1366,5 +1478,56 @@ mod tests {
         assert_eq!(result, Err(OPEN_CLIPBOARD_ATTEMPTS));
         assert_eq!(attempts, OPEN_CLIPBOARD_ATTEMPTS);
         assert_eq!(sleeps, OPEN_CLIPBOARD_ATTEMPTS - 1);
+    }
+
+    #[test]
+    fn encode_wide_fixed_preserves_nul_and_surrogate_boundaries() {
+        let empty = encode_wide_fixed::<4>("");
+        assert_eq!(empty, [0, 0, 0, 0]);
+
+        let ascii = encode_wide_fixed::<6>("hello world");
+        assert_eq!(String::from_utf16_lossy(&ascii[..5]), "hello");
+        assert_eq!(ascii[5], 0);
+
+        // Emoji ocupa 2 unidades UTF-16: com limite de 3 unidades úteis (N = 4), cabe "a" + emoji
+        // (3 unidades), e não deve incluir um segundo emoji pela metade.
+        let with_emoji = encode_wide_fixed::<4>("a🚀🔥");
+        assert_eq!(String::from_utf16_lossy(&with_emoji[..3]), "a🚀");
+        assert_eq!(with_emoji[3], 0);
+
+        // Com N = 3 (2 unidades úteis), "a" ocupa 1 e "🚀" (2 unidades) não cabe sem cortar.
+        let boundary = encode_wide_fixed::<3>("a🚀");
+        assert_eq!(String::from_utf16_lossy(&boundary[..1]), "a");
+        assert_eq!(boundary[1], 0);
+        assert_eq!(boundary[2], 0);
+    }
+
+    #[test]
+    fn build_notify_icon_data_populates_shell_fields() {
+        let data = build_notify_icon_data(
+            HWND(42isize as *mut _),
+            7,
+            "PromptLens — Falha ao colar",
+            "Seu prompt está na área de transferência.",
+        );
+        assert_eq!(data.cbSize, size_of::<NOTIFYICONDATAW>() as u32);
+        assert_eq!(data.uID, 7);
+        assert_eq!(data.uFlags, NIF_INFO | NIF_TIP);
+        assert_eq!(data.dwInfoFlags, NIIF_WARNING);
+        let tip_len = data.szTip.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&data.szTip[..tip_len]),
+            "PromptLens"
+        );
+        let title_len = data.szInfoTitle.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&data.szInfoTitle[..title_len]),
+            "PromptLens — Falha ao colar"
+        );
+        let body_len = data.szInfo.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&data.szInfo[..body_len]),
+            "Seu prompt está na área de transferência."
+        );
     }
 }
