@@ -113,14 +113,7 @@ pub fn render(
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(
-            this,
-            ui,
-            s,
-            Mode::Floating,
-            window.viewport_size(),
-            cx,
-        ))
+        .children(overlay(this, ui, s, Mode::Floating, window, cx))
         .into_any_element()
 }
 

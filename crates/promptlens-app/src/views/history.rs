@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, ParentElement, Styled, div, prelude::*, px,
 };
 use gpui_component::input::Input;
-use promptlens_core::storage::history::Entry;
+use promptlens_core::storage::history::{Entry, EntrySummary};
 
 fn short(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -90,13 +90,12 @@ fn row(
     ui: &Ui,
     s: &AppState,
     i: usize,
-    e: &Entry,
+    e: &EntrySummary,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
     let selected = s.history_selected == Some(e.id);
     let id = e.id;
-    let reuse = e.original.clone();
     let focus_key = format!("hist:{id}");
     let focus = this.focus.get(focus_key, cx);
     let click_focus = focus.clone();
@@ -126,14 +125,14 @@ fn row(
                         .text_color(p.muted()),
                 ),
         )
-        .child(ui.label(short(&e.original, 90)).text_color(p.text()))
+        .child(
+            ui.label(short(&e.original_preview, 90))
+                .text_color(p.text()),
+        )
         .child(ui.mono(e.model.clone(), TEXT_MICRO).text_color(p.muted()))
         .on_click(cx.listener(move |this, _, window, cx| {
             click_focus.focus(window, cx);
-            this.st.update(cx, |s, cx| {
-                s.history_selected = Some(id);
-                cx.notify();
-            })
+            this.st.update(cx, |s, cx| s.select_history(Some(id), cx))
         }))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.modifiers.control
@@ -166,10 +165,8 @@ fn row(
                     };
                     if let Some(next_id) = target_id {
                         cx.stop_propagation();
-                        this.st.update(cx, |s, cx| {
-                            s.history_selected = Some(next_id);
-                            cx.notify();
-                        });
+                        this.st
+                            .update(cx, |s, cx| s.select_history(Some(next_id), cx));
                         if let Some(handle) = this.focus.lookup(&format!("hist:{next_id}")) {
                             handle.focus(window, cx);
                         }
@@ -177,19 +174,24 @@ fn row(
                 }
                 "space" => {
                     cx.stop_propagation();
-                    this.st.update(cx, |s, cx| {
-                        s.history_selected = Some(id);
-                        cx.notify();
-                    });
+                    this.st.update(cx, |s, cx| s.select_history(Some(id), cx));
                 }
                 "enter" => {
                     cx.stop_propagation();
-                    this.st.update(cx, |s, cx| {
-                        s.history_selected = Some(id);
-                        cx.notify();
-                    });
-                    this.set_composer(&reuse, window, cx);
-                    this.set_tab(Tab::Improve, window, cx);
+                    let cached = this
+                        .st
+                        .read(cx)
+                        .history_detail
+                        .as_ref()
+                        .filter(|e| e.id == id)
+                        .map(|e| e.original.clone());
+                    if let Some(original) = cached {
+                        this.st.update(cx, |s, cx| s.select_history(Some(id), cx));
+                        this.set_composer(&original, window, cx);
+                        this.set_tab(Tab::Improve, window, cx);
+                    } else {
+                        this.st.update(cx, |s, cx| s.reuse_history(id, cx));
+                    }
                 }
                 _ => {}
             }
@@ -309,7 +311,11 @@ pub fn render(
         .history_model
         .clone()
         .unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
-    let selected = s.history.iter().find(|e| Some(e.id) == s.history_selected);
+    let selected_detail = s
+        .history_detail
+        .as_ref()
+        .filter(|e| Some(e.id) == s.history_selected);
+    let loading_detail = s.history_selected.is_some() && selected_detail.is_none();
     let any_filter = !s.history_query.trim().is_empty()
         || s.history_project.is_some()
         || s.history_model.is_some();
@@ -488,12 +494,17 @@ pub fn render(
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .when_some(selected, |d, e| d.child(detail(this, ui, e, cx)))
-                        .when(selected.is_none(), |d| {
+                        .when_some(selected_detail, |d, e| d.child(detail(this, ui, e, cx)))
+                        .when(selected_detail.is_none(), |d| {
+                            let msg = if loading_detail {
+                                ui.l.t("ui.loading")
+                            } else {
+                                ui.l.t("ui.history_pick")
+                            };
                             d.flex()
                                 .items_center()
                                 .justify_center()
-                                .child(ui.body_sm(ui.l.t("ui.history_pick")).text_color(p.muted()))
+                                .child(ui.body_sm(msg).text_color(p.muted()))
                         }),
                 ),
         )
