@@ -24,11 +24,12 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
+use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
 use promptlens_core::quick::QuickScopeFilter;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
-use promptlens_platform::terminal::{CliAgent, LaunchRequest};
+use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::{
     HotkeyError, HotkeyParseError, HotkeySpec, PasteError, PasteMode, TerminalLauncher as _,
 };
@@ -1937,7 +1938,7 @@ impl PromptLens {
 
     /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
     /// o agente escolhido. Nunca pressiona Enter por você.
-    pub fn launch_cli(&mut self, binary: Option<String>, cx: &mut Context<Self>) {
+    pub fn launch_cli(&mut self, kind: Option<CliKind>, cx: &mut Context<Self>) {
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1950,15 +1951,21 @@ impl PromptLens {
                 s.prefs.cli_template.clone(),
             )
         };
-        let agent = match binary.as_deref() {
-            Some(name) => CliAgent::from_binary(name),
-            None => None,
-        }
-        .or_else(|| (!template.trim().is_empty()).then(|| CliAgent::Custom(template.clone())));
+        let target = kind
+            .and_then(|k| {
+                k.binary().map(|binary| LaunchTarget::Binary {
+                    binary: binary.to_string(),
+                    prompt_flag: k.interactive_prompt_flag().map(str::to_string),
+                })
+            })
+            .or_else(|| {
+                (!template.trim().is_empty())
+                    .then(|| LaunchTarget::CustomTemplate(template.clone()))
+            });
         // Sem CLI escolhida e sem template: só abre o terminal (o prompt está no clipboard).
         let request = LaunchRequest {
             dir,
-            agent,
+            target,
             terminal,
             prompt: text,
             messages: crate::i18n::terminal_messages(lang),
