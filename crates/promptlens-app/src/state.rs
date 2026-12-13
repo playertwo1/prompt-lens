@@ -14,7 +14,7 @@ use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
 use gpui::{Context, EventEmitter};
-use promptlens_core::attachments::{AttachmentStore, SavedAttachment};
+use promptlens_core::attachments::{AttachmentStore, RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
@@ -176,6 +176,7 @@ pub struct Enhanced {
     pub masked_labels: Vec<String>,
     pub redactions: Vec<RedactionGroup>,
     pub notes: Vec<String>,
+    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -420,6 +421,30 @@ impl AppState {
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
     pub fn has_visible_result(&self) -> bool {
         self.result.is_some() && matches!(self.phase, Phase::Done | Phase::Cancelled)
+    }
+
+    /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).
+    pub fn visible_result(&self) -> Option<&Enhanced> {
+        self.result.as_ref().filter(|_| self.has_visible_result())
+    }
+
+    /// Sai de `Phase::Failed`: restaura `Phase::Done` quando há resultado anterior ou `Phase::Idle`.
+    pub fn dismiss_error_state(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Failed(_)) {
+            return false;
+        }
+        self.phase = if self.result.is_some() {
+            Phase::Done
+        } else {
+            Phase::Idle
+        };
+        true
+    }
+
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        if self.dismiss_error_state() {
+            cx.notify();
+        }
     }
 
     pub fn l(&self) -> L {
@@ -1278,6 +1303,24 @@ impl AppState {
     }
 
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.enhance_inner(prompt, None, cx);
+    }
+
+    pub fn enhance_with_profile(
+        &mut self,
+        prompt: String,
+        profile_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.enhance_inner(prompt, Some(profile_id), cx);
+    }
+
+    fn enhance_inner(
+        &mut self,
+        prompt: String,
+        profile_override: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.phase.busy() {
             return;
         }
@@ -1419,7 +1462,7 @@ impl AppState {
                 mask_secrets: prefs.mask_secrets,
                 profiles,
                 clis,
-                preferred: settings.preferred_profile_id.clone(),
+                preferred: profile_override.or_else(|| settings.preferred_profile_id.clone()),
                 fallback: settings.fallback_enabled,
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
@@ -1469,13 +1512,14 @@ impl AppState {
                     self.phase = Phase::Cancelled;
                 } else {
                     for a in error.attempts.iter().filter(|a| !a.ok) {
-                        if let Some(e) = &a.error {
+                        let raw = a.error.as_deref().unwrap_or("");
+                        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
                             let name = outcome
                                 .labels
                                 .get(&a.profile_id)
                                 .cloned()
                                 .unwrap_or_else(|| a.profile_id.clone());
-                            text.push_str(&format!("\n{name}: {}", attempt_reason(lang, a, e)));
+                            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
                         }
                     }
                     self.phase = Phase::Failed(text);
@@ -1569,6 +1613,7 @@ impl AppState {
             masked_labels,
             redactions,
             notes: block.notes.clone(),
+            redacted_files: outcome.redacted_files.clone(),
         }
     }
 
@@ -2419,13 +2464,48 @@ pub fn format_warnings(lang: Lang, warnings: &[String]) -> Option<String> {
     }
 }
 
-/// Motivo curto de uma tentativa que falhou (texto traduzido quando o erro é uma chave i18n).
+/// Motivo curto e localizado de uma tentativa que falhou, usando os campos estruturados de `Attempt`.
 fn attempt_reason(lang: Lang, attempt: &Attempt, raw: &str) -> String {
-    match promptlens_core::i18n::keys().find(|k| *k == raw) {
-        Some(key) => tx(lang, key).to_string(),
-        None => attempt
-            .class
-            .map_or_else(|| raw.to_string(), |c| format!("{c:?}").to_lowercase()),
+    let base = if let Some(key) = attempt
+        .error_key
+        .as_deref()
+        .filter(|k| promptlens_core::i18n::has_key(k))
+    {
+        promptlens_core::i18n::t(lang, key).to_string()
+    } else if promptlens_core::i18n::has_key(raw) {
+        promptlens_core::i18n::t(lang, raw).to_string()
+    } else if let Some(class) = attempt.class {
+        promptlens_core::i18n::t(lang, error_class_key(class)).to_string()
+    } else {
+        raw.to_string()
+    };
+    let base = base.trim_end_matches('.');
+    let mut meta = Vec::new();
+    if let Some(status) = attempt.status {
+        meta.push(status.to_string());
+    }
+    if let Some(secs) = attempt.retry_after_secs {
+        meta.push(trx(lang, "error.wait_secs", &[("secs", &secs.to_string())]));
+    }
+    let meta_str = (!meta.is_empty()).then(|| meta.join(" · "));
+    let detail = attempt.detail.as_deref().filter(|d| !d.trim().is_empty());
+    match (meta_str, detail) {
+        (Some(m), Some(d)) => format!("{base} ({m}: {d})"),
+        (Some(m), None) => format!("{base} ({m})"),
+        (None, Some(d)) => format!("{base} ({d})"),
+        (None, None) => base.to_string(),
+    }
+}
+
+fn error_class_key(class: promptlens_core::fallback::ErrorClass) -> &'static str {
+    use promptlens_core::fallback::ErrorClass;
+    match class {
+        ErrorClass::Timeout => "error.class_timeout",
+        ErrorClass::RateLimited => "error.class_rate_limited",
+        ErrorClass::ServerError => "error.class_server",
+        ErrorClass::Auth => "error.class_auth",
+        ErrorClass::Cancelled => "error.class_cancelled",
+        ErrorClass::Other => "error.class_other",
     }
 }
 
@@ -2637,6 +2717,7 @@ mod tests {
             prompt_secrets: 0,
             sent_prompt: "first".into(),
             redactions: Vec::new(),
+            redacted_files: Vec::new(),
         };
         assert!(
             state
@@ -2669,6 +2750,7 @@ mod tests {
             prompt_secrets: 0,
             sent_prompt: "second".into(),
             redactions: Vec::new(),
+            redacted_files: Vec::new(),
         };
         let out = state.apply_enhance_outcome(
             3,
@@ -2808,6 +2890,7 @@ mod tests {
             masked_labels: Vec::new(),
             redactions: Vec::new(),
             notes: Vec::new(),
+            redacted_files: Vec::new(),
         }
     }
 
@@ -2838,6 +2921,72 @@ mod tests {
         state.result = None;
         state.phase = Phase::Cancelled;
         assert!(!state.has_visible_result());
+    }
+
+    #[test]
+    fn dismiss_error_restores_done_when_prior_result_exists_or_idle_otherwise() {
+        let mut state = AppState::new();
+        state.phase = Phase::Failed("boom".into());
+        assert!(state.dismiss_error_state());
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(!state.dismiss_error_state());
+
+        state.result = Some(sample_enhanced("previous", "orig"));
+        state.phase = Phase::Failed("boom".into());
+        assert!(!state.has_visible_result());
+        assert!(state.visible_result().is_none());
+        assert!(state.dismiss_error_state());
+        assert_eq!(state.phase, Phase::Done);
+        assert!(state.has_visible_result());
+        assert_eq!(
+            state.visible_result().map(|r| r.text.as_str()),
+            Some("previous")
+        );
+    }
+
+    #[test]
+    fn attempt_reason_uses_structured_fields_and_localized_error_class() {
+        use promptlens_core::fallback::ErrorClass;
+
+        let rate_attempt = Attempt {
+            profile_id: "claude".into(),
+            ok: false,
+            error: Some("error.http_rate_limited: quota".into()),
+            error_key: Some("error.http_rate_limited".into()),
+            detail: Some("quota".into()),
+            status: Some(429),
+            retry_after_secs: Some(15),
+            class: Some(ErrorClass::RateLimited),
+            ms: 120,
+        };
+        let en_reason = attempt_reason(Lang::En, &rate_attempt, "error.http_rate_limited: quota");
+        assert!(en_reason.contains("Rate limit reached"));
+        assert!(en_reason.contains("429 · wait 15s: quota"));
+        assert!(!en_reason.contains("ratelimited"));
+
+        let pt_reason = attempt_reason(Lang::PtBr, &rate_attempt, "error.http_rate_limited: quota");
+        assert!(pt_reason.contains("Limite de requisições atingido"));
+        assert!(pt_reason.contains("429 · aguarde 15s: quota"));
+
+        let fallback_class = Attempt {
+            profile_id: "openai".into(),
+            ok: false,
+            error: Some("custom error".into()),
+            error_key: None,
+            detail: None,
+            status: None,
+            retry_after_secs: None,
+            class: Some(ErrorClass::ServerError),
+            ms: 50,
+        };
+        assert_eq!(
+            attempt_reason(Lang::En, &fallback_class, "custom error"),
+            "Provider server error"
+        );
+        assert_eq!(
+            attempt_reason(Lang::PtBr, &fallback_class, "custom error"),
+            "Erro no servidor do provedor"
+        );
     }
 
     #[test]
@@ -2879,6 +3028,124 @@ mod tests {
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(extra.len(), 100);
+    }
+
+    #[test]
+    fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
+        use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-state-guard-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_guard = |name: &str| {
+            let path = dir.join(name);
+            let secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+            std::fs::write(&path, secret).unwrap();
+            let saved = SavedAttachment {
+                path,
+                name: name.into(),
+                bytes: secret.len() as u64,
+                kind: AttachmentKind::Text,
+            };
+            let prepared = RedactedAttachment::prepare(&saved).unwrap();
+            let temp_path = prepared.path.clone();
+            let guard = Arc::new(prepared.into_guard().unwrap());
+            (temp_path, guard)
+        };
+
+        let mut state = AppState::new();
+        state.enhance_gen = 2;
+        state.phase = Phase::Calling;
+
+        // Stale-generation outcome is ignored and drops its guard immediately.
+        let (stale_path, stale_guard) = make_guard("stale.env");
+        let stale_outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "stale".into(),
+                profile_id: None,
+                model: None,
+                ms: 10,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 1,
+            sent_prompt: "stale".into(),
+            redactions: Vec::new(),
+            redacted_files: vec![stale_guard],
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    1,
+                    &stale_outcome,
+                    &ContextBlock::default(),
+                    "stale".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        drop(stale_outcome);
+        assert!(
+            !stale_path.exists(),
+            "stale-generation redacted file should be deleted immediately"
+        );
+
+        // Current-generation outcome transfers guard into AppState.result.
+        let (live_path, live_guard) = make_guard("live.env");
+        let fresh_outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "fresh".into(),
+                profile_id: None,
+                model: None,
+                ms: 20,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 1,
+            sent_prompt: "fresh".into(),
+            redactions: Vec::new(),
+            redacted_files: vec![live_guard],
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    2,
+                    &fresh_outcome,
+                    &ContextBlock::default(),
+                    "fresh".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        drop(fresh_outcome);
+        assert!(
+            live_path.exists(),
+            "redacted file should stay alive while held by AppState.result"
+        );
+
+        // Pushing to undo keeps the file alive even after result is replaced.
+        assert!(state.push_result_undo_and_replace("edited".into()));
+        state.result = None;
+        assert!(
+            live_path.exists(),
+            "redacted file should stay alive while held by AppState.undo"
+        );
+
+        // Clearing undo drops the final reference and deletes the temp file.
+        state.undo.clear();
+        assert!(
+            !live_path.exists(),
+            "redacted file should be deleted once result and undo are cleared"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

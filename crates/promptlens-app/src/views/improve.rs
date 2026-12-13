@@ -3,7 +3,7 @@
 
 use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Phase};
-use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
     quick_pills, result_badge, result_card, secrets_banner, structure_label, style_key,
@@ -348,11 +348,17 @@ fn left_column(
 
 pub(crate) mod comparison;
 
+pub(crate) fn right_pane_width(viewport_w: f32, stacked: bool) -> f32 {
+    let content_w = (viewport_w - SIDEBAR_WIDTH).max(0.0);
+    if stacked { content_w } else { content_w / 2.0 }
+}
+
 fn right_column(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     stacked: bool,
+    pane_w: f32,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
@@ -412,7 +418,7 @@ fn right_column(
                     ),
             )
             .child(if this.comparing {
-                comparison::panel(this, ui, s, cx)
+                comparison::panel(this, ui, s, pane_w, cx)
             } else {
                 result_card(this, ui, s, cx)
             })
@@ -453,11 +459,13 @@ fn right_column(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(ui.headline_md(ui.l.t("ui.result")))
+                .gap(px(8.))
+                .child(ui.headline_md(ui.l.t("ui.result")).flex_none())
                 .child(
                     div()
                         .flex()
                         .items_center()
+                        .min_w_0()
                         .gap(px(8.))
                         .children(if has_result {
                             result_badge(ui, s)
@@ -471,6 +479,7 @@ fn right_column(
                                     format!("↻ {}", ui.l.t("ui.regenerate")),
                                     this.focus.get("regenerate", cx),
                                 )
+                                .flex_none()
                                 .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
                             )
                         }),
@@ -503,6 +512,7 @@ pub fn render(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let stacked = viewport_w < 960.0;
+    let pane_w = right_pane_width(viewport_w, stacked);
     if stacked {
         div()
             .id("improve-stacked-scroll")
@@ -512,7 +522,7 @@ pub fn render(
             .min_h_0()
             .overflow_y_scroll()
             .child(left_column(this, ui, s, viewport_w, true, cx))
-            .child(right_column(this, ui, s, true, cx))
+            .child(right_column(this, ui, s, true, pane_w, cx))
             .into_any_element()
     } else {
         div()
@@ -520,7 +530,35 @@ pub fn render(
             .flex_1()
             .min_h_0()
             .child(left_column(this, ui, s, viewport_w, false, cx))
-            .child(right_column(this, ui, s, false, cx))
+            .child(right_column(this, ui, s, false, pane_w, cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{comparison, right_pane_width};
+
+    #[test]
+    fn right_pane_width_triggers_vertical_diff_stack_at_960px_and_side_by_side_at_520px_pane() {
+        // 960px Workbench (two columns): (960 - 200) / 2 = 380px < 520px -> stacked
+        let w_960 = right_pane_width(960.0, false);
+        assert_eq!(w_960, 380.0);
+        assert!(comparison::should_stack_sides(w_960));
+
+        // 1080px Workbench (two columns): (1080 - 200) / 2 = 440px < 520px -> stacked
+        let w_1080 = right_pane_width(1080.0, false);
+        assert_eq!(w_1080, 440.0);
+        assert!(comparison::should_stack_sides(w_1080));
+
+        // 1240px Workbench (two columns): (1240 - 200) / 2 = 520px -> side-by-side
+        let w_1240 = right_pane_width(1240.0, false);
+        assert_eq!(w_1240, 520.0);
+        assert!(!comparison::should_stack_sides(w_1240));
+
+        // 840px Workbench (single stacked column): 840 - 200 = 640px >= 520px -> side-by-side
+        let w_840 = right_pane_width(840.0, true);
+        assert_eq!(w_840, 640.0);
+        assert!(!comparison::should_stack_sides(w_840));
     }
 }
