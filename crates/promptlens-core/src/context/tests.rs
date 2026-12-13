@@ -1131,6 +1131,25 @@ fn static_parts_are_cached_between_gathers() {
     assert!(rules(&c).contains("changed"));
 }
 
+#[test]
+fn prune_expired_keeps_fresh_and_prune_older_than_evicts_stale() {
+    let d = sample_project();
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
+    let _ = engine.gather(&req, &CancellationToken::new()).unwrap();
+
+    // Fresh entries survive prune_expired (within STATIC_KEEP).
+    assert_eq!(engine.prune_expired(), 0);
+    assert_eq!(engine.cache.lock().unwrap().len(), 1);
+    assert_eq!(engine.trigrams.lock().unwrap().len(), 1);
+
+    // Pruning with zero max_age evicts both static cache and trigram index entries.
+    let removed = engine.prune_older_than(Duration::ZERO);
+    assert_eq!(removed, 2);
+    assert!(engine.cache.lock().unwrap().is_empty());
+    assert!(engine.trigrams.lock().unwrap().is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // Cancelamento e async
 // ---------------------------------------------------------------------------

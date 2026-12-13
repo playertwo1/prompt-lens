@@ -2479,15 +2479,63 @@ pub fn close_window(
     .detach();
 }
 
+static IDLE_PRUNE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn schedule_idle_context_prune(cx: &mut gpui::AsyncApp) {
+    let generation = IDLE_PRUNE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(promptlens_core::context::STATIC_KEEP)
+            .await;
+        if IDLE_PRUNE_GEN.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            return;
+        }
+        let engine = cx.update(|cx| {
+            if cx.windows().is_empty() {
+                cx.try_global::<crate::backend::WarmBackend>()
+                    .map(|warm| warm.backend.engine.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(engine) = engine {
+            let pruned = cx
+                .background_executor()
+                .spawn(async move { engine.prune_expired() })
+                .await;
+            if pruned > 0 {
+                cx.update(|cx| {
+                    if cx.windows().is_empty() {
+                        trim_working_set();
+                    }
+                });
+            }
+        }
+    })
+    .detach();
+}
+
 pub async fn trim_when_idle(cx: &mut gpui::AsyncApp) {
     cx.background_executor()
         .timer(Duration::from_millis(150))
         .await;
-    cx.update(|cx| {
+    let engine = cx.update(|cx| {
         if cx.windows().is_empty() {
             trim_working_set();
+            cx.try_global::<crate::backend::WarmBackend>()
+                .map(|warm| warm.backend.engine.clone())
+        } else {
+            None
         }
     });
+    if let Some(engine) = engine {
+        cx.background_executor()
+            .spawn(async move {
+                engine.prune_expired();
+            })
+            .await;
+        schedule_idle_context_prune(cx);
+    }
 }
 
 /// Imagem colada (`Ctrl+V` com um print na área de transferência) vira anexo.
