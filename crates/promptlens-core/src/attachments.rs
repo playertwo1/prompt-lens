@@ -209,6 +209,20 @@ impl SavedAttachment {
     }
 }
 
+/// Texto de um anexo em UTF-8, mesmo que venha em UTF-16 com BOM ou com bytes inválidos,
+/// para que a máscara sempre enxergue o conteúdo.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// Anexo de texto pronto para envio: quando segredos são encontrados, grava uma cópia
 /// temporária mascarada e a remove automaticamente no `Drop`.
 #[derive(Debug)]
@@ -233,7 +247,7 @@ impl RedactedAttachment {
                 temp_path: None,
             });
         }
-        let raw = std::fs::read_to_string(&attachment.path)?;
+        let raw = decode_text(&std::fs::read(&attachment.path)?);
         let report = crate::context::secrets::redact_file_detailed(&attachment.name, &raw);
         if report.count == 0 {
             return Ok(Self {

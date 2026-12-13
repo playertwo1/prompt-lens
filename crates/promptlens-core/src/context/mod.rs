@@ -1115,146 +1115,30 @@ fn build_static(
     })
 }
 
-/// Constrói um snippet com redação em janela segura (expande sobre blocos PEM
-/// e atribuições multilinha antes de recortar, preservando numeração 1-based).
-fn windowed_redacted_snippet(
+/// Mascara o arquivo INTEIRO antes de recortar o trecho: uma janela isolada perde o
+/// contexto (nome da variável linhas acima, cauda de chave privada sem cabeçalho).
+fn redacted_snippet(
     path: &str,
     raw: &str,
     hit_regex: Option<&Regex>,
     max_chars: usize,
     mask_secrets: bool,
 ) -> (String, usize, Vec<RedactionEntry>) {
-    let lines: Vec<&str> = raw.lines().collect();
-    if lines.is_empty() {
-        return (String::new(), 0, Vec::new());
-    }
-    let hits: Vec<usize> = match hit_regex {
-        Some(re) => lines
-            .iter()
+    let (text, masked, entries) = if mask_secrets {
+        let report = redact_file_with_entries(path, raw);
+        (report.text, report.count, report.entries)
+    } else {
+        (raw.to_string(), 0, Vec::new())
+    };
+    let hits: Vec<usize> = hit_regex.map_or_else(Vec::new, |re| {
+        text.lines()
             .enumerate()
             .filter(|(_, l)| re.is_match(l))
             .map(|(i, _)| i + 1)
             .take(6)
-            .collect(),
-        None => Vec::new(),
-    };
-
-    let mut keep: Vec<usize> = Vec::new();
-    if hits.is_empty() {
-        keep.extend(0..lines.len().min(40));
-    } else {
-        for &hit in hits.iter().take(6) {
-            let start = hit.saturating_sub(5);
-            let end = lines.len().min(hit + 2);
-            for i in start..end {
-                if !keep.contains(&i) {
-                    keep.push(i);
-                }
-            }
-        }
-        keep.sort_unstable();
-    }
-
-    if !mask_secrets {
-        let selected: Vec<(usize, &str)> = keep.into_iter().map(|i| (i, lines[i])).collect();
-        return (
-            files::snippet_from_lines(&selected, max_chars),
-            0,
-            Vec::new(),
-        );
-    }
-
-    // Agrupa `keep` em faixas contíguas [start, end) e expande para cobrir
-    // atribuições multilinha adjacentes e blocos PEM abertos.
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for &i in &keep {
-        if let Some(last) = ranges.last_mut()
-            && i <= last.1
-        {
-            last.1 = i + 1;
-            continue;
-        }
-        ranges.push((i, i + 1));
-    }
-
-    let expanded: Vec<(usize, usize)> = ranges
-        .into_iter()
-        .map(|(s, e)| {
-            let mut exp_s = s.saturating_sub(1);
-            let mut exp_e = (e + 1).min(lines.len());
-            // Se alguma linha da janela cai dentro de um bloco PEM, expande para trás até BEGIN.
-            if (exp_s..exp_e).any(|i| lines[i].contains("PRIVATE KEY-----"))
-                || is_inside_pem_before(&lines, exp_s)
-            {
-                while exp_s > 0 && !lines[exp_s].contains("-----BEGIN ") {
-                    let prev = lines[exp_s - 1].trim();
-                    if prev.contains("-----END ") {
-                        break;
-                    }
-                    exp_s -= 1;
-                    if lines[exp_s].contains("-----BEGIN ") {
-                        break;
-                    }
-                }
-            }
-            // Se há um BEGIN aberto dentro de exp_s..exp_e sem END, expande para frente até END.
-            let mut open_pem = false;
-            for &line in &lines[exp_s..exp_e] {
-                if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
-                    open_pem = true;
-                }
-                if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
-                    open_pem = false;
-                }
-            }
-            if open_pem {
-                while exp_e < lines.len() {
-                    let l = lines[exp_e];
-                    exp_e += 1;
-                    if l.contains("-----END ") && l.contains("PRIVATE KEY-----") {
-                        break;
-                    }
-                }
-            }
-            (exp_s, exp_e)
-        })
-        .collect();
-
-    // Mescla faixas expandidas sobrepostas.
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (s, e) in expanded {
-        if let Some(last) = merged.last_mut()
-            && s <= last.1
-        {
-            last.1 = last.1.max(e);
-            continue;
-        }
-        merged.push((s, e));
-    }
-
-    let mut total_masked = 0usize;
-    let mut total_entries: Vec<RedactionEntry> = Vec::new();
-    let mut redacted_blocks: Vec<(usize, Vec<String>)> = Vec::with_capacity(merged.len());
-    for (s, e) in merged {
-        let window = lines[s..e].join("\n");
-        let report = redact_file_with_entries(path, &window);
-        total_masked += report.count;
-        total_entries.extend(report.entries);
-        let red_lines: Vec<String> = report.text.split('\n').map(str::to_string).collect();
-        redacted_blocks.push((s, red_lines));
-    }
-
-    let mut selected: Vec<(usize, &str)> = Vec::with_capacity(keep.len());
-    for i in keep {
-        if let Some((s, red_lines)) = redacted_blocks
-            .iter()
-            .find(|(s, r)| i >= *s && i < *s + r.len())
-        {
-            selected.push((i, red_lines[i - *s].as_str()));
-        }
-    }
-    let body = files::snippet_from_lines(&selected, max_chars);
-    (body, total_masked, total_entries)
+            .collect()
+    });
+    (files::snippet(&text, &hits, max_chars), masked, entries)
 }
 
 fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
@@ -1283,20 +1167,8 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     false
 }
 
-fn is_inside_pem_before(lines: &[&str], idx: usize) -> bool {
-    let mut inside = false;
-    for &line in &lines[..idx] {
-        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
-            inside = true;
-        } else if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
-            inside = false;
-        }
-    }
-    inside
-}
-
 /// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
-/// trigramas e redação em janela segura.
+/// trigramas e trecho já mascarado.
 fn relevant_files(
     root: &Path,
     st: &Static,
@@ -1613,7 +1485,7 @@ fn relevant_files(
                 None => continue,
             },
         };
-        let (body, m, entries) = windowed_redacted_snippet(
+        let (body, m, entries) = redacted_snippet(
             &s.path,
             &raw,
             hit_regex.as_ref(),

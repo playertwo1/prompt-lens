@@ -120,7 +120,6 @@ fn run_git(
     if cancel.is_cancelled() {
         let _ = child.kill();
         let _ = child.wait();
-        let _ = reader.join();
         return Err(Cancelled);
     }
 
@@ -128,7 +127,6 @@ fn run_git(
         // Estourou o timeout enquanto o filho ainda estava rodando.
         let _ = child.kill();
         let _ = child.wait();
-        let _ = reader.join();
         return Ok(None);
     }
 
@@ -349,48 +347,6 @@ pub fn masked_start(text: &str, max_chars: usize) -> (String, usize) {
     (masked.chars().take(max_chars).collect(), n)
 }
 
-/// Fatia um hunk de diff muito grande mantendo pelo menos `lookahead` chars além de `remaining`,
-/// estendendo até uma fronteira de espaço/linha e até o fim de qualquer bloco PEM aberto.
-fn boundary_slice(part: &str, remaining: usize) -> &str {
-    let target_chars = remaining.saturating_add(2000);
-    let mut cut_byte = part.len();
-    for (i, (byte_idx, _)) in part.char_indices().enumerate() {
-        if i == target_chars {
-            cut_byte = byte_idx;
-            break;
-        }
-    }
-    if cut_byte >= part.len() {
-        return part;
-    }
-    // Estende até a próxima quebra de linha (ou recua para espaço se não houver quebra logo).
-    let mut end = if let Some(nl) = part[cut_byte..].find('\n') {
-        cut_byte + nl + 1
-    } else if let Some(ws) = part[..cut_byte].rfind(char::is_whitespace) {
-        ws
-    } else {
-        cut_byte
-    };
-
-    // Se houver um bloco `-----BEGIN ... PRIVATE KEY-----` aberto antes de `end`,
-    // estende até o `-----END ... PRIVATE KEY-----` correspondente para não vazar metade da chave.
-    let prefix = &part[..end];
-    if let Some(last_begin) = prefix.rfind("-----BEGIN ") {
-        let after_begin = &prefix[last_begin..];
-        if after_begin.contains("PRIVATE KEY-----") && !after_begin.contains("-----END ") {
-            if let Some(end_rel) = part[end..].find("-----END ") {
-                let after_end = end + end_rel;
-                end = part[after_end..]
-                    .find('\n')
-                    .map_or(part.len(), |nl| after_end + nl + 1);
-            } else {
-                end = part.len();
-            }
-        }
-    }
-    &part[..end]
-}
-
 pub struct GitDiff {
     pub text: String,
     pub masked: usize,
@@ -502,19 +458,13 @@ pub(super) fn git_diff_with_mask(
         }
         let remaining = max_chars - acc_chars;
         let path = diff_b_path(part).unwrap_or_default();
-        let slice = if part.chars().count() > remaining + 2000 {
-            truncated = true;
-            boundary_slice(part, remaining)
-        } else {
-            part
-        };
         let chunk_text = if mask_secrets {
-            let report = redact_file_with_entries(&path, slice);
+            let report = redact_file_with_entries(&path, part);
             masked += report.count;
             entries.extend(report.entries);
             report.text
         } else {
-            slice.to_string()
+            part.to_string()
         };
         let chunk_chars = chunk_text.chars().count();
         if acc_chars + chunk_chars > max_chars {

@@ -457,7 +457,10 @@ impl Reader {
         let real_root = self.real_root.as_ref()?;
         let full = self.root.join(rel);
         let meta = std::fs::symlink_metadata(&full).ok()?;
-        let real = if !meta.file_type().is_symlink() {
+        // No Windows, `key.pem.`, `key.pem::$DATA` e nomes 8.3 abrem outro nome:
+        // nesses casos só o caminho canônico revela o arquivo real.
+        let alias = rel.ends_with(['.', ' ']) || rel.contains([':', '~']);
+        let real = if !meta.file_type().is_symlink() && !alias {
             let parent = full.parent()?;
             let file_name = full.file_name()?;
             let real_parent = self.canonical_parent(parent)?;
@@ -736,30 +739,6 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// Formata um conjunto ordenado de linhas `(indice_0_based, conteudo)` já mascaradas,
-/// preservando numeração 1-based, recorte de 240 chars por linha, separadores `…` e `max_chars`.
-pub(super) fn snippet_from_lines(lines: &[(usize, &str)], max_chars: usize) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut size = 0;
-    let mut prev: Option<usize> = None;
-    for &(i, raw) in lines {
-        let line = format!("{}: {}", i + 1, clip(raw, 240));
-        if let Some(p) = prev
-            && i != p + 1
-        {
-            out.push("…".to_string());
-        }
-        if size + line.chars().count() > max_chars {
-            out.push("…".to_string());
-            break;
-        }
-        size += line.chars().count();
-        out.push(line);
-        prev = Some(i);
-    }
-    out.join("\n")
-}
-
 /// Trecho de um arquivo: 40 primeiras linhas sem acertos; senão, até 6 acertos
 /// (1-based) com 4 linhas acima e 2 abaixo, numerados e separados por `…`.
 pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
@@ -779,6 +758,23 @@ pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
         }
         keep.sort_unstable();
     }
-    let selected: Vec<(usize, &str)> = keep.into_iter().map(|i| (i, lines[i])).collect();
-    snippet_from_lines(&selected, max_chars)
+    let mut out: Vec<String> = Vec::new();
+    let mut size = 0;
+    let mut prev: Option<usize> = None;
+    for i in keep {
+        let line = format!("{}: {}", i + 1, clip(lines[i], 240));
+        if let Some(p) = prev
+            && i != p + 1
+        {
+            out.push("…".to_string());
+        }
+        if size + line.chars().count() > max_chars {
+            out.push("…".to_string());
+            break;
+        }
+        size += line.chars().count();
+        out.push(line);
+        prev = Some(i);
+    }
+    out.join("\n")
 }

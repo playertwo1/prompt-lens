@@ -203,19 +203,17 @@ fn prepare_inputs(
     let mut other_files = Vec::new();
     let mut redacted_files = Vec::new();
     for a in attachments.iter().filter(|a| !a.is_image()) {
-        match RedactedAttachment::prepare(a) {
-            Ok(prepared) => {
-                if prepared.report.count > 0 {
-                    total_secrets += prepared.report.count;
-                    redactions.push(RedactionGroup {
-                        source: RedactionSource::Attachment(a.name.clone()),
-                        entries: prepared.report.entries.clone(),
-                    });
-                }
-                other_files.push(prepared.path.to_string_lossy().into_owned());
-                redacted_files.push(prepared);
+        // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
+        if let Ok(prepared) = RedactedAttachment::prepare(a) {
+            if prepared.report.count > 0 {
+                total_secrets += prepared.report.count;
+                redactions.push(RedactionGroup {
+                    source: RedactionSource::Attachment(a.name.clone()),
+                    entries: prepared.report.entries.clone(),
+                });
             }
-            Err(_) => other_files.push(a.path.to_string_lossy().into_owned()),
+            other_files.push(prepared.path.to_string_lossy().into_owned());
+            redacted_files.push(prepared);
         }
     }
 
@@ -459,6 +457,46 @@ pub async fn test_connection(
 mod tests {
     use super::*;
     use promptlens_core::attachments::{AttachmentKind, SavedAttachment};
+
+    #[test]
+    fn non_utf8_attachments_are_never_sent_unmasked() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-enc-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = "sk-proj-abcdef1234567890abcdef123456";
+        let text = format!("OPENAI_API_KEY={secret}\n");
+        let mut latin1 = b"caf\xe9\n".to_vec();
+        latin1.extend_from_slice(text.as_bytes());
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        for (name, bytes) in [("latin1.env", latin1), ("utf16.log", utf16)] {
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let attachments = [SavedAttachment {
+                path: path.clone(),
+                name: name.into(),
+                bytes: bytes.len() as u64,
+                kind: AttachmentKind::Text,
+            }];
+            let prepared = prepare_inputs("p", &[], None, "", &attachments, true);
+            assert_eq!(prepared.total_secrets, 1, "{name}");
+            let sent = std::fs::read_to_string(&prepared.other_files[0]).unwrap();
+            assert!(!sent.contains(secret), "{name}");
+        }
+        // Anexo ilegível não vai adiante sem máscara.
+        let missing = [SavedAttachment {
+            path: dir.join("gone.txt"),
+            name: "gone.txt".into(),
+            bytes: 1,
+            kind: AttachmentKind::Text,
+        }];
+        let prepared = prepare_inputs("p", &[], None, "", &missing, true);
+        assert!(prepared.other_files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn prepare_inputs_masks_all_channels_when_enabled() {

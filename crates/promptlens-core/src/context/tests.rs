@@ -1917,3 +1917,120 @@ fn bench_context_gather_repo_and_2000_files() {
         sb_warm.items.len(),
     );
 }
+
+// ---------------------------------------------------------------------------
+// Regressões da integração da PR #13: nada que a main mascarava pode voltar a vazar
+// ---------------------------------------------------------------------------
+
+#[test]
+fn partially_masked_values_are_masked_to_the_end() {
+    // `DASHED_KEY` mascara só o começo; as regras contextuais precisam cobrir o resto.
+    for text in [
+        "password=\"sk-abcdefghijklmnop1234!TailOfSecret99\"",
+        "postgres://admin:sk-abcdefghijklmnop1234.TailOfSecret99@db.internal/app",
+    ] {
+        for out in [
+            secrets::redact_secrets(text),
+            secrets::redact_secrets_detailed(text).text,
+            secrets::redact_file(".env", text),
+        ] {
+            assert!(!out.contains("TailOfSecret99"), "vazou: {out}");
+        }
+    }
+}
+
+#[test]
+fn rejected_google_key_match_does_not_hide_the_next_one() {
+    let key = format!(
+        "AIza{}",
+        "Ab1".repeat(12).chars().take(35).collect::<String>()
+    );
+    let out = secrets::redact_secrets(&format!("AIza-{key} end"));
+    assert!(!out.contains(&key), "vazou: {out}");
+}
+
+#[test]
+fn typed_labels_never_carry_another_secret() {
+    let token = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4";
+    let report = secrets::redact_secrets_detailed(&format!("{token}=sk-abcdefghijklmnop1234"));
+    let seen = format!("{} {:?}", report.text, report.entries);
+    assert!(
+        !seen.to_lowercase().contains("a1b2c3d4e5f6g7h8"),
+        "vazou: {seen}"
+    );
+}
+
+#[test]
+fn snippet_masks_with_the_whole_file_as_context() {
+    let d = TempDir::new("snippet_context");
+    // Atribuição quebrada em várias linhas, com o nome fora do trecho recortado.
+    d.write(
+        "src/gap.rs",
+        &format!(
+            "const API_TOKEN =\n\n\n{}\"Zq8rT2vW5yB7nM4k\";\nfn gap_marker() {{}}\n",
+            "\n".repeat(3)
+        ),
+    );
+    // Cauda de chave privada sem cabeçalho, com o `END` muito depois do trecho.
+    let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n".repeat(30);
+    d.write(
+        "src/tail.rs",
+        &format!("// tail_marker\n{body}-----END PRIVATE KEY-----\n"),
+    );
+    let engine = ContextEngine::new();
+    for (prompt, file_id, secret) in [
+        (
+            "inspect gap_marker in `src/gap.rs`",
+            "file:src/gap.rs",
+            "Zq8rT2vW5yB7nM4k",
+        ),
+        (
+            "inspect tail_marker in `src/tail.rs`",
+            "file:src/tail.rs",
+            "MIIEvQIBADAN",
+        ),
+    ] {
+        let b = engine
+            .gather(
+                &request(&d.0, prompt, Level::Deep),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(b.items.iter().any(|i| i.id == file_id), "{file_id}");
+        assert!(!b.to_xml().contains(secret), "vazou em {file_id}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_name_aliases_of_sensitive_files_are_refused() {
+    let d = TempDir::new("name_alias");
+    d.write("key.pem", "not-for-reading");
+    for alias in ["key.pem", "key.pem.", "key.pem ", "key.pem::$DATA"] {
+        assert_eq!(files::read_text(&d.0, alias, 1000), None, "{alias:?}");
+    }
+}
+
+#[test]
+fn truncated_diff_still_masks_a_headerless_key_tail() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+    let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n".repeat(200);
+    d.write("src/tail.rs", &format!("{body}-----END PRIVATE KEY-----\n"));
+    git(&d.0, &["add", "-A"]);
+    let diff = git::git_diff(
+        &d.0,
+        1000,
+        &files::Excludes::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap()
+    .expect("diff");
+    assert!(!diff.text.contains("MIIEvQIBADAN"), "{}", diff.text);
+}

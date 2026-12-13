@@ -50,6 +50,15 @@ fn is_already_redacted(value: &str) -> bool {
     value.starts_with(REDACTED) || value.starts_with("[REDACTED_")
 }
 
+/// O valor é só uma marca, sem nada do segredo sobrando em volta.
+fn is_exact_marker(value: &str) -> bool {
+    value == REDACTED
+        || value
+            .strip_prefix("[REDACTED_")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .is_some_and(|kind| kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
 fn normalize_label(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(48));
     let mut prev_sep = true;
@@ -87,7 +96,11 @@ fn preceding_var_name(text: &str, start: usize) -> Option<&str> {
         .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .map_or(0, |i| i + 1);
     let candidate = &prefix[name_start..];
-    if candidate.len() >= 3 && candidate.chars().any(|c| c.is_ascii_alphabetic()) {
+    if candidate.len() >= 3
+        && candidate.chars().any(|c| c.is_ascii_alphabetic())
+        && !DASHED_KEY.is_match(candidate)
+        && !SECRET_PATTERNS_SET.is_match(candidate)
+    {
         Some(candidate)
     } else {
         None
@@ -188,12 +201,6 @@ fn sub<'a>(
     }
 }
 
-fn next_is_token_char(text: &str, end: usize) -> bool {
-    text.as_bytes()
-        .get(end)
-        .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
 // ---------------------------------------------------------------------------
 // Formatos de credencial (todos lineares via `regex`)
 // ---------------------------------------------------------------------------
@@ -216,7 +223,11 @@ const SECRET_PATTERN_SPECS: &[(&str, &str, bool)] = &[
     (r"\bgithub_pat_[A-Za-z0-9_]{20,}", "GITHUB_TOKEN", false),
     (r"\bglpat-[A-Za-z0-9_-]{20,}", "GITLAB_TOKEN", false),
     (r"\bnpm_[A-Za-z0-9]{36}\b", "NPM_TOKEN", false),
-    (r"\bAIza[0-9A-Za-z_-]{35}", "GOOGLE_API_KEY", true),
+    (
+        r"\bAIza[0-9A-Za-z_-]{35}(?:$|([^A-Za-z0-9_-]))",
+        "GOOGLE_API_KEY",
+        true,
+    ),
     (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "AWS_ACCESS_KEY", false),
     (
         r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}",
@@ -239,7 +250,7 @@ const SECRET_PATTERN_SPECS: &[(&str, &str, bool)] = &[
     (r"\bwhsec_[A-Za-z0-9+/=]{24,}", "WEBHOOK_SECRET", false),
     (r"\bdo[por]_v1_[a-f0-9]{64}\b", "DIGITALOCEAN_TOKEN", false),
     (
-        r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}",
+        r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?:$|([^A-Za-z0-9_-]))",
         "TELEGRAM_BOT_TOKEN",
         true,
     ),
@@ -346,14 +357,14 @@ fn mask_formats<'a>(mut out: Cow<'a, str>, tracker: &mut Tracker) -> Cow<'a, str
         let (_, kind, check_boundary) = SECRET_PATTERN_SPECS[idx];
         out = sub(&SECRET_PATTERNS[idx], out, |s, c| {
             let m = c.get(0)?;
-            if check_boundary && next_is_token_char(s, m.end()) {
-                return None;
-            }
-            if let Some(var_name) = preceding_var_name(s, m.start()) {
-                Some(tracker.mask(m.as_str(), var_name, true))
-            } else {
-                Some(tracker.mask(m.as_str(), kind, false))
-            }
+            // Nos padrões com fronteira, o grupo 1 é o caractere que segue o segredo.
+            let after = if check_boundary { group(c, 1) } else { "" };
+            let secret = &m.as_str()[..m.len() - after.len()];
+            let token = match preceding_var_name(s, m.start()) {
+                Some(var_name) => tracker.mask(secret, var_name, true),
+                None => tracker.mask(secret, kind, false),
+            };
+            Some(token + after)
         });
     }
     out
@@ -403,7 +414,7 @@ fn mask_contextual_secrets<'a>(mut out: Cow<'a, str>, tracker: &mut Tracker) -> 
     if out.contains("://") && out.contains('@') {
         out = sub(&URL_PASSWORD, out, |_, c| {
             let value = group(c, 2);
-            (!is_already_redacted(value)).then(|| {
+            (!is_exact_marker(value)).then(|| {
                 let token = tracker.mask(value, "URL_PASSWORD", false);
                 format!("{}{token}@", group(c, 1))
             })
@@ -467,7 +478,7 @@ fn mask_contextual_secrets<'a>(mut out: Cow<'a, str>, tracker: &mut Tracker) -> 
                 Some(m) => (m.as_str(), '"'),
                 None => (group(c, 4), '\''),
             };
-            (!is_count(name, value) && !is_already_redacted(value)).then(|| {
+            (!is_count(name, value) && !is_exact_marker(value)).then(|| {
                 let token = tracker.mask(value, name, true);
                 format!("{name}{}{quote}{token}{quote}", group(c, 2))
             })
