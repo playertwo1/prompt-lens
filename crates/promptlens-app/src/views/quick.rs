@@ -9,7 +9,6 @@ use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input, framed_input_s
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::setup_card;
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
@@ -1867,7 +1866,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let empty = !filtering && prompts.is_empty() && folders.is_empty();
     let filtered_empty = filtering && sections.is_empty();
-    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .id("quick-scroll")
         .flex_1()
@@ -1879,9 +1877,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("ui.quick_title")))
         .child(ui.body_sm(ui.l.t("ui.quick_sub")))
-        .when(unconfigured, |d| {
-            d.child(setup_card(this, ui, s, "quick", cx))
-        })
         .children(slots_bar(this, ui, s, true, None, cx))
         .child(toolbar)
         .children(
