@@ -889,8 +889,8 @@ impl PromptLens {
             let saved =
                 editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Secret));
             let env_var = preset_or_custom(&profile.preset).env;
-            let editing_env = editing_id
-                .is_some_and(|id| matches!(s.key_sources.get(id), Some(KeySource::Env(_))));
+            let editing_env =
+                editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Env));
             let active_env = s.settings.allow_env_keys
                 && !env_var.is_empty()
                 && (s.detected_env_vars.contains(&env_var) || editing_env);
