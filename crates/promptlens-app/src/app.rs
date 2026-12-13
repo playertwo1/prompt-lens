@@ -32,10 +32,11 @@ use promptlens_platform::terminal::{CliAgent, LaunchRequest};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
-    TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
-    clipboard_sequence_number, copy_to_clipboard, cursor_pos, paste_keys_released,
-    position_window_corner, read_clipboard_text, set_window_min_size, trim_working_set,
-    window_rect,
+    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsPasteBack, WindowsTerminalLauncher,
+    activate_editor, active_monitor, capture_clipboard_snapshot, center_window,
+    clipboard_sequence_number, copy_to_clipboard, cursor_pos, logical_to_physical_size,
+    paste_keys_released, position_window_corner, restore_clipboard_snapshot_if_unchanged,
+    set_window_min_size, should_restore_clipboard, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -464,7 +465,7 @@ pub struct Inputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardBackup {
-    pub previous_text: String,
+    pub snapshot: ClipboardSnapshot,
     pub expected_sequence: u32,
 }
 
@@ -474,15 +475,19 @@ pub enum PasteKind {
     Paste {
         mode: PasteMode,
         window_mode: Mode,
-        backup: Option<ClipboardBackup>,
+        text: String,
+        preserve_clipboard: bool,
     },
 }
 
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 
-fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
+fn clipboard_restore_snapshot(
+    backup: Option<&ClipboardBackup>,
+    current_sequence: u32,
+) -> Option<&ClipboardSnapshot> {
     let backup = backup?;
-    (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
+    should_restore_clipboard(backup.expected_sequence, current_sequence).then_some(&backup.snapshot)
 }
 
 /// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
@@ -1214,19 +1219,15 @@ impl PromptLens {
         apply_min_size(mode, window);
         if mode == Mode::Mini {
             self.enter_mini(window, cx);
-        } else if previous == Mode::Mini {
-            self.mini_collapse_task = None;
-            self.mini_hovered = false;
+        } else {
+            if previous == Mode::Mini {
+                self.mini_collapse_task = None;
+                self.mini_hovered = false;
+            }
             if mode == Mode::Floating {
                 self.last_floating_height = self.current_floating_height(cx);
             }
             self.apply_mode_geometry(mode, window, cx);
-        } else if mode == Mode::Floating {
-            let h = self.current_floating_height(cx);
-            self.last_floating_height = h;
-            window.resize(size(px(FLOATING_SIZE.0), px(h)));
-        } else {
-            window.resize(mode_size(mode));
         }
         self.refocus(window, cx);
         cx.notify();
@@ -1258,12 +1259,17 @@ impl PromptLens {
         }
     }
 
+    pub fn reposition_on_active_monitor(&self, mode: Mode, window: &Window, cx: &App) {
+        self.apply_mode_geometry(mode, window, cx);
+    }
+
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
         let state = self.st.clone();
         let composer_lines = self.composer_lines(cx);
+        let previous_hwnd = self.previous.previous().0 as isize;
         window
             .spawn(cx, async move |cx| {
-                let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
+                let Ok(Some((hwnd, size, corner))) = cx.update(|window, cx| {
                     let state = state.read(cx);
                     if state.mode != mode {
                         return None;
@@ -1279,19 +1285,30 @@ impl PromptLens {
                         mode_size(mode)
                     };
                     let corner = (mode == Mode::Mini).then(|| state.prefs.mini_corner.platform());
-                    Some((hwnd_of(window)?, window.scale_factor(), size, corner))
+                    Some((hwnd_of(window)?, size, corner))
                 }) else {
                     return;
                 };
-                let width = (f32::from(size.width) * scale).round() as i32;
-                let height = (f32::from(size.height) * scale).round() as i32;
+                let monitor = match active_monitor(previous_hwnd, hwnd) {
+                    Ok(monitor) => monitor,
+                    Err(error) => {
+                        eprintln!("PromptLens: {error}");
+                        let _ = cx.update(|window, _| window.resize(size));
+                        return;
+                    }
+                };
+                let (width, height) = logical_to_physical_size(
+                    f32::from(size.width),
+                    f32::from(size.height),
+                    monitor.dpi,
+                );
 
                 // SetWindowPos chama WM_SIZE/WM_MOVE de forma síncrona. Fora de cx.update, o
                 // callback do GPUI pode acessar a janela e atualizar o viewport antes de desenhar.
                 let result = if let Some(corner) = corner {
-                    position_window_corner(hwnd, corner, width, height, 0, true)
+                    position_window_corner(hwnd, monitor.work_area, corner, width, height, 0, true)
                 } else {
-                    center_window(hwnd, width, height)
+                    center_window(hwnd, monitor.work_area, width, height)
                 };
                 if let Err(error) = result {
                     eprintln!("PromptLens: {error}");
@@ -1867,28 +1884,27 @@ impl PromptLens {
         };
         let result = self.previous.validate_target().and_then(|()| {
             let handle = window.window_handle().map_err(|e| e.to_string())?;
-            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            let RawWindowHandle::Win32(_) = handle.as_raw() else {
                 return Err(tx(lang, "ui.paste_win32_unavailable").into());
             };
-            let elevated = self.previous.is_target_elevated();
-            let previous_text = (preserve_clipboard && !elevated)
-                .then(read_clipboard_text)
-                .flatten();
-            copy_to_clipboard(handle.hwnd.get(), &text)?;
-            let backup = previous_text.map(|previous_text| ClipboardBackup {
-                previous_text,
-                expected_sequence: clipboard_sequence_number(),
-            });
-            Ok((elevated, backup))
+            Ok(self.previous.is_target_elevated())
         });
         match result {
             // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard e a
             // janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-            Ok((true, _)) => {
+            Ok(true) => {
+                let text_for_clipboard = text;
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(error) = copy_to_clipboard(0, &text_for_clipboard) {
+                            eprintln!("PromptLens: falha ao copiar o texto: {error}");
+                        }
+                    })
+                    .detach();
                 let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
-            Ok((false, backup)) => {
+            Ok(false) => {
                 let (window_mode, guards) = self.st.update(cx, |s, _| {
                     s.paste_recovery = None;
                     s.paste_manual_retry_only = false;
@@ -1908,7 +1924,8 @@ impl PromptLens {
                     PasteKind::Paste {
                         mode,
                         window_mode,
-                        backup,
+                        text,
+                        preserve_clipboard,
                     },
                 );
             }
@@ -2423,49 +2440,77 @@ pub fn close_window(
             PasteKind::Paste {
                 mode,
                 window_mode,
-                backup,
+                text,
+                preserve_clipboard,
             } => {
-                let outcome = match previous.restore_focus() {
-                    Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
-                    Ok(()) => {
-                        // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
-                        let deadline = Instant::now() + Duration::from_secs(2);
-                        while !(previous.is_foreground() && paste_keys_released())
-                            && Instant::now() < deadline
-                        {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(10))
-                                .await;
-                        }
-                        // An external GUI thread can receive WM_SETFOCUS after Win32 reports
-                        // its top-level HWND as foreground. Let activation finish before pasting.
-                        cx.background_executor()
-                            .timer(Duration::from_millis(40))
-                            .await;
-                        if !previous.is_foreground() {
-                            Err(PasteFailureReason::FocusTimeout)
-                        } else if !paste_keys_released() {
-                            Err(PasteFailureReason::KeysStillPressed)
+                // Run clipboard snapshot, write, focus restore, and simulated Ctrl+V off the UI thread.
+                let (outcome, backup) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let snapshot = if preserve_clipboard {
+                            match capture_clipboard_snapshot() {
+                                SnapshotCapture::Captured(snap) if !snap.is_empty() => Some(snap),
+                                _ => None,
+                            }
                         } else {
-                            previous
-                                .paste_clipboard_with(mode)
-                                .map_err(PasteFailureReason::PasteCommand)
+                            None
+                        };
+                        if let Err(error) = copy_to_clipboard(0, &text) {
+                            return (Err(PasteFailureReason::PasteCommand(error)), None);
                         }
-                    }
-                };
+                        let expected_sequence = clipboard_sequence_number();
+                        let backup = snapshot.map(|snapshot| ClipboardBackup {
+                            snapshot,
+                            expected_sequence,
+                        });
+                        let outcome = match previous.restore_focus() {
+                            Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
+                            Ok(()) => {
+                                // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
+                                let deadline = Instant::now() + Duration::from_secs(2);
+                                while !(previous.is_foreground() && paste_keys_released())
+                                    && Instant::now() < deadline
+                                {
+                                    std::thread::sleep(Duration::from_millis(10));
+                                }
+                                // An external GUI thread can receive WM_SETFOCUS after Win32 reports
+                                // its top-level HWND as foreground. Let activation finish before pasting.
+                                std::thread::sleep(Duration::from_millis(40));
+                                if !previous.is_foreground() {
+                                    Err(PasteFailureReason::FocusTimeout)
+                                } else if !paste_keys_released() {
+                                    Err(PasteFailureReason::KeysStillPressed)
+                                } else {
+                                    previous
+                                        .paste_clipboard_with(mode)
+                                        .map_err(PasteFailureReason::PasteCommand)
+                                }
+                            }
+                        };
+                        (outcome, backup)
+                    })
+                    .await;
                 if finalize_paste_outcome(outcome, window_mode, previous) {
                     if let Some(backup) = backup {
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
                             .await;
-                        if let Some(previous_text) =
-                            clipboard_restore_text(Some(&backup), clipboard_sequence_number())
-                            && let Err(error) = copy_to_clipboard(0, previous_text)
-                        {
-                            eprintln!(
-                                "PromptLens: falha ao restaurar a área de transferência: {error}"
-                            );
-                        }
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Some(snapshot) = clipboard_restore_snapshot(
+                                    Some(&backup),
+                                    clipboard_sequence_number(),
+                                ) && let Err(error) = restore_clipboard_snapshot_if_unchanged(
+                                    0,
+                                    snapshot,
+                                    backup.expected_sequence,
+                                ) {
+                                    eprintln!(
+                                        "PromptLens: falha ao restaurar a área de transferência: {error}"
+                                    );
+                                }
+                            })
+                            .await;
                     }
                 } else {
                     reopened = true;
@@ -2846,17 +2891,26 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_restore_text_requires_matching_sequence_number() {
+    fn clipboard_restore_snapshot_requires_matching_sequence_number() {
+        use promptlens_platform::clipboard::{
+            CF_UNICODETEXT, CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshotBuilder,
+        };
+
+        let mut builder = ClipboardSnapshotBuilder::new(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        assert!(builder.push_entry(CF_UNICODETEXT, b"o\0r\0i\0g\0\0\0".to_vec()));
+        let SnapshotCapture::Captured(snapshot) = builder.finish() else {
+            panic!("expected captured snapshot");
+        };
         let backup = ClipboardBackup {
-            previous_text: "original clipboard".into(),
+            snapshot: snapshot.clone(),
             expected_sequence: 17,
         };
         assert_eq!(
-            clipboard_restore_text(Some(&backup), 17),
-            Some("original clipboard")
+            clipboard_restore_snapshot(Some(&backup), 17),
+            Some(&snapshot)
         );
-        assert_eq!(clipboard_restore_text(Some(&backup), 18), None);
-        assert_eq!(clipboard_restore_text(None, 17), None);
+        assert_eq!(clipboard_restore_snapshot(Some(&backup), 18), None);
+        assert_eq!(clipboard_restore_snapshot(None, 17), None);
     }
 
     #[test]

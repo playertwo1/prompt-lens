@@ -20,13 +20,13 @@ use app::{
 };
 use async_channel::Sender;
 use gpui::{
-    App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
-    prelude::*,
+    App, AsyncApp, Bounds, DisplayId, QuitMode, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, prelude::*,
 };
 use gpui_component::Root;
 use promptlens_platform::{
     traits::HotkeySpec,
-    windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray},
+    windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray, active_monitor},
 };
 use state::Mode;
 use std::rc::Rc;
@@ -47,9 +47,14 @@ fn open_window(
         bind_keys(cx);
         cx.set_global(ComponentsInitialized);
     }
-    let bounds = Bounds::centered(None, mode_size(mode), cx);
+    let display_id = active_monitor(previous.previous().0 as isize, 0)
+        .ok()
+        .and_then(|monitor| monitor.display_id())
+        .map(DisplayId::new);
+    let bounds = Bounds::centered(display_id, mode_size(mode), cx);
     cx.open_window(
         WindowOptions {
+            display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Sem a barra nativa: o cabeçalho do PromptLens desenha título, arrasto e controles,
             // e o Windows mantém resize, snap e sombra.
@@ -285,6 +290,8 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                                 } else if toggle {
                                     view.toggle_mode(window, cx);
                                 } else {
+                                    let current_mode = view.st.read(cx).mode;
+                                    view.reposition_on_active_monitor(current_mode, window, cx);
                                     view.focus_composer(window, cx);
                                 }
                             });
