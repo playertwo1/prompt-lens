@@ -143,6 +143,64 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Não foi possível colar: {error}",
         "Could not paste: {error}",
     ),
+    ("ui.paste_retry", "Tentar colar", "Retry paste"),
+    (
+        "ui.paste_recovery_restore_focus",
+        "Não foi possível colar automaticamente — falha ao devolver o foco à janela anterior ({error}). Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — failed to return focus to the previous window ({error}). Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.paste_recovery_focus_timeout",
+        "Não foi possível colar automaticamente — a janela anterior não recuperou o foco. Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — the previous window did not regain focus. Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.paste_recovery_keys_held",
+        "Não foi possível colar automaticamente — as teclas do atalho permaneceram pressionadas. Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — shortcut keys remained pressed. Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.paste_recovery_paste_failed",
+        "Não foi possível colar automaticamente — falha ao enviar o comando de colar ({error}). Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — paste command failed ({error}). Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.attach_skipped_one",
+        "1 anexo foi ignorado: {name} ({reason})",
+        "1 attachment was skipped: {name} ({reason})",
+    ),
+    (
+        "ui.attach_skipped_many",
+        "{count} anexos foram ignorados (incluindo {first})",
+        "{count} attachments were skipped (including {first})",
+    ),
+    ("ui.attach_details", "Detalhes", "Details"),
+    (
+        "ui.attach_reason_not_found",
+        "arquivo não encontrado",
+        "file not found",
+    ),
+    (
+        "ui.attach_reason_permission",
+        "sem permissão de leitura",
+        "permission denied",
+    ),
+    ("ui.attach_reason_empty", "arquivo vazio", "empty file"),
+    (
+        "ui.attach_reason_too_large",
+        "arquivo grande demais",
+        "file too large",
+    ),
+    (
+        "ui.attach_reason_unsupported",
+        "tipo não suportado",
+        "unsupported type",
+    ),
+    (
+        "ui.attach_reason_too_many_images",
+        "limite de imagens excedido",
+        "too many images",
+    ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
@@ -816,6 +874,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.capture_selection",
         "Capturar texto selecionado ao abrir",
         "Capture selected text on open",
+    ),
+    (
+        "ui.preserve_clipboard",
+        "Restaurar área de transferência após colar",
+        "Restore clipboard after paste-back",
     ),
     (
         "ui.external_terminal",

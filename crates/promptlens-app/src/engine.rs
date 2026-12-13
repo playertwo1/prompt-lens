@@ -2,7 +2,8 @@
 
 use crate::backend::{Backend, profiles_from_clis};
 use promptlens_core::attachments::{
-    ImageSupport, RedactedAttachment, RedactedFileGuard, SavedAttachment, image_support,
+    AttachmentError, ImageSupport, RedactedAttachment, RedactedFileGuard, SavedAttachment,
+    image_support,
 };
 use promptlens_core::cli_runner::{CliKind, DetectedCli, probe_cli_auth, resolve_executable_async};
 use promptlens_core::context::secrets::{RedactionEntry, redact_secrets_detailed};
@@ -79,6 +80,73 @@ pub struct RedactionGroup {
     pub entries: Vec<RedactionEntry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DroppedAttachmentReason {
+    NotFound,
+    PermissionDenied,
+    Io(String),
+    Empty,
+    TooLarge { limit: usize, actual: usize },
+    UnsupportedType,
+    TooManyImages,
+}
+
+impl DroppedAttachmentReason {
+    pub fn from_error(err: &AttachmentError) -> Self {
+        match err {
+            AttachmentError::Empty => Self::Empty,
+            AttachmentError::TooLarge { limit, actual } => Self::TooLarge {
+                limit: *limit,
+                actual: *actual,
+            },
+            AttachmentError::UnsupportedType => Self::UnsupportedType,
+            AttachmentError::TooManyImages => Self::TooManyImages,
+            AttachmentError::Io(e) => match e.kind() {
+                std::io::ErrorKind::NotFound => Self::NotFound,
+                std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+                _ => Self::Io(e.to_string()),
+            },
+        }
+    }
+
+    pub fn label(&self, lang: crate::i18n::Lang) -> String {
+        match self {
+            Self::NotFound => crate::i18n::tx(lang, "ui.attach_reason_not_found").to_string(),
+            Self::PermissionDenied => {
+                crate::i18n::tx(lang, "ui.attach_reason_permission").to_string()
+            }
+            Self::Io(msg) => msg.clone(),
+            Self::Empty => crate::i18n::tx(lang, "ui.attach_reason_empty").to_string(),
+            Self::TooLarge { .. } => {
+                crate::i18n::tx(lang, "ui.attach_reason_too_large").to_string()
+            }
+            Self::UnsupportedType => {
+                crate::i18n::tx(lang, "ui.attach_reason_unsupported").to_string()
+            }
+            Self::TooManyImages => {
+                crate::i18n::tx(lang, "ui.attach_reason_too_many_images").to_string()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedAttachment {
+    pub name: String,
+    pub path: String,
+    pub reason: DroppedAttachmentReason,
+}
+
+impl DroppedAttachment {
+    pub fn from_attachment(attachment: &SavedAttachment, err: &AttachmentError) -> Self {
+        Self {
+            name: attachment.name.clone(),
+            path: attachment.path.to_string_lossy().into_owned(),
+            reason: DroppedAttachmentReason::from_error(err),
+        }
+    }
+}
+
 pub struct RunOutcome {
     pub result: Result<EnhanceOutput, EnhanceError>,
     /// `id do perfil -> rótulo` para montar o log de fallback.
@@ -87,6 +155,7 @@ pub struct RunOutcome {
     pub sent_prompt: String,
     pub redactions: Vec<RedactionGroup>,
     pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
 }
 
 fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>) {
@@ -111,6 +180,7 @@ struct PreparedInputs {
     /// Mantém cópias temporárias mascaradas vivas até serem transferidas para `RunOutcome`.
     redacted_files: Vec<RedactedAttachment>,
     redactions: Vec<RedactionGroup>,
+    dropped_attachments: Vec<DroppedAttachment>,
     total_secrets: usize,
 }
 
@@ -123,11 +193,17 @@ fn prepare_inputs(
     mask_secrets: bool,
 ) -> PreparedInputs {
     if !mask_secrets {
-        let other_files = attachments
-            .iter()
-            .filter(|a| !a.is_image())
-            .map(|a| a.path.to_string_lossy().into_owned())
-            .collect();
+        let mut other_files = Vec::new();
+        let mut dropped_attachments = Vec::new();
+        for a in attachments.iter().filter(|a| !a.is_image()) {
+            match std::fs::metadata(&a.path) {
+                Ok(_) => other_files.push(a.path.to_string_lossy().into_owned()),
+                Err(err) => {
+                    let err = AttachmentError::Io(err);
+                    dropped_attachments.push(DroppedAttachment::from_attachment(a, &err));
+                }
+            }
+        }
         return PreparedInputs {
             prompt: prompt.to_string(),
             rules: rules.to_vec(),
@@ -136,6 +212,7 @@ fn prepare_inputs(
             other_files,
             redacted_files: Vec::new(),
             redactions: Vec::new(),
+            dropped_attachments,
             total_secrets: 0,
         };
     }
@@ -203,18 +280,24 @@ fn prepare_inputs(
 
     let mut other_files = Vec::new();
     let mut redacted_files = Vec::new();
+    let mut dropped_attachments = Vec::new();
     for a in attachments.iter().filter(|a| !a.is_image()) {
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
-        if let Ok(prepared) = RedactedAttachment::prepare(a) {
-            if prepared.report.count > 0 {
-                total_secrets += prepared.report.count;
-                redactions.push(RedactionGroup {
-                    source: RedactionSource::Attachment(a.name.clone()),
-                    entries: prepared.report.entries.clone(),
-                });
+        match RedactedAttachment::prepare(a) {
+            Ok(prepared) => {
+                if prepared.report.count > 0 {
+                    total_secrets += prepared.report.count;
+                    redactions.push(RedactionGroup {
+                        source: RedactionSource::Attachment(a.name.clone()),
+                        entries: prepared.report.entries.clone(),
+                    });
+                }
+                other_files.push(prepared.path.to_string_lossy().into_owned());
+                redacted_files.push(prepared);
             }
-            other_files.push(prepared.path.to_string_lossy().into_owned());
-            redacted_files.push(prepared);
+            Err(err) => {
+                dropped_attachments.push(DroppedAttachment::from_attachment(a, &err));
+            }
         }
     }
 
@@ -226,14 +309,80 @@ fn prepare_inputs(
         other_files,
         redacted_files,
         redactions,
+        dropped_attachments,
         total_secrets,
     }
+}
+
+async fn prepare_images(
+    attachments: &[SavedAttachment],
+    wants_data: bool,
+    wants_files: bool,
+    cancel: &CancellationToken,
+) -> Option<(Attachments, Vec<AttachedImage>, Vec<DroppedAttachment>)> {
+    let mut attached = Attachments::default();
+    let mut images = Vec::new();
+    let mut dropped = Vec::new();
+    for a in attachments {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if !a.is_image() {
+            continue;
+        }
+        if wants_data {
+            match a.image_data_async().await {
+                Ok(data) => {
+                    attached.images.push(data);
+                    if wants_files {
+                        attached
+                            .image_paths
+                            .push(a.path.to_string_lossy().into_owned());
+                    }
+                    images.push(AttachedImage {
+                        path: a.path.to_string_lossy().into_owned(),
+                        name: a.name.clone(),
+                        bytes: a.bytes,
+                    });
+                }
+                Err(err) => {
+                    dropped.push(DroppedAttachment::from_attachment(a, &err));
+                }
+            }
+        } else {
+            let path = a.path.clone();
+            let exists = promptlens_core::runtime::shared()
+                .spawn_blocking(move || std::fs::metadata(&path).map(|_| ()))
+                .await
+                .map_err(|e| AttachmentError::Io(std::io::Error::other(e.to_string())))
+                .and_then(|res| res.map_err(AttachmentError::Io));
+            match exists {
+                Ok(()) => {
+                    if wants_files {
+                        attached
+                            .image_paths
+                            .push(a.path.to_string_lossy().into_owned());
+                    }
+                    images.push(AttachedImage {
+                        path: a.path.to_string_lossy().into_owned(),
+                        name: a.name.clone(),
+                        bytes: a.bytes,
+                    });
+                }
+                Err(err) => {
+                    dropped.push(DroppedAttachment::from_attachment(a, &err));
+                }
+            }
+        }
+    }
+    Some((attached, images, dropped))
 }
 
 fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) -> RunOutcome {
     let PreparedInputs {
         prompt: sent_prompt,
         redactions,
+        dropped_attachments,
         total_secrets: prompt_secrets,
         ..
     } = prepared;
@@ -247,6 +396,7 @@ fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) 
         sent_prompt,
         redactions,
         redacted_files: Vec::new(),
+        dropped_attachments,
     }
 }
 
@@ -259,6 +409,7 @@ fn finish_outcome(
         prompt: sent_prompt,
         redacted_files,
         redactions,
+        dropped_attachments,
         total_secrets: prompt_secrets,
         ..
     } = prepared;
@@ -279,6 +430,7 @@ fn finish_outcome(
         sent_prompt,
         redactions,
         redacted_files,
+        dropped_attachments,
     }
 }
 
@@ -289,7 +441,7 @@ pub async fn run_job(
     stream: Option<StreamSender>,
 ) -> RunOutcome {
     let env = EnvKeyFallback::new(job.allow_env);
-    let prepared = prepare_inputs(
+    let mut prepared = prepare_inputs(
         &job.prompt,
         &job.rules,
         job.structure.as_ref(),
@@ -347,28 +499,12 @@ pub async fn run_job(
     let wants_files = chain
         .iter()
         .any(|c| image_support(&c.profile) == ImageSupport::File);
-    let mut attached = Attachments::default();
-    let mut images = Vec::new();
-    for a in &job.attachments {
-        if cancel.is_cancelled() {
-            return cancelled_outcome(labels, prepared);
-        }
-        if a.is_image() {
-            images.push(AttachedImage {
-                path: a.path.to_string_lossy().into_owned(),
-                name: a.name.clone(),
-                bytes: a.bytes,
-            });
-            if wants_data && let Ok(data) = a.image_data_async().await {
-                attached.images.push(data);
-            }
-            if wants_files {
-                attached
-                    .image_paths
-                    .push(a.path.to_string_lossy().into_owned());
-            }
-        }
-    }
+    let Some((attached, images, dropped_images)) =
+        prepare_images(&job.attachments, wants_data, wants_files, &cancel).await
+    else {
+        return cancelled_outcome(labels, prepared);
+    };
+    prepared.dropped_attachments.extend(dropped_images);
 
     if cancel.is_cancelled() {
         return cancelled_outcome(labels, prepared);
@@ -513,7 +649,7 @@ mod tests {
             let sent = std::fs::read_to_string(&prepared.other_files[0]).unwrap();
             assert!(!sent.contains(secret), "{name}");
         }
-        // Anexo ilegível não vai adiante sem máscara.
+        // Anexo ilegível não vai adiante sem máscara e é registrado em dropped_attachments.
         let missing = [SavedAttachment {
             path: dir.join("gone.txt"),
             name: "gone.txt".into(),
@@ -522,6 +658,80 @@ mod tests {
         }];
         let prepared = prepare_inputs("p", &[], None, "", &missing, true);
         assert!(prepared.other_files.is_empty());
+        assert_eq!(prepared.dropped_attachments.len(), 1);
+        assert_eq!(prepared.dropped_attachments[0].name, "gone.txt");
+        assert_eq!(
+            prepared.dropped_attachments[0].reason,
+            DroppedAttachmentReason::NotFound
+        );
+        let outcome = finish_outcome(
+            Ok(EnhanceOutput {
+                text: "enhanced".into(),
+                profile_id: None,
+                model: None,
+                ms: 5,
+                bypassed: false,
+                truncated: false,
+                attempts: Vec::new(),
+            }),
+            HashMap::new(),
+            prepared,
+        );
+        assert_eq!(outcome.dropped_attachments.len(), 1);
+        assert_eq!(outcome.dropped_attachments[0].name, "gone.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_image_load_populates_dropped_attachments_and_omits_phantom_metadata() {
+        use promptlens_core::attachments::ImageType;
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-img-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid_path = dir.join("ok.png");
+        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
+        std::fs::write(&valid_path, png_bytes).unwrap();
+        let missing_path = dir.join("missing.png");
+
+        let attachments = vec![
+            SavedAttachment {
+                path: valid_path.clone(),
+                name: "ok.png".into(),
+                bytes: png_bytes.len() as u64,
+                kind: AttachmentKind::Image(ImageType::Png),
+            },
+            SavedAttachment {
+                path: missing_path,
+                name: "missing.png".into(),
+                bytes: 42,
+                kind: AttachmentKind::Image(ImageType::Png),
+            },
+        ];
+
+        let cancel = CancellationToken::new();
+        let (attached, images, dropped) = promptlens_core::runtime::shared()
+            .block_on(prepare_images(&attachments, true, true, &cancel))
+            .expect("not cancelled");
+
+        assert_eq!(attached.images.len(), 1);
+        assert_eq!(attached.image_paths.len(), 1);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "ok.png");
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].name, "missing.png");
+        assert_eq!(dropped[0].reason, DroppedAttachmentReason::NotFound);
+
+        let ctx = ContextBlock::default();
+        let mut params = EnhanceParams::new("improve this", &ctx);
+        params.images = &images;
+        let built = build_enhance_input(&params);
+        assert!(built.user.contains("ok.png"));
+        assert!(!built.user.contains("missing.png"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

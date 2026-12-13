@@ -7,8 +7,9 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, setup_card_compact,
-    truncation_banner, window_close,
+    drag_region, dropped_attachments_banner, fallback_log_compact, model_indicator,
+    paste_recovery_banner, secrets_banner_compact, setup_card_compact, truncation_banner,
+    window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -304,8 +305,10 @@ fn body(
                 .overflow_y_scroll()
                 .child(el)
         }))
+        .children(paste_recovery_banner(this, ui, s, cx))
         .when(has_result, |d| {
             d.children(truncation_banner(ui, s))
+                .children(dropped_attachments_banner(this, ui, s, cx))
                 .children(secrets_banner_compact(this, ui, s, cx))
                 .children(fallback_log_compact(ui, s))
         })

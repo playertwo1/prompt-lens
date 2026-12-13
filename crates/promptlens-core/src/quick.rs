@@ -712,7 +712,9 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
                                 break;
                             }
                             let base = *block_indent.get_or_insert(bindent);
-                            let cut = base.min(bline.len());
+                            // Nunca corta além do recuo real da linha: um recuo menor que o da
+                            // primeira linha cairia no meio de um caractere UTF-8.
+                            let cut = base.min(bindent);
                             block_lines.push(bline[cut..].to_string());
                             i += 1;
                         }
@@ -1083,6 +1085,14 @@ mod tests {
         assert_eq!(lib.prompts.len(), 1);
         assert_eq!(lib.prompts[0].id, "p1");
         assert_eq!(lib.prompts[0].folder_id.as_deref(), Some("f1"));
+    }
+
+    #[test]
+    fn espanso_block_with_shorter_indent_and_utf8_does_not_panic() {
+        let yaml = "matches:\n  - trigger: \":acao\"\n    replace: |\n        primeira\n       \u{e7}\u{e3}o\n";
+        let lib = parse_imported_snippets(yaml, Some("base.yml"), 42).unwrap();
+        assert_eq!(lib.prompts.len(), 1);
+        assert_eq!(lib.prompts[0].text, "primeira\n\u{e7}\u{e3}o");
     }
 
     #[test]
