@@ -330,6 +330,8 @@ pub enum StateEvent {
     Appearance,
     /// Configurações lidas do disco (preencher os campos de texto da aba Configurações).
     Loaded,
+    /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
+    EnhanceFinished,
 }
 
 impl EventEmitter<StateEvent> for AppState {}
@@ -560,8 +562,11 @@ impl AppState {
                 }
                 Err(error) => {
                     state.loaded = true;
-                    let text = trx(state.lang, "ui.storage_error", &[("error", &error)]);
-                    state.notify_user(text, cx);
+                    let mut parts = vec![trx(state.lang, "ui.storage_error", &[("error", &error)])];
+                    for warning in crate::app::take_startup_warnings() {
+                        parts.push(warning.format(state.lang));
+                    }
+                    state.notify_user(parts.join(" "), cx);
                 }
             });
         })
@@ -602,8 +607,14 @@ impl AppState {
         self.structures = snap.structures;
         self.quick_lib = snap.quick;
         self.history_count = snap.history_count;
+        crate::app::update_tray_labels(self.lang);
         set_capture_selection(self.prefs.capture_selection);
-        self.notify_warnings(&snap.warnings, cx);
+        let mut warnings: Vec<String> = crate::app::take_startup_warnings()
+            .into_iter()
+            .map(|w| w.format(self.lang))
+            .collect();
+        warnings.extend(snap.warnings.iter().cloned());
+        self.notify_warnings(&warnings, cx);
         cx.emit(StateEvent::Appearance);
         cx.emit(StateEvent::Loaded);
     }
@@ -616,6 +627,7 @@ impl AppState {
         self.lang = lang;
         self.settings.ui_language = lang.tag().to_string();
         self.save_settings(cx);
+        crate::app::update_tray_labels(lang);
         cx.emit(StateEvent::Appearance);
         cx.notify();
     }
@@ -1028,18 +1040,26 @@ impl AppState {
         self.ctx_gen += 1;
         let generation = self.ctx_gen;
         self.preview = None;
-        self.context_busy = true;
         let request = self.context_request(&prompt);
-        cx.notify();
         cx.spawn(async move |this, cx| {
-            // Pequena espera: digitar rápido não dispara uma coleta por tecla.
+            // Pequena espera: digitar rápido não dispara uma coleta nem redesenha por tecla.
             cx.background_executor()
                 .timer(Duration::from_millis(350))
                 .await;
             let alive = this
-                .update(cx, |state, _| state.ctx_gen == generation)
+                .update(cx, |state, cx| {
+                    if state.ctx_gen != generation || cancel.is_cancelled() {
+                        return false;
+                    }
+                    let should_notify = !state.context_busy && state.context.is_empty();
+                    state.context_busy = true;
+                    if should_notify {
+                        cx.notify();
+                    }
+                    true
+                })
                 .unwrap_or(false);
-            if !alive || cancel.is_cancelled() {
+            if !alive {
                 return;
             }
             let outcome = backend.engine.gather_async(request, cancel).await;
@@ -1184,6 +1204,7 @@ impl AppState {
 
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
         self.begin_cancel_enhance();
+        cx.emit(StateEvent::EnhanceFinished);
         cx.notify();
     }
 
@@ -1382,6 +1403,7 @@ impl AppState {
                 Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
                 Err(error) => {
                     if state.apply_join_error_for_gen(generation, error.to_string()) {
+                        cx.emit(StateEvent::EnhanceFinished);
                         cx.notify();
                     }
                 }
@@ -1455,6 +1477,7 @@ impl AppState {
         {
             self.save_history_entry(&out, &outcome.sent_prompt, cx);
         }
+        cx.emit(StateEvent::EnhanceFinished);
         cx.notify();
     }
 

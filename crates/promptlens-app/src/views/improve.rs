@@ -55,7 +55,7 @@ fn select_button(
                 .py(px(6.))
                 .rounded(px(RADIUS_SM))
                 .border_1()
-                .border_color(p.border())
+                .border_color(p.border_control())
                 .bg(p.card())
                 .cursor_pointer()
                 .hover(|d| d.bg(p.hover()))
@@ -182,10 +182,13 @@ fn context_checklist(
                             p.hover()
                         })
                         .child(
-                            ui.micro(format!(
-                                "{used}/{} chars · ≈{} tokens",
-                                s.level.budget(),
-                                used.div_ceil(4)
+                            ui.micro(ui.l.f(
+                                "ui.ctx_budget_chars",
+                                &[
+                                    ("used", &used.to_string()),
+                                    ("budget", &s.level.budget().to_string()),
+                                    ("tokens", &used.div_ceil(4).to_string()),
+                                ],
                             ))
                             .text_color(
                                 if used > 0 && used >= s.level.budget() {
@@ -226,8 +229,18 @@ fn context_checklist(
                     } else {
                         c.note.clone().unwrap_or_default()
                     };
-                    let note =
-                        format!("{} chars · ≈{} tok  {suffix}", c.chars, c.chars.div_ceil(4));
+                    let base = ui.l.f(
+                        "ui.ctx_item_tokens",
+                        &[
+                            ("chars", &c.chars.to_string()),
+                            ("tokens", &c.chars.div_ceil(4).to_string()),
+                        ],
+                    );
+                    let note = if suffix.is_empty() {
+                        base
+                    } else {
+                        format!("{base}  {suffix}")
+                    };
                     ui.menu_row(
                         ("ctx-row", i),
                         false,
@@ -319,6 +332,7 @@ fn left_column(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
@@ -348,7 +362,7 @@ fn left_column(
         .child(context_checklist(this, ui, s, stacked, cx))
 }
 
-mod comparison;
+pub(crate) mod comparison;
 
 fn right_column(
     this: &PromptLens,
@@ -395,7 +409,7 @@ fn right_column(
                     .child(
                         ui.btn_ghost(
                             "save-result-quick",
-                            "+ Quick Prompt",
+                            ui.l.t("ui.save_quick_prompt"),
                             this.focus.get("save-result-quick", cx),
                         )
                         .on_activate(cx, |this, window, cx| {

@@ -171,7 +171,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(px(4.))
+        .gap(px(6.))
         .child(
             div()
                 .id("floating-input-scroll")
@@ -183,7 +183,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .gap(px(10.))
                 .child(composer_card(this, ui, s, cx))
                 .child(quick_pills(this, ui, s, cx))
-                .child(crate::views::quick::slots_bar(this, ui, s, cx))
+                .children(crate::views::quick::slots_bar(this, ui, s, false, cx))
                 .child(match &s.phase {
                     Phase::Failed(message) => failure_view(this, ui, message, cx),
                     _ if unconfigured => setup_card(this, ui, s, cx),
