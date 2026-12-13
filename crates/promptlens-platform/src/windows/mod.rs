@@ -20,7 +20,9 @@ use tray_icon::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, RECT},
+        Foundation::{
+            CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+        },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             DataExchange::{
@@ -40,18 +42,19 @@ use windows::{
             },
         },
         UI::{
+            HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
                 SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
                 VK_SHIFT, VK_V,
             },
-            Shell::ShellExecuteW,
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::{
                 GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
                 GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic,
-                IsWindow, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSENDCHANGING, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-                SystemParametersInfoW,
+                IsWindow, MINMAXINFO, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
+                ShowWindowAsync, SystemParametersInfoW, WM_GETMINMAXINFO, WM_NCDESTROY,
             },
         },
     },
@@ -171,17 +174,30 @@ impl GlobalHotkey for WindowsHotkey {
     }
 }
 
+/// Localized labels for the Windows system tray context menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayLabels {
+    pub open: String,
+    pub toggle: String,
+    pub mini: String,
+    pub exit: String,
+}
+
 pub struct WindowsTray {
     _tray: TrayIcon,
+    open: MenuItem,
+    toggle: MenuItem,
+    mini: MenuItem,
+    exit: MenuItem,
 }
 
 impl WindowsTray {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(labels: &TrayLabels) -> Result<Self, String> {
         let menu = Menu::new();
-        let open = MenuItem::with_id(TRAY_OPEN_ID, "Abrir PromptLens", true, None);
-        let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, "Alternar Modo", true, None);
-        let mini = MenuItem::with_id(TRAY_MINI_ID, "Modo Mini", true, None);
-        let exit = MenuItem::with_id(TRAY_EXIT_ID, "Sair", true, None);
+        let open = MenuItem::with_id(TRAY_OPEN_ID, &labels.open, true, None);
+        let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, &labels.toggle, true, None);
+        let mini = MenuItem::with_id(TRAY_MINI_ID, &labels.mini, true, None);
+        let exit = MenuItem::with_id(TRAY_EXIT_ID, &labels.exit, true, None);
         menu.append_items(&[&open, &toggle, &mini, &exit])
             .map_err(|e| e.to_string())?;
 
@@ -207,7 +223,20 @@ impl WindowsTray {
             .with_menu_on_left_click(false)
             .build()
             .map_err(|e| format!("could not create system tray icon: {e}"))?;
-        Ok(Self { _tray: tray })
+        Ok(Self {
+            _tray: tray,
+            open,
+            toggle,
+            mini,
+            exit,
+        })
+    }
+
+    pub fn set_labels(&self, labels: &TrayLabels) {
+        self.open.set_text(&labels.open);
+        self.toggle.set_text(&labels.toggle);
+        self.mini.set_text(&labels.mini);
+        self.exit.set_text(&labels.exit);
     }
 
     pub fn on_event(&self, emit: impl Fn(DesktopEvent) + Clone + Send + Sync + 'static) {
@@ -679,6 +708,52 @@ pub fn set_window_topmost(hwnd: isize, topmost: bool) -> Result<(), String> {
     }
 }
 
+const MIN_SIZE_SUBCLASS_ID: usize = 1;
+
+/// Define o tamanho mínimo da área cliente (pixels lógicos) para o redimensionamento; `(0, 0)`
+/// remove o piso. Pode ser chamada de novo a qualquer momento, na thread dona da janela.
+pub fn set_window_min_size(hwnd: isize, width: u16, height: u16) -> Result<(), String> {
+    let data = (usize::from(width) << 16) | usize::from(height);
+    let installed = unsafe {
+        SetWindowSubclass(
+            HWND(hwnd as *mut _),
+            Some(min_size_proc),
+            MIN_SIZE_SUBCLASS_ID,
+            data,
+        )
+    };
+    if installed.as_bool() {
+        Ok(())
+    } else {
+        Err("não foi possível definir o tamanho mínimo da janela".into())
+    }
+}
+
+unsafe extern "system" fn min_size_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(min_size_proc), id) };
+    }
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    let (width, height) = ((data >> 16) as i32, (data & 0xFFFF) as i32);
+    if msg == WM_GETMINMAXINFO && width > 0 && !unsafe { IsIconic(hwnd) }.as_bool() {
+        let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+        if let Ok((width, height)) = outer_window_size(hwnd, width * dpi / 96, height * dpi / 96) {
+            // SAFETY: em WM_GETMINMAXINFO o lparam aponta para um MINMAXINFO válido.
+            let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            info.ptMinTrackSize.x = width;
+            info.ptMinTrackSize.y = height;
+        }
+    }
+    result
+}
+
 /// Posição global do cursor em pixels físicos (funciona mesmo com a janela sem foco).
 pub fn cursor_pos() -> Option<(i32, i32)> {
     let mut point = POINT::default();
@@ -983,6 +1058,43 @@ impl RunKeyStore for RegistryRunKey {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn min_size_floor_follows_the_latest_call_and_can_be_removed() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SWP_NOZORDER, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        };
+
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!(""),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let hwnd = window.0 as isize;
+        let shrunk_width = || {
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(window, None, 0, 0, 200, 100, flags) }.unwrap();
+            window_rect(hwnd).unwrap().width
+        };
+
+        set_window_min_size(hwnd, 640, 400).unwrap();
+        assert!(shrunk_width() >= 640);
+        set_window_min_size(hwnd, 0, 0).unwrap();
+        assert_eq!(shrunk_width(), 200);
+        unsafe { DestroyWindow(window) }.unwrap();
+    }
+
     #[test]
     fn work_area_and_cursor_are_readable() {
         if let Ok((_, _, w, h)) = work_area_rect() {

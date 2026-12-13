@@ -43,13 +43,8 @@ pub fn render(
         .child(footer(this, ui, s, has_result, busy, has_delivery_text, cx));
 
     div()
-        .id("mini-expanded")
         .size_full()
         .relative()
-        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-        .on_hover(cx.listener(|this, hovered, window, cx| {
-            this.on_mini_hover(*hovered, window, cx);
-        }))
         .child(panel)
         .children(crate::views::shared::overlay(
             this,
@@ -83,8 +78,8 @@ fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
         .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-        .on_hover(cx.listener(|this, hovered, window, cx| {
-            if *hovered {
+        .on_hover(cx.listener(|this, &hovered, window, cx| {
+            if hovered {
                 this.mini_expand(window, cx);
             }
         }))
@@ -298,7 +293,6 @@ fn footer(
     let p = ui.p;
     let bar = div()
         .flex()
-        .flex_wrap()
         .items_center()
         .flex_none()
         .gap(px(6.))
