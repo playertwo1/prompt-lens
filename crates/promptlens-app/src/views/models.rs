@@ -1,7 +1,7 @@
 //! Aba **Modelos & Fallback** (T4) e modal **Adicionar Provedor de IA** (T13).
 
 use crate::app::{PromptLens, framed_input, framed_input_state};
-use crate::state::{AppState, Conn, ProviderDraft};
+use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
@@ -812,6 +812,14 @@ impl PromptLens {
                 )
             }
         };
+        let initial = ProviderDraftSnapshot {
+            preset: preset.clone(),
+            model: model.clone(),
+            base_url: url.clone(),
+            command: cmd.clone(),
+            custom_args: custom_args.clone(),
+            effort: effort.clone(),
+        };
         let kind = preset_or_custom(&preset).provider;
         let preset_id = preset.clone();
         self.st.update(cx, |s, cx| {
@@ -825,6 +833,7 @@ impl PromptLens {
                 key_error: None,
                 model_error: None,
                 command_error: None,
+                initial,
             });
             cx.notify();
         });
@@ -858,6 +867,16 @@ impl PromptLens {
     }
 
     pub fn close_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_provider_draft_dirty(cx) && !self.confirm_click("discard-provider-modal", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_provider")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
         self.st.update(cx, |s, cx| {
             s.draft = None;
             cx.notify();
@@ -1364,10 +1383,19 @@ pub fn provider_modal(
                         .flex()
                         .gap(px(8.))
                         .child(
-                            ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
-                                .on_activate(cx, |this, window, cx| {
-                                    this.close_provider_modal(window, cx)
-                                }),
+                            if this.is_armed("discard-provider-modal") {
+                                ui.btn_confirm(
+                                    "modal-cancel",
+                                    ui.l.t("ui.cancel"),
+                                    true,
+                                    cancel_focus,
+                                )
+                            } else {
+                                ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
+                            }
+                            .on_activate(cx, |this, window, cx| {
+                                this.close_provider_modal(window, cx)
+                            }),
                         )
                         .child(
                             ui.btn_primary(

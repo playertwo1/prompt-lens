@@ -853,6 +853,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Unsaved draft edits. Press Esc again to discard.",
     ),
     (
+        "ui.confirm_discard_provider",
+        "Alterações não salvas no provedor. Clique ou pressione Esc de novo para descartar.",
+        "Unsaved provider edits. Click or press Esc again to discard.",
+    ),
+    (
+        "ui.confirm_discard_edit",
+        "Alterações não salvas. Clique ou pressione Esc de novo para descartar.",
+        "Unsaved changes. Click or press Esc again to discard.",
+    ),
+    (
+        "ui.confirm_undo_discard_draft",
+        "Alterações não salvas no rascunho. Clique em Desfazer de novo para descartar e restaurar.",
+        "Unsaved draft edits. Click Undo again to discard and restore.",
+    ),
+    (
         "ui.paste_elevated",
         "A janela de destino roda como administrador e o Windows bloqueia a colagem automática. O texto está na área de transferência: cole com Ctrl+V.",
         "The target window runs as administrator and Windows blocks automatic pasting. The text is on the clipboard: paste with Ctrl+V.",

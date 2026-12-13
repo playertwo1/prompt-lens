@@ -5,7 +5,10 @@
 //! `Shift+Clique` (ou o toggle Append) anexa ao rascunho em vez de substituí-lo; snippets de alto
 //! impacto (`confirm_2_clicks`) pedem dois cliques, reutilizando a trava de D13.
 
-use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input, framed_input_state};
+use crate::app::{
+    FolderEdit, FolderEditSnapshot, PromptLens, QuickEdit, QuickEditSnapshot, framed_input,
+    framed_input_state,
+};
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -13,7 +16,7 @@ use crate::views::shared::setup_card;
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, PathPromptOptions, Rgba, Styled, Window, div, prelude::*, px,
+    ParentElement, PathPromptOptions, Point, Rgba, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
@@ -687,37 +690,87 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
         let (title, text, edit) = match prompt {
-            Some(p) => (
-                p.title.clone(),
-                p.text.clone(),
-                QuickEdit {
-                    id: Some(p.id.clone()),
+            Some(p) => {
+                let project_only = !p.scope.is_global();
+                let send = p.delivery_mode == DeliveryMode::Send;
+                let initial = QuickEditSnapshot {
+                    title: p.title.clone(),
+                    text: p.text.clone(),
                     folder_id: p.folder_id.clone(),
                     slot: p.pin_slot,
                     icon: p.icon.clone(),
                     color: p.color.clone(),
-                    project_only: !p.scope.is_global(),
+                    project_only,
                     confirm_2_clicks: p.confirm_2_clicks,
-                    send: p.delivery_mode == DeliveryMode::Send,
-                    error: None,
-                },
-            ),
-            None => (
-                String::new(),
-                String::new(),
-                QuickEdit {
-                    id: None,
-                    folder_id,
+                    send,
+                };
+                (
+                    p.title.clone(),
+                    p.text.clone(),
+                    QuickEdit {
+                        id: Some(p.id.clone()),
+                        folder_id: p.folder_id.clone(),
+                        slot: p.pin_slot,
+                        icon: p.icon.clone(),
+                        color: p.color.clone(),
+                        project_only,
+                        confirm_2_clicks: p.confirm_2_clicks,
+                        send,
+                        error: None,
+                        initial,
+                    },
+                )
+            }
+            None => {
+                let initial = QuickEditSnapshot {
+                    title: String::new(),
+                    text: String::new(),
+                    folder_id: folder_id.clone(),
                     slot: None,
                     icon: String::new(),
                     color: String::new(),
                     project_only: false,
                     confirm_2_clicks: false,
                     send: false,
-                    error: None,
-                },
-            ),
+                };
+                (
+                    String::new(),
+                    String::new(),
+                    QuickEdit {
+                        id: None,
+                        folder_id,
+                        slot: None,
+                        icon: String::new(),
+                        color: String::new(),
+                        project_only: false,
+                        confirm_2_clicks: false,
+                        send: false,
+                        error: None,
+                        initial,
+                    },
+                )
+            }
         };
         self.folder_edit = None;
         self.quick_edit = Some(edit);
@@ -728,6 +781,23 @@ impl PromptLens {
             .quick_text
             .update(cx, |i, cx| i.set_value(text, window, cx));
         self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));
+        self.quick_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    pub fn cancel_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        self.quick_edit = None;
+        self.refocus(window, cx);
         cx.notify();
     }
 
@@ -772,27 +842,66 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
         let (name, edit) = match folder {
-            Some(f) => (
-                f.name.clone(),
-                FolderEdit {
-                    id: Some(f.id.clone()),
+            Some(f) => {
+                let project_only = !f.scope.is_global();
+                let initial = FolderEditSnapshot {
+                    name: f.name.clone(),
                     icon: f.icon.clone(),
                     color: f.color.clone(),
-                    project_only: !f.scope.is_global(),
-                    error: None,
-                },
-            ),
-            None => (
-                String::new(),
-                FolderEdit {
-                    id: None,
+                    project_only,
+                };
+                (
+                    f.name.clone(),
+                    FolderEdit {
+                        id: Some(f.id.clone()),
+                        icon: f.icon.clone(),
+                        color: f.color.clone(),
+                        project_only,
+                        error: None,
+                        initial,
+                    },
+                )
+            }
+            None => {
+                let initial = FolderEditSnapshot {
+                    name: String::new(),
                     icon: String::new(),
                     color: String::new(),
                     project_only: false,
-                    error: None,
-                },
-            ),
+                };
+                (
+                    String::new(),
+                    FolderEdit {
+                        id: None,
+                        icon: String::new(),
+                        color: String::new(),
+                        project_only: false,
+                        error: None,
+                        initial,
+                    },
+                )
+            }
         };
         self.quick_edit = None;
         self.folder_edit = Some(edit);
@@ -802,6 +911,23 @@ impl PromptLens {
         self.inp
             .quick_folder
             .update(cx, |i, cx| i.focus(window, cx));
+        self.quick_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    pub fn cancel_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        self.folder_edit = None;
+        self.refocus(window, cx);
         cx.notify();
     }
 
@@ -1405,16 +1531,21 @@ fn quick_editor(
                 .justify_end()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary(
-                        "qe-cancel",
-                        ui.l.t("ui.cancel"),
-                        this.focus.get("qe-cancel", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| {
-                        this.quick_edit = None;
-                        this.refocus(window, cx);
-                        cx.notify();
-                    }),
+                    if this.is_armed("discard-quick-edit") {
+                        ui.btn_confirm(
+                            "qe-cancel",
+                            ui.l.t("ui.cancel"),
+                            true,
+                            this.focus.get("qe-cancel", cx),
+                        )
+                    } else {
+                        ui.btn_secondary(
+                            "qe-cancel",
+                            ui.l.t("ui.cancel"),
+                            this.focus.get("qe-cancel", cx),
+                        )
+                    }
+                    .on_activate(cx, |this, window, cx| this.cancel_quick_edit(window, cx)),
                 )
                 .child(
                     ui.btn_primary(
@@ -1497,16 +1628,21 @@ fn folder_editor(
                 .justify_end()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary(
-                        "fe-cancel",
-                        ui.l.t("ui.cancel"),
-                        this.focus.get("fe-cancel", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| {
-                        this.folder_edit = None;
-                        this.refocus(window, cx);
-                        cx.notify();
-                    }),
+                    if this.is_armed("discard-folder-edit") {
+                        ui.btn_confirm(
+                            "fe-cancel",
+                            ui.l.t("ui.cancel"),
+                            true,
+                            this.focus.get("fe-cancel", cx),
+                        )
+                    } else {
+                        ui.btn_secondary(
+                            "fe-cancel",
+                            ui.l.t("ui.cancel"),
+                            this.focus.get("fe-cancel", cx),
+                        )
+                    }
+                    .on_activate(cx, |this, window, cx| this.cancel_folder_edit(window, cx)),
                 )
                 .child(
                     ui.btn_primary(
@@ -1870,6 +2006,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .id("quick-scroll")
+        .track_scroll(&this.quick_scroll)
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
