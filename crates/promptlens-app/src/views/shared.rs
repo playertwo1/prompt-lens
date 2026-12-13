@@ -821,7 +821,7 @@ fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement
     let title: SharedString = if compact {
         ui.l.f("ui.fallback_compact", &[("to", to)]).into()
     } else {
-        ui.l.t("ui.fallback_log").into()
+        ui.l.t("ui.fallback_log")
     };
 
     let card = div()
