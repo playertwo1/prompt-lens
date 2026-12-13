@@ -240,7 +240,6 @@ pub struct AppState {
     pub excluded: HashSet<String>,
     pub capabilities: Vec<Capability>,
     pub context_busy: bool,
-    pub context_secrets: usize,
     preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
     ctx_cancel: Option<CancellationToken>,
@@ -388,7 +387,6 @@ impl AppState {
             excluded: HashSet::new(),
             capabilities: Vec::new(),
             context_busy: false,
-            context_secrets: 0,
             preview: None,
             ctx_gen: 0,
             ctx_cancel: None,
@@ -1150,7 +1148,6 @@ impl AppState {
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
-        self.context_secrets = block.secrets_masked;
         self.capabilities = block.capabilities.clone();
     }
 
