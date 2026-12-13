@@ -746,6 +746,7 @@ impl PromptLens {
             ("struct_label", &inp.struct_label),
             ("quick_folder", &inp.quick_folder),
             ("prov_url", &inp.prov_url),
+            ("prov_key", &inp.prov_key),
             ("prov_model", &inp.prov_model),
             ("prov_cmd", &inp.prov_cmd),
         ] {
@@ -941,6 +942,7 @@ impl PromptLens {
                 let draft = s.draft.as_mut()?;
                 match provider {
                     "prov_url" => draft.url_error.take(),
+                    "prov_key" => draft.key_error.take(),
                     "prov_model" => draft.model_error.take(),
                     "prov_cmd" => draft.command_error.take(),
                     _ => None,

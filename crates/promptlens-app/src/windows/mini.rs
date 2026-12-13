@@ -7,7 +7,8 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, window_close,
+    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, setup_card_compact,
+    window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -200,6 +201,7 @@ fn body(
     let composer = Textarea::new(&this.inp.composer)
         .appearance(false)
         .bordered(false);
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     let status: Option<AnyElement> = if busy {
         Some(
             ui.micro(ui.l.t("ui.mini_working"))
@@ -244,6 +246,8 @@ fn body(
                 .child(ui.body_sm(message.clone()).text_color(p.text()))
                 .into_any_element(),
         )
+    } else if !has_result && unconfigured {
+        Some(setup_card_compact(this, ui, s, "mini", cx))
     } else {
         None
     };

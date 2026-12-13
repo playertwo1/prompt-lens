@@ -1291,6 +1291,105 @@ pub fn delivery_bar(
         )
 }
 
+/// Cartão inline de configuração inicial quando nenhum provedor de IA está ativo.
+/// Compartilhado entre Modo Flutuante, aba Melhorar e aba Quick Prompts.
+pub fn setup_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id_prefix: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    setup_card_inner(this, ui, s, id_prefix, false, cx)
+}
+
+/// Variante compacta do cartão de configuração inicial para o Modo Mini.
+pub fn setup_card_compact(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id_prefix: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    setup_card_inner(this, ui, s, id_prefix, true, cx)
+}
+
+fn setup_card_inner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id_prefix: &'static str,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let has_clis = !s.clis.is_empty();
+    let has_env_keys = !s.detected_env_vars.is_empty();
+    let pad_x = if compact { 10. } else { 12. };
+    let pad_y = if compact { 8. } else { 10. };
+    let gap = if compact { 6. } else { 8. };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.primary_tint())
+        .child(ui.title_md(ui.l.t("ui.setup_title")))
+        .child(ui.body_sm(ui.l.t("ui.setup_desc")).text_color(p.text2()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(gap))
+                .child(
+                    ui.btn_primary(
+                        (id_prefix, 0usize),
+                        ui.l.t("ui.setup_configure"),
+                        None,
+                        this.focus.get(format!("{id_prefix}-setup-configure"), cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.open_workbench_at(Tab::Models, window, cx)
+                    }),
+                )
+                .when(has_clis, |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            (id_prefix, 1usize),
+                            ui.l.t("ui.cli_add_all"),
+                            this.focus.get(format!("{id_prefix}-setup-add-clis"), cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.add_detected_clis(None, cx);
+                            });
+                        }),
+                    )
+                })
+                .when(has_env_keys, |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            (id_prefix, 2usize),
+                            ui.l.t("ui.setup_use_env_keys"),
+                            this.focus.get(format!("{id_prefix}-setup-env-keys"), cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.enable_env_keys_and_seed_profiles(cx);
+                            });
+                        }),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
 // ------------------------------------------------------------------------------------------
 // Popovers
 // ------------------------------------------------------------------------------------------

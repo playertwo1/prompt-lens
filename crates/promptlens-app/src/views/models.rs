@@ -750,21 +750,34 @@ fn show_api_key(preset_id: &str, kind: ProviderKind) -> bool {
     kind != ProviderKind::Cli && !matches!(preset_id, "ollama" | "lmstudio")
 }
 
-/// Campos obrigatórios vazios como chaves i18n: `(URL base, modelo, comando)`.
+/// Campos obrigatórios vazios como chaves i18n: `(URL base, chave de API, modelo, comando)`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure validation helper keeps all provider modal checks in one place"
+)]
 fn validate_provider_fields(
     preset_id: &str,
     kind: ProviderKind,
     url: &str,
+    api_key: &str,
+    has_saved_secret: bool,
+    has_active_env_key: bool,
     model: &str,
     cmd: &str,
 ) -> (
     Option<&'static str>,
     Option<&'static str>,
     Option<&'static str>,
+    Option<&'static str>,
 ) {
     let api = kind != ProviderKind::Cli;
+    let key_missing = show_api_key(preset_id, kind)
+        && api_key.trim().is_empty()
+        && !has_saved_secret
+        && !has_active_env_key;
     (
         (preset_id == "custom" && url.trim().is_empty()).then_some("ui.base_url_required"),
+        key_missing.then_some("ui.api_key_required"),
         (api && model.trim().is_empty()).then_some("ui.model_required"),
         (preset_id == "custom-cli" && cmd.trim().is_empty()).then_some("ui.command_required"),
     )
@@ -809,6 +822,7 @@ impl PromptLens {
                 conn: None,
                 models: Vec::new(),
                 url_error: None,
+                key_error: None,
                 model_error: None,
                 command_error: None,
             });
@@ -866,6 +880,7 @@ impl PromptLens {
                 d.conn = None;
                 d.models.clear();
                 d.url_error = None;
+                d.key_error = None;
                 d.model_error = None;
                 d.command_error = None;
             }
@@ -911,17 +926,40 @@ impl PromptLens {
         let Some(profile) = self.draft_profile(cx) else {
             return;
         };
-        let (url_error, model_error, command_error) = validate_provider_fields(
+        let api_key = self.inp.prov_key.read(cx).value().to_string();
+        let (has_saved_secret, has_active_env_key) = {
+            let s = self.st.read(cx);
+            let editing_id = s.draft.as_ref().and_then(|d| d.editing.as_ref());
+            let saved =
+                editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Secret));
+            let env_var = preset_or_custom(&profile.preset).env;
+            let editing_env =
+                editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Env));
+            let active_env = s.settings.allow_env_keys
+                && !env_var.is_empty()
+                && (s.detected_env_vars.contains(&env_var) || editing_env);
+            (saved, active_env)
+        };
+        let (url_error, key_error, model_error, command_error) = validate_provider_fields(
             &profile.preset,
             profile.provider,
             &profile.base_url,
+            &api_key,
+            has_saved_secret,
+            has_active_env_key,
             &profile.model,
             &profile.command,
         );
-        if url_error.or(model_error).or(command_error).is_some() {
+        if url_error
+            .or(key_error)
+            .or(model_error)
+            .or(command_error)
+            .is_some()
+        {
             self.st.update(cx, |s, cx| {
                 if let Some(d) = &mut s.draft {
                     d.url_error = url_error;
+                    d.key_error = key_error;
                     d.model_error = model_error;
                     d.command_error = command_error;
                 }
@@ -931,6 +969,8 @@ impl PromptLens {
                 &self.inp.prov_cmd
             } else if url_error.is_some() {
                 &self.inp.prov_url
+            } else if key_error.is_some() {
+                &self.inp.prov_key
             } else {
                 &self.inp.prov_model
             };
@@ -938,8 +978,7 @@ impl PromptLens {
             return;
         }
         // Campo de chave oculto não pode salvar o que foi digitado para outro provedor.
-        let key = show_api_key(&profile.preset, profile.provider)
-            .then(|| self.inp.prov_key.read(cx).value().to_string());
+        let key = show_api_key(&profile.preset, profile.provider).then_some(api_key);
         self.st
             .update(cx, |s, cx| s.save_provider(profile, key, cx));
         self.refocus(window, cx);
@@ -1176,13 +1215,16 @@ pub fn provider_modal(
                                     ui.l.f("ui.api_key_for", &[("name", preset.label)]),
                                 ))
                                 .child(
-                                    ui.field_frame().child(
+                                    ui.field_frame_state(draft.key_error.is_some()).child(
                                         Input::new(&this.inp.prov_key)
                                             .appearance(false)
                                             .bordered(false)
                                             .mask_toggle(),
                                     ),
                                 )
+                                .when_some(draft.key_error, |d, key| {
+                                    d.child(ui.field_error(ui.l.t(key)))
+                                })
                                 // O cadeado só aparece quando já existe chave guardada.
                                 .when(editing_key, |d| {
                                     d.child(
@@ -1433,20 +1475,91 @@ mod tests {
         assert!(!show_api_key("claude-code", ProviderKind::Cli));
         assert!(show_api_key("custom", ProviderKind::OpenAi));
         assert_eq!(
-            validate_provider_fields("custom", ProviderKind::OpenAi, "", "", ""),
+            validate_provider_fields("custom", ProviderKind::OpenAi, "", "", false, false, "", ""),
             (
                 Some("ui.base_url_required"),
+                Some("ui.api_key_required"),
                 Some("ui.model_required"),
                 None
             )
         );
         assert_eq!(
-            validate_provider_fields("custom-cli", ProviderKind::Cli, "", "", "   "),
-            (None, None, Some("ui.command_required"))
+            validate_provider_fields(
+                "openai",
+                ProviderKind::OpenAi,
+                "",
+                "   ",
+                false,
+                false,
+                "gpt-4.1-mini",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
         );
         assert_eq!(
-            validate_provider_fields("ollama", ProviderKind::OpenAi, "", "llama3", ""),
-            (None, None, None)
+            validate_provider_fields(
+                "anthropic",
+                ProviderKind::Anthropic,
+                "",
+                "sk-ant-123",
+                false,
+                false,
+                "claude-haiku-4-5",
+                ""
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "gemini",
+                ProviderKind::OpenAi,
+                "",
+                "",
+                true,
+                false,
+                "gemini-2.5-flash",
+                ""
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "openai",
+                ProviderKind::OpenAi,
+                "",
+                "",
+                false,
+                true,
+                "gpt-4.1-mini",
+                ""
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                "   "
+            ),
+            (None, None, None, Some("ui.command_required"))
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "ollama",
+                ProviderKind::OpenAi,
+                "",
+                "",
+                false,
+                false,
+                "llama3",
+                ""
+            ),
+            (None, None, None, None)
         );
     }
 

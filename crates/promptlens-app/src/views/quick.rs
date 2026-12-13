@@ -9,10 +9,11 @@ use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input, framed_input_s
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::views::shared::setup_card;
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Rgba, Styled, Window, div, prelude::*, px,
+    ParentElement, PathPromptOptions, Rgba, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
@@ -841,6 +842,26 @@ impl PromptLens {
         self.refocus(window, cx);
         cx.notify();
     }
+
+    pub fn import_quick_snippets(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.import_quick_snippets(path, cx));
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1539,7 +1560,16 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(8.))
+                .child(
+                    ui.btn_secondary(
+                        "q-import",
+                        ui.l.t("ui.quick_import"),
+                        this.focus.get("q-import", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
+                )
                 .child(
                     ui.btn_secondary(
                         "q-new-folder",
@@ -1751,6 +1781,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     }
 
     let empty = prompts.is_empty() && folders.is_empty();
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .id("quick-scroll")
         .flex_1()
@@ -1762,6 +1793,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("ui.quick_title")))
         .child(ui.body_sm(ui.l.t("ui.quick_sub")))
+        .when(unconfigured, |d| {
+            d.child(setup_card(this, ui, s, "quick", cx))
+        })
         .children(slots_bar(this, ui, s, true, cx))
         .child(toolbar)
         .children(
@@ -1778,7 +1812,47 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             d.child(
                 ui.card()
                     .p(px(16.))
-                    .child(ui.body_sm(ui.l.t("ui.quick_empty"))),
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(ui.body_sm(ui.l.t("ui.quick_empty")))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                ui.btn_primary(
+                                    "q-empty-new",
+                                    ui.l.t("ui.quick_new"),
+                                    None,
+                                    this.focus.get("q-empty-new", cx),
+                                )
+                                .on_activate(cx, |this, window, cx| {
+                                    this.edit_quick(None, None, window, cx)
+                                }),
+                            )
+                            .child(
+                                ui.btn_secondary(
+                                    "q-empty-restore",
+                                    ui.l.t("ui.quick_restore_starters"),
+                                    this.focus.get("q-empty-restore", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| {
+                                    this.st
+                                        .update(cx, |s, cx| s.restore_starter_quick_prompts(cx));
+                                }),
+                            )
+                            .child(
+                                ui.btn_secondary(
+                                    "q-empty-import",
+                                    ui.l.t("ui.quick_import"),
+                                    this.focus.get("q-empty-import", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
+                            ),
+                    ),
             )
         })
         .children(sections)

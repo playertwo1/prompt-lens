@@ -8,7 +8,9 @@ use promptlens_core::attachments::RedactedAttachment;
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
 use promptlens_core::fallback::Telemetry;
-use promptlens_core::presets::{EnvKeyFallback, KeySource, Profile, resolve_key};
+use promptlens_core::presets::{
+    EnvKeyFallback, KeySource, Profile, detect_present_env_vars, resolve_key,
+};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
@@ -44,6 +46,7 @@ pub struct Snapshot {
     pub clis: Vec<DetectedCli>,
     pub telemetry: Telemetry,
     pub key_sources: HashMap<String, KeySource>,
+    pub detected_env_vars: Vec<&'static str>,
     pub history_count: i64,
     pub warnings: Vec<String>,
 }
@@ -216,6 +219,7 @@ impl Backend {
             settings,
             profiles,
             key_sources,
+            detected_env_vars: detect_present_env_vars(),
             warnings,
         }
     }
