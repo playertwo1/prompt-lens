@@ -139,7 +139,7 @@ mod tests {
         assert!(only_en.is_empty(), "faltam em PT-BR: {only_en:?}");
         assert!(only_pt.is_empty(), "faltam em EN: {only_pt:?}");
         assert_eq!(en.len(), pt.len());
-        assert!(en.len() >= 80, "dicionário completo: {} chaves", en.len());
+        assert!(en.len() >= 81, "dicionário completo: {} chaves", en.len());
     }
 
     #[test]
@@ -260,12 +260,8 @@ mod tests {
             "Rate limit reached. Wait 15s or switch models."
         );
         assert_eq!(
-            tr(
-                Lang::PtBr,
-                "error.http_rate_limited_wait",
-                &[("secs", "15")]
-            ),
-            "Limite de requisições atingido. Aguarde 15s ou troque de modelo."
+            tr(Lang::PtBr, "error.wait_secs", &[("secs", "15")]),
+            "aguarde 15s"
         );
     }
 
@@ -333,80 +329,109 @@ mod tests {
         );
     }
 
-    fn strip_test_items(source: &str) -> String {
+    fn scan_line_braces(
+        line: &str,
+        depth: &mut usize,
+        started: &mut bool,
+        block_comment: &mut usize,
+    ) -> bool {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut ended_with_semicolon = false;
+        while i < bytes.len() {
+            if *block_comment > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    *block_comment += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    *block_comment -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                *block_comment += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            match bytes[i] {
+                b'{' => {
+                    *depth += 1;
+                    *started = true;
+                }
+                b'}' => {
+                    *depth = depth.saturating_sub(1);
+                }
+                b';' if !*started => {
+                    ended_with_semicolon = true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        ended_with_semicolon
+    }
+
+    fn strip_test_code(source: &str) -> String {
         let lines: Vec<&str> = source.lines().collect();
         let mut out = String::with_capacity(source.len());
         let mut i = 0;
         while i < lines.len() {
-            let trimmed = lines[i].trim_start();
-            if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[test]") {
+            let trimmed = lines[i].trim();
+            if trimmed == "#[cfg(test)]" || trimmed == "#[test]" {
                 i += 1;
-                let mut brace_depth: usize = 0;
-                let mut opened_block = false;
                 while i < lines.len() {
-                    let line = lines[i];
-                    let t = line.trim_start();
-                    // Skip stacked attributes or comments before the item begins.
-                    if !opened_block && (t.is_empty() || t.starts_with('#') || t.starts_with("//"))
-                    {
+                    let t = lines[i].trim();
+                    if t.is_empty() || t.starts_with("#[") {
                         i += 1;
-                        continue;
+                    } else {
+                        break;
                     }
-                    let mut chars = line.chars().peekable();
-                    let mut in_string = false;
-                    let mut in_char = false;
-                    let mut escaped = false;
-                    let mut saw_semicolon = false;
-                    while let Some(c) = chars.next() {
-                        if in_string {
-                            if escaped {
-                                escaped = false;
-                            } else if c == '\\' {
-                                escaped = true;
-                            } else if c == '"' {
-                                in_string = false;
-                            }
-                            continue;
-                        }
-                        if in_char {
-                            if escaped {
-                                escaped = false;
-                            } else if c == '\\' {
-                                escaped = true;
-                            } else if c == '\'' {
-                                in_char = false;
-                            }
-                            continue;
-                        }
-                        if c == '/' && chars.peek() == Some(&'/') {
-                            break;
-                        }
-                        match c {
-                            '"' => in_string = true,
-                            '\'' => {
-                                // Distinguish char literals from lifetimes like `'a` or `'static`.
-                                let mut lookahead = chars.clone();
-                                if let Some(first) = lookahead.next()
-                                    && (first == '\\' || lookahead.next() == Some('\''))
-                                {
-                                    in_char = true;
-                                }
-                            }
-                            '{' => {
-                                opened_block = true;
-                                brace_depth += 1;
-                            }
-                            '}' => {
-                                brace_depth = brace_depth.saturating_sub(1);
-                            }
-                            ';' if !opened_block => {
-                                saw_semicolon = true;
-                            }
-                            _ => {}
-                        }
-                    }
+                }
+                let mut depth = 0usize;
+                let mut started = false;
+                let mut block_comment = 0usize;
+                while i < lines.len() {
+                    let ended_semi =
+                        scan_line_braces(lines[i], &mut depth, &mut started, &mut block_comment);
                     i += 1;
-                    if (opened_block && brace_depth == 0) || saw_semicolon {
+                    if (started && depth == 0) || (!started && ended_semi) {
                         break;
                     }
                 }
@@ -420,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn strip_test_items_removes_cfg_test_and_test_functions() {
+    fn strip_test_code_removes_cfg_test_and_test_functions() {
         let sample = r#"
 pub fn prod() -> &'static str { "common.retry" }
 
@@ -436,33 +461,104 @@ fn standalone_test() {
 
 pub fn after() -> &'static str { "error.http" }
 "#;
-        let stripped = strip_test_items(sample);
+        let stripped = strip_test_code(sample);
         assert!(stripped.contains("\"common.retry\""));
         assert!(stripped.contains("\"error.http\""));
         assert!(!stripped.contains("\"dead.key\""));
         assert!(!stripped.contains("\"another.dead.key\""));
     }
 
-    #[test]
-    fn every_core_i18n_key_is_used_in_workspace_sources() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let Some(crates_dir) = manifest_dir
-            .parent()
-            .filter(|p| p.file_name().is_some_and(|n| n == "crates"))
-        else {
-            // Standalone package build without sibling workspace crates.
-            return;
-        };
+    fn extract_key_literals(source: &str, used: &mut BTreeSet<String>) {
+        let bytes = source.as_bytes();
+        let mut i = 0;
+        let mut block_comment = 0usize;
+        while i < bytes.len() {
+            if block_comment > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_comment += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_comment -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_comment += 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                let start = i + 1;
+                i += 1;
+                let mut escaped = false;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        escaped = true;
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        if !escaped {
+                            let candidate = &source[start..i];
+                            if candidate.contains('.')
+                                && candidate.chars().all(|c| {
+                                    c.is_ascii_lowercase()
+                                        || c.is_ascii_digit()
+                                        || c == '.'
+                                        || c == '_'
+                                })
+                            {
+                                used.insert(candidate.to_string());
+                            }
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
 
+    fn collect_used_core_keys() -> Option<BTreeSet<String>> {
+        let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == "crates"))?;
         let mut stack = Vec::new();
         for entry in std::fs::read_dir(crates_dir).unwrap().flatten() {
-            let src_dir = entry.path().join("src");
-            if src_dir.is_dir() {
-                stack.push(src_dir);
+            let src = entry.path().join("src");
+            if src.is_dir() {
+                stack.push(src);
             }
         }
-
-        let mut production_sources = String::new();
+        let mut used = BTreeSet::new();
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
@@ -476,25 +572,25 @@ pub fn after() -> &'static str { "error.http" }
                 if path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|name| {
-                        matches!(name, "en.rs" | "pt_br.rs" | "tests.rs" | "evals.rs")
-                    })
+                    .is_some_and(|n| matches!(n, "en.rs" | "pt_br.rs" | "tests.rs" | "evals.rs"))
                 {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap();
-                production_sources.push_str(&strip_test_items(&text));
+                let raw = std::fs::read_to_string(&path).unwrap();
+                let prod = strip_test_code(&raw);
+                extract_key_literals(&prod, &mut used);
             }
         }
+        Some(used)
+    }
 
-        let unused: Vec<&str> = en::ENTRIES
-            .iter()
-            .map(|(k, _)| *k)
-            .filter(|k| !production_sources.contains(&format!("\"{k}\"")))
-            .collect();
-        assert!(
-            unused.is_empty(),
-            "chaves sem uso em en::ENTRIES: {unused:?}"
-        );
+    #[test]
+    fn every_core_key_is_used_in_production_sources() {
+        let Some(used) = collect_used_core_keys() else {
+            // Standalone package build without sibling workspace crates.
+            return;
+        };
+        let unused: Vec<&str> = keys().filter(|k| !used.contains(*k)).collect();
+        assert!(unused.is_empty(), "chaves sem uso no núcleo: {unused:?}");
     }
 }
