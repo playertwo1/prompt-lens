@@ -30,6 +30,26 @@ use std::sync::{Arc, Mutex};
 
 pub const MAX_RECENT_PROJECTS: usize = 20;
 
+/// Qual arquivo protegido foi recusado pela guarda de segredos em texto claro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretGuardTarget {
+    Settings,
+    Profiles,
+    Prefs,
+    SyncFile,
+}
+
+impl fmt::Display for SecretGuardTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings => write!(f, "settings.json"),
+            Self::Profiles => write!(f, "profiles.json"),
+            Self::Prefs => write!(f, "ui-prefs.json"),
+            Self::SyncFile => write!(f, "sync.json"),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum StorageError {
     Io(std::io::Error),
@@ -38,27 +58,32 @@ pub enum StorageError {
     /// O diretório de dados estaria dentro de um repositório Git.
     InsideRepository(PathBuf),
     /// O conteúdo a gravar parece conter uma chave/segredo em texto puro.
-    SecretDetected(&'static str),
+    SecretDetected(SecretGuardTarget),
     InvalidProfile(String),
     NotFound,
+    /// O arquivo de sync foi gravado por uma versão mais nova do PromptLens.
+    UnsupportedSyncVersion(u32),
 }
 
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            StorageError::Io(e) => write!(f, "erro de arquivo: {e}"),
-            StorageError::Json(e) => write!(f, "JSON inválido: {e}"),
-            StorageError::Sql(e) => write!(f, "erro no histórico: {e}"),
+            StorageError::Io(e) => write!(f, "storage I/O error: {e}"),
+            StorageError::Json(e) => write!(f, "invalid JSON: {e}"),
+            StorageError::Sql(e) => write!(f, "SQLite history error: {e}"),
             StorageError::InsideRepository(p) => write!(
                 f,
-                "o diretório de dados não pode ficar dentro de um repositório Git: {}",
+                "data directory cannot be inside a Git repository: {}",
                 p.display()
             ),
-            StorageError::SecretDetected(name) => {
-                write!(f, "recusado: {name} parece conter uma chave em texto puro")
+            StorageError::SecretDetected(target) => {
+                write!(f, "refused to write plaintext secret to {target}")
             }
-            StorageError::InvalidProfile(id) => write!(f, "perfil inválido: {id}"),
-            StorageError::NotFound => write!(f, "não encontrado"),
+            StorageError::InvalidProfile(id) => write!(f, "invalid profile: {id}"),
+            StorageError::NotFound => write!(f, "not found"),
+            StorageError::UnsupportedSyncVersion(v) => {
+                write!(f, "unsupported sync file version: {v}")
+            }
         }
     }
 }
@@ -114,17 +139,17 @@ pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>>
 }
 
 /// Grava JSON de forma atômica (`.tmp` + `rename`), criando diretórios pai quando necessário.
-/// Quando `secret_guard` é `Some(label)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
+/// Quando `secret_guard` é `Some(target)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
 pub fn write_json_atomic<T: Serialize>(
     path: &Path,
     value: &T,
-    secret_guard: Option<&'static str>,
+    secret_guard: Option<SecretGuardTarget>,
 ) -> Result<()> {
     let text = serde_json::to_string_pretty(value)?;
-    if let Some(label) = secret_guard
+    if let Some(target) = secret_guard
         && redact_secrets_counted(&text).1 > 0
     {
-        return Err(StorageError::SecretDetected(label));
+        return Err(StorageError::SecretDetected(target));
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
@@ -471,9 +496,9 @@ impl Storage {
         &self,
         name: &'static str,
         value: &T,
-        guard_secrets: bool,
+        guard_secrets: Option<SecretGuardTarget>,
     ) -> Result<()> {
-        write_json_atomic(&self.path(name), value, guard_secrets.then_some(name))
+        write_json_atomic(&self.path(name), value, guard_secrets)
     }
 
     // --- configurações ---------------------------------------------------------------------
@@ -483,7 +508,7 @@ impl Storage {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
-        self.save_json("settings.json", settings, true)
+        self.save_json("settings.json", settings, Some(SecretGuardTarget::Settings))
     }
 
     // --- perfis (sem chaves!) --------------------------------------------------------------
@@ -503,7 +528,11 @@ impl Storage {
                 clean.push(p);
             }
         }
-        self.save_json("profiles.json", &ProfilesFile { profiles: clean }, true)
+        self.save_json(
+            "profiles.json",
+            &ProfilesFile { profiles: clean },
+            Some(SecretGuardTarget::Profiles),
+        )
     }
 
     // --- regras ----------------------------------------------------------------------------
@@ -518,7 +547,7 @@ impl Storage {
             &RulesFile {
                 rules: sanitize_rules(rules),
             },
-            false,
+            None,
         )
     }
 
@@ -568,7 +597,7 @@ impl Storage {
             &StructuresFile {
                 structures: sanitize_structures(list),
             },
-            false,
+            None,
         )
     }
 
@@ -581,7 +610,7 @@ impl Storage {
     /// Grava a biblioteca já sanitizada (limites, slots `1..=8` únicos por escopo). Sem guarda de
     /// segredos aqui (como nas regras): o Sync é quem nunca deixa um segredo sair da máquina.
     pub fn save_quick(&self, lib: QuickLibrary) -> Result<()> {
-        self.save_json("quick.json", &sanitize_library(lib), false)
+        self.save_json("quick.json", &sanitize_library(lib), None)
     }
 
     pub fn quick_prompts(&self) -> Result<Vec<QuickPrompt>> {
@@ -669,7 +698,7 @@ impl Storage {
             recents += 1;
             recents <= MAX_RECENT_PROJECTS
         });
-        self.save_json("projects.json", &ProjectsFile { projects: list }, false)
+        self.save_json("projects.json", &ProjectsFile { projects: list }, None)
     }
 
     /// Registra o uso de um projeto (cria ou atualiza). Mantém o estado de fixado.
@@ -756,7 +785,7 @@ impl Storage {
         } else {
             file.filters.insert(key.to_string(), clean);
         }
-        self.save_json("project_filters.json", &file, false)
+        self.save_json("project_filters.json", &file, None)
     }
 
     // --- telemetria e catálogo de modelos --------------------------------------------------
@@ -766,7 +795,7 @@ impl Storage {
     }
 
     pub fn save_telemetry(&self, t: &Telemetry) -> Result<()> {
-        self.save_json("telemetry.json", t, false)
+        self.save_json("telemetry.json", t, None)
     }
 
     pub fn catalog(&self, profile_id: &str) -> Result<Option<CatalogEntry>> {
@@ -786,7 +815,7 @@ impl Storage {
                 models,
             },
         );
-        self.save_json("catalog.json", &file, false)
+        self.save_json("catalog.json", &file, None)
     }
 }
 
@@ -918,7 +947,7 @@ mod tests {
         let before = s.dir().join("profiles.json").exists();
         assert!(matches!(
             s.save_profiles(vec![p]),
-            Err(StorageError::SecretDetected("profiles.json"))
+            Err(StorageError::SecretDetected(SecretGuardTarget::Profiles))
         ));
         assert_eq!(s.dir().join("profiles.json").exists(), before);
         let settings = Settings {
@@ -927,7 +956,7 @@ mod tests {
         };
         assert!(matches!(
             s.save_settings(&settings),
-            Err(StorageError::SecretDetected("settings.json"))
+            Err(StorageError::SecretDetected(SecretGuardTarget::Settings))
         ));
     }
 
@@ -1182,7 +1211,7 @@ mod tests {
                 style: "plan".into(),
                 ..Settings::default()
             },
-            Some("data.json"),
+            Some(SecretGuardTarget::Settings),
         )
         .unwrap();
         assert_eq!(
@@ -1207,14 +1236,14 @@ mod tests {
             style: "clean".into(),
             ..Settings::default()
         };
-        write_json_atomic(&missing, &clean, Some("data.json")).unwrap();
+        write_json_atomic(&missing, &clean, Some(SecretGuardTarget::Settings)).unwrap();
         let leaky = Settings {
             custom_instructions: "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456".into(),
             ..Settings::default()
         };
         assert!(matches!(
-            write_json_atomic(&missing, &leaky, Some("data.json")),
-            Err(StorageError::SecretDetected("data.json"))
+            write_json_atomic(&missing, &leaky, Some(SecretGuardTarget::Settings)),
+            Err(StorageError::SecretDetected(SecretGuardTarget::Settings))
         ));
         assert_eq!(
             read_json_optional::<Settings>(&missing)

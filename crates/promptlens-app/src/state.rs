@@ -15,7 +15,9 @@ use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
 use gpui::{Context, EventEmitter};
-use promptlens_core::attachments::{AttachmentStore, RedactedFileGuard, SavedAttachment};
+use promptlens_core::attachments::{
+    AttachmentError, AttachmentStore, RedactedFileGuard, SavedAttachment,
+};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
@@ -34,14 +36,14 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, new_id, normalize_project_key, now_ms,
+    Project, ProjectFilters, Settings, StorageError, new_id, normalize_project_key, now_ms,
     sanitize_project_filters,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
-use promptlens_platform::autostart::set_autostart;
+use promptlens_platform::autostart::{AutostartError, set_autostart};
 use promptlens_platform::opener::OpenRequest;
-use promptlens_platform::traits::{FileOpener as _, SecretStore};
+use promptlens_platform::traits::{FileOpener as _, PasteError, SecretError, SecretStore};
 use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -232,25 +234,53 @@ impl StreamBatcher {
     }
 }
 
+/// Erro estruturado ao salvar dados locais ou segredos do sistema.
+#[derive(Debug)]
+pub enum SaveError {
+    Storage(StorageError),
+    Secret(SecretError),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(e) => write!(f, "{e}"),
+            Self::Secret(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<StorageError> for SaveError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<SecretError> for SaveError {
+    fn from(error: SecretError) -> Self {
+        Self::Secret(error)
+    }
+}
+
 /// Motivo de falha pós-fechamento no fluxo de colar de volta.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteFailureReason {
-    RestoreFocus(String),
+    RestoreFocus(PasteError),
     FocusTimeout,
     KeysStillPressed,
-    PasteCommand(String),
+    PasteCommand(PasteError),
 }
 
 impl PasteFailureReason {
     pub fn message(&self, lang: Lang) -> String {
         match self {
             Self::RestoreFocus(error) => {
-                trx(lang, "ui.paste_recovery_restore_focus", &[("error", error)])
+                crate::i18n::format_paste_recovery_restore_focus(lang, error)
             }
             Self::FocusTimeout => tx(lang, "ui.paste_recovery_focus_timeout").to_string(),
             Self::KeysStillPressed => tx(lang, "ui.paste_recovery_keys_held").to_string(),
             Self::PasteCommand(error) => {
-                trx(lang, "ui.paste_recovery_paste_failed", &[("error", error)])
+                crate::i18n::format_paste_recovery_paste_failed(lang, error)
             }
         }
     }
@@ -632,9 +662,10 @@ impl AppState {
         cx.notify();
     }
 
-    fn report_save(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+    fn report_save(&mut self, result: Result<(), SaveError>, cx: &mut Context<Self>) {
         if let Err(error) = result {
-            let text = trx(self.lang, "ui.save_error", &[("error", &error)]);
+            eprintln!("PromptLens: save failed: {error}");
+            let text = crate::i18n::format_save_error(self.lang, &error);
             self.notify_user(text, cx);
         }
     }
@@ -649,7 +680,12 @@ impl AppState {
         self.rules = domains.rules;
         self.structures = domains.structures;
         self.quick_lib = domains.quick;
-        self.notify_warnings(&domains.warnings, cx);
+        let warnings: Vec<String> = domains
+            .warnings
+            .into_iter()
+            .map(|w| crate::i18n::format_storage_warning(self.lang, w))
+            .collect();
+        self.notify_warnings(&warnings, cx);
     }
 
     /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
@@ -659,7 +695,7 @@ impl AppState {
     fn persist_and_sync(
         &mut self,
         cx: &mut Context<Self>,
-        save: impl FnOnce(&Backend) -> Result<(), String> + Send + 'static,
+        save: impl FnOnce(&Backend) -> Result<(), StorageError> + Send + 'static,
     ) {
         self.synced_gen += 1;
         let generation = self.synced_gen;
@@ -674,10 +710,11 @@ impl AppState {
             },
             move |state, (saved, sync, domains), cx| {
                 if let Err(err) = saved {
-                    state.report_save(Err(err), cx);
+                    state.report_save(Err(err.into()), cx);
                 }
                 if let Some(Err(err)) = sync {
-                    let text = trx(lang, "ui.sync_error", &[("error", &err)]);
+                    eprintln!("PromptLens: sync failed: {err}");
+                    let text = crate::i18n::format_sync_error(lang, &err);
                     state.notify_user(text, cx);
                 }
                 if state.synced_gen == generation
@@ -714,8 +751,10 @@ impl AppState {
                     cx.notify();
                 }
                 Err(error) => {
+                    eprintln!("PromptLens: storage open failed: {error}");
                     state.loaded = true;
-                    let mut parts = vec![trx(state.lang, "ui.storage_error", &[("error", &error)])];
+                    let mut parts =
+                        vec![crate::i18n::format_storage_open_error(state.lang, &error)];
                     for warning in crate::app::take_startup_warnings() {
                         parts.push(warning.format(state.lang));
                     }
@@ -768,7 +807,11 @@ impl AppState {
             .into_iter()
             .map(|w| w.format(self.lang))
             .collect();
-        warnings.extend(snap.warnings.iter().cloned());
+        warnings.extend(
+            snap.warnings
+                .into_iter()
+                .map(|w| crate::i18n::format_storage_warning(self.lang, w)),
+        );
         self.notify_warnings(&warnings, cx);
         cx.emit(StateEvent::Appearance);
         cx.emit(StateEvent::Loaded);
@@ -799,11 +842,7 @@ impl AppState {
         let settings = self.settings.clone();
         self.run_bg(
             cx,
-            move |b| {
-                b.storage
-                    .save_settings(&settings)
-                    .map_err(|e| e.to_string())
-            },
+            move |b| b.storage.save_settings(&settings).map_err(SaveError::from),
             |state, result, cx| state.report_save(result, cx),
         );
     }
@@ -813,7 +852,7 @@ impl AppState {
         let prefs = self.prefs.clone();
         self.run_bg(
             cx,
-            move |b| prefs.save(b.storage.dir()),
+            move |b| prefs.save(b.storage.dir()).map_err(SaveError::from),
             |state, result, cx| state.report_save(result, cx),
         );
     }
@@ -827,16 +866,21 @@ impl AppState {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    let exe = std::env::current_exe().map_err(|e| {
+                        AutostartError::ExecutablePathUnavailable {
+                            detail: Some(e.to_string()),
+                        }
+                    })?;
                     set_autostart(&RegistryRunKey::default(), on, &exe)
                 })
                 .await;
             if let Err(error) = result {
+                eprintln!("PromptLens: autostart update failed: {error}");
                 let _ = this.update(cx, |state, cx| {
                     // O registro recusou: o toggle volta ao estado real.
                     state.prefs.start_with_windows = !on;
                     state.save_prefs(cx);
-                    let text = trx(lang, "ui.autostart_error", &[("error", &error)]);
+                    let text = crate::i18n::format_autostart_error(lang, &error);
                     state.notify_user(text, cx);
                 });
             }
@@ -940,11 +984,11 @@ impl AppState {
                     (SyncAction::Now, Some(path)) => b.storage.sync_with_file(Path::new(path)),
                     (SyncAction::Export(path), _) => b.storage.export_json(path),
                     (SyncAction::Import(path), _) => b.storage.import_json(path),
-                    (SyncAction::Now, None) => return Err(String::new()),
+                    (SyncAction::Now, None) => return Err(StorageError::NotFound),
                 };
-                let report = result.map_err(|e| e.to_string())?;
+                let report = result?;
                 let domains = (!is_export && report.pulled > 0).then(|| b.synced_domains());
-                Ok::<_, String>((report, domains))
+                Ok::<_, StorageError>((report, domains))
             },
             move |state, result, cx| match result {
                 Ok((report, domains)) => {
@@ -968,7 +1012,8 @@ impl AppState {
                     cx.notify();
                 }
                 Err(error) => {
-                    let text = trx(lang, "ui.sync_error", &[("error", &error)]);
+                    eprintln!("PromptLens: sync failed: {error}");
+                    let text = crate::i18n::format_sync_error(lang, &error);
                     state.notify_user(text, cx);
                 }
             },
@@ -1004,8 +1049,9 @@ impl AppState {
                 })
                 .await;
             if let Err(error) = result {
+                eprintln!("PromptLens: open context file failed: {error}");
                 let _ = this.update(cx, |state, cx| {
-                    let text = trx(lang, "ui.open_file_error", &[("error", &error)]);
+                    let text = crate::i18n::format_file_open_error(lang, &error);
                     state.notify_user(text, cx);
                 });
             }
@@ -1070,7 +1116,7 @@ impl AppState {
     pub fn add_project(&mut self, path: PathBuf, prompt: String, cx: &mut Context<Self>) {
         self.run_bg(
             cx,
-            move |b| b.storage.touch_project(&path).map_err(|e| e.to_string()),
+            move |b| b.storage.touch_project(&path),
             move |state, result, cx| match result {
                 Ok(project) => {
                     if !state.projects.iter().any(|p| p.key == project.key) {
@@ -1078,7 +1124,7 @@ impl AppState {
                     }
                     state.select_project(Some(project), prompt, cx);
                 }
-                Err(error) => state.report_save(Err(error), cx),
+                Err(error) => state.report_save(Err(error.into()), cx),
             },
         );
     }
@@ -1094,16 +1140,14 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .set_project_pinned(&path, pinned)
-                    .map_err(|e| e.to_string())?;
-                b.storage.projects().map_err(|e| e.to_string())
+                b.storage.set_project_pinned(&path, pinned)?;
+                b.storage.projects()
             },
             move |state, result, cx| {
                 match result {
                     Ok(projects) if state.projects_gen == generation => state.projects = projects,
                     Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
+                    Err(error) => state.report_save(Err(error.into()), cx),
                 }
                 cx.notify();
             },
@@ -1217,7 +1261,7 @@ impl AppState {
             move |b| {
                 b.storage
                     .save_project_filters_by_key(&key, clean)
-                    .map_err(|e| e.to_string())
+                    .map_err(SaveError::from)
             },
             |state, result, cx| state.report_save(result, cx),
         );
@@ -1521,7 +1565,7 @@ impl AppState {
                         .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
                     match std::fs::read(path) {
                         Ok(bytes) => files.push((name, bytes)),
-                        Err(e) => return Err(e.to_string()),
+                        Err(e) => return Err(AttachmentError::Io(e)),
                     }
                 }
                 if files.is_empty() {
@@ -1531,7 +1575,7 @@ impl AppState {
                     .iter()
                     .map(|(n, b)| (n.as_str(), b.as_slice()))
                     .collect();
-                store.save_all(&refs).map_err(|e| e.to_string())
+                store.save_all(&refs)
             },
             |state, result, cx| state.finish_attach(result, cx),
         );
@@ -1544,7 +1588,6 @@ impl AppState {
                 AttachmentStore::new(&b.storage)
                     .save(&name, &bytes)
                     .map(|a| vec![a])
-                    .map_err(|e| e.to_string())
             },
             |state, result, cx| state.finish_attach(result, cx),
         );
@@ -1552,7 +1595,7 @@ impl AppState {
 
     fn finish_attach(
         &mut self,
-        result: Result<Vec<SavedAttachment>, String>,
+        result: Result<Vec<SavedAttachment>, AttachmentError>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -1561,7 +1604,8 @@ impl AppState {
                 cx.notify();
             }
             Err(error) => {
-                let text = trx(self.lang, "ui.attach_error", &[("error", &error)]);
+                eprintln!("PromptLens: attachment failed: {error}");
+                let text = crate::i18n::format_attachment_error(self.lang, &error);
                 self.notify_user(text, cx);
             }
         }
@@ -2134,12 +2178,7 @@ impl AppState {
         };
         self.run_bg(
             cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.add(&entry))
-                    .map_err(|e| e.to_string())
-            },
+            move |b| b.storage.history().and_then(|h| h.add(&entry)),
             |state, result, cx| match result {
                 Ok(_) => {
                     state.history_count += 1;
@@ -2147,7 +2186,7 @@ impl AppState {
                     state.history_filters_gen += 1;
                     cx.notify();
                 }
-                Err(error) => state.report_save(Err(error), cx),
+                Err(error) => state.report_save(Err(error.into()), cx),
             },
         );
     }
@@ -2360,12 +2399,7 @@ impl AppState {
         }
         self.run_bg(
             cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.delete(id))
-                    .map_err(|e| e.to_string())
-            },
+            move |b| b.storage.history().and_then(|h| h.delete(id)),
             move |state, result, cx| {
                 match result {
                     Ok(true) => {
@@ -2380,7 +2414,7 @@ impl AppState {
                             state.history.insert(pos, entry);
                         }
                         state.history_selected = prev_selected;
-                        state.report_save(Err(error), cx);
+                        state.report_save(Err(error.into()), cx);
                     }
                 }
                 cx.notify();
@@ -2398,12 +2432,7 @@ impl AppState {
         self.history_loading_more = false;
         self.run_bg(
             cx,
-            |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.clear())
-                    .map_err(|e| e.to_string())
-            },
+            |b| b.storage.history().and_then(|h| h.clear()),
             move |state, result, cx| {
                 match result {
                     Ok(_) => {
@@ -2414,7 +2443,7 @@ impl AppState {
                         state.history = prev_history;
                         state.history_selected = prev_selected;
                         state.history_count = prev_count;
-                        state.report_save(Err(error), cx);
+                        state.report_save(Err(error.into()), cx);
                     }
                 }
                 cx.notify();
@@ -2476,9 +2505,7 @@ impl AppState {
 
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
-        self.persist_and_sync(cx, move |b| {
-            b.storage.save_rules(rules).map_err(|e| e.to_string())
-        });
+        self.persist_and_sync(cx, move |b| b.storage.save_rules(rules));
     }
 
     pub fn save_structure(
@@ -2523,9 +2550,7 @@ impl AppState {
 
     fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
         self.structures = list.clone();
-        self.persist_and_sync(cx, move |b| {
-            b.storage.save_structures(list).map_err(|e| e.to_string())
-        });
+        self.persist_and_sync(cx, move |b| b.storage.save_structures(list));
     }
 
     pub fn set_default_structure(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -2661,9 +2686,7 @@ impl AppState {
             self.save_prefs(cx);
         }
         self.quick_lib = lib.clone();
-        self.persist_and_sync(cx, move |b| {
-            b.storage.save_quick(lib).map_err(|e| e.to_string())
-        });
+        self.persist_and_sync(cx, move |b| b.storage.save_quick(lib));
     }
 
     /// Semeia o pacote inicial de Quick Prompts no primeiro uso, respeitando exclusão do usuário.
@@ -2869,16 +2892,14 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+                b.storage.save_profiles(profiles.clone())?;
+                Ok::<_, StorageError>(b.key_sources(&profiles, allow_env))
             },
             move |state, result, cx| {
                 match result {
                     Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
                     Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
+                    Err(error) => state.report_save(Err(error.into()), cx),
                 }
                 cx.notify();
             },
@@ -2913,10 +2934,8 @@ impl AppState {
                     let name = secret_key_name(&profile_id);
                     b.secrets.set(&name, &secret)?;
                 }
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+                b.storage.save_profiles(profiles.clone())?;
+                Ok::<_, SaveError>(b.key_sources(&profiles, allow_env))
             },
             move |state, result, cx| {
                 match result {
@@ -3003,16 +3022,14 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .save_settings(&settings)
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, on))
+                b.storage.save_settings(&settings)?;
+                Ok::<_, StorageError>(b.key_sources(&profiles, on))
             },
             move |state, result, cx| {
                 match result {
                     Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
                     Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
+                    Err(error) => state.report_save(Err(error.into()), cx),
                 }
                 cx.notify();
             },
@@ -3045,13 +3062,9 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .save_settings(&settings)
-                    .map_err(|e| e.to_string())?;
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, true))
+                b.storage.save_settings(&settings)?;
+                b.storage.save_profiles(profiles.clone())?;
+                Ok::<_, StorageError>(b.key_sources(&profiles, true))
             },
             move |state, result, cx| {
                 match result {
@@ -3061,7 +3074,7 @@ impl AppState {
                         state.notify_user(text, cx);
                     }
                     Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
+                    Err(error) => state.report_save(Err(error.into()), cx),
                 }
                 cx.notify();
             },

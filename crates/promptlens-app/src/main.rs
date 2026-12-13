@@ -109,6 +109,7 @@ fn initial_lang() -> i18n::Lang {
 /// Atalho das preferências; inválido vira o padrão (com aviso na janela).
 fn configured_hotkey(text: &str) -> HotkeySpec {
     HotkeySpec::parse(text).unwrap_or_else(|error| {
+        eprintln!("PromptLens: invalid configured hotkey: {error}");
         push_startup_warning(StartupWarning::InvalidHotkey {
             error,
             fallback: HotkeySpec::default_hotkey().to_string(),
@@ -133,7 +134,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         })
         .await;
     // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
-    let tray = Rc::new(WindowsTray::new(&tray_labels(lang))?);
+    let tray = Rc::new(WindowsTray::new(&tray_labels(lang)).map_err(|e| e.to_string())?);
     tray.on_event({
         let send = send.clone();
         move |event| {

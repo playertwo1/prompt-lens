@@ -3,7 +3,7 @@
 //! Alternar o modo só redimensiona a janela e troca a função de desenho: o composer, os anexos,
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
-use crate::i18n::{L, Lang, trx, tx};
+use crate::i18n::{L, Lang, tx};
 use crate::markdown::ParsedMarkdown;
 use crate::prefs::MiniCorner;
 use crate::state::{
@@ -29,8 +29,9 @@ use promptlens_core::quick::QuickScopeFilter;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{CliAgent, LaunchRequest};
-use promptlens_platform::traits::HotkeySpec;
-use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
+use promptlens_platform::traits::{
+    HotkeyError, HotkeyParseError, HotkeySpec, PasteError, PasteMode, TerminalLauncher as _,
+};
 use promptlens_platform::windows::{
     TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
     clipboard_sequence_number, copy_to_clipboard, cursor_pos, paste_keys_released,
@@ -518,41 +519,31 @@ pub fn request_paste_reopen(request: PasteReopenRequest) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupWarning {
     InvalidHotkey {
-        error: String,
+        error: HotkeyParseError,
         fallback: String,
     },
     HotkeyFallback {
         requested: String,
         active: String,
-        error: String,
+        error: HotkeyError,
     },
     HotkeyFailed {
-        error: String,
+        error: HotkeyError,
     },
 }
 
 impl StartupWarning {
     pub fn format(&self, lang: Lang) -> String {
         match self {
-            Self::InvalidHotkey { error, fallback } => trx(
-                lang,
-                "ui.warn_hotkey_invalid",
-                &[("error", error), ("fallback", fallback)],
-            ),
+            Self::InvalidHotkey { error, fallback } => {
+                crate::i18n::format_startup_hotkey_invalid(lang, error, fallback)
+            }
             Self::HotkeyFallback {
                 requested,
                 active,
                 error,
-            } => trx(
-                lang,
-                "ui.warn_hotkey_fallback",
-                &[
-                    ("requested", requested),
-                    ("active", active),
-                    ("error", error),
-                ],
-            ),
-            Self::HotkeyFailed { error } => trx(lang, "ui.warn_hotkey_failed", &[("error", error)]),
+            } => crate::i18n::format_startup_hotkey_fallback(lang, requested, active, error),
+            Self::HotkeyFailed { error } => crate::i18n::format_startup_hotkey_failed(lang, error),
         }
     }
 }
@@ -622,11 +613,31 @@ pub fn capture_selection_enabled() -> bool {
     CAPTURE_SELECTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Falha estruturada ao solicitar ou processar a troca de atalho global ao vivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyRebindError {
+    Unavailable,
+    ChannelClosed,
+    Platform(HotkeyError),
+    Parse(HotkeyParseError),
+}
+
+impl std::fmt::Display for HotkeyRebindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => write!(f, "global hotkey rebind channel unavailable"),
+            Self::ChannelClosed => write!(f, "global hotkey rebind channel closed"),
+            Self::Platform(e) => write!(f, "{e}"),
+            Self::Parse(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 /// Pedido para trocar o atalho global ao vivo. Quem registra é a tarefa `desktop()` (a thread dona
 /// do gerenciador de atalhos); a resposta traz o atalho ativo ou o motivo da recusa.
 pub struct HotkeyRebind {
     pub spec: HotkeySpec,
-    pub reply: async_channel::Sender<Result<String, String>>,
+    pub reply: async_channel::Sender<Result<String, HotkeyError>>,
 }
 
 static REBIND_TX: std::sync::OnceLock<async_channel::Sender<HotkeyRebind>> =
@@ -642,15 +653,12 @@ pub fn install_rebind_channel() -> async_channel::Receiver<HotkeyRebind> {
 /// Pede a troca do atalho global e devolve o canal da resposta.
 pub fn request_rebind(
     spec: HotkeySpec,
-    lang: Lang,
-) -> Result<async_channel::Receiver<Result<String, String>>, String> {
-    let sender = REBIND_TX
-        .get()
-        .ok_or_else(|| tx(lang, "ui.hotkey_rebind_unavailable").to_string())?;
+) -> Result<async_channel::Receiver<Result<String, HotkeyError>>, HotkeyRebindError> {
+    let sender = REBIND_TX.get().ok_or(HotkeyRebindError::Unavailable)?;
     let (reply, answer) = async_channel::bounded(1);
     sender
         .try_send(HotkeyRebind { spec, reply })
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| HotkeyRebindError::ChannelClosed)?;
     Ok(answer)
 }
 
@@ -660,13 +668,13 @@ pub enum HotkeyStatus {
     /// Registrado e valendo agora.
     Active(String),
     /// O Windows recusou (ocupado por outro programa); o atalho anterior continua ativo.
-    Taken { wanted: String, reason: String },
+    Taken { wanted: String, reason: HotkeyError },
     /// Faltou Ctrl, Alt ou Win na combinação gravada.
     NeedsModifier,
     /// Tecla fora de A–Z, 0–9, Espaço e F1–F12.
     BadKey(String),
     /// Não houve como falar com o registro de atalhos.
-    Failed(String),
+    Failed(HotkeyRebindError),
 }
 
 type MarkdownCache = RefCell<Option<(String, Rc<ParsedMarkdown>)>>;
@@ -1866,9 +1874,14 @@ impl PromptLens {
             )
         };
         let result = self.previous.validate_target().and_then(|()| {
-            let handle = window.window_handle().map_err(|e| e.to_string())?;
+            let handle =
+                window
+                    .window_handle()
+                    .map_err(|e| PasteError::WindowHandleUnavailable {
+                        detail: Some(e.to_string()),
+                    })?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                return Err(tx(lang, "ui.paste_win32_unavailable").into());
+                return Err(PasteError::WindowHandleUnavailable { detail: None });
             };
             let elevated = self.previous.is_target_elevated();
             let previous_text = (preserve_clipboard && !elevated)
@@ -1885,7 +1898,7 @@ impl PromptLens {
             // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard e a
             // janela do PromptLens continua aberta com o aviso, sem fingir que colou.
             Ok((true, _)) => {
-                let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
+                let msg = L(lang).t("ui.paste_elevated").to_string();
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
             Ok((false, backup)) => {
@@ -1913,11 +1926,8 @@ impl PromptLens {
                 );
             }
             Err(error) => {
-                let msg = trx(
-                    self.st.read(cx).lang,
-                    "ui.paste_error",
-                    &[("error", &error)],
-                );
+                eprintln!("PromptLens: paste failed: {error}");
+                let msg = crate::i18n::format_paste_error(lang, &error);
                 // O texto continua no composer/resultado; só avisamos e deixamos copiar.
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
@@ -1951,6 +1961,7 @@ impl PromptLens {
             agent,
             terminal,
             prompt: text,
+            messages: crate::i18n::terminal_messages(lang),
         };
         self.pop = None;
         cx.spawn(async move |this, cx| {
@@ -1961,7 +1972,10 @@ impl PromptLens {
             let _ = this.update(cx, |this, cx| {
                 let msg = match outcome {
                     Ok(()) => L(lang).t("ui.cli_copied_note").to_string(),
-                    Err(error) => trx(lang, "ui.cli_launch_error", &[("error", &error)]),
+                    Err(error) => {
+                        eprintln!("PromptLens: terminal launch failed: {error}");
+                        crate::i18n::format_terminal_launch_error(lang, &error)
+                    }
                 };
                 this.st.update(cx, |s, cx| s.notify_user(msg, cx));
             });
@@ -2394,7 +2408,7 @@ fn finalize_paste_outcome(
             true
         }
         Err(reason) => {
-            eprintln!("PromptLens: {}", reason.message(Lang::PtBr));
+            eprintln!("PromptLens: paste recovery triggered: {reason:?}");
             mark_session_snapshot_paste_failure(reason.clone());
             let _ = request_paste_reopen(PasteReopenRequest {
                 mode: window_mode,
@@ -2590,7 +2604,9 @@ mod tests {
         let w = StartupWarning::HotkeyFallback {
             requested: "Ctrl+Shift+P".into(),
             active: "Ctrl+Alt+P".into(),
-            error: "busy".into(),
+            error: HotkeyError::RegistrationFailed {
+                detail: Some("busy".into()),
+            },
         };
         let pt = w.format(Lang::PtBr);
         let en = w.format(Lang::En);

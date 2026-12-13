@@ -10,7 +10,9 @@
 //!   detectadas por hash do conteúdo (`sync-meta.json`), então nenhum ponto de gravação precisa
 //!   conhecer o sync; exclusões viram *tombstones* para não ressuscitarem na outra máquina.
 
-use super::{Result, Storage, StorageError, now_ms, read_json_optional, write_json_atomic};
+use super::{
+    Result, SecretGuardTarget, Storage, StorageError, now_ms, read_json_optional, write_json_atomic,
+};
 use crate::context::secrets::redact_secrets_counted;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};
 use crate::rules::{Rule, Structure};
@@ -266,17 +268,14 @@ fn read_sync_file(path: &Path) -> Result<Option<SyncFile>> {
         return Ok(None);
     };
     if file.version > SYNC_VERSION {
-        return Err(StorageError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("arquivo de sync de uma versão mais nova ({})", file.version),
-        )));
+        return Err(StorageError::UnsupportedSyncVersion(file.version));
     }
     Ok(Some(file))
 }
 
 fn write_sync_file(path: &Path, file: &SyncFile) -> Result<()> {
     // Cinto e suspensório: o arquivo compartilhado jamais carrega um segredo.
-    write_json_atomic(path, file, Some("arquivo de sync"))
+    write_json_atomic(path, file, Some(SecretGuardTarget::SyncFile))
 }
 
 struct PreparedSync {
@@ -364,7 +363,7 @@ impl Storage {
         self.save_rules(prepared.rules.clone())?;
         self.save_structures(prepared.structures.clone())?;
         self.save_quick(prepared.quick.clone())?;
-        self.save_json(META_FILE, &prepared.meta, false)?;
+        self.save_json(META_FILE, &prepared.meta, None)?;
         Ok(())
     }
 
@@ -657,7 +656,10 @@ mod tests {
         let (dir, a) = store();
         let file = dir.path().join("sync.json");
         std::fs::write(&file, r#"{"version":99,"exportedAt":0}"#).unwrap();
-        assert!(a.sync_with_file(&file).is_err());
+        assert!(matches!(
+            a.sync_with_file(&file),
+            Err(StorageError::UnsupportedSyncVersion(99))
+        ));
     }
 
     #[test]
