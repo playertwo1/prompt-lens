@@ -406,7 +406,7 @@ impl WindowsPasteBack {
             return None;
         }
         let owner = self.previous;
-        let before = unsafe { GetClipboardSequenceNumber() };
+        let before = clipboard_sequence_number();
         let previous_text = read_clipboard_text();
         let inputs = [
             key(VK_CONTROL, false),
@@ -419,7 +419,7 @@ impl WindowsPasteBack {
             return None;
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
-        while unsafe { GetClipboardSequenceNumber() } == before {
+        while clipboard_sequence_number() == before {
             if std::time::Instant::now() > deadline {
                 return None; // nada selecionado: o clipboard não mudou
             }
@@ -522,11 +522,52 @@ pub fn activate_editor(handle: isize) -> Result<(), String> {
     Err("o Windows não permitiu trazer o PromptLens para frente".into())
 }
 
+const OPEN_CLIPBOARD_ATTEMPTS: usize = 10;
+const OPEN_CLIPBOARD_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn clipboard_owner(owner: isize) -> Option<HWND> {
+    (owner != 0).then_some(HWND(owner as *mut _))
+}
+
+fn retry_open_clipboard<E>(
+    attempts: usize,
+    mut open: impl FnMut() -> Result<(), E>,
+    mut sleep: impl FnMut(),
+) -> Result<(), E> {
+    let attempts = attempts.max(1);
+    let mut last_error = None;
+    for attempt in 0..attempts {
+        match open() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                if attempt + 1 < attempts {
+                    sleep();
+                }
+            }
+        }
+    }
+    Err(last_error.expect("attempts is at least 1"))
+}
+
+fn open_clipboard_with_retry(owner: isize) -> Result<(), String> {
+    let hwnd = clipboard_owner(owner);
+    retry_open_clipboard(
+        OPEN_CLIPBOARD_ATTEMPTS,
+        || unsafe { OpenClipboard(hwnd) },
+        || std::thread::sleep(OPEN_CLIPBOARD_RETRY_DELAY),
+    )
+    .map_err(|e| format!("OpenClipboard: {e}"))
+}
+
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        // EmptyClipboard needs a real owner for subsequent SetClipboardData.
-        OpenClipboard(Some(HWND(owner as *mut _))).map_err(|e| format!("OpenClipboard: {e}"))?;
+        open_clipboard_with_retry(owner)?;
         let result = (|| {
             let handle = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>())
                 .map_err(|e| format!("GlobalAlloc: {e}"))?;
@@ -561,15 +602,7 @@ pub fn read_clipboard_text() -> Option<String> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return None;
         }
-        let mut opened = false;
-        for _ in 0..10 {
-            if OpenClipboard(None).is_ok() {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        if !opened {
+        if open_clipboard_with_retry(0).is_err() {
             return None;
         }
         let text = (|| {
@@ -1234,5 +1267,45 @@ mod tests {
             .paste_text("test")
             .unwrap_err();
         assert!(err.contains("inválida"));
+    }
+
+    #[test]
+    fn clipboard_owner_maps_zero_to_none_and_nonzero_to_hwnd() {
+        assert_eq!(clipboard_owner(0), None);
+        assert_eq!(clipboard_owner(42), Some(HWND(42isize as *mut _)));
+    }
+
+    #[test]
+    fn retry_open_clipboard_succeeds_after_transient_contention() {
+        let mut attempts = 0;
+        let mut sleeps = 0;
+        let result = retry_open_clipboard(
+            OPEN_CLIPBOARD_ATTEMPTS,
+            || {
+                attempts += 1;
+                if attempts < 4 { Err("busy") } else { Ok(()) }
+            },
+            || sleeps += 1,
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, 4);
+        assert_eq!(sleeps, 3);
+    }
+
+    #[test]
+    fn retry_open_clipboard_returns_last_error_after_exhaustion() {
+        let mut attempts = 0;
+        let mut sleeps = 0;
+        let result: Result<(), usize> = retry_open_clipboard(
+            OPEN_CLIPBOARD_ATTEMPTS,
+            || {
+                attempts += 1;
+                Err(attempts)
+            },
+            || sleeps += 1,
+        );
+        assert_eq!(result, Err(OPEN_CLIPBOARD_ATTEMPTS));
+        assert_eq!(attempts, OPEN_CLIPBOARD_ATTEMPTS);
+        assert_eq!(sleeps, OPEN_CLIPBOARD_ATTEMPTS - 1);
     }
 }

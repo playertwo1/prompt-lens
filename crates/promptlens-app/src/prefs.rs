@@ -67,6 +67,8 @@ pub struct Prefs {
     pub paste_shortcut: String,
     pub hotkey: String,
     pub capture_selection: bool,
+    #[serde(default = "default_true")]
+    pub preserve_clipboard: bool,
     pub auto_enhance: bool,
     pub external_terminal: String,
     pub editor: String,
@@ -99,6 +101,7 @@ impl Default for Prefs {
             paste_shortcut: "ctrl-v".into(),
             hotkey: "Ctrl+Shift+Space".into(),
             capture_selection: false,
+            preserve_clipboard: true,
             auto_enhance: false,
             external_terminal: "Windows Terminal".into(),
             editor: "VS Code".into(),
@@ -154,9 +157,22 @@ mod tests {
         let partial = Prefs::load(&dir);
         assert_eq!(partial.theme, "light");
         assert!(partial.mask_secrets);
+        assert!(partial.preserve_clipboard);
         assert_eq!(partial.mini_corner, MiniCorner::BottomRight);
         assert!(partial.mini_auto_hide);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserve_clipboard_defaults_true_and_migrates_partial_json() {
+        assert!(Prefs::default().preserve_clipboard);
+        let old: Prefs =
+            serde_json::from_str(r#"{"theme":"dark","captureSelection":true}"#).unwrap();
+        assert!(old.preserve_clipboard);
+        let disabled: Prefs = serde_json::from_str(r#"{"preserveClipboard":false}"#).unwrap();
+        assert!(!disabled.preserve_clipboard);
+        let text = serde_json::to_string(&disabled).unwrap();
+        assert!(text.contains("\"preserveClipboard\":false"));
     }
 
     #[test]

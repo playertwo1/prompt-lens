@@ -749,6 +749,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Capture selected text on open",
     ),
     (
+        "ui.preserve_clipboard",
+        "Restaurar área de transferência após colar",
+        "Restore clipboard after paste-back",
+    ),
+    (
         "ui.external_terminal",
         "Terminal externo",
         "External terminal",
