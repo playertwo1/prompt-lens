@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!(tx(Lang::PtBr, "ui.copy"), "Copiar");
         assert_eq!(tx(Lang::En, "ui.copy"), "Copy");
         // cai no dicionário do núcleo
-        assert_eq!(tx(Lang::PtBr, "improve.button"), "Melhorar");
+        assert_eq!(tx(Lang::PtBr, "common.retry"), "Tentar de novo");
         assert_eq!(
             trx(Lang::En, "ui.secrets_n", &[("count", "3")]),
             "3 secrets"

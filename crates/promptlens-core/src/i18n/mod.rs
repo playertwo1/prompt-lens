@@ -139,7 +139,7 @@ mod tests {
         assert!(only_en.is_empty(), "faltam em PT-BR: {only_en:?}");
         assert!(only_pt.is_empty(), "faltam em EN: {only_pt:?}");
         assert_eq!(en.len(), pt.len());
-        assert!(en.len() >= 100, "dicionário completo: {} chaves", en.len());
+        assert!(en.len() >= 80, "dicionário completo: {} chaves", en.len());
     }
 
     #[test]
@@ -186,7 +186,6 @@ mod tests {
             "error.key_in_url",
             "error.invalid_url",
             "error.no_key",
-            "error.no_key_env",
             "error.refused",
             "error.cut_off",
             "error.empty_answer",
@@ -245,28 +244,28 @@ mod tests {
 
     #[test]
     fn lookup_and_interpolation() {
-        assert_eq!(t(Lang::En, "nav.history"), "History");
-        assert_eq!(t(Lang::PtBr, "nav.history"), "Histórico");
+        assert_eq!(t(Lang::En, "common.retry"), "Try again");
+        assert_eq!(t(Lang::PtBr, "common.retry"), "Tentar de novo");
         assert_eq!(t(Lang::En, "no.such.key"), "no.such.key");
         assert_eq!(
-            tr(
-                Lang::En,
-                "improve.used_model",
-                &[("model", "gpt-4.1-mini"), ("ms", "812")]
-            ),
-            "Model: gpt-4.1-mini (812 ms)"
+            tr(Lang::En, "models.latency", &[("ms", "812")]),
+            "Average latency: 812 ms"
+        );
+        assert_eq!(
+            tr(Lang::PtBr, "models.latency", &[("ms", "812")]),
+            "Latência média: 812 ms"
+        );
+        assert_eq!(
+            tr(Lang::En, "error.http_rate_limited_wait", &[("secs", "15")]),
+            "Rate limit reached. Wait 15s or switch models."
         );
         assert_eq!(
             tr(
                 Lang::PtBr,
-                "context.attach_limit",
-                &[("max", "4"), ("mb", "5")]
+                "error.http_rate_limited_wait",
+                &[("secs", "15")]
             ),
-            "Até 4 imagens, 5 MB cada"
-        );
-        assert_eq!(
-            tr(Lang::En, "history.no_results", &[("query", "login")]),
-            "No results for “login”"
+            "Limite de requisições atingido. Aguarde 15s ou troque de modelo."
         );
     }
 
@@ -331,6 +330,171 @@ mod tests {
         assert_eq!(
             error_text(Lang::PtBr, &refused),
             "Conexão recusada. Verifique se o servidor local está em execução e acessível."
+        );
+    }
+
+    fn strip_test_items(source: &str) -> String {
+        let lines: Vec<&str> = source.lines().collect();
+        let mut out = String::with_capacity(source.len());
+        let mut i = 0;
+        while i < lines.len() {
+            let trimmed = lines[i].trim_start();
+            if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[test]") {
+                i += 1;
+                let mut brace_depth: usize = 0;
+                let mut opened_block = false;
+                while i < lines.len() {
+                    let line = lines[i];
+                    let t = line.trim_start();
+                    // Skip stacked attributes or comments before the item begins.
+                    if !opened_block && (t.is_empty() || t.starts_with('#') || t.starts_with("//"))
+                    {
+                        i += 1;
+                        continue;
+                    }
+                    let mut chars = line.chars().peekable();
+                    let mut in_string = false;
+                    let mut in_char = false;
+                    let mut escaped = false;
+                    let mut saw_semicolon = false;
+                    while let Some(c) = chars.next() {
+                        if in_string {
+                            if escaped {
+                                escaped = false;
+                            } else if c == '\\' {
+                                escaped = true;
+                            } else if c == '"' {
+                                in_string = false;
+                            }
+                            continue;
+                        }
+                        if in_char {
+                            if escaped {
+                                escaped = false;
+                            } else if c == '\\' {
+                                escaped = true;
+                            } else if c == '\'' {
+                                in_char = false;
+                            }
+                            continue;
+                        }
+                        if c == '/' && chars.peek() == Some(&'/') {
+                            break;
+                        }
+                        match c {
+                            '"' => in_string = true,
+                            '\'' => {
+                                // Distinguish char literals from lifetimes like `'a` or `'static`.
+                                let mut lookahead = chars.clone();
+                                if let Some(first) = lookahead.next()
+                                    && (first == '\\' || lookahead.next() == Some('\''))
+                                {
+                                    in_char = true;
+                                }
+                            }
+                            '{' => {
+                                opened_block = true;
+                                brace_depth += 1;
+                            }
+                            '}' => {
+                                brace_depth = brace_depth.saturating_sub(1);
+                            }
+                            ';' if !opened_block => {
+                                saw_semicolon = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                    if (opened_block && brace_depth == 0) || saw_semicolon {
+                        break;
+                    }
+                }
+            } else {
+                out.push_str(lines[i]);
+                out.push('\n');
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn strip_test_items_removes_cfg_test_and_test_functions() {
+        let sample = r#"
+pub fn prod() -> &'static str { "common.retry" }
+
+#[cfg(test)]
+mod tests {
+    fn helper() { let _ = "{"; let _ = "dead.key"; }
+}
+
+#[test]
+fn standalone_test() {
+    let _ = "another.dead.key";
+}
+
+pub fn after() -> &'static str { "error.http" }
+"#;
+        let stripped = strip_test_items(sample);
+        assert!(stripped.contains("\"common.retry\""));
+        assert!(stripped.contains("\"error.http\""));
+        assert!(!stripped.contains("\"dead.key\""));
+        assert!(!stripped.contains("\"another.dead.key\""));
+    }
+
+    #[test]
+    fn every_core_i18n_key_is_used_in_workspace_sources() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let Some(crates_dir) = manifest_dir
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == "crates"))
+        else {
+            // Standalone package build without sibling workspace crates.
+            return;
+        };
+
+        let mut stack = Vec::new();
+        for entry in std::fs::read_dir(crates_dir).unwrap().flatten() {
+            let src_dir = entry.path().join("src");
+            if src_dir.is_dir() {
+                stack.push(src_dir);
+            }
+        }
+
+        let mut production_sources = String::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| {
+                        matches!(name, "en.rs" | "pt_br.rs" | "tests.rs" | "evals.rs")
+                    })
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                production_sources.push_str(&strip_test_items(&text));
+            }
+        }
+
+        let unused: Vec<&str> = en::ENTRIES
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| !production_sources.contains(&format!("\"{k}\"")))
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "chaves sem uso em en::ENTRIES: {unused:?}"
         );
     }
 }
