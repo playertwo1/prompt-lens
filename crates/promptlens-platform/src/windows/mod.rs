@@ -50,11 +50,13 @@ use windows::{
             },
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::{
-                GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
-                GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic,
-                IsWindow, MINMAXINFO, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
-                ShowWindowAsync, SystemParametersInfoW, WM_GETMINMAXINFO, WM_NCDESTROY,
+                CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
+                GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
+                HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, MINMAXINFO, SPI_GETWORKAREA,
+                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
+                SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
+                WM_NCDESTROY,
             },
         },
     },
@@ -406,7 +408,7 @@ impl WindowsPasteBack {
             return None;
         }
         let owner = self.previous;
-        let before = unsafe { GetClipboardSequenceNumber() };
+        let before = clipboard_sequence_number();
         let previous_text = read_clipboard_text();
         let inputs = [
             key(VK_CONTROL, false),
@@ -419,7 +421,7 @@ impl WindowsPasteBack {
             return None;
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
-        while unsafe { GetClipboardSequenceNumber() } == before {
+        while clipboard_sequence_number() == before {
             if std::time::Instant::now() > deadline {
                 return None; // nada selecionado: o clipboard não mudou
             }
@@ -522,11 +524,96 @@ pub fn activate_editor(handle: isize) -> Result<(), String> {
     Err("o Windows não permitiu trazer o PromptLens para frente".into())
 }
 
+const OPEN_CLIPBOARD_ATTEMPTS: usize = 10;
+const OPEN_CLIPBOARD_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn clipboard_owner(owner: isize) -> Option<HWND> {
+    (owner != 0).then_some(HWND(owner as *mut _))
+}
+
+fn retry_open_clipboard<E>(
+    attempts: usize,
+    mut open: impl FnMut() -> Result<(), E>,
+    mut sleep: impl FnMut(),
+) -> Result<(), E> {
+    let attempts = attempts.max(1);
+    let mut last_error = None;
+    for attempt in 0..attempts {
+        match open() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                if attempt + 1 < attempts {
+                    sleep();
+                }
+            }
+        }
+    }
+    Err(last_error.expect("attempts is at least 1"))
+}
+
+fn open_clipboard_with_retry(owner: isize) -> Result<(), String> {
+    let hwnd = clipboard_owner(owner);
+    retry_open_clipboard(
+        OPEN_CLIPBOARD_ATTEMPTS,
+        || unsafe { OpenClipboard(hwnd) },
+        || std::thread::sleep(OPEN_CLIPBOARD_RETRY_DELAY),
+    )
+    .map_err(|e| format!("OpenClipboard: {e}"))
+}
+
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+struct TempClipboardOwner(Option<HWND>);
+
+impl Drop for TempClipboardOwner {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0 {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+/// `EmptyClipboard` requires a real HWND owner for `SetClipboardData` to succeed.
+/// When `owner` is 0 (e.g., headless restore after the PromptLens window closes),
+/// create a short-lived message-only window instead of passing `NULL`.
+fn ensure_copy_owner(owner: isize) -> (isize, TempClipboardOwner) {
+    if owner != 0 {
+        return (owner, TempClipboardOwner(None));
+    }
+    let temp = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+        .ok()
+    };
+    if let Some(hwnd) = temp {
+        return (hwnd.0 as isize, TempClipboardOwner(Some(hwnd)));
+    }
+    let foreground = unsafe { GetForegroundWindow().0 as isize };
+    (foreground, TempClipboardOwner(None))
+}
+
 pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let (resolved_owner, _owner_guard) = ensure_copy_owner(owner);
     unsafe {
-        // EmptyClipboard needs a real owner for subsequent SetClipboardData.
-        OpenClipboard(Some(HWND(owner as *mut _))).map_err(|e| format!("OpenClipboard: {e}"))?;
+        open_clipboard_with_retry(resolved_owner)?;
         let result = (|| {
             let handle = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>())
                 .map_err(|e| format!("GlobalAlloc: {e}"))?;
@@ -561,15 +648,7 @@ pub fn read_clipboard_text() -> Option<String> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return None;
         }
-        let mut opened = false;
-        for _ in 0..10 {
-            if OpenClipboard(None).is_ok() {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        if !opened {
+        if open_clipboard_with_retry(0).is_err() {
             return None;
         }
         let text = (|| {
@@ -1234,5 +1313,58 @@ mod tests {
             .paste_text("test")
             .unwrap_err();
         assert!(err.contains("inválida"));
+    }
+
+    #[test]
+    fn clipboard_owner_maps_zero_to_none_and_nonzero_to_hwnd() {
+        assert_eq!(clipboard_owner(0), None);
+        assert_eq!(clipboard_owner(42), Some(HWND(42isize as *mut _)));
+    }
+
+    #[test]
+    fn ensure_copy_owner_creates_valid_hwnd_when_zero() {
+        let (nonzero, guard) = ensure_copy_owner(42);
+        assert_eq!(nonzero, 42);
+        assert_eq!(guard.0, None);
+
+        let (resolved, guard) = ensure_copy_owner(0);
+        assert_ne!(resolved, 0);
+        assert!(unsafe { IsWindow(Some(HWND(resolved as *mut _))).as_bool() });
+        drop(guard);
+        assert!(!unsafe { IsWindow(Some(HWND(resolved as *mut _))).as_bool() });
+    }
+
+    #[test]
+    fn retry_open_clipboard_succeeds_after_transient_contention() {
+        let mut attempts = 0;
+        let mut sleeps = 0;
+        let result = retry_open_clipboard(
+            OPEN_CLIPBOARD_ATTEMPTS,
+            || {
+                attempts += 1;
+                if attempts < 4 { Err("busy") } else { Ok(()) }
+            },
+            || sleeps += 1,
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(attempts, 4);
+        assert_eq!(sleeps, 3);
+    }
+
+    #[test]
+    fn retry_open_clipboard_returns_last_error_after_exhaustion() {
+        let mut attempts = 0;
+        let mut sleeps = 0;
+        let result: Result<(), usize> = retry_open_clipboard(
+            OPEN_CLIPBOARD_ATTEMPTS,
+            || {
+                attempts += 1;
+                Err(attempts)
+            },
+            || sleeps += 1,
+        );
+        assert_eq!(result, Err(OPEN_CLIPBOARD_ATTEMPTS));
+        assert_eq!(attempts, OPEN_CLIPBOARD_ATTEMPTS);
+        assert_eq!(sleeps, OPEN_CLIPBOARD_ATTEMPTS - 1);
     }
 }

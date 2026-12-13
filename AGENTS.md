@@ -24,7 +24,7 @@ Run all configured hooks manually across the repository:
 pre-commit run --all-files
 ```
 
-Both hooks run in strict mode (`cargo-fmt` and `cargo-clippy`) and fail with a non-zero exit code on any formatting or lint violation. Do not bypass hooks with `--no-verify`.
+All three hooks run in strict mode (`cargo-fmt`, `cargo-clippy`, and `no-crate-wide-allow`) and fail with a non-zero exit code on any formatting, lint, or crate-wide `#![allow(...)]` violation. Do not bypass hooks with `--no-verify`.
 
 ## Local Verification Commands (CI Parity)
 
@@ -85,10 +85,16 @@ Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspac
 ## Lint Hygiene Rules
 
 - Workspace lints are configured centrally in `[workspace.lints]` in `Cargo.toml` and inherited via `[lints] workspace = true` in every crate manifest.
-- Do not add crate-wide `#![allow(...)]` suppressions. If an intentional stub requires suppression, use a narrow item-level `#[expect(..., reason = "...")]` attribute.
+- Do not add crate-wide `#![allow(...)]` or `#![cfg_attr(..., allow(...))]` suppressions. If an intentional stub requires suppression, use a narrow item-level `#[expect(..., reason = "...")]` attribute. To run the same check locally across all tracked Rust files:
+
+  ```bash
+  git grep -En '^[[:space:]]*#[[:space:]]*![[:space:]]*\[[[:space:]]*(allow|cfg_attr[[:space:]]*\(.*,[[:space:]]*allow)[[:space:]]*\(' -- '*.rs'
+  ```
+
+  (Expected output: no matches, exit code `1`.)
 - Keep `Cargo.lock` unchanged unless dependencies are intentionally added or updated.
 
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries or files over 500 KB) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `vX.Y.Z` tags before attesting and publishing a GitHub Release.
+- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `vX.Y.Z` tags before attesting and publishing a GitHub Release.
