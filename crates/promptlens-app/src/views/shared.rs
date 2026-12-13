@@ -616,118 +616,124 @@ fn format_redaction_entry(entry: &promptlens_core::context::secrets::RedactionEn
     }
 }
 
+fn secrets_banner_summary(
+    l: crate::i18n::L,
+    secrets: usize,
+    redactions: &[crate::engine::RedactionGroup],
+    compact: bool,
+) -> String {
+    let key = if compact {
+        "ui.secrets_banner_compact"
+    } else {
+        "ui.secrets_banner"
+    };
+    let base_summary = l.f(key, &[("count", &secrets.to_string())]);
+    if compact {
+        return base_summary;
+    }
+    let label_summary = summarize_secret_labels(redactions);
+    if label_summary.is_empty() {
+        base_summary
+    } else {
+        format!("{base_summary} ({label_summary})")
+    }
+}
+
+fn secrets_fallback_text(l: crate::i18n::L, masked_labels: &[String]) -> String {
+    if masked_labels.is_empty() {
+        l.t("ui.inspect_none").to_string()
+    } else {
+        masked_labels.join(", ")
+    }
+}
+
+fn format_redaction_groups(
+    lang: crate::i18n::Lang,
+    redactions: &[crate::engine::RedactionGroup],
+    separator: &str,
+) -> Vec<(String, String)> {
+    redactions
+        .iter()
+        .map(|group| {
+            let source = group.source.label(lang);
+            let items: Vec<String> = group.entries.iter().map(format_redaction_entry).collect();
+            (source, items.join(separator))
+        })
+        .collect()
+}
+
+fn secrets_compact_detail_lines(
+    l: crate::i18n::L,
+    redactions: &[crate::engine::RedactionGroup],
+    masked_labels: &[String],
+) -> Vec<String> {
+    if !redactions.is_empty() {
+        format_redaction_groups(l.lang(), redactions, ", ")
+            .into_iter()
+            .map(|(source, entries)| format!("{source}: {entries}"))
+            .collect()
+    } else {
+        vec![secrets_fallback_text(l, masked_labels)]
+    }
+}
+
+fn secrets_banner_detail(ui: &Ui, result: &crate::state::Enhanced, compact: bool) -> AnyElement {
+    let p = ui.p;
+    if compact {
+        let lines = secrets_compact_detail_lines(ui.l, &result.redactions, &result.masked_labels);
+        div()
+            .id("mini-secrets-inspect")
+            .max_h(px(64.))
+            .overflow_y_scroll()
+            .pt(px(4.))
+            .border_t_1()
+            .border_color(p.border())
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| ui.mono(line, TEXT_MICRO).text_color(p.text2())),
+            )
+            .into_any_element()
+    } else if !result.redactions.is_empty() {
+        let groups = format_redaction_groups(ui.l.lang(), &result.redactions, " · ");
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pt(px(4.))
+            .border_t_1()
+            .border_color(p.border())
+            .children(groups.into_iter().map(|(source, items)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        ui.micro(source)
+                            .text_color(p.text())
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(ui.mono(items, TEXT_MICRO).text_color(p.text2()))
+            }))
+            .into_any_element()
+    } else {
+        let names = secrets_fallback_text(ui.l, &result.masked_labels);
+        ui.mono(names, TEXT_MICRO)
+            .text_color(p.text2())
+            .into_any_element()
+    }
+}
+
 pub fn secrets_banner(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
-    let result = s.result.as_ref()?;
-    if result.secrets == 0 {
-        return None;
-    }
-    let p = ui.p;
-    let base_summary = ui.l.f(
-        "ui.secrets_banner",
-        &[("count", &result.secrets.to_string())],
-    );
-    let label_summary = summarize_secret_labels(&result.redactions);
-    let summary = if label_summary.is_empty() {
-        base_summary
-    } else {
-        format!("{base_summary} ({label_summary})")
-    };
-    let detail: Option<AnyElement> = if this.inspect {
-        if !result.redactions.is_empty() {
-            let lang = ui.l.lang();
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .pt(px(4.))
-                    .border_t_1()
-                    .border_color(p.border())
-                    .children(result.redactions.iter().map(|group| {
-                        let source = group.source.label(lang);
-                        let items: Vec<String> =
-                            group.entries.iter().map(format_redaction_entry).collect();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                ui.micro(source)
-                                    .text_color(p.text())
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(ui.mono(items.join(" · "), TEXT_MICRO).text_color(p.text2()))
-                    }))
-                    .into_any_element(),
-            )
-        } else {
-            let names = if result.masked_labels.is_empty() {
-                ui.l.t("ui.inspect_none").to_string()
-            } else {
-                result.masked_labels.join(", ")
-            };
-            Some(
-                ui.mono(names, TEXT_MICRO)
-                    .text_color(p.text2())
-                    .into_any_element(),
-            )
-        }
-    } else {
-        None
-    };
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(p.warning())
-            .bg(p.warning_tint())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SMALL))
-                                    .text_color(p.warning())
-                                    .child("⚠"),
-                            )
-                            .child(ui.label(summary).text_color(p.text())),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            "inspect-secrets",
-                            ui.l.t("ui.inspect"),
-                            this.focus.get("inspect-secrets", cx),
-                        )
-                        .flex_none()
-                        .text_color(p.warning())
-                        .on_activate(cx, |this, _window, cx| {
-                            this.inspect = !this.inspect;
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .children(detail)
-            .into_any_element(),
-    )
+    secrets_banner_inner(this, ui, s, false, cx)
 }
 
 /// Versão compacta do banner de segredos para o Modo Mini (`380×320`).
@@ -737,61 +743,51 @@ pub fn secrets_banner_compact(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
+    secrets_banner_inner(this, ui, s, true, cx)
+}
+
+fn secrets_banner_inner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let result = s.result.as_ref()?;
     if result.secrets == 0 {
         return None;
     }
     let p = ui.p;
-    let summary = ui.l.f(
-        "ui.secrets_banner_compact",
-        &[("count", &result.secrets.to_string())],
-    );
-    let detail: Option<AnyElement> = if this.inspect {
-        let lang = ui.l.lang();
-        let lines: Vec<String> = if !result.redactions.is_empty() {
-            result
-                .redactions
-                .iter()
-                .map(|g| {
-                    let entries: Vec<String> =
-                        g.entries.iter().map(format_redaction_entry).collect();
-                    format!("{}: {}", g.source.label(lang), entries.join(", "))
-                })
-                .collect()
-        } else if !result.masked_labels.is_empty() {
-            vec![result.masked_labels.join(", ")]
-        } else {
-            vec![ui.l.t("ui.inspect_none").to_string()]
-        };
-        Some(
-            div()
-                .id("mini-secrets-inspect")
-                .max_h(px(64.))
-                .overflow_y_scroll()
-                .pt(px(4.))
-                .border_t_1()
-                .border_color(p.border())
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .children(
-                    lines
-                        .into_iter()
-                        .map(|line| ui.mono(line, TEXT_MICRO).text_color(p.text2())),
-                )
-                .into_any_element(),
-        )
+    let pad_x = if compact { 8. } else { 12. };
+    let pad_y = if compact { 4. } else { 8. };
+    let header_gap = if compact { 6. } else { 8. };
+    let icon_size = if compact { TEXT_MICRO } else { TEXT_SMALL };
+    let btn_id = if compact {
+        "mini-inspect-secrets"
     } else {
-        None
+        "inspect-secrets"
     };
+    let summary = secrets_banner_summary(ui.l, result.secrets, &result.redactions, compact);
+    let summary_el = if compact {
+        ui.micro(summary)
+            .text_color(p.text())
+            .min_w_0()
+            .truncate()
+            .into_any_element()
+    } else {
+        ui.label(summary).text_color(p.text()).into_any_element()
+    };
+    let detail = this
+        .inspect
+        .then(|| secrets_banner_detail(ui, result, compact));
     Some(
         div()
             .flex()
             .flex_col()
-            .flex_none()
+            .when(compact, |d| d.flex_none())
             .gap(px(4.))
-            .px(px(8.))
-            .py(px(4.))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(p.warning())
@@ -801,36 +797,32 @@ pub fn secrets_banner_compact(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.))
+                    .gap(px(header_gap))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .min_w_0()
-                            .gap(px(6.))
+                            .gap(px(header_gap))
                             .child(
                                 div()
-                                    .text_size(px(TEXT_MICRO))
+                                    .text_size(px(icon_size))
                                     .text_color(p.warning())
                                     .child("⚠"),
                             )
-                            .child(ui.micro(summary).text_color(p.text()).min_w_0().truncate()),
+                            .child(summary_el),
                     )
                     .child(
-                        ui.btn_ghost(
-                            "mini-inspect-secrets",
-                            ui.l.t("ui.inspect"),
-                            this.focus.get("mini-inspect-secrets", cx),
-                        )
-                        .flex_none()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .text_size(px(TEXT_MICRO))
-                        .text_color(p.warning())
-                        .on_activate(cx, |this, _window, cx| {
-                            this.inspect = !this.inspect;
-                            cx.notify();
-                        }),
+                        ui.btn_ghost(btn_id, ui.l.t("ui.inspect"), this.focus.get(btn_id, cx))
+                            .flex_none()
+                            .when(compact, |d| {
+                                d.px(px(6.)).py(px(1.)).text_size(px(TEXT_MICRO))
+                            })
+                            .text_color(p.warning())
+                            .on_activate(cx, |this, _window, cx| {
+                                this.inspect = !this.inspect;
+                                cx.notify();
+                            }),
                     ),
             )
             .children(detail)
@@ -2628,6 +2620,37 @@ pub fn conn_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{RedactionGroup, RedactionSource};
+    use crate::i18n::{L, Lang};
+    use promptlens_core::context::secrets::RedactionEntry;
+
+    fn sample_redactions() -> Vec<RedactionGroup> {
+        vec![
+            RedactionGroup {
+                source: RedactionSource::Prompt,
+                entries: vec![
+                    RedactionEntry {
+                        label: "OPENAI_API_KEY".into(),
+                        placeholder: "[REDACTED_OPENAI_API_KEY]".into(),
+                        count: 1,
+                    },
+                    RedactionEntry {
+                        label: "GITHUB_TOKEN".into(),
+                        placeholder: "[REDACTED_GITHUB_TOKEN]".into(),
+                        count: 2,
+                    },
+                ],
+            },
+            RedactionGroup {
+                source: RedactionSource::Attachment(".env".into()),
+                entries: vec![RedactionEntry {
+                    label: "OPENAI_API_KEY".into(),
+                    placeholder: "[REDACTED_OPENAI_API_KEY]".into(),
+                    count: 1,
+                }],
+            },
+        ]
+    }
 
     #[test]
     fn available_styles_hides_custom_until_instructions_exist() {
@@ -2637,5 +2660,82 @@ mod tests {
         assert!(!available_styles(&s).contains(&Style::Custom));
         s.settings.custom_instructions = "Always reply in bullet points.".into();
         assert!(available_styles(&s).contains(&Style::Custom));
+    }
+
+    #[test]
+    fn secrets_banner_summary_formats_full_and_compact_modes() {
+        let l = L(Lang::En);
+        let redactions = sample_redactions();
+
+        assert_eq!(
+            secrets_banner_summary(l, 4, &redactions, false),
+            "4 secrets masked before sending. (OPENAI_API_KEY, GITHUB_TOKEN)"
+        );
+        assert_eq!(
+            secrets_banner_summary(l, 4, &[], false),
+            "4 secrets masked before sending."
+        );
+        assert_eq!(
+            secrets_banner_summary(l, 4, &redactions, true),
+            "4 secrets masked"
+        );
+        assert_eq!(
+            secrets_banner_summary(L(Lang::PtBr), 2, &redactions, true),
+            "2 segredos mascarados"
+        );
+    }
+
+    #[test]
+    fn format_redaction_groups_formats_entries_and_sources() {
+        let redactions = sample_redactions();
+        let groups = format_redaction_groups(Lang::En, &redactions, " · ");
+        assert_eq!(
+            groups,
+            vec![
+                (
+                    "Prompt".to_string(),
+                    "OPENAI_API_KEY → [REDACTED_OPENAI_API_KEY] · GITHUB_TOKEN ×2 → [REDACTED_GITHUB_TOKEN]"
+                        .to_string(),
+                ),
+                (
+                    "Attachment: .env".to_string(),
+                    "OPENAI_API_KEY → [REDACTED_OPENAI_API_KEY]".to_string(),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn secrets_compact_detail_lines_covers_groups_and_fallbacks() {
+        let l = L(Lang::En);
+        let redactions = sample_redactions();
+
+        assert_eq!(
+            secrets_compact_detail_lines(l, &redactions, &[]),
+            vec![
+                "Prompt: OPENAI_API_KEY → [REDACTED_OPENAI_API_KEY], GITHUB_TOKEN ×2 → [REDACTED_GITHUB_TOKEN]"
+                    .to_string(),
+                "Attachment: .env: OPENAI_API_KEY → [REDACTED_OPENAI_API_KEY]".to_string(),
+            ]
+        );
+
+        let masked = vec!["AWS_SECRET_ACCESS_KEY".to_string(), "JWT".to_string()];
+        assert_eq!(
+            secrets_compact_detail_lines(l, &[], &masked),
+            vec!["AWS_SECRET_ACCESS_KEY, JWT".to_string()]
+        );
+        assert_eq!(
+            secrets_fallback_text(l, &masked),
+            "AWS_SECRET_ACCESS_KEY, JWT"
+        );
+
+        assert_eq!(
+            secrets_compact_detail_lines(l, &[], &[]),
+            vec!["Secrets were masked in the request or in context items.".to_string()]
+        );
+        assert_eq!(
+            secrets_fallback_text(L(Lang::PtBr), &[]),
+            "Os segredos foram mascarados no pedido ou em itens de contexto."
+        );
     }
 }
