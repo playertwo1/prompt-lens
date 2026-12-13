@@ -962,6 +962,16 @@ mod tests {
     }
 
     #[test]
+    fn legacy_settings_with_selector_profile_id_deserializes_cleanly() {
+        let raw = r#"{"style":"concise","selectorProfileId":"prof-1","timeoutSeconds":45}"#;
+        let parsed: Settings =
+            serde_json::from_str(raw).expect("legacy selectorProfileId must be ignored");
+        assert_eq!(parsed.style, "concise");
+        assert_eq!(parsed.timeout_seconds, 45);
+        assert_eq!(parsed.context_level, "standard");
+    }
+
+    #[test]
     fn normalize_project_key_matches_canonical_rules_without_io() {
         let expected_drive = if cfg!(windows) { "c:/" } else { "C:/" };
         assert_eq!(

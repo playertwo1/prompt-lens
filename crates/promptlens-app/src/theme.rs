@@ -18,7 +18,9 @@ pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_FULL: f32 = 9999.0;
 
 pub const FLOATING_SIZE: (f32, f32) = (760.0, 460.0);
+pub const FLOATING_MAX_HEIGHT: f32 = 560.0;
 pub const WORKBENCH_SIZE: (f32, f32) = (1280.0, 820.0);
+pub const WORKBENCH_MIN_SIZE: (f32, f32) = (840.0, 600.0);
 /// Modo Mini expandido / recolhido (aba), em pixels lógicos.
 pub const MINI_SIZE: (f32, f32) = (380.0, 320.0);
 pub const MINI_PEEK_SIZE: (f32, f32) = (44.0, 36.0);
@@ -74,6 +76,7 @@ pub struct Palette {
     pub card: u32,
     pub hover: u32,
     pub border: u32,
+    pub border_control: u32,
     pub on_surface: u32,
     pub text_secondary: u32,
     pub text_muted: u32,
@@ -92,6 +95,7 @@ pub const DARK: Palette = Palette {
     card: 0x17171C,
     hover: 0x202027,
     border: 0x27272F,
+    border_control: 0x63636E,
     on_surface: 0xF4F4F5,
     text_secondary: 0xA1A1AA,
     text_muted: 0x8E8E99,
@@ -110,6 +114,7 @@ pub const LIGHT: Palette = Palette {
     card: 0xFFFFFF,
     hover: 0xE4E4E7,
     border: 0xE4E4E7,
+    border_control: 0x76767F,
     on_surface: 0x18181B,
     text_secondary: 0x52525B,
     text_muted: 0x63636D,
@@ -145,6 +150,9 @@ impl Palette {
     }
     pub fn border(&self) -> Rgba {
         rgb(self.border)
+    }
+    pub fn border_control(&self) -> Rgba {
+        rgb(self.border_control)
     }
     pub fn text(&self) -> Rgba {
         rgb(self.on_surface)
@@ -235,7 +243,7 @@ pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
         c.background = hsla(p.card());
         c.foreground = hsla(p.text());
         c.border = hsla(p.border());
-        c.input = hsla(p.border());
+        c.input = hsla(p.border_control());
         c.caret = hsla(p.primary());
         c.ring = hsla(p.primary());
         c.primary = hsla(p.primary());
@@ -278,18 +286,26 @@ mod tests {
             (0xFAFAFA, 0xF4F4F5, 0xFFFFFF)
         );
         assert_eq!((DARK.border, LIGHT.border), (0x27272F, 0xE4E4E7));
+        assert_eq!(
+            (DARK.border_control, LIGHT.border_control),
+            (0x63636E, 0x76767F)
+        );
         assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xE4E4E7));
         assert_eq!((DARK.on_surface, LIGHT.on_surface), (0xF4F4F5, 0x18181B));
         assert_eq!((DARK.text_muted, LIGHT.text_muted), (0x8E8E99, 0x63636D));
         assert_eq!(
-            (DARK.success, DARK.warning, DARK.danger),
-            (0x34D399, 0xFBBF24, 0xF87171)
+            (DARK.success, DARK.warning, DARK.danger, DARK.on_semantic),
+            (0x34D399, 0xFBBF24, 0xF87171, 0x0B0B0D)
         );
         assert_eq!(
-            (LIGHT.success, LIGHT.warning, LIGHT.danger),
-            (0x065F46, 0x92400E, 0xB91C1C)
+            (
+                LIGHT.success,
+                LIGHT.warning,
+                LIGHT.danger,
+                LIGHT.on_semantic
+            ),
+            (0x065F46, 0x92400E, 0xB91C1C, 0xFFFFFF)
         );
-        assert_eq!((DARK.on_semantic, LIGHT.on_semantic), (0x0B0B0D, 0xFFFFFF));
     }
 
     fn srgb_channel(c: u8) -> f64 {
@@ -327,6 +343,7 @@ mod tests {
     #[test]
     fn all_palette_pairs_meet_wcag_aa() {
         const WCAG_AA_NORMAL_TEXT: f64 = 4.5;
+        const WCAG_AA_NON_TEXT: f64 = 3.0;
 
         for (theme_name, p) in [("DARK", DARK), ("LIGHT", LIGHT)] {
             let neutral_bgs = [
@@ -346,6 +363,7 @@ mod tests {
                 ("on_surface", p.on_surface),
                 ("text_secondary", p.text_secondary),
                 ("text_muted", p.text_muted),
+                ("primary", p.primary),
             ] {
                 for (bg_name, bg) in neutral_bgs {
                     pairs.push((format!("{fg_name} on {bg_name}"), fg, bg));
@@ -404,6 +422,14 @@ mod tests {
                 assert!(
                     ratio >= WCAG_AA_NORMAL_TEXT,
                     "{theme_name} {label} (#{fg:06X} on #{bg:06X}) contrast {ratio:.2}:1 < {WCAG_AA_NORMAL_TEXT}:1"
+                );
+            }
+
+            for (bg_name, bg) in [("card", p.card), ("surface", p.surface)] {
+                let ratio = contrast_ratio(p.border_control, bg);
+                assert!(
+                    ratio >= WCAG_AA_NON_TEXT,
+                    "{theme_name} border_control on {bg_name} contrast {ratio:.2}:1 < {WCAG_AA_NON_TEXT}:1"
                 );
             }
         }

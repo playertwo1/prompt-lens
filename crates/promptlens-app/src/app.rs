@@ -3,12 +3,15 @@
 //! Alternar o modo só redimensiona a janela e troca a função de desenho: o composer, os anexos,
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
-use crate::i18n::{L, trx};
+use crate::i18n::{L, Lang, trx, tx};
+use crate::markdown::ParsedMarkdown;
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Enhanced, Mode, Phase, QuickSel, StateEvent, Tab, UndoEntry};
 use crate::theme::{
-    self, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette, WORKBENCH_SIZE,
+    self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
+    WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
+use crate::views::improve::comparison::{self, DiffResult};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
@@ -26,8 +29,9 @@ use promptlens_platform::terminal::{CliAgent, LaunchRequest};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
-    WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window, copy_to_clipboard,
-    cursor_pos, paste_keys_released, position_window_corner, trim_working_set, window_rect,
+    TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
+    copy_to_clipboard, cursor_pos, paste_keys_released, position_window_corner,
+    set_window_min_size, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -128,6 +132,48 @@ pub fn mode_size(mode: Mode) -> Size<Pixels> {
         Mode::Mini => MINI_SIZE,
     };
     size(px(w), px(h))
+}
+
+/// Piso de redimensionamento em pixels lógicos; `(0, 0)` = sem piso (a aba do Mini tem 44×36).
+fn mode_min_size(mode: Mode) -> (f32, f32) {
+    match mode {
+        Mode::Floating => FLOATING_SIZE,
+        Mode::Workbench => WORKBENCH_MIN_SIZE,
+        Mode::Mini => (0.0, 0.0),
+    }
+}
+
+/// Aplica o piso do modo atual. A mesma janela troca de modo, e o `window_min_size` do GPUI só
+/// vale na criação.
+fn apply_min_size(mode: Mode, window: &Window) {
+    let (w, h) = mode_min_size(mode);
+    if let Some(hwnd) = hwnd_of(window)
+        && let Err(error) = set_window_min_size(hwnd, w as u16, h as u16)
+    {
+        eprintln!("PromptLens: {error}");
+    }
+}
+
+/// Altura alvo do Modo Flutuante (460–560 px) conforme os blocos visíveis no momento.
+pub fn floating_height(s: &AppState) -> f32 {
+    if s.result.is_some() || s.phase.busy() || matches!(s.phase, Phase::Failed(_)) {
+        return FLOATING_MAX_HEIGHT;
+    }
+    let mut h = FLOATING_SIZE.1;
+    let has_slots =
+        promptlens_core::quick::resolve_slots(&s.quick_lib.prompts, s.project_key().as_deref())
+            .iter()
+            .any(|slot| slot.is_some());
+    if has_slots {
+        h += 36.0;
+    }
+    if !s.attachments.is_empty() {
+        h += 30.0;
+    }
+    if s.context.len() > 3 {
+        h += 28.0;
+    }
+    h.clamp(FLOATING_SIZE.1, FLOATING_MAX_HEIGHT)
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -343,16 +389,89 @@ pub enum PasteKind {
     Paste(PasteMode),
 }
 
-/// Avisos que nascem fora da janela (ex.: atalho global em uso) e são mostrados quando ela abre.
-static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Avisos que nascem fora da janela (antes do idioma salvo carregar) e são formatados após `Loaded`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupWarning {
+    InvalidHotkey {
+        error: String,
+        fallback: String,
+    },
+    HotkeyFallback {
+        requested: String,
+        active: String,
+        error: String,
+    },
+    HotkeyFailed {
+        error: String,
+    },
+}
+
+impl StartupWarning {
+    pub fn format(&self, lang: Lang) -> String {
+        match self {
+            Self::InvalidHotkey { error, fallback } => trx(
+                lang,
+                "ui.warn_hotkey_invalid",
+                &[("error", error), ("fallback", fallback)],
+            ),
+            Self::HotkeyFallback {
+                requested,
+                active,
+                error,
+            } => trx(
+                lang,
+                "ui.warn_hotkey_fallback",
+                &[
+                    ("requested", requested),
+                    ("active", active),
+                    ("error", error),
+                ],
+            ),
+            Self::HotkeyFailed { error } => trx(lang, "ui.warn_hotkey_failed", &[("error", error)]),
+        }
+    }
+}
+
+static STARTUP_WARNINGS: std::sync::Mutex<Vec<StartupWarning>> = std::sync::Mutex::new(Vec::new());
 /// Atalho global realmente registrado (pode ser o de reserva).
 static ACTIVE_HOTKEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// Espelho em memória de `Prefs::capture_selection` para o loop de atalho global não ler o disco.
 static CAPTURE_SELECTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn push_startup_warning(text: String) {
+pub fn push_startup_warning(warning: StartupWarning) {
     if let Ok(mut list) = STARTUP_WARNINGS.lock() {
-        list.push(text);
+        list.push(warning);
+    }
+}
+
+pub fn take_startup_warnings() -> Vec<StartupWarning> {
+    STARTUP_WARNINGS
+        .lock()
+        .map(|mut list| list.drain(..).collect())
+        .unwrap_or_default()
+}
+
+pub fn tray_labels(lang: Lang) -> TrayLabels {
+    TrayLabels {
+        open: tx(lang, "ui.tray_open").to_string(),
+        toggle: tx(lang, "ui.tray_toggle").to_string(),
+        mini: tx(lang, "ui.tray_mini").to_string(),
+        exit: tx(lang, "ui.tray_exit").to_string(),
+    }
+}
+
+static TRAY_LABELS_TX: std::sync::OnceLock<async_channel::Sender<TrayLabels>> =
+    std::sync::OnceLock::new();
+
+pub fn install_tray_label_channel() -> async_channel::Receiver<TrayLabels> {
+    let (send, receive) = async_channel::unbounded();
+    let _ = TRAY_LABELS_TX.set(send);
+    receive
+}
+
+pub fn update_tray_labels(lang: Lang) {
+    if let Some(sender) = TRAY_LABELS_TX.get() {
+        let _ = sender.try_send(tray_labels(lang));
     }
 }
 
@@ -398,10 +517,11 @@ pub fn install_rebind_channel() -> async_channel::Receiver<HotkeyRebind> {
 /// Pede a troca do atalho global e devolve o canal da resposta.
 pub fn request_rebind(
     spec: HotkeySpec,
+    lang: Lang,
 ) -> Result<async_channel::Receiver<Result<String, String>>, String> {
     let sender = REBIND_TX
         .get()
-        .ok_or_else(|| "o registro de atalhos globais não está disponível".to_string())?;
+        .ok_or_else(|| tx(lang, "ui.hotkey_rebind_unavailable").to_string())?;
     let (reply, answer) = async_channel::bounded(1);
     sender
         .try_send(HotkeyRebind { spec, reply })
@@ -424,14 +544,8 @@ pub enum HotkeyStatus {
     Failed(String),
 }
 
-fn take_startup_warning() -> Option<String> {
-    let mut list = STARTUP_WARNINGS.lock().ok()?;
-    if list.is_empty() {
-        None
-    } else {
-        Some(list.drain(..).collect::<Vec<_>>().join(" "))
-    }
-}
+type MarkdownCache = RefCell<Option<(String, Rc<ParsedMarkdown>)>>;
+type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
 
 pub struct PromptLens {
     pub st: Entity<AppState>,
@@ -459,13 +573,18 @@ pub struct PromptLens {
     pub hotkey_rec: Option<Subscription>,
     /// Ação de alto impacto "armada" pelo 1º clique (trava de 2 cliques, D13).
     pub armed: Option<String>,
-    /// Modo Mini: enquanto existe, consulta o cursor (~80 ms) para recolher/expandir a janela.
-    /// Some fora do Modo Mini, então não há polling em idle.
-    mini_task: Option<Task<()>>,
-    /// Modo Mini: desde quando o cursor está fora da janela expandida.
-    mini_outside_since: Option<Instant>,
+    /// Modo Mini: último `is_window_hovered` visto no desenho (detecta entrada e saída do cursor).
+    mini_hovered: bool,
+    /// Modo Mini: timer único (one-shot) agendado quando o cursor sai da janela; zero polling em repouso.
+    mini_collapse_task: Option<Task<()>>,
     /// Última digitação no composer (o auto-ocultar espera ~1,5 s de silêncio).
     last_typed: Option<Instant>,
+    /// Última altura aplicada ao Modo Flutuante (evita redimensionamentos repetidos).
+    last_floating_height: f32,
+    /// Cache do markdown já analisado do resultado atual (independe de tema).
+    markdown_cache: MarkdownCache,
+    /// Cache do diff LCS do painel de comparação.
+    diff_cache: DiffCache,
     pub fonts: Fonts,
     _subs: Vec<Subscription>,
 }
@@ -530,7 +649,7 @@ impl PromptLens {
             prov_args: input(window, cx, "--model ..."),
             terminal: input(window, cx, "Windows Terminal"),
             editor: input(window, cx, "VS Code"),
-            sync_path: input(window, cx, r"C:\Users\você\OneDrive\PromptLens\sync.json"),
+            sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
         };
         let fonts = Fonts::detect(cx);
@@ -541,18 +660,29 @@ impl PromptLens {
             window,
             |this, _, event: &StateEvent, window, cx| match event {
                 StateEvent::SetComposer(text) => this.set_composer(text, window, cx),
-                StateEvent::Appearance => this.sync_theme(window, cx),
-                StateEvent::Loaded => this.fill_settings_inputs(window, cx),
+                StateEvent::Appearance => {
+                    this.sync_theme(window, cx);
+                    this.sync_placeholders(window, cx);
+                }
+                StateEvent::Loaded => {
+                    this.fill_settings_inputs(window, cx);
+                    this.sync_placeholders(window, cx);
+                    this.reconcile_mini_collapse(window, cx);
+                }
+                StateEvent::EnhanceFinished => this.reconcile_mini_collapse(window, cx),
             },
         ));
         subs.push(cx.subscribe_in(
             &inp.composer,
             window,
-            |this, _, event: &InputEvent, _window, cx| match event {
+            |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.last_typed = Some(Instant::now());
                     let text = this.composer_text(cx);
                     this.st.update(cx, |s, cx| s.refresh_context(text, cx));
+                    if !this.mini_hovered {
+                        this.reconcile_mini_collapse(window, cx);
+                    }
                 }
                 InputEvent::PressEnter {
                     secondary: false,
@@ -644,9 +774,12 @@ impl PromptLens {
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
-            mini_task: None,
-            mini_outside_since: None,
+            mini_hovered: false,
+            mini_collapse_task: None,
             last_typed: None,
+            last_floating_height: FLOATING_SIZE.1,
+            markdown_cache: RefCell::new(None),
+            diff_cache: RefCell::new(None),
             fonts,
             _subs: subs,
         };
@@ -668,14 +801,64 @@ impl PromptLens {
             });
         }
         st.update(cx, |s, cx| s.load(cx));
-        if let Some(warning) = take_startup_warning() {
-            st.update(cx, |s, cx| s.notify_user(warning, cx));
-        }
         this.sync_theme(window, cx);
+        apply_min_size(mode, window);
         if mode == Mode::Mini {
             this.enter_mini(window, cx);
         }
         this
+    }
+
+    pub fn cached_markdown(&self, text: &str) -> Rc<ParsedMarkdown> {
+        if let Some((cached_text, parsed)) = self.markdown_cache.borrow().as_ref()
+            && cached_text == text
+        {
+            return parsed.clone();
+        }
+        let parsed = Rc::new(ParsedMarkdown::parse(text));
+        *self.markdown_cache.borrow_mut() = Some((text.to_string(), parsed.clone()));
+        parsed
+    }
+
+    pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
+        if let Some((cached_base, cached_text, diff)) = self.diff_cache.borrow().as_ref()
+            && cached_base == base
+            && cached_text == text
+        {
+            return diff.clone();
+        }
+        let diff = Rc::new(comparison::changes(base, text));
+        *self.diff_cache.borrow_mut() = Some((base.to_string(), text.to_string(), diff.clone()));
+        diff
+    }
+
+    /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.
+    pub fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let l = self.st.read(cx).l();
+        self.inp.composer.update(cx, |i, cx| {
+            i.set_placeholder(l.t("improve.placeholder"), window, cx)
+        });
+        self.inp.project_filter.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.projects_search"), window, cx)
+        });
+        self.inp.history_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.search_history"), window, cx)
+        });
+        self.inp.rule_body.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.placeholder"), window, cx)
+        });
+        self.inp.struct_label.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.struct_name"), window, cx)
+        });
+        self.inp.quick_title.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
+        });
+        self.inp.quick_folder.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.sync_path.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
+        });
     }
 
     // ---------------------------------------------------------------------------------------
@@ -813,7 +996,7 @@ impl PromptLens {
     }
 
     /// Troca o modo da janela. Entrar no Mini encaixa no canto e liga o "sempre por cima"; sair
-    /// dele desliga o polling do cursor e o "sempre por cima" e recentraliza a janela.
+    /// dele cancela o timer de recolhimento e o "sempre por cima" e recentraliza a janela.
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.st.read(cx).mode;
         self.st.update(cx, |s, cx| {
@@ -822,12 +1005,21 @@ impl PromptLens {
             cx.notify();
         });
         self.pop = None;
+        // Antes de qualquer redimensionamento, para o piso antigo não prender o novo tamanho.
+        apply_min_size(mode, window);
         if mode == Mode::Mini {
             self.enter_mini(window, cx);
         } else if previous == Mode::Mini {
-            self.mini_task = None;
-            self.mini_outside_since = None;
+            self.mini_collapse_task = None;
+            self.mini_hovered = false;
+            if mode == Mode::Floating {
+                self.last_floating_height = floating_height(self.st.read(cx));
+            }
             self.apply_mode_geometry(mode, window, cx);
+        } else if mode == Mode::Floating {
+            let h = floating_height(self.st.read(cx));
+            self.last_floating_height = h;
+            window.resize(size(px(FLOATING_SIZE.0), px(h)));
         } else {
             window.resize(mode_size(mode));
         }
@@ -848,26 +1040,17 @@ impl PromptLens {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Modo Mini: canto, sempre por cima, recolher/expandir ao passar o mouse
+    // Modo Mini: canto, sempre por cima, recolher/expandir guiado por eventos (zero polling)
     // ---------------------------------------------------------------------------------------
 
     fn enter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mini_outside_since = None;
+        self.mini_hovered = false;
+        self.mini_collapse_task = None;
         self.apply_mode_geometry(Mode::Mini, window, cx);
-        self.mini_task = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(80))
-                    .await;
-                let keep = this.update_in(cx, |this, window, cx| {
-                    this.mini_tick(window, cx);
-                    this.st.read(cx).mode == Mode::Mini
-                });
-                if !keep.unwrap_or(false) {
-                    break;
-                }
-            }
-        }));
+        // Antes de `Loaded` as preferências ainda são as padrão; o evento reavalia depois.
+        if self.st.read(cx).loaded {
+            self.schedule_mini_collapse(window, cx);
+        }
     }
 
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
@@ -881,6 +1064,8 @@ impl PromptLens {
                     }
                     let size = if mode == Mode::Mini && state.mini_collapsed {
                         size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
+                    } else if mode == Mode::Floating {
+                        size(px(FLOATING_SIZE.0), px(floating_height(state)))
                     } else {
                         mode_size(mode)
                     };
@@ -908,33 +1093,55 @@ impl PromptLens {
     }
 
     pub fn mini_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mini_collapse_task = None;
         if self.st.read(cx).mini_collapsed {
             self.st.update(cx, |s, cx| {
                 s.mini_collapsed = false;
                 cx.notify();
             });
-            self.mini_outside_since = None;
             self.apply_mode_geometry(Mode::Mini, window, cx);
             self.focus_composer(window, cx);
+            // Aberto pelo atalho com o cursor longe: volta a recolher, como antes.
+            self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
     }
 
     fn mini_collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mini_collapse_task = None;
+        self.mini_hovered = false;
         self.st.update(cx, |s, cx| {
             s.mini_collapsed = true;
             cx.notify();
         });
-        self.mini_outside_since = None;
         self.pop = None;
         self.apply_mode_geometry(Mode::Mini, window, cx);
         cx.notify();
     }
 
-    /// Chamado a cada ~80 ms só no Modo Mini. Aba recolhida: o cursor em cima dela expande na hora.
-    /// Janela expandida: cursor fora por ~400 ms, sem melhoria em andamento e sem digitação nos
-    /// últimos ~1,5 s, recolhe (o foco perdido com o mouse longe cai no mesmo caso).
-    fn mini_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Entrada/saída do cursor na janela Mini: entrar cancela o recolhimento; sair agenda um único timer.
+    pub fn on_mini_hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.mini_hovered = hovered;
+        if hovered {
+            self.mini_collapse_task = None;
+        } else {
+            self.schedule_mini_collapse(window, cx);
+        }
+    }
+
+    /// Reavalia o auto-ocultar do Modo Mini quando um bloqueador termina (popover, form, melhoria).
+    pub fn reconcile_mini_collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mini_hovered {
+            self.mini_collapse_task = None;
+            return;
+        }
+        self.schedule_mini_collapse(window, cx);
+    }
+
+    fn schedule_mini_collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const HOVER_EXIT_DELAY: Duration = Duration::from_millis(400);
+        const TYPING_GRACE: Duration = Duration::from_millis(1500);
+
         let (mode, collapsed, auto_hide, busy) = {
             let s = self.st.read(cx);
             (
@@ -944,30 +1151,66 @@ impl PromptLens {
                 s.phase.busy(),
             )
         };
-        if mode != Mode::Mini {
+        if mode != Mode::Mini
+            || collapsed
+            || !auto_hide
+            || busy
+            || self.mini_hovered
+            || self.pop.is_some()
+            || self.quick_form.is_some()
+        {
+            self.mini_collapse_task = None;
             return;
         }
-        let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos()) else {
-            return;
-        };
-        let inside = window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect));
-        if collapsed {
-            if inside || !auto_hide {
-                self.mini_expand(window, cx);
-            }
-            return;
-        }
-        if inside || !auto_hide || self.quick_form.is_some() || self.pop.is_some() {
-            self.mini_outside_since = None;
-            return;
-        }
-        let since = *self.mini_outside_since.get_or_insert_with(Instant::now);
-        let typing = self
+
+        let typing_wait = self
             .last_typed
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
-        if since.elapsed() >= Duration::from_millis(400) && !busy && !typing {
-            self.mini_collapse(window, cx);
-        }
+            .and_then(|t| TYPING_GRACE.checked_sub(t.elapsed()))
+            .unwrap_or(Duration::ZERO);
+        let delay = HOVER_EXIT_DELAY.max(typing_wait);
+
+        self.mini_collapse_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (mode, collapsed, auto_hide, busy) = {
+                    let s = this.st.read(cx);
+                    (
+                        s.mode,
+                        s.mini_collapsed,
+                        s.prefs.mini_auto_hide,
+                        s.phase.busy(),
+                    )
+                };
+                if mode != Mode::Mini
+                    || collapsed
+                    || !auto_hide
+                    || busy
+                    || this.mini_hovered
+                    || this.pop.is_some()
+                    || this.quick_form.is_some()
+                {
+                    this.mini_collapse_task = None;
+                    return;
+                }
+                if let Some(remaining) = this
+                    .last_typed
+                    .and_then(|t| TYPING_GRACE.checked_sub(t.elapsed()))
+                    && !remaining.is_zero()
+                {
+                    this.schedule_mini_collapse(window, cx);
+                    return;
+                }
+                // Verificação pontual (one-shot): se o cursor estiver na `drag_region()` do cabeçalho,
+                // o GPUI pode não disparar hover, mas o cursor ainda está dentro da janela.
+                if let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos())
+                    && window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect))
+                {
+                    this.mini_collapse_task = None;
+                    return;
+                }
+                this.mini_collapse(window, cx);
+            });
+        }));
     }
 
     pub fn set_mini_corner(
@@ -993,9 +1236,10 @@ impl PromptLens {
             s.save_prefs(cx);
             cx.notify();
         });
-        self.mini_outside_since = None;
         if !on {
             self.mini_expand(window, cx);
+        } else {
+            self.reconcile_mini_collapse(window, cx);
         }
         cx.notify();
     }
@@ -1082,6 +1326,7 @@ impl PromptLens {
             self.pop_anchor = None;
             self.inspect = false;
             self.refocus(window, cx);
+            self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
     }
@@ -1109,6 +1354,7 @@ impl PromptLens {
             EscapeAction::CloseQuickForm => {
                 self.quick_form = None;
                 self.refocus(window, cx);
+                self.reconcile_mini_collapse(window, cx);
                 cx.notify();
             }
             EscapeAction::ClosePop => self.close_pop(window, cx),
@@ -1173,6 +1419,24 @@ impl PromptLens {
             .composer
             .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         self.st.update(cx, |s, cx| s.refresh_context(text, cx));
+    }
+
+    /// Texto capturado da seleção da janela anterior: substitui o composer e descarta o
+    /// resultado de uma sessão restaurada, para que ele não esconda nem seja colado no lugar do
+    /// texto novo.
+    pub fn set_captured_selection(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_draft = false;
+        self.comparing = false;
+        self.st.update(cx, |s, _| {
+            s.result = None;
+            s.phase = Phase::Idle;
+        });
+        self.set_composer(text, window, cx);
     }
 
     pub fn enhance(&mut self, cx: &mut Context<Self>) {
@@ -1324,10 +1588,11 @@ impl PromptLens {
         }
         self.commit_draft(cx);
         let mode = PasteMode::from_pref(&self.st.read(cx).prefs.paste_shortcut);
+        let lang = self.st.read(cx).lang;
         let result = self.previous.validate_target().and_then(|()| {
             let handle = window.window_handle().map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                return Err("janela do Windows indisponível".into());
+                return Err(tx(lang, "ui.paste_win32_unavailable").into());
             };
             copy_to_clipboard(handle.hwnd.get(), &text)
         });
@@ -1526,10 +1791,28 @@ impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
         let ui = self.ui(window, cx);
-        let (mode, notice) = {
+        let (mode, notice, target_floating_h) = {
             let s = self.st.read(cx);
-            (s.mode, s.notice.clone())
+            (
+                s.mode,
+                s.notice.clone(),
+                (s.mode == Mode::Floating).then(|| floating_height(s)),
+            )
         };
+        if let Some(h) = target_floating_h
+            && (h - self.last_floating_height).abs() >= 1.0
+        {
+            self.last_floating_height = h;
+            window.resize(size(px(FLOATING_SIZE.0), px(h)));
+        }
+        // No Windows o GPUI não emite `MouseExited` ao sair da janela, então `on_hover(false)` não
+        // dispara; `WM_MOUSELEAVE` só atualiza `is_window_hovered` e redesenha.
+        if mode == Mode::Mini {
+            let hovered = window.is_window_hovered();
+            if hovered != self.mini_hovered {
+                self.on_mini_hover(hovered, window, cx);
+            }
+        }
         let p = ui.p;
         let body: AnyElement = match mode {
             Mode::Floating => floating::render(self, &ui, window, cx),
@@ -1841,6 +2124,44 @@ fn escape_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use promptlens_core::quick::{QuickPrompt, QuickScope};
+
+    #[test]
+    fn floating_height_scales_with_content_and_clamps_to_max() {
+        let mut s = AppState::new();
+        assert_eq!(floating_height(&s), FLOATING_SIZE.1);
+
+        s.quick_lib.prompts.push(QuickPrompt {
+            pin_slot: Some(1),
+            scope: QuickScope::Global,
+            ..QuickPrompt::new("p1", "Fix", "body", 1)
+        });
+        let with_slot = floating_height(&s);
+        assert!(with_slot > FLOATING_SIZE.1 && with_slot <= FLOATING_MAX_HEIGHT);
+
+        s.phase = Phase::Calling;
+        assert_eq!(floating_height(&s), FLOATING_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn startup_warnings_and_tray_labels_localize_in_both_languages() {
+        let w = StartupWarning::HotkeyFallback {
+            requested: "Ctrl+Shift+P".into(),
+            active: "Ctrl+Alt+P".into(),
+            error: "busy".into(),
+        };
+        let pt = w.format(Lang::PtBr);
+        let en = w.format(Lang::En);
+        assert!(pt.contains("Ctrl+Shift+P") && pt.contains("Ctrl+Alt+P"));
+        assert!(en.contains("Ctrl+Shift+P") && en.contains("Ctrl+Alt+P"));
+        assert_ne!(pt, en);
+
+        let pt_tray = tray_labels(Lang::PtBr);
+        let en_tray = tray_labels(Lang::En);
+        assert_eq!(pt_tray.exit, "Sair");
+        assert_eq!(en_tray.exit, "Exit");
+        assert_ne!(pt_tray.open, en_tray.open);
+    }
 
     #[test]
     fn escape_cancels_active_enhance_before_closing_floating_or_mini() {

@@ -5,7 +5,7 @@ use super::Item;
 use super::cancel::{CancellationToken, Cancelled};
 use super::files::{read_agent_config, read_text};
 use super::instructions::{CUT, cap, parse_frontmatter};
-use super::secrets::{redact_code_counted, redact_file_counted};
+use super::secrets::{redact_code_with_entries, redact_file_counted, redact_file_with_entries};
 use fancy_regex::Regex;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -137,6 +137,16 @@ pub fn discover_capabilities(
     personal: bool,
     cancel: &CancellationToken,
 ) -> Result<(Vec<Capability>, usize), Cancelled> {
+    discover_capabilities_with_mask(base, files, personal, true, cancel)
+}
+
+pub(super) fn discover_capabilities_with_mask(
+    base: &Path,
+    files: &[String],
+    personal: bool,
+    mask_secrets: bool,
+    cancel: &CancellationToken,
+) -> Result<(Vec<Capability>, usize), Cancelled> {
     let mut found: Vec<(Capability, String)> = Vec::new();
     let mut reads = std::collections::HashMap::<CapKind, usize>::new();
     let mut masked = 0usize;
@@ -158,8 +168,13 @@ pub fn discover_capabilities(
         }
         *n += 1;
         let text = read_text(base, path, 50_000).unwrap_or_default();
-        let (text, m) = redact_file_counted(path, &text);
-        masked += m;
+        let text = if mask_secrets {
+            let (t, m) = redact_file_counted(path, &text);
+            masked += m;
+            t
+        } else {
+            text
+        };
         let description = short_description(&text);
         found.push((
             Capability {
@@ -291,8 +306,21 @@ pub fn find_invoked<'a>(prompt: &str, caps: &'a [Capability]) -> Option<&'a Capa
 
 /// Corpo completo (progressive disclosure) de uma capacidade invocada.
 pub fn read_capability_body(base: &Path, cap_: &Capability) -> Option<(Item, usize)> {
+    read_capability_body_with_mask(base, cap_, true)
+}
+
+pub(super) fn read_capability_body_with_mask(
+    base: &Path,
+    cap_: &Capability,
+    mask_secrets: bool,
+) -> Option<(Item, usize)> {
     let raw = read_text(base, &cap_.path, 100_000)?;
-    let (text, masked) = redact_file_counted(&cap_.path, &raw);
+    let (text, masked, entries) = if mask_secrets {
+        let report = redact_file_with_entries(&cap_.path, &raw);
+        (report.text, report.count, report.entries)
+    } else {
+        (raw, 0, Vec::new())
+    };
     let body = parse_frontmatter(&text).body;
     let item = Item::new(
         &format!("skill:{}", cap_.path),
@@ -300,7 +328,8 @@ pub fn read_capability_body(base: &Path, cap_: &Capability) -> Option<(Item, usi
         &cap_.trigger,
         cap(&body, INVOKED_BODY_CHARS),
     )
-    .with_note("active command/skill");
+    .with_note("active command/skill")
+    .with_redactions(masked, entries);
     Some((item, masked))
 }
 
@@ -363,6 +392,16 @@ pub fn find_branch_specs(
     known: &[String],
     max_files: usize,
 ) -> (Vec<Item>, usize) {
+    find_branch_specs_with_mask(root, branch, known, max_files, true)
+}
+
+pub(super) fn find_branch_specs_with_mask(
+    root: &Path,
+    branch: &str,
+    known: &[String],
+    max_files: usize,
+    mask_secrets: bool,
+) -> (Vec<Item>, usize) {
     let lower = branch.to_lowercase();
     if GENERIC_BRANCHES.contains(&lower.as_str()) {
         return (Vec::new(), 0);
@@ -389,7 +428,12 @@ pub fn find_branch_specs(
                 let Some(raw) = read_text(root, &rel, 200_000) else {
                     continue;
                 };
-                let (text, n) = redact_code_counted(&raw);
+                let (text, n, entries) = if mask_secrets {
+                    let report = redact_code_with_entries(&raw);
+                    (report.text, report.count, report.entries)
+                } else {
+                    (raw, 0, Vec::new())
+                };
                 masked += n;
                 let content = if text.chars().count() > BRANCH_SPEC_CHARS {
                     let head: String = text.chars().take(BRANCH_SPEC_CHARS).collect();
@@ -399,7 +443,8 @@ pub fn find_branch_specs(
                 };
                 items.push(
                     Item::new(&format!("spec:{rel}"), "spec", &rel, content)
-                        .with_note("branch spec"),
+                        .with_note("branch spec")
+                        .with_redactions(n, entries),
                 );
             }
         }

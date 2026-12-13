@@ -196,7 +196,8 @@ impl PromptLens {
     pub fn apply_hotkey(&mut self, spec: HotkeySpec, cx: &mut Context<Self>) {
         self.hotkey_rec = None;
         let wanted = spec.to_string();
-        match crate::app::request_rebind(spec) {
+        let lang = self.st.read(cx).lang;
+        match crate::app::request_rebind(spec, lang) {
             Ok(answer) => cx
                 .spawn(async move |this, cx| {
                     let result = answer.recv().await.unwrap_or_else(|e| Err(e.to_string()));
@@ -375,21 +376,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             cx,
         )
         .into_any_element(),
-        toggle_row(
-            this,
-            ui,
-            "t-auto",
-            "ui.auto_enhance",
-            s.prefs.auto_enhance,
-            |this, _w, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.prefs.auto_enhance = !s.prefs.auto_enhance;
-                    s.save_prefs(cx);
-                })
-            },
-            cx,
-        )
-        .into_any_element(),
         text_row(
             this,
             ui,
@@ -524,10 +510,10 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             "ui.mask_secrets",
             s.prefs.mask_secrets,
             |this, _w, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.prefs.mask_secrets = !s.prefs.mask_secrets;
-                    s.save_prefs(cx);
-                })
+                let on = !this.st.read(cx).prefs.mask_secrets;
+                let prompt = this.composer_text(cx);
+                this.st
+                    .update(cx, |s, cx| s.set_mask_secrets(on, prompt, cx));
             },
             cx,
         )
