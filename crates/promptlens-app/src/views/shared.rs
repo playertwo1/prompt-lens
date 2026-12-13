@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
 use promptlens_core::prompts::Style;
+use promptlens_core::quick::{DeliveryMode, QuickScopeFilter, search_quick_prompts};
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
@@ -440,6 +441,49 @@ pub fn quick_pills(
                 this.st.update(cx, |s, cx| s.set_quick(choice, cx));
             })
         }))
+}
+
+/// Botão compacto para abrir o popover de busca de Quick Prompts (`Ctrl+K`).
+pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let open = this.pop == Some(Pop::QuickPrompts);
+    div()
+        .id("floating-quick-prompts-trigger")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .cursor_pointer()
+        .when(open, |d| {
+            d.border_color(p.primary())
+                .bg(p.primary_tint())
+                .text_color(p.primary())
+        })
+        .when(!open, |d| {
+            d.border_color(p.border())
+                .bg(p.card())
+                .text_color(p.text2())
+                .hover(|h| {
+                    h.bg(p.primary_tint())
+                        .border_color(p.primary())
+                        .text_color(p.primary())
+                })
+        })
+        .focusable_ring(this.focus.get("floating-quick-prompts-trigger", cx), p)
+        .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
+            p.primary()
+        } else {
+            p.text()
+        }))
+        .child(ui.kbd("Ctrl+K"))
+        .on_activate(cx, |this, window, cx| {
+            this.open_pop(Pop::QuickPrompts, window, cx)
+        })
+        .into_any_element()
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1758,6 +1802,16 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Projects => {
             project_entries(s, this.inp.project_filter.read(cx).value().as_ref()).len() + 2
         }
+        Pop::QuickPrompts => {
+            let query = this.inp.quick_search.read(cx).value();
+            search_quick_prompts(
+                &s.quick_lib,
+                s.project_key().as_deref(),
+                this.quick_pop_scope,
+                query.as_ref(),
+            )
+            .len()
+        }
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
         Pop::Cli => s.clis.len() + 1,
@@ -1771,6 +1825,17 @@ pub fn pop_apply(
     this: &mut PromptLens,
     pop: Pop,
     index: usize,
+    window: &mut gpui::Window,
+    cx: &mut Context<PromptLens>,
+) {
+    pop_apply_with_shift(this, pop, index, false, window, cx);
+}
+
+pub fn pop_apply_with_shift(
+    this: &mut PromptLens,
+    pop: Pop,
+    index: usize,
+    shift: bool,
     window: &mut gpui::Window,
     cx: &mut Context<PromptLens>,
 ) {
@@ -1804,6 +1869,38 @@ pub fn pop_apply(
                 this.pick_folder(window, cx);
                 return;
             }
+        }
+        Pop::QuickPrompts => {
+            let id = {
+                let s = this.st.read(cx);
+                let query = this.inp.quick_search.read(cx).value();
+                search_quick_prompts(
+                    &s.quick_lib,
+                    s.project_key().as_deref(),
+                    this.quick_pop_scope,
+                    query.as_ref(),
+                )
+                .get(index)
+                .map(|m| m.prompt.id.clone())
+            };
+            if let Some(id) = id {
+                this.pop_sel = index;
+                this.run_quick(&id, shift, window, cx);
+                // Se armou a trava de 2 cliques, mantém o popover aberto para o 2º disparo.
+                if this.is_armed(&format!("quick:{id}")) {
+                    return;
+                }
+                // Se abriu o formulário dinâmico (`PendingForm`), `run_quick` já fechou o
+                // popover e focou o primeiro campo; não roubar o foco dele.
+                if this.quick_form.is_some() {
+                    return;
+                }
+                this.pop = None;
+                this.pop_anchor = None;
+                this.reconcile_mini_collapse(window, cx);
+                cx.notify();
+            }
+            return;
         }
         Pop::Level => {
             if let Some(level) = LEVELS.get(index).copied() {
@@ -2129,6 +2226,277 @@ pub fn projects_popover(
                 ),
         );
     panel.into_any_element()
+}
+
+fn quick_preview_line(text: &str, max: usize) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim();
+    let mut out: String = line.chars().take(max).collect();
+    if line.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+pub fn quick_prompts_popover(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    max_height: f32,
+    window: &Window,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let compact = width < 400.0;
+    let search_focused = this
+        .inp
+        .quick_search
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
+    let query = this.inp.quick_search.read(cx).value().to_string();
+    let project_key = s.project_key();
+    let matches = search_quick_prompts(
+        &s.quick_lib,
+        project_key.as_deref(),
+        this.quick_pop_scope,
+        &query,
+    );
+    let match_count = matches.len();
+    let filtering = !query.trim().is_empty() || this.quick_pop_scope != QuickScopeFilter::All;
+
+    let scopes = [
+        (QuickScopeFilter::All, "ui.quick_scope_all", "qp-scope-all"),
+        (
+            QuickScopeFilter::Project,
+            "ui.quick_scope_badge_project",
+            "qp-scope-project",
+        ),
+        (
+            QuickScopeFilter::Global,
+            "ui.quick_scope_global",
+            "qp-scope-global",
+        ),
+    ];
+
+    let rows: Vec<AnyElement> = matches
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let active = this.pop_sel == i;
+            let armed = this.is_armed(&format!("quick:{}", m.prompt.id));
+            let preview = if armed {
+                ui.l.t("ui.quick_confirm_armed").to_string()
+            } else {
+                quick_preview_line(&m.prompt.text, if compact { 44 } else { 72 })
+            };
+            let is_project = !m.prompt.scope.is_global();
+            let scope_badge = if is_project {
+                ui.l.t("ui.quick_scope_badge_project")
+            } else {
+                ui.l.t("ui.quick_scope_global")
+            };
+            let delivery_badge = match m.prompt.delivery_mode {
+                DeliveryMode::Send => ui.l.t("ui.quick_badge_send"),
+                DeliveryMode::Insert => ui.l.t("ui.quick_badge_insert"),
+            };
+            let mut badges = div().flex().flex_none().items_center().gap(px(4.));
+            if let Some(folder) = m.folder_name
+                && !compact
+            {
+                badges = badges.child(ui.status_badge(p.text2(), p.hover(), folder.to_string()));
+            }
+            if !compact || is_project {
+                badges = badges.child(ui.status_badge(
+                    if is_project { p.primary() } else { p.text2() },
+                    if is_project {
+                        p.primary_tint()
+                    } else {
+                        p.hover()
+                    },
+                    scope_badge,
+                ));
+            }
+            if let Some(slot) = m.prompt.pin_slot {
+                badges = badges.child(ui.status_badge(
+                    p.primary(),
+                    p.primary_tint(),
+                    ui.l.f("ui.quick_slot_badge", &[("n", &slot.to_string())]),
+                ));
+            }
+            if m.prompt.confirm_2_clicks {
+                badges = badges.child(ui.status_badge(
+                    p.danger(),
+                    p.danger_tint(),
+                    ui.l.t("ui.quick_confirm_2_badge"),
+                ));
+            }
+            if !compact {
+                badges = badges.child(ui.status_badge(
+                    if m.prompt.delivery_mode == DeliveryMode::Send {
+                        p.warning()
+                    } else {
+                        p.text2()
+                    },
+                    if m.prompt.delivery_mode == DeliveryMode::Send {
+                        p.warning_tint()
+                    } else {
+                        p.hover()
+                    },
+                    delivery_badge,
+                ));
+            }
+            if active {
+                badges = badges.child(ui.kbd("↵"));
+            }
+
+            ui.menu_row(
+                ("quick-pop", i),
+                active,
+                this.focus.get(format!("pop-quick:{}", m.prompt.id), cx),
+            )
+            .justify_between()
+            .gap(px(8.))
+            .when(active && !armed, |d| {
+                d.border_l_2().border_color(p.primary())
+            })
+            .when(armed, |d| {
+                d.bg(p.danger_tint()).border_l_2().border_color(p.danger())
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        ui.label(m.prompt.title.clone())
+                            .text_color(if armed { p.danger() } else { p.text() })
+                            .truncate(),
+                    )
+                    .child(
+                        ui.micro(preview)
+                            .text_color(if armed { p.danger() } else { p.muted() })
+                            .truncate(),
+                    ),
+            )
+            .child(badges)
+            .on_activate_shift(cx, move |this, shift, window, cx| {
+                pop_apply_with_shift(this, Pop::QuickPrompts, i, shift, window, cx);
+            })
+            .into_any_element()
+        })
+        .collect();
+
+    ui.popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            ui.l.t("ui.quick_title"),
+            Some(ui.kbd("Esc").into_any_element()),
+        ))
+        .child(
+            div()
+                .flex_none()
+                .px(px(10.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(p.border())
+                .child(
+                    ui.field_frame()
+                        .when(search_focused, |d| {
+                            d.border_color(p.primary()).shadow(focus_ring(p))
+                        })
+                        .child(
+                            gpui_component::input::Input::new(&this.inp.quick_search)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(scopes.into_iter().map(|(scope, label_key, id)| {
+                            let selected = this.quick_pop_scope == scope;
+                            ui.pill(id, ui.l.t(label_key), selected, this.focus.get(id, cx))
+                                .px(px(9.))
+                                .py(px(2.))
+                                .on_activate(cx, move |this, window, cx| {
+                                    this.quick_pop_scope = scope;
+                                    this.pop_sel = 0;
+                                    this.inp
+                                        .quick_search
+                                        .update(cx, |input, cx| input.focus(window, cx));
+                                    cx.notify();
+                                })
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .id("quick-pop-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .when(rows.is_empty(), |d| {
+                    d.child(
+                        div().px(px(10.)).py(px(14.)).child(
+                            ui.body_sm(if filtering {
+                                ui.l.t("ui.quick_search_empty")
+                            } else {
+                                ui.l.t("ui.quick_empty")
+                            })
+                            .text_color(p.muted()),
+                        ),
+                    )
+                })
+                .children(rows),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px(px(12.))
+                .py(px(7.))
+                .border_t_1()
+                .border_color(p.border())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(shortcut_hint(ui, "↑↓", ui.l.t("ui.tab_navigate")))
+                        .child(shortcut_hint(ui, "Enter", ui.l.t("ui.quick_run")))
+                        .child(shortcut_hint(ui, "Shift+Enter", ui.l.t("ui.quick_append"))),
+                )
+                .child(
+                    ui.micro(ui.l.f("ui.quick_matches_count", &[("n", &match_count.to_string())]))
+                        .text_color(p.muted()),
+                ),
+        )
+        .into_any_element()
 }
 
 pub fn level_popover(
@@ -2558,6 +2926,7 @@ pub fn menu_popover(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PopoverFocusItem {
     ProjectFilter,
+    QuickSearch,
     Key(String),
 }
 
@@ -2570,6 +2939,8 @@ fn popover_focus_items(
     ui: &Ui,
     s: &AppState,
     project_filter: &str,
+    quick_search: &str,
+    quick_pop_scope: QuickScopeFilter,
     style_query: &str,
 ) -> Vec<PopoverFocusItem> {
     match pop {
@@ -2589,6 +2960,24 @@ fn popover_focus_items(
             items.push(PopoverFocusItem::Key("pop-proj-add".into()));
             items
         }
+        Pop::QuickPrompts => {
+            let project_key = s.project_key();
+            let matches = search_quick_prompts(
+                &s.quick_lib,
+                project_key.as_deref(),
+                quick_pop_scope,
+                quick_search,
+            );
+            let mut items = Vec::with_capacity(matches.len() + 4);
+            items.push(PopoverFocusItem::QuickSearch);
+            items.push(PopoverFocusItem::Key("qp-scope-all".into()));
+            items.push(PopoverFocusItem::Key("qp-scope-project".into()));
+            items.push(PopoverFocusItem::Key("qp-scope-global".into()));
+            for m in matches {
+                items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
+            }
+            items
+        }
         Pop::Level => (0..LEVELS.len())
             .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
             .collect(),
@@ -2598,6 +2987,14 @@ fn popover_focus_items(
         Pop::Cli => (0..s.clis.len())
             .map(|i| PopoverFocusItem::Key(format!("pop-cli:{i}")))
             .chain(std::iter::once(PopoverFocusItem::Key("pop-cli-wt".into())))
+            .collect(),
+        Pop::Model => s
+            .profiles
+            .iter()
+            .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
+            .chain(std::iter::once(PopoverFocusItem::Key(
+                "pop-model-configure".into(),
+            )))
             .collect(),
         Pop::Style => (0..matching_styles(ui, s, style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
@@ -2746,6 +3143,7 @@ pub fn overlay(
     let viewport = window.viewport_size();
     let (pref_w, pref_max_h) = match pop {
         Pop::Projects => (380.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
+        Pop::QuickPrompts => (500.0, if mode == Mode::Mini { 268.0 } else { 400.0 }),
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
         Pop::Cli => (320.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
@@ -2755,6 +3153,7 @@ pub fn overlay(
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
         match (mode, pop) {
             (Mode::Floating, Pop::Projects) => (Some(14.), Some(50.), None, None),
+            (Mode::Floating, Pop::QuickPrompts) => (Some(14.), Some(44.), None, None),
             (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
             (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
             (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
@@ -2772,6 +3171,7 @@ pub fn overlay(
             (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
             (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
+            (Mode::Workbench, Pop::QuickPrompts) => (Some(240.), Some(60.), None, None),
             (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
             (Mode::Workbench, Pop::Cli) => (None, None, Some(24.), Some(70.)),
             // Ancorado no clique; aberto pelo teclado cai na posição fixa.
@@ -2790,6 +3190,7 @@ pub fn overlay(
             (Mode::Workbench, Pop::HistoryModel) => (Some(720.), Some(120.), None, None),
             (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
             (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
+            (Mode::Mini, Pop::QuickPrompts) => (Some(10.), Some(38.), None, None),
             (Mode::Mini, _) => (Some(10.), Some(44.), None, None),
         };
     let placement = clamp_overlay(
@@ -2815,6 +3216,15 @@ pub fn overlay(
             window,
             cx,
         ),
+        Pop::QuickPrompts => quick_prompts_popover(
+            this,
+            ui,
+            s,
+            placement.width,
+            placement.max_height,
+            window,
+            cx,
+        ),
         Pop::Level => level_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
@@ -2830,16 +3240,23 @@ pub fn overlay(
         ),
     };
     let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
-    let tab_order: Vec<FocusHandle> =
-        popover_focus_items(pop, ui, s, &project_filter_text, &this.style_query)
-            .into_iter()
-            .map(|item| match item {
-                PopoverFocusItem::ProjectFilter => {
-                    this.inp.project_filter.read(cx).focus_handle(cx)
-                }
-                PopoverFocusItem::Key(key) => this.focus.get(key, cx),
-            })
-            .collect();
+    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
+    let tab_order: Vec<FocusHandle> = popover_focus_items(
+        pop,
+        ui,
+        s,
+        &project_filter_text,
+        &quick_search_text,
+        this.quick_pop_scope,
+        &this.style_query,
+    )
+    .into_iter()
+    .map(|item| match item {
+        PopoverFocusItem::ProjectFilter => this.inp.project_filter.read(cx).focus_handle(cx),
+        PopoverFocusItem::QuickSearch => this.inp.quick_search.read(cx).focus_handle(cx),
+        PopoverFocusItem::Key(key) => this.focus.get(key, cx),
+    })
+    .collect();
     let anchored = div().absolute().left(px(placement.left));
     let anchored = match placement.vertical {
         VerticalEdge::Top(t) => anchored.top(px(t)),
@@ -2969,7 +3386,7 @@ mod tests {
         ];
 
         assert_eq!(
-            popover_focus_items(Pop::Projects, &ui, &s, "", ""),
+            popover_focus_items(Pop::Projects, &ui, &s, "", "", QuickScopeFilter::All, ""),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj:pin-1".into()),
@@ -2982,7 +3399,15 @@ mod tests {
         );
 
         assert_eq!(
-            popover_focus_items(Pop::Projects, &ui, &s, "no-such-project", ""),
+            popover_focus_items(
+                Pop::Projects,
+                &ui,
+                &s,
+                "no-such-project",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj-none".into()),
@@ -3011,19 +3436,19 @@ mod tests {
         s.history_models = vec!["claude-sonnet".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::Level, &ui, &s, "", ""),
+            popover_focus_items(Pop::Level, &ui, &s, "", "", QuickScopeFilter::All, ""),
             (0..5)
                 .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Skills, &ui, &s, "", ""),
+            popover_focus_items(Pop::Skills, &ui, &s, "", "", QuickScopeFilter::All, ""),
             (0..skill_entries(&ui, &s).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Cli, &ui, &s, "", ""),
+            popover_focus_items(Pop::Cli, &ui, &s, "", "", QuickScopeFilter::All, ""),
             vec![
                 PopoverFocusItem::Key("pop-cli:0".into()),
                 PopoverFocusItem::Key("pop-cli:1".into()),
@@ -3031,11 +3456,46 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Style, &ui, &s, "", "zzz-no-match"),
+            popover_focus_items(Pop::Model, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            s.profiles
+                .iter()
+                .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
+                .chain(std::iter::once(PopoverFocusItem::Key(
+                    "pop-model-configure".into(),
+                )))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(
+                Pop::QuickPrompts,
+                &ui,
+                &s,
+                "",
+                "zzz-no-match",
+                QuickScopeFilter::All,
+                ""
+            ),
+            vec![
+                PopoverFocusItem::QuickSearch,
+                PopoverFocusItem::Key("qp-scope-all".into()),
+                PopoverFocusItem::Key("qp-scope-project".into()),
+                PopoverFocusItem::Key("qp-scope-global".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(
+                Pop::Style,
+                &ui,
+                &s,
+                "",
+                "",
+                QuickScopeFilter::All,
+                "zzz-no-match"
+            ),
             Vec::<PopoverFocusItem>::new()
         );
         assert_eq!(
-            popover_focus_items(Pop::Output, &ui, &s, "", ""),
+            popover_focus_items(Pop::Output, &ui, &s, "", "", QuickScopeFilter::All, ""),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
@@ -3043,20 +3503,36 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Structure, &ui, &s, "", ""),
+            popover_focus_items(Pop::Structure, &ui, &s, "", "", QuickScopeFilter::All, ""),
             (0..menu_items(&ui, &s, Pop::Structure).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::HistoryProject, &ui, &s, "", ""),
+            popover_focus_items(
+                Pop::HistoryProject,
+                &ui,
+                &s,
+                "",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::HistoryModel, &ui, &s, "", ""),
+            popover_focus_items(
+                Pop::HistoryModel,
+                &ui,
+                &s,
+                "",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),

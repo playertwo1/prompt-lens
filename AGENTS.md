@@ -24,6 +24,10 @@ Run all configured hooks manually across the repository:
 pre-commit run --all-files
 ```
 
+- `cargo-fmt` runs `cargo fmt --all -- --check` when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `rustfmt.toml`, or `rust-toolchain.toml`.
+- `cargo-clippy` runs via `scripts/precommit_clippy.py` (`language: python`), so it works in native Windows PowerShell without requiring `sh` or `uname`. On Windows (`win32`, `msys`, `cygwin`) it checks `--workspace`; on Linux, macOS, and WSL Linux shells it checks `-p promptlens-core -p promptlens-platform`. It triggers when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `Cargo.lock`, or `rust-toolchain.toml`.
+- `no-crate-wide-allow` blocks crate-wide `#![allow(...)]` and `#![cfg_attr(..., allow(...))]` attributes in `.rs` files.
+
 All three hooks run in strict mode (`cargo-fmt`, `cargo-clippy`, and `no-crate-wide-allow`) and fail with a non-zero exit code on any formatting, lint, or crate-wide `#![allow(...)]` violation. Do not bypass hooks with `--no-verify`.
 
 ## Local Verification Commands (CI Parity)
@@ -80,7 +84,7 @@ To also produce the release ZIP, standalone EXE and `SHA256SUMS.txt` locally (un
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
 ```
 
-Tagging `vX.Y.Z` runs `.github/workflows/release.yml`; the tag must match `[workspace.package] version` in `Cargo.toml`.
+Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspace.package] version` parity in `Cargo.toml`, builds and packages the Windows release binary, and gates publication on the reusable `ci.yml` (skipping the duplicate `windows-release-build`), `lint.yml`, and `hygiene.yml` workflows. Run the local verification commands in [Local Verification Commands (CI Parity)](#local-verification-commands-ci-parity) before tagging a release.
 
 ## Lint Hygiene Rules
 
@@ -97,4 +101,4 @@ Tagging `vX.Y.Z` runs `.github/workflows/release.yml`; the tag must match `[work
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it.
+- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `vX.Y.Z` tags before attesting and publishing a GitHub Release.
