@@ -10,7 +10,7 @@ use gpui::{
     SharedString, Styled, div, list, prelude::*, px,
 };
 use gpui_component::input::Input;
-use promptlens_core::storage::history::Entry;
+use promptlens_core::storage::history::{Entry, EntrySummary};
 
 pub(crate) fn short(text: &str, max: usize) -> String {
     let mut out = String::with_capacity(max.min(text.len()).min(256) + 3);
@@ -121,7 +121,7 @@ fn row(
     ui: &Ui,
     s: &AppState,
     i: usize,
-    e: &Entry,
+    e: &EntrySummary,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
@@ -135,7 +135,7 @@ fn row(
         ),
         None => (
             SharedString::from(project_name(&e.project, &ui.l.t("ui.no_project_short"))),
-            SharedString::from(short(&e.original, HISTORY_PREVIEW_MAX_CHARS)),
+            SharedString::from(short(&e.original_preview, HISTORY_PREVIEW_MAX_CHARS)),
             SharedString::from(e.model.clone()),
         ),
     };
@@ -170,10 +170,7 @@ fn row(
         .child(ui.mono(model, TEXT_MICRO).text_color(p.muted()))
         .on_click(cx.listener(move |this, _, window, cx| {
             click_focus.focus(window, cx);
-            this.st.update(cx, |s, cx| {
-                s.history_selected = Some(id);
-                cx.notify();
-            })
+            this.st.update(cx, |s, cx| s.select_history(Some(id), cx))
         }))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.modifiers.control
@@ -207,9 +204,8 @@ fn row(
                     if let Some((next_ix, next_id)) = target {
                         cx.stop_propagation();
                         this.st.update(cx, |s, cx| {
-                            s.history_selected = Some(next_id);
                             reveal_history_item(&s.history_list, next_ix);
-                            cx.notify();
+                            s.select_history(Some(next_id), cx);
                         });
                         let handle = this.focus.get(format!("hist:{next_id}"), cx);
                         handle.focus(window, cx);
@@ -217,24 +213,23 @@ fn row(
                 }
                 "space" => {
                     cx.stop_propagation();
-                    this.st.update(cx, |s, cx| {
-                        s.history_selected = Some(id);
-                        cx.notify();
-                    });
+                    this.st.update(cx, |s, cx| s.select_history(Some(id), cx));
                 }
                 "enter" => {
                     cx.stop_propagation();
-                    let reuse = this.st.update(cx, |s, cx| {
-                        s.history_selected = Some(id);
-                        cx.notify();
-                        s.history
-                            .iter()
-                            .find(|entry| entry.id == id)
-                            .map(|entry| entry.original.clone())
-                    });
-                    if let Some(reuse) = reuse {
-                        this.set_composer(&reuse, window, cx);
+                    let cached = this
+                        .st
+                        .read(cx)
+                        .history_detail
+                        .as_ref()
+                        .filter(|e| e.id == id)
+                        .map(|e| e.original.clone());
+                    if let Some(original) = cached {
+                        this.st.update(cx, |s, cx| s.select_history(Some(id), cx));
+                        this.set_composer(&original, window, cx);
                         this.set_tab(Tab::Improve, window, cx);
+                    } else {
+                        this.st.update(cx, |s, cx| s.reuse_history(id, cx));
                     }
                 }
                 _ => {}
@@ -382,7 +377,11 @@ pub fn render(
         .history_model
         .clone()
         .unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
-    let selected = s.history.iter().find(|e| Some(e.id) == s.history_selected);
+    let selected_detail = s
+        .history_detail
+        .as_ref()
+        .filter(|e| Some(e.id) == s.history_selected);
+    let loading_detail = s.history_selected.is_some() && selected_detail.is_none();
     let any_filter = !s.history_query.trim().is_empty()
         || s.history_project.is_some()
         || s.history_model.is_some();
@@ -550,12 +549,17 @@ pub fn render(
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .when_some(selected, |d, e| d.child(detail(this, ui, e, cx)))
-                        .when(selected.is_none(), |d| {
+                        .when_some(selected_detail, |d, e| d.child(detail(this, ui, e, cx)))
+                        .when(selected_detail.is_none(), |d| {
+                            let msg = if loading_detail {
+                                ui.l.t("ui.loading")
+                            } else {
+                                ui.l.t("ui.history_pick")
+                            };
                             d.flex()
                                 .items_center()
                                 .justify_center()
-                                .child(ui.body_sm(ui.l.t("ui.history_pick")).text_color(p.muted()))
+                                .child(ui.body_sm(msg).text_color(p.muted()))
                         }),
                 ),
         )
@@ -619,19 +623,15 @@ mod tests {
 
     #[test]
     fn virtualized_list_item_bounds_and_scroll_to_reveal_target() {
-        let mk = |id| Entry {
+        let mk = |id| EntrySummary {
             id,
             created_ms: id,
             project: Some("/workspace/demo".into()),
             model: "gpt-4o".into(),
-            profile_id: "p".into(),
-            style: "balanced".into(),
-            original: format!("Prompt #{id} {}", "alpha ".repeat(50)),
-            enhanced: "enhanced".into(),
-            duration_ms: 42,
+            original_preview: format!("Prompt #{id} {}", "alpha ".repeat(50)),
         };
         let mut state = AppState::new();
-        let entries: Vec<Entry> = (0..1_000).map(mk).collect();
+        let entries: Vec<EntrySummary> = (0..1_000).map(mk).collect();
         state.replace_history_page(entries, true);
 
         assert_eq!(state.history.len(), 1_000);
