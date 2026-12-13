@@ -195,6 +195,14 @@ fn canonical_key(part: &str) -> Option<String> {
         .map(|k| (*k).to_string())
 }
 
+/// Detalhes estruturados quando foi preciso usar o atalho de reserva (para localização na UI).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeyFallback {
+    pub requested: HotkeySpec,
+    pub reason: String,
+    pub active: HotkeySpec,
+}
+
 /// Resultado do registro com reserva automática.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyOutcome {
@@ -202,6 +210,8 @@ pub struct HotkeyOutcome {
     pub active: HotkeySpec,
     /// Aviso claro para a UI quando foi preciso usar o atalho de reserva.
     pub warning: Option<String>,
+    /// Dados estruturados do fallback para formatação localizada.
+    pub fallback: Option<HotkeyFallback>,
 }
 
 /// Tenta registrar `requested`; se estiver ocupado, tenta `Ctrl+Alt+P`. `register` é injetado para
@@ -215,6 +225,7 @@ pub fn register_with_fallback(
             return Ok(HotkeyOutcome {
                 active: requested.clone(),
                 warning: None,
+                fallback: None,
             });
         }
         Err(e) => e,
@@ -229,6 +240,11 @@ pub fn register_with_fallback(
                 "O atalho {requested} está ocupado por outro programa ({first}). O PromptLens está usando {fallback}; \
                  escolha outro em Configurações."
             )),
+            fallback: Some(HotkeyFallback {
+                requested: requested.clone(),
+                reason: first,
+                active: fallback.clone(),
+            }),
             active: fallback,
         }),
         Err(second) => Err(format!(

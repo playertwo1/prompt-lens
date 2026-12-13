@@ -105,7 +105,7 @@ pub fn project_pill(
         .py(px(4.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(p.border())
+        .border_color(p.border_control())
         .bg(p.card())
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
@@ -144,7 +144,7 @@ pub fn level_pill(
         .py(px(4.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(p.border())
+        .border_color(p.border_control())
         .bg(p.card())
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
@@ -582,6 +582,27 @@ pub fn shortcut_hint(ui: &Ui, key: &str, label: impl Into<SharedString>) -> impl
 // Resultado, banners e entrega
 // ------------------------------------------------------------------------------------------
 
+fn summarize_secret_labels(redactions: &[crate::engine::RedactionGroup]) -> String {
+    let mut labels: Vec<&str> = Vec::new();
+    for group in redactions {
+        for entry in &group.entries {
+            let label = entry.label.as_str();
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    labels.join(", ")
+}
+
+fn format_redaction_entry(entry: &promptlens_core::context::secrets::RedactionEntry) -> String {
+    if entry.count > 1 {
+        format!("{} ×{} → {}", entry.label, entry.count, entry.placeholder)
+    } else {
+        format!("{} → {}", entry.label, entry.placeholder)
+    }
+}
+
 pub fn secrets_banner(
     this: &PromptLens,
     ui: &Ui,
@@ -593,13 +614,56 @@ pub fn secrets_banner(
         return None;
     }
     let p = ui.p;
-    let detail = if this.inspect {
-        let names = if result.masked_labels.is_empty() {
-            ui.l.t("ui.inspect_none").to_string()
+    let base_summary = ui.l.f(
+        "ui.secrets_banner",
+        &[("count", &result.secrets.to_string())],
+    );
+    let label_summary = summarize_secret_labels(&result.redactions);
+    let summary = if label_summary.is_empty() {
+        base_summary
+    } else {
+        format!("{base_summary} ({label_summary})")
+    };
+    let detail: Option<AnyElement> = if this.inspect {
+        if !result.redactions.is_empty() {
+            let lang = ui.l.lang();
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pt(px(4.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .children(result.redactions.iter().map(|group| {
+                        let source = group.source.label(lang);
+                        let items: Vec<String> =
+                            group.entries.iter().map(format_redaction_entry).collect();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                ui.micro(source)
+                                    .text_color(p.text())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(ui.mono(items.join(" · "), TEXT_MICRO).text_color(p.text2()))
+                    }))
+                    .into_any_element(),
+            )
         } else {
-            result.masked_labels.join(", ")
-        };
-        Some(ui.mono(names, TEXT_MICRO).text_color(p.text2()))
+            let names = if result.masked_labels.is_empty() {
+                ui.l.t("ui.inspect_none").to_string()
+            } else {
+                result.masked_labels.join(", ")
+            };
+            Some(
+                ui.mono(names, TEXT_MICRO)
+                    .text_color(p.text2())
+                    .into_any_element(),
+            )
+        }
     } else {
         None
     };
@@ -619,10 +683,12 @@ pub fn secrets_banner(
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .min_w_0()
                             .gap(px(8.))
                             .child(
                                 div()
@@ -630,13 +696,7 @@ pub fn secrets_banner(
                                     .text_color(p.warning())
                                     .child("⚠"),
                             )
-                            .child(
-                                ui.label(ui.l.f(
-                                    "ui.secrets_banner",
-                                    &[("count", &result.secrets.to_string())],
-                                ))
-                                .text_color(p.text()),
-                            ),
+                            .child(ui.label(summary).text_color(p.text())),
                     )
                     .child(
                         ui.btn_ghost(
@@ -644,6 +704,115 @@ pub fn secrets_banner(
                             ui.l.t("ui.inspect"),
                             this.focus.get("inspect-secrets", cx),
                         )
+                        .flex_none()
+                        .text_color(p.warning())
+                        .on_activate(cx, |this, _window, cx| {
+                            this.inspect = !this.inspect;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .children(detail)
+            .into_any_element(),
+    )
+}
+
+/// Versão compacta do banner de segredos para o Modo Mini (`380×320`).
+pub fn secrets_banner_compact(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    let result = s.result.as_ref()?;
+    if result.secrets == 0 {
+        return None;
+    }
+    let p = ui.p;
+    let summary = ui.l.f(
+        "ui.secrets_banner_compact",
+        &[("count", &result.secrets.to_string())],
+    );
+    let detail: Option<AnyElement> = if this.inspect {
+        let lang = ui.l.lang();
+        let lines: Vec<String> = if !result.redactions.is_empty() {
+            result
+                .redactions
+                .iter()
+                .map(|g| {
+                    let entries: Vec<String> =
+                        g.entries.iter().map(format_redaction_entry).collect();
+                    format!("{}: {}", g.source.label(lang), entries.join(", "))
+                })
+                .collect()
+        } else if !result.masked_labels.is_empty() {
+            vec![result.masked_labels.join(", ")]
+        } else {
+            vec![ui.l.t("ui.inspect_none").to_string()]
+        };
+        Some(
+            div()
+                .id("mini-secrets-inspect")
+                .max_h(px(64.))
+                .overflow_y_scroll()
+                .pt(px(4.))
+                .border_t_1()
+                .border_color(p.border())
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(
+                    lines
+                        .into_iter()
+                        .map(|line| ui.mono(line, TEXT_MICRO).text_color(p.text2())),
+                )
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_MICRO))
+                                    .text_color(p.warning())
+                                    .child("⚠"),
+                            )
+                            .child(ui.micro(summary).text_color(p.text()).min_w_0().truncate()),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "mini-inspect-secrets",
+                            ui.l.t("ui.inspect"),
+                            this.focus.get("mini-inspect-secrets", cx),
+                        )
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .text_size(px(TEXT_MICRO))
                         .text_color(p.warning())
                         .on_activate(cx, |this, _window, cx| {
                             this.inspect = !this.inspect;
@@ -689,6 +858,47 @@ pub fn fallback_log(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     )
 }
 
+/// Versão compacta do log de fallback para o Modo Mini (`380×320`).
+pub fn fallback_log_compact(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    let (failed, to) = s.result.as_ref()?.fell_back.as_ref()?;
+    let p = ui.p;
+    let title = ui.l.f("ui.fallback_compact", &[("to", to)]);
+    let detail = failed
+        .iter()
+        .map(|line| format!("{} ({})", line.from, line.reason))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(2.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .child(
+                ui.micro(title)
+                    .text_color(p.warning())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(!detail.is_empty(), |d| {
+                d.child(
+                    ui.mono(detail, TEXT_MICRO)
+                        .text_color(p.text2())
+                        .min_w_0()
+                        .truncate(),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
 /// Selo do topo do resultado: `Melhorado em 1.3s · Claude Code` ou `Fallback ativo · ...`.
 pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     let r = s.result.as_ref()?;
@@ -730,7 +940,8 @@ pub fn result_card(
     let Some(result) = &s.result else {
         return div().into_any_element();
     };
-    let long = result.text.chars().count() > 900;
+    let parsed = this.cached_markdown(&result.text);
+    let long = parsed.is_long;
     let head = div()
         .flex()
         .items_center()
@@ -795,7 +1006,7 @@ pub fn result_card(
             )
             .into_any_element()
     } else {
-        markdown::render(p, &ui.fonts, &result.text)
+        markdown::render_parsed(p, &ui.fonts, &parsed)
     };
     div()
         .flex()
@@ -1032,9 +1243,28 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
     list
 }
 
+/// Estilos disponíveis no seletor: oculta `Style::Custom` quando não há `custom_instructions` configuradas.
+pub fn available_styles(s: &AppState) -> Vec<Style> {
+    let has_custom = !s.settings.custom_instructions.trim().is_empty();
+    Style::ALL
+        .iter()
+        .copied()
+        .filter(|st| *st != Style::Custom || has_custom)
+        .collect()
+}
+
 /// Itens dos menus simples: `(rótulo, selecionado)`.
 pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     match pop {
+        Pop::Style => available_styles(s)
+            .into_iter()
+            .map(|st| {
+                (
+                    ui.l.t(style_key(st)).to_string(),
+                    s.settings.style == st.as_str(),
+                )
+            })
+            .collect(),
         Pop::Output => vec![
             (
                 ui.l.t("ui.output_auto").to_string(),
@@ -1093,11 +1323,10 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     }
 }
 
-fn matching_styles(ui: &Ui, query: &str) -> Vec<Style> {
+fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<Style> {
     let q = query.to_lowercase();
-    Style::ALL
-        .iter()
-        .copied()
+    available_styles(s)
+        .into_iter()
         .filter(|st| ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q))
         .collect()
 }
@@ -1116,7 +1345,7 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
         Pop::Cli => s.clis.len() + 1,
-        Pop::Style => matching_styles(&ui, &this.style_query).len(),
+        Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
 }
@@ -1193,10 +1422,13 @@ pub fn pop_apply(
             return;
         }
         Pop::Style => {
-            if let Some(style) = matching_styles(&items_ui, &this.style_query)
-                .get(index)
-                .copied()
-            {
+            let style = {
+                let s = this.st.read(cx);
+                matching_styles(&items_ui, s, &this.style_query)
+                    .get(index)
+                    .copied()
+            };
+            if let Some(style) = style {
                 this.st.update(cx, |s, cx| s.set_style(style, cx));
             }
         }
@@ -1802,7 +2034,7 @@ pub fn menu_popover(
 ) -> AnyElement {
     let p = ui.p;
     let items = if pop == Pop::Style {
-        matching_styles(ui, &this.style_query)
+        matching_styles(ui, s, &this.style_query)
             .into_iter()
             .map(|st| {
                 (
@@ -1993,4 +2225,19 @@ pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
             .text_color(p.danger())
             .into_any_element(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn available_styles_hides_custom_until_instructions_exist() {
+        let mut s = AppState::new();
+        assert!(!available_styles(&s).contains(&Style::Custom));
+        s.settings.custom_instructions = "   \n  ".into();
+        assert!(!available_styles(&s).contains(&Style::Custom));
+        s.settings.custom_instructions = "Always reply in bullet points.".into();
+        assert!(available_styles(&s).contains(&Style::Custom));
+    }
 }

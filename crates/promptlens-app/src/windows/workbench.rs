@@ -140,7 +140,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                     .on_activate(cx, move |this, window, cx| this.set_tab(tab, window, cx))
             }));
 
-    let projects = s.projects.iter().take(12).enumerate().map(|(i, project)| {
+    let projects = s.projects.iter().enumerate().map(|(i, project)| {
         let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
         let target = project.clone();
         div()

@@ -209,6 +209,74 @@ impl SavedAttachment {
     }
 }
 
+/// Texto de um anexo em UTF-8, mesmo que venha em UTF-16 com BOM ou com bytes inválidos,
+/// para que a máscara sempre enxergue o conteúdo.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Anexo de texto pronto para envio: quando segredos são encontrados, grava uma cópia
+/// temporária mascarada e a remove automaticamente no `Drop`.
+#[derive(Debug)]
+pub struct RedactedAttachment {
+    pub path: PathBuf,
+    pub report: crate::context::secrets::RedactionReport,
+    temp_path: Option<PathBuf>,
+}
+
+impl RedactedAttachment {
+    /// Lê um anexo de texto e aplica redação de segredos.
+    /// Se nenhum segredo for encontrado (ou se for imagem), mantém o caminho original.
+    pub fn prepare(attachment: &SavedAttachment) -> Result<Self, AttachmentError> {
+        if attachment.is_image() {
+            return Ok(Self {
+                path: attachment.path.clone(),
+                report: crate::context::secrets::RedactionReport {
+                    text: String::new(),
+                    count: 0,
+                    entries: Vec::new(),
+                },
+                temp_path: None,
+            });
+        }
+        let raw = decode_text(&std::fs::read(&attachment.path)?);
+        let report = crate::context::secrets::redact_file_detailed(&attachment.name, &raw);
+        if report.count == 0 {
+            return Ok(Self {
+                path: attachment.path.clone(),
+                report,
+                temp_path: None,
+            });
+        }
+        let dir = std::env::temp_dir().join("promptlens-redacted");
+        std::fs::create_dir_all(&dir)?;
+        let safe = sanitize_file_name(&attachment.name);
+        let temp_path = dir.join(format!("{}-{safe}", new_id()));
+        std::fs::write(&temp_path, &report.text)?;
+        Ok(Self {
+            path: temp_path.clone(),
+            report,
+            temp_path: Some(temp_path),
+        })
+    }
+}
+
+impl Drop for RedactedAttachment {
+    fn drop(&mut self) {
+        if let Some(path) = self.temp_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Pasta `attachments/` do diretório de dados.
 pub struct AttachmentStore {
     dir: PathBuf,
@@ -511,5 +579,41 @@ mod tests {
         for preset in ["claude-code", "agy-cli", "custom-cli"] {
             assert_eq!(image_support(&p(preset)), ImageSupport::None, "{preset}");
         }
+    }
+
+    #[test]
+    fn redacted_attachment_masks_secrets_and_cleans_temp_file_on_drop() {
+        let (_d, s) = store();
+        let raw = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        let saved = s.save("notes.txt", raw.as_bytes()).unwrap();
+        let temp_path = {
+            let prepared = RedactedAttachment::prepare(&saved).unwrap();
+            assert_eq!(prepared.report.count, 1);
+            assert_ne!(prepared.path, saved.path);
+            let on_disk = std::fs::read_to_string(&prepared.path).unwrap();
+            assert!(on_disk.contains("[REDACTED_OPENAI_API_KEY]"), "{on_disk}");
+            assert!(!on_disk.contains("abcdef1234567890"));
+            // original attachment remains untouched
+            assert_eq!(std::fs::read_to_string(&saved.path).unwrap(), raw);
+            prepared.path.clone()
+        };
+        assert!(
+            !temp_path.exists(),
+            "temp redacted attachment should be removed on drop"
+        );
+    }
+
+    #[test]
+    fn redacted_attachment_reuses_path_when_clean_or_image() {
+        let (_d, s) = store();
+        let clean = s.save("clean.txt", b"hello world").unwrap();
+        let prepared = RedactedAttachment::prepare(&clean).unwrap();
+        assert_eq!(prepared.report.count, 0);
+        assert_eq!(prepared.path, clean.path);
+
+        let img = s.save("pic.png", PNG).unwrap();
+        let prepared_img = RedactedAttachment::prepare(&img).unwrap();
+        assert_eq!(prepared_img.report.count, 0);
+        assert_eq!(prepared_img.path, img.path);
     }
 }

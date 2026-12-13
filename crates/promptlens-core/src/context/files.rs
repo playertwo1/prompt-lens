@@ -5,10 +5,11 @@
 
 use super::cancel::{CancellationToken, Cancelled};
 use fancy_regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const WALK_SKIP: &[&str] = &[
     ".git",
@@ -154,14 +155,14 @@ fn is_sensitive_name(name: &str) -> bool {
 /// tabelas de regras usadas em [`is_sensitive`].
 pub(super) fn sensitive_pathspecs() -> Vec<String> {
     let mut specs = Vec::new();
-    for name in SENSITIVE_EXACT {
-        specs.push(format!(":(exclude,glob,icase)**/{name}"));
-    }
     for prefix in SENSITIVE_PREFIXES {
         specs.push(format!(":(exclude,glob,icase)**/{prefix}*"));
     }
     for suffix in SENSITIVE_SUFFIXES {
         specs.push(format!(":(exclude,glob,icase)**/*{suffix}"));
+    }
+    for exact in SENSITIVE_EXACT {
+        specs.push(format!(":(exclude,glob,icase)**/{exact}"));
     }
     for glob in SENSITIVE_COMPOUND_GLOBS {
         specs.push(format!(":(exclude,glob,icase)**/{glob}"));
@@ -412,27 +413,62 @@ fn refused_name(rel: &str) -> bool {
     is_sensitive(rel) || is_agent_config(rel) || is_personal_notes(rel) || is_binary_path(rel)
 }
 
-/// Leitor confinado a uma raiz. Canonicaliza a raiz uma única vez, o que
-/// importa quando milhares de arquivos são lidos na mesma coleta.
+/// Leitor confinado a uma raiz. Canonicaliza a raiz uma única vez e guarda em
+/// cache os diretórios-pai já canonicalizados para evitar syscalls repetidas.
 pub struct Reader {
-    root: std::path::PathBuf,
-    real_root: Option<std::path::PathBuf>,
+    root: PathBuf,
+    real_root: Option<PathBuf>,
+    parent_cache: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
 impl Reader {
     pub fn new(root: &Path) -> Self {
+        Self::with_real_root(root, std::fs::canonicalize(root).ok())
+    }
+
+    pub(super) fn with_real_root(root: &Path, real_root: Option<PathBuf>) -> Self {
+        let mut cache = HashMap::new();
+        if let Some(ref rr) = real_root {
+            cache.insert(root.to_path_buf(), Some(rr.clone()));
+        }
         Self {
             root: root.to_path_buf(),
-            real_root: std::fs::canonicalize(root).ok(),
+            real_root,
+            parent_cache: Mutex::new(cache),
         }
     }
 
-    fn confined(&self, rel: &str) -> Option<std::path::PathBuf> {
+    fn canonical_parent(&self, parent: &Path) -> Option<PathBuf> {
+        {
+            let cache = self.parent_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = cache.get(parent) {
+                return cached.clone();
+            }
+        }
+        let resolved = std::fs::canonicalize(parent).ok();
+        let mut cache = self.parent_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.insert(parent.to_path_buf(), resolved.clone());
+        resolved
+    }
+
+    pub(super) fn confined(&self, rel: &str) -> Option<PathBuf> {
         if rel.contains("..") {
             return None;
         }
         let real_root = self.real_root.as_ref()?;
-        let real = std::fs::canonicalize(self.root.join(rel)).ok()?;
+        let full = self.root.join(rel);
+        let meta = std::fs::symlink_metadata(&full).ok()?;
+        // No Windows, `key.pem.`, `key.pem::$DATA` e nomes 8.3 abrem outro nome:
+        // nesses casos só o caminho canônico revela o arquivo real.
+        let alias = rel.ends_with(['.', ' ']) || rel.contains([':', '~']);
+        let real = if !meta.file_type().is_symlink() && !alias {
+            let parent = full.parent()?;
+            let file_name = full.file_name()?;
+            let real_parent = self.canonical_parent(parent)?;
+            real_parent.join(file_name)
+        } else {
+            std::fs::canonicalize(&full).ok()?
+        };
         let inside = real.strip_prefix(real_root).ok()?;
         // Um link `README.md -> .env` aponta para um nome recusado.
         let target_rel = inside.to_string_lossy().replace('\\', "/");
@@ -462,7 +498,10 @@ fn read_limited(path: &Path, max_bytes: usize) -> Option<String> {
     if buf.contains(&0) {
         return None;
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    match String::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(e) => Some(String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    }
 }
 
 /// Atalho de [`Reader::read_text`] para leituras avulsas.
