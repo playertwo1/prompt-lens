@@ -5,11 +5,11 @@ use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::widgets::{KeyboardControl as _, Ui, focus_ring};
+use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Pixels, SharedString, Size, Styled, WindowControlArea, canvas, div, point,
-    prelude::*, px,
+    AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
+    WindowControlArea, canvas, div, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -1502,10 +1502,17 @@ pub fn projects_popover(
     s: &AppState,
     width: f32,
     max_height: f32,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let filter = this.inp.project_filter.read(cx).value().to_string();
+    let filter_focused = this
+        .inp
+        .project_filter
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
     let entries = project_entries(s, &filter);
     let pinned: Vec<(usize, &Project)> = entries
         .iter()
@@ -1604,8 +1611,9 @@ pub fn projects_popover(
         .child(
             div().flex_none().px(px(10.)).py(px(8.)).child(
                 ui.field_frame()
-                    .border_color(p.primary())
-                    .shadow(focus_ring(p))
+                    .when(filter_focused, |d| {
+                        d.border_color(p.primary()).shadow(focus_ring(p))
+                    })
                     .child(
                         gpui_component::input::Input::new(&this.inp.project_filter)
                             .appearance(false)
@@ -1640,6 +1648,14 @@ pub fn projects_popover(
                             .child(ui.micro(ui.l.t("ui.recent")).text_color(p.muted())),
                     )
                     .children(recent.iter().map(|(i, pr)| row(*i, pr, false)))
+                })
+                .when(show_projects_empty(&filter, entries.is_empty()), |d| {
+                    d.child(
+                        div().px(px(10.)).py(px(10.)).child(
+                            ui.micro(ui.l.f("ui.projects_empty", &[("query", filter.trim())]))
+                                .text_color(p.muted()),
+                        ),
+                    )
                 })
                 .child(
                     ui.menu_row(
@@ -2111,16 +2127,70 @@ pub fn menu_popover(
         .into_any_element()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PopoverFocusItem {
+    ProjectFilter,
+    Key(String),
+}
+
+fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
+    !filter.trim().is_empty() && entries_empty
+}
+
+fn popover_focus_items(
+    pop: Pop,
+    ui: &Ui,
+    s: &AppState,
+    project_filter: &str,
+    style_query: &str,
+) -> Vec<PopoverFocusItem> {
+    match pop {
+        Pop::Projects => {
+            let entries = project_entries(s, project_filter);
+            let mut items = Vec::with_capacity(entries.len() * 2 + 3);
+            items.push(PopoverFocusItem::ProjectFilter);
+            for pr in entries
+                .iter()
+                .filter(|p| p.pinned)
+                .chain(entries.iter().filter(|p| !p.pinned))
+            {
+                items.push(PopoverFocusItem::Key(format!("pop-proj:{}", pr.key)));
+                items.push(PopoverFocusItem::Key(format!("pop-pin:{}", pr.key)));
+            }
+            items.push(PopoverFocusItem::Key("pop-proj-none".into()));
+            items.push(PopoverFocusItem::Key("pop-proj-add".into()));
+            items
+        }
+        Pop::Level => (0..LEVELS.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
+            .collect(),
+        Pop::Skills => (0..skill_entries(ui, s).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
+            .collect(),
+        Pop::Cli => (0..s.clis.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-cli:{i}")))
+            .chain(std::iter::once(PopoverFocusItem::Key("pop-cli-wt".into())))
+            .collect(),
+        Pop::Style => (0..matching_styles(ui, s, style_query).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+            .collect(),
+        other => (0..menu_items(ui, s, other).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+            .collect(),
+    }
+}
+
 /// Camada de popover: captura o foco/teclado enquanto está aberta e fecha ao clicar fora.
 pub fn overlay(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     mode: Mode,
-    viewport: Size<Pixels>,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let pop = this.pop?;
+    let viewport = window.viewport_size();
     let (pref_w, pref_max_h) = match pop {
         Pop::Projects => (380.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
@@ -2170,7 +2240,15 @@ pub fn overlay(
         OVERLAY_MARGIN,
     );
     let panel = match pop {
-        Pop::Projects => projects_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Projects => projects_popover(
+            this,
+            ui,
+            s,
+            placement.width,
+            placement.max_height,
+            window,
+            cx,
+        ),
         Pop::Level => level_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
@@ -2184,6 +2262,17 @@ pub fn overlay(
             cx,
         ),
     };
+    let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
+    let tab_order: Vec<FocusHandle> =
+        popover_focus_items(pop, ui, s, &project_filter_text, &this.style_query)
+            .into_iter()
+            .map(|item| match item {
+                PopoverFocusItem::ProjectFilter => {
+                    this.inp.project_filter.read(cx).focus_handle(cx)
+                }
+                PopoverFocusItem::Key(key) => this.focus.get(key, cx),
+            })
+            .collect();
     let anchored = div().absolute().left(px(placement.left));
     let anchored = match placement.vertical {
         VerticalEdge::Top(t) => anchored.top(px(t)),
@@ -2199,9 +2288,17 @@ pub fn overlay(
             .inset_0()
             .track_focus(&this.overlay_focus)
             .key_context("PromptLens Popover")
-            .capture_key_down(
-                cx.listener(|this, event, window, cx| this.on_overlay_key(event, window, cx)),
-            )
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let no_mods = !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform;
+                if event.keystroke.key == "tab" && no_mods {
+                    cx.stop_propagation();
+                    trap_modal_tab(&tab_order, event.keystroke.modifiers.shift, window, cx);
+                    return;
+                }
+                this.on_overlay_key(event, window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_pop(window, cx)),
@@ -2234,6 +2331,30 @@ pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{L, Lang};
+    use crate::theme::{DARK, Fonts};
+    use promptlens_core::cli_runner::{CliKind, DetectedCli};
+
+    fn test_ui() -> Ui {
+        Ui {
+            p: &DARK,
+            fonts: Fonts {
+                ui: "Inter".into(),
+                mono: "JetBrains Mono".into(),
+            },
+            l: L(Lang::PtBr),
+        }
+    }
+
+    fn make_project(key: &str, name: &str, pinned: bool) -> Project {
+        Project {
+            key: key.into(),
+            path: format!("C:\\dev\\{name}"),
+            name: name.into(),
+            pinned,
+            last_used_ms: 0,
+        }
+    }
 
     #[test]
     fn available_styles_hides_custom_until_instructions_exist() {
@@ -2243,5 +2364,119 @@ mod tests {
         assert!(!available_styles(&s).contains(&Style::Custom));
         s.settings.custom_instructions = "Always reply in bullet points.".into();
         assert!(available_styles(&s).contains(&Style::Custom));
+    }
+
+    #[test]
+    fn projects_popover_focus_order_includes_filter_pinned_recent_pins_and_fallbacks() {
+        let ui = test_ui();
+        let mut s = AppState::new();
+        s.projects = vec![
+            make_project("rec-1", "thermobook", false),
+            make_project("pin-1", "prompt-lens", true),
+        ];
+
+        assert_eq!(
+            popover_focus_items(Pop::Projects, &ui, &s, "", ""),
+            vec![
+                PopoverFocusItem::ProjectFilter,
+                PopoverFocusItem::Key("pop-proj:pin-1".into()),
+                PopoverFocusItem::Key("pop-pin:pin-1".into()),
+                PopoverFocusItem::Key("pop-proj:rec-1".into()),
+                PopoverFocusItem::Key("pop-pin:rec-1".into()),
+                PopoverFocusItem::Key("pop-proj-none".into()),
+                PopoverFocusItem::Key("pop-proj-add".into()),
+            ]
+        );
+
+        assert_eq!(
+            popover_focus_items(Pop::Projects, &ui, &s, "no-such-project", ""),
+            vec![
+                PopoverFocusItem::ProjectFilter,
+                PopoverFocusItem::Key("pop-proj-none".into()),
+                PopoverFocusItem::Key("pop-proj-add".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_popovers_focus_order_matches_visible_controls() {
+        let ui = test_ui();
+        let mut s = AppState::new();
+        s.clis = vec![
+            DetectedCli {
+                kind: CliKind::ClaudeCode,
+                binary: "claude".into(),
+                path: std::path::PathBuf::from("claude"),
+            },
+            DetectedCli {
+                kind: CliKind::Codex,
+                binary: "codex".into(),
+                path: std::path::PathBuf::from("codex"),
+            },
+        ];
+        s.history_projects = vec!["C:/dev/prompt-lens".into()];
+        s.history_models = vec!["claude-sonnet".into()];
+
+        assert_eq!(
+            popover_focus_items(Pop::Level, &ui, &s, "", ""),
+            (0..5)
+                .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Skills, &ui, &s, "", ""),
+            (0..skill_entries(&ui, &s).len())
+                .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Cli, &ui, &s, "", ""),
+            vec![
+                PopoverFocusItem::Key("pop-cli:0".into()),
+                PopoverFocusItem::Key("pop-cli:1".into()),
+                PopoverFocusItem::Key("pop-cli-wt".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Style, &ui, &s, "", "zzz-no-match"),
+            Vec::<PopoverFocusItem>::new()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Output, &ui, &s, "", ""),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+                PopoverFocusItem::Key("pop-menu:2".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Structure, &ui, &s, "", ""),
+            (0..menu_items(&ui, &s, Pop::Structure).len())
+                .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::HistoryProject, &ui, &s, "", ""),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::HistoryModel, &ui, &s, "", ""),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn projects_empty_search_state_only_triggers_for_non_empty_query_with_zero_matches() {
+        assert!(!show_projects_empty("", true));
+        assert!(!show_projects_empty("   ", true));
+        assert!(!show_projects_empty("prompt", false));
+        assert!(show_projects_empty("prompt", true));
+        assert!(show_projects_empty("  prompt  ", true));
     }
 }

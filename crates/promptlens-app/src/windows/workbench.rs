@@ -86,7 +86,7 @@ pub fn render(
                         .child(content),
                 ),
         )
-        .children(overlay(this, ui, s, Mode::Workbench, viewport, cx))
+        .children(overlay(this, ui, s, Mode::Workbench, window, cx))
         .children(models::provider_modal(this, ui, s, viewport, cx))
         .into_any_element()
 }

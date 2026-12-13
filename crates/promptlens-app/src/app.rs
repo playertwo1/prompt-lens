@@ -1323,14 +1323,26 @@ impl PromptLens {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
+        self.focus_pop_container(pop, window, cx);
+        cx.notify();
+    }
+
+    fn focus_pop_container(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
         if pop == Pop::Projects {
-            self.inp
+            if !self
+                .inp
                 .project_filter
-                .update(cx, |input, cx| input.focus(window, cx));
-        } else {
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                self.inp
+                    .project_filter
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        } else if !self.overlay_focus.is_focused(window) {
             self.overlay_focus.focus(window, cx);
         }
-        cx.notify();
     }
 
     pub fn close_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1769,13 +1781,26 @@ impl PromptLens {
         match key {
             "down" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + 1) % count;
+                self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
             "up" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + count - 1) % count;
+                self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
-            "enter" if no_mods => {
+            "enter"
+                if no_mods
+                    && should_capture_popover_enter(
+                        pop,
+                        self.overlay_focus.is_focused(window),
+                        self.inp
+                            .project_filter
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                    ) =>
+            {
                 cx.stop_propagation();
                 if count > 0 {
                     crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx);
@@ -2143,6 +2168,14 @@ fn escape_action(
     }
 }
 
+fn should_capture_popover_enter(
+    pop: Pop,
+    overlay_focused: bool,
+    project_filter_focused: bool,
+) -> bool {
+    overlay_focused || (pop == Pop::Projects && project_filter_focused)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2317,5 +2350,19 @@ mod tests {
         assert_eq!(taken.composer, "draft idea");
         assert!(taken.excluded.contains("ctx-1"));
         assert!(take_session_snapshot().is_none());
+    }
+
+    #[test]
+    fn popover_capture_enter_only_runs_for_overlay_or_project_filter_focus() {
+        assert!(should_capture_popover_enter(Pop::Projects, false, true));
+        assert!(should_capture_popover_enter(Pop::Projects, true, false));
+        assert!(!should_capture_popover_enter(Pop::Projects, false, false));
+
+        assert!(should_capture_popover_enter(Pop::Level, true, false));
+        assert!(!should_capture_popover_enter(Pop::Level, false, false));
+        assert!(!should_capture_popover_enter(Pop::Level, false, true));
+
+        assert!(should_capture_popover_enter(Pop::Cli, true, false));
+        assert!(!should_capture_popover_enter(Pop::Cli, false, false));
     }
 }
