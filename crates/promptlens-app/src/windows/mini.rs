@@ -7,7 +7,8 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, window_close,
+    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, truncation_banner,
+    window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -201,11 +202,27 @@ fn body(
         .appearance(false)
         .bordered(false);
     let status: Option<AnyElement> = if busy {
-        Some(
-            ui.micro(ui.l.t("ui.mini_working"))
-                .text_color(p.primary())
-                .into_any_element(),
-        )
+        if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
+            Some(
+                div()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.card())
+                    .px(px(10.))
+                    .py(px(8.))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(p.text())
+                    .child(st.text.clone())
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                ui.micro(ui.l.t("ui.mini_working"))
+                    .text_color(p.primary())
+                    .into_any_element(),
+            )
+        }
     } else if let Phase::Failed(message) = &s.phase {
         Some(
             div()
@@ -262,7 +279,8 @@ fn body(
                 .child(el)
         }))
         .when(has_result, |d| {
-            d.children(secrets_banner_compact(this, ui, s, cx))
+            d.children(truncation_banner(ui, s))
+                .children(secrets_banner_compact(this, ui, s, cx))
                 .children(fallback_log_compact(ui, s))
         })
         .children(s.result.as_ref().filter(|_| has_result).map(|result| {

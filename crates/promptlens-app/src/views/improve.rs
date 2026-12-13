@@ -6,7 +6,8 @@ use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
-    quick_pills, result_badge, result_card, secrets_banner, structure_label, style_key,
+    quick_pills, result_badge, result_card, secrets_banner, streaming_badge, structure_label,
+    style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -358,7 +359,7 @@ fn right_column(
     let p = ui.p;
     let has_result = s.has_visible_result();
     let body: AnyElement = if s.phase.busy() {
-        progress_view(this, ui, s, cx)
+        progress_view(this, ui, s, true, cx)
     } else if has_result {
         div()
             .flex()
@@ -366,6 +367,7 @@ fn right_column(
             .flex_1()
             .min_h_0()
             .gap(px(8.))
+            .children(truncation_banner(ui, s))
             .children(secrets_banner(this, ui, s, cx))
             .children(fallback_log(ui, s))
             .child(
@@ -459,7 +461,9 @@ fn right_column(
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .children(if has_result {
+                        .children(if s.phase.busy() {
+                            streaming_badge(ui, s)
+                        } else if has_result {
                             result_badge(ui, s)
                         } else {
                             None

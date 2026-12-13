@@ -10,6 +10,7 @@ use crate::error::{ErrorCode, LlmError};
 use crate::presets::Profile;
 use crate::presets::{ProviderKind, effective_base_url, effective_model, preset_or_custom};
 use crate::prompts::strip_think;
+use crate::stream::{CompletionOutput, StreamEvent, StreamSender, ThinkFilter, Utf8Decoder};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -131,6 +132,7 @@ pub fn build_request(
                 "max_tokens": cfg.max_tokens,
                 "system": system,
                 "messages": [{"role": "user", "content": content}],
+                "stream": true,
             });
             Ok(HttpRequest { url, headers, body })
         }
@@ -154,6 +156,7 @@ pub fn build_request(
                     {"role": "system", "content": system},
                     {"role": "user", "content": content},
                 ],
+                "stream": true,
             });
             body[token_limit_field(&cfg.base_url)] = json!(cfg.max_tokens);
             Ok(HttpRequest { url, headers, body })
@@ -210,13 +213,15 @@ fn anthropic_text(v: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Interpreta a resposta HTTP: erros, recusa, corte por limite de tokens e extração do texto.
+/// Interpreta a resposta HTTP JSON (não-streaming): erros, recusa, corte por limite de tokens e
+/// extração do texto. Respostas cortadas por `max_tokens`/`length` preservam o texto gerado com
+/// `truncated = true`.
 pub fn parse_response(
     provider: ProviderKind,
     status: u16,
     status_text: &str,
     body: &str,
-) -> Result<String, LlmError> {
+) -> Result<CompletionOutput, LlmError> {
     if !(200..300).contains(&status) {
         let code = if status == 429 {
             ErrorCode::RateLimited
@@ -241,18 +246,184 @@ pub fn parse_response(
             .and_then(Value::as_str)
             == Some("length")
     };
-    if cut_off {
-        return Err(LlmError::new(ErrorCode::ActionFailed, "error.cut_off"));
-    }
     let text = strip_think(&if anthropic {
         anthropic_text(&v)
     } else {
         openai_text(&v)
     });
     if text.is_empty() {
-        return Err(LlmError::new(ErrorCode::ActionFailed, "error.empty_answer"));
+        let key = if cut_off {
+            "error.cut_off"
+        } else {
+            "error.empty_answer"
+        };
+        return Err(LlmError::new(ErrorCode::ActionFailed, key));
     }
-    Ok(text)
+    Ok(CompletionOutput {
+        text,
+        truncated: cut_off,
+    })
+}
+
+fn openai_delta_text(v: &Value) -> String {
+    match v.pointer("/choices/0/delta/content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+#[derive(Default)]
+struct SseState {
+    text: String,
+    truncated: bool,
+    done: bool,
+    saw_data: bool,
+    think: ThinkFilter,
+}
+
+impl SseState {
+    fn emit_delta(&mut self, raw: &str, stream: Option<&StreamSender>) {
+        if raw.is_empty() {
+            return;
+        }
+        let visible = self.think.push(raw);
+        if !visible.is_empty() {
+            self.text.push_str(&visible);
+            if let Some(tx) = stream {
+                let _ = tx.send(StreamEvent::Delta(visible));
+            }
+        }
+    }
+
+    fn process_line(
+        &mut self,
+        provider: ProviderKind,
+        raw_line: &str,
+        stream: Option<&StreamSender>,
+    ) -> Result<(), LlmError> {
+        let line = raw_line.trim_end_matches('\r');
+        let Some(rest) = line.strip_prefix("data:") else {
+            return Ok(());
+        };
+        let payload = rest.strip_prefix(' ').unwrap_or(rest).trim();
+        if payload.is_empty() {
+            return Ok(());
+        }
+        self.saw_data = true;
+        if payload == "[DONE]" {
+            self.done = true;
+            return Ok(());
+        }
+        let v: Value = serde_json::from_str(payload)
+            .map_err(|_| LlmError::new(ErrorCode::Unavailable, "error.bad_response"))?;
+        match provider {
+            ProviderKind::Anthropic => {
+                let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+                match kind {
+                    "content_block_delta" => {
+                        if v.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta")
+                            && let Some(t) = v.pointer("/delta/text").and_then(Value::as_str)
+                        {
+                            self.emit_delta(t, stream);
+                        }
+                    }
+                    "message_delta" => {
+                        match v.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                            Some("refusal") => {
+                                return Err(LlmError::new(
+                                    ErrorCode::ActionFailed,
+                                    "error.refused",
+                                ));
+                            }
+                            Some("max_tokens") => {
+                                self.truncated = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    "message_stop" => {
+                        self.done = true;
+                    }
+                    "error" => {
+                        let msg = v
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("stream error");
+                        return Err(LlmError::new(ErrorCode::ActionFailed, "error.http")
+                            .with_detail(msg.to_string()));
+                    }
+                    _ => {}
+                }
+            }
+            ProviderKind::OpenAi => {
+                if v.get("error").is_some() {
+                    let msg = http_error_message(payload, "stream error");
+                    return Err(
+                        LlmError::new(ErrorCode::ActionFailed, "error.http").with_detail(msg)
+                    );
+                }
+                let delta = openai_delta_text(&v);
+                if !delta.is_empty() {
+                    self.emit_delta(&delta, stream);
+                }
+                if v.pointer("/choices/0/finish_reason")
+                    .and_then(Value::as_str)
+                    == Some("length")
+                {
+                    self.truncated = true;
+                }
+            }
+            ProviderKind::Cli => {}
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, stream: Option<&StreamSender>) -> Result<CompletionOutput, LlmError> {
+        let tail = self.think.finish();
+        if !tail.is_empty() {
+            self.text.push_str(&tail);
+            if let Some(tx) = stream {
+                let _ = tx.send(StreamEvent::Delta(tail));
+            }
+        }
+        if self.truncated
+            && let Some(tx) = stream
+        {
+            let _ = tx.send(StreamEvent::Truncated);
+        }
+        let text = self.text.trim().to_string();
+        if text.is_empty() {
+            let key = if !self.saw_data {
+                "error.bad_response"
+            } else if self.truncated {
+                "error.cut_off"
+            } else {
+                "error.empty_answer"
+            };
+            let code = if !self.saw_data {
+                ErrorCode::Unavailable
+            } else {
+                ErrorCode::ActionFailed
+            };
+            return Err(LlmError::new(code, key));
+        }
+        Ok(CompletionOutput {
+            text,
+            truncated: self.truncated,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyMode {
+    Detect,
+    Sse,
+    Json,
 }
 
 fn map_transport_error(e: reqwest::Error) -> LlmError {
@@ -297,6 +468,149 @@ async fn send(
     Ok((status.as_u16(), reason, text))
 }
 
+async fn send_streaming(
+    client: &reqwest::Client,
+    provider: ProviderKind,
+    req: &HttpRequest,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
+) -> Result<CompletionOutput, LlmError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut rb = client.post(&req.url).timeout(timeout);
+    for (k, v) in &req.headers {
+        rb = rb.header(k, v);
+    }
+    rb = rb.body(req.body.to_string());
+    let mut resp = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled")),
+        () = tokio::time::sleep_until(deadline) => return Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout")),
+        res = rb.send() => res.map_err(map_transport_error)?,
+    };
+    let status = resp.status();
+    let status_u16 = status.as_u16();
+    let reason = status.canonical_reason().unwrap_or("").to_string();
+    if !(200..300).contains(&status_u16) {
+        let body = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled")),
+            () = tokio::time::sleep_until(deadline) => return Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout")),
+            res = resp.text() => res.map_err(map_transport_error)?,
+        };
+        return parse_response(provider, status_u16, &reason, &body);
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut mode = if content_type.contains("text/event-stream") {
+        BodyMode::Sse
+    } else if content_type.contains("application/json") {
+        BodyMode::Json
+    } else {
+        BodyMode::Detect
+    };
+
+    let mut decoder = Utf8Decoder::new();
+    let mut line_buf = String::new();
+    let mut json_buf = String::new();
+    let mut sse = SseState::default();
+
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled")),
+            () = tokio::time::sleep_until(deadline) => return Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout")),
+            res = resp.chunk() => res.map_err(map_transport_error)?,
+        };
+        let Some(bytes) = chunk else {
+            break;
+        };
+        let text = decoder.push(&bytes);
+        if text.is_empty() {
+            continue;
+        }
+        if mode == BodyMode::Detect {
+            line_buf.push_str(&text);
+            let trimmed = line_buf.trim_start();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                mode = BodyMode::Json;
+                json_buf.push_str(&line_buf);
+                line_buf.clear();
+                continue;
+            }
+            mode = BodyMode::Sse;
+        } else if mode == BodyMode::Json {
+            json_buf.push_str(&text);
+            continue;
+        } else {
+            line_buf.push_str(&text);
+        }
+
+        while let Some(nl) = line_buf.find('\n') {
+            let line = line_buf[..nl].to_string();
+            line_buf.drain(..=nl);
+            sse.process_line(provider, &line, stream)?;
+            if sse.done {
+                break;
+            }
+        }
+        if sse.done {
+            break;
+        }
+    }
+
+    if cancel.is_cancelled() {
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
+
+    let trailing = decoder.finish();
+    if mode == BodyMode::Detect {
+        line_buf.push_str(&trailing);
+        let trimmed = line_buf.trim_start();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            mode = BodyMode::Json;
+            json_buf = std::mem::take(&mut line_buf);
+        } else {
+            mode = BodyMode::Sse;
+        }
+    } else if mode == BodyMode::Json {
+        json_buf.push_str(&trailing);
+    } else {
+        line_buf.push_str(&trailing);
+    }
+
+    if mode == BodyMode::Json {
+        let out = parse_response(provider, status_u16, &reason, &json_buf)?;
+        if let Some(tx) = stream {
+            if !out.text.is_empty() {
+                let _ = tx.send(StreamEvent::Delta(out.text.clone()));
+            }
+            if out.truncated {
+                let _ = tx.send(StreamEvent::Truncated);
+            }
+        }
+        return Ok(out);
+    }
+
+    if !sse.done && !line_buf.is_empty() {
+        for line in line_buf.split('\n') {
+            sse.process_line(provider, line, stream)?;
+            if sse.done {
+                break;
+            }
+        }
+    }
+    sse.finish(stream)
+}
+
 /// Completa um prompt em um provedor de API.
 pub async fn complete(
     client: &reqwest::Client,
@@ -305,13 +619,26 @@ pub async fn complete(
     user: &str,
     images: &[ImageData],
     timeout: Duration,
-) -> Result<String, LlmError> {
-    let req = build_request(cfg, system, user, images)?;
-    let (status, reason, body) = send(client, reqwest::Method::POST, &req, timeout, true).await?;
-    parse_response(cfg.provider, status, &reason, &body)
+) -> Result<CompletionOutput, LlmError> {
+    complete_cancellable(
+        client,
+        cfg,
+        system,
+        user,
+        images,
+        timeout,
+        &CancellationToken::new(),
+        None,
+    )
+    .await
 }
 
-/// Igual a [`complete`], mas aborta imediatamente a requisição HTTP quando `cancel` é disparado.
+/// Igual a [`complete`], mas aborta imediatamente a requisição HTTP quando `cancel` é disparado
+/// e emite eventos incrementais em `stream`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Assinatura paralela a `complete` com cancelamento e canal de streaming opcionais."
+)]
 pub async fn complete_cancellable(
     client: &reqwest::Client,
     cfg: &ApiConfig,
@@ -320,20 +647,13 @@ pub async fn complete_cancellable(
     images: &[ImageData],
     timeout: Duration,
     cancel: &CancellationToken,
-) -> Result<String, LlmError> {
+    stream: Option<&StreamSender>,
+) -> Result<CompletionOutput, LlmError> {
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
     let req = build_request(cfg, system, user, images)?;
-    let (status, reason, body) = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled")),
-        res = send(client, reqwest::Method::POST, &req, timeout, true) => res?,
-    };
-    if cancel.is_cancelled() {
-        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
-    }
-    parse_response(cfg.provider, status, &reason, &body)
+    send_streaming(client, cfg.provider, &req, timeout, cancel, stream).await
 }
 
 // ---------------------------------------------------------------------------
@@ -438,31 +758,67 @@ pub(crate) mod testing {
     #[derive(Clone)]
     pub struct Canned {
         pub status: u16,
-        pub body: String,
+        pub content_type: String,
+        pub chunks: Vec<Vec<u8>>,
         /// Espera antes de responder (simula um modelo lento).
         pub delay: Duration,
+        /// Espera entre chunks (simula streaming lento).
+        pub chunk_delay: Duration,
     }
 
     impl Canned {
         pub fn ok(body: &str) -> Self {
             Self {
                 status: 200,
-                body: body.to_string(),
+                content_type: "application/json".to_string(),
+                chunks: vec![body.as_bytes().to_vec()],
                 delay: Duration::ZERO,
+                chunk_delay: Duration::ZERO,
             }
         }
         pub fn status(status: u16, body: &str) -> Self {
             Self {
                 status,
-                body: body.to_string(),
+                content_type: "application/json".to_string(),
+                chunks: vec![body.as_bytes().to_vec()],
                 delay: Duration::ZERO,
+                chunk_delay: Duration::ZERO,
             }
         }
         pub fn slow(delay: Duration) -> Self {
             Self {
                 status: 200,
-                body: "{}".to_string(),
+                content_type: "application/json".to_string(),
+                chunks: vec![b"{}".to_vec()],
                 delay,
+                chunk_delay: Duration::ZERO,
+            }
+        }
+        pub fn sse(chunks: Vec<&str>) -> Self {
+            Self {
+                status: 200,
+                content_type: "text/event-stream".to_string(),
+                chunks: chunks.into_iter().map(|s| s.as_bytes().to_vec()).collect(),
+                delay: Duration::ZERO,
+                chunk_delay: Duration::ZERO,
+            }
+        }
+        pub fn sse_bytes(chunks: Vec<Vec<u8>>, chunk_delay: Duration) -> Self {
+            Self {
+                status: 200,
+                content_type: "text/event-stream".to_string(),
+                chunks,
+                delay: Duration::ZERO,
+                chunk_delay,
+            }
+        }
+        pub fn plain(body: &str) -> Self {
+            Self {
+                status: 200,
+                content_type: "text/plain".to_string(),
+                chunks: vec![body.as_bytes().to_vec()],
+                delay: Duration::ZERO,
+                chunk_delay: Duration::ZERO,
             }
         }
     }
@@ -509,15 +865,24 @@ pub(crate) mod testing {
         }
         thread::sleep(canned.delay);
         let reason = if canned.status == 200 { "OK" } else { "Error" };
-        let resp = format!(
-            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-            canned.status,
-            reason,
-            canned.body.len(),
-            canned.body
+        let total_len: usize = canned.chunks.iter().map(Vec::len).sum();
+        let head = format!(
+            "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            canned.status, reason, canned.content_type, total_len
         );
-        let _ = stream.write_all(resp.as_bytes());
+        if stream.write_all(head.as_bytes()).is_err() {
+            return;
+        }
         let _ = stream.flush();
+        for (idx, chunk) in canned.chunks.iter().enumerate() {
+            if idx > 0 && !canned.chunk_delay.is_zero() {
+                thread::sleep(canned.chunk_delay);
+            }
+            if stream.write_all(chunk).is_err() {
+                return;
+            }
+            let _ = stream.flush();
+        }
     }
 
     /// Sobe um servidor em `127.0.0.1:<porta livre>`; cada conexão recebe a próxima resposta da
@@ -636,6 +1001,7 @@ mod tests {
                 .contains(&("authorization".into(), "Bearer k-123".into()))
         );
         assert_eq!(r.body["max_completion_tokens"], 8000);
+        assert_eq!(r.body["stream"], true);
         assert!(r.body.get("max_tokens").is_none());
         assert_eq!(
             r.body["messages"][0],
@@ -702,6 +1068,7 @@ mod tests {
         );
         assert_eq!(r.body["system"], "SYS");
         assert_eq!(r.body["max_tokens"], 8000);
+        assert_eq!(r.body["stream"], true);
         let content = &r.body["messages"][0]["content"];
         assert_eq!(content[0]["type"], "image");
         assert_eq!(
@@ -744,17 +1111,17 @@ mod tests {
         let openai = r#"{"choices":[{"message":{"content":"<think>x</think> Do it. "},"finish_reason":"stop"}]}"#;
         assert_eq!(
             parse_response(ProviderKind::OpenAi, 200, "OK", openai).unwrap(),
-            "Do it."
+            CompletionOutput::complete("Do it.")
         );
         let parts = r#"{"choices":[{"message":{"content":[{"type":"text","text":"A"},{"type":"text","text":"B"}]}}]}"#;
         assert_eq!(
             parse_response(ProviderKind::OpenAi, 200, "OK", parts).unwrap(),
-            "AB"
+            CompletionOutput::complete("AB")
         );
         let anthropic = r#"{"content":[{"type":"text","text":"Hello "},{"type":"tool_use"},{"type":"text","text":"world"}],"stop_reason":"end_turn"}"#;
         assert_eq!(
             parse_response(ProviderKind::Anthropic, 200, "OK", anthropic).unwrap(),
-            "Hello world"
+            CompletionOutput::complete("Hello world")
         );
     }
 
@@ -811,17 +1178,20 @@ mod tests {
         );
         let cut = r#"{"content":[{"type":"text","text":"half"}],"stop_reason":"max_tokens"}"#;
         assert_eq!(
-            parse_response(ProviderKind::Anthropic, 200, "OK", cut)
+            parse_response(ProviderKind::Anthropic, 200, "OK", cut).unwrap(),
+            CompletionOutput::truncated("half")
+        );
+        let cut_empty = r#"{"content":[],"stop_reason":"max_tokens"}"#;
+        assert_eq!(
+            parse_response(ProviderKind::Anthropic, 200, "OK", cut_empty)
                 .unwrap_err()
                 .message,
             "error.cut_off"
         );
         let cut = r#"{"choices":[{"message":{"content":"half"},"finish_reason":"length"}]}"#;
         assert_eq!(
-            parse_response(ProviderKind::OpenAi, 200, "OK", cut)
-                .unwrap_err()
-                .message,
-            "error.cut_off"
+            parse_response(ProviderKind::OpenAi, 200, "OK", cut).unwrap(),
+            CompletionOutput::truncated("half")
         );
         let empty =
             r#"{"choices":[{"message":{"content":"<think>only</think>"},"finish_reason":"stop"}]}"#;
@@ -871,10 +1241,11 @@ mod tests {
         let out = complete(&client, &c, "SYS", "USR", &[], Duration::from_secs(5))
             .await
             .unwrap();
-        assert_eq!(out, "Improved.");
+        assert_eq!(out, CompletionOutput::complete("Improved."));
         let seen = server.requests.lock().unwrap().join("\n");
         assert!(seen.starts_with("POST /v1/chat/completions"), "{seen}");
         assert!(seen.contains(r#""max_tokens":1024"#));
+        assert!(seen.contains(r#""stream":true"#));
         assert!(!seen.to_lowercase().contains("temperature"));
     }
 
@@ -951,14 +1322,162 @@ mod tests {
             trigger.cancel();
         });
         let started = std::time::Instant::now();
-        let err = complete_cancellable(&client, &c, "S", "U", &[], Duration::from_secs(60), &token)
-            .await
-            .unwrap_err();
+        let err = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(60),
+            &token,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Cancelled);
         assert!(
             started.elapsed() < Duration::from_millis(200),
             "took {:?}",
             started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_sse_streams_deltas_filters_think_and_preserves_truncation() {
+        let sse = Canned::sse(vec![
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"nk>segredo</think>\\n\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Olá \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"mundo\"},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ]);
+        let server = serve(vec![sse]);
+        let c = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", server.base),
+            model: "m".into(),
+            api_key: None,
+            max_tokens: 100,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = complete_cancellable(
+            &build_client().unwrap(),
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            Some(&tx),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, CompletionOutput::truncated("Olá mundo"));
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            events.push(ev);
+        }
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::Delta("Olá ".into()),
+                StreamEvent::Delta("mundo".into()),
+                StreamEvent::Truncated,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_sse_streams_deltas_and_handles_max_tokens() {
+        let sse = Canned::sse(vec![
+            "event: message_start\ndata: {\"type\":\"message_start\"}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Parte 1 \"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Parte 2\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ]);
+        let server = serve(vec![sse]);
+        let c = ApiConfig {
+            provider: ProviderKind::Anthropic,
+            base_url: server.base.clone(),
+            model: "claude-sonnet".into(),
+            api_key: Some("k".into()),
+            max_tokens: 100,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = complete_cancellable(
+            &build_client().unwrap(),
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            Some(&tx),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, CompletionOutput::truncated("Parte 1 Parte 2"));
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            events.push(ev);
+        }
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::Delta("Parte 1 ".into()),
+                StreamEvent::Delta("Parte 2".into()),
+                StreamEvent::Truncated,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sse_handles_utf8_split_across_tcp_chunks_and_plain_json_fallback() {
+        let full =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ação — 🚀\"}}]}\n\ndata: [DONE]\n\n";
+        let bytes = full.as_bytes();
+        // Divide em pedaços de 3 bytes para cortar no meio de sequências UTF-8 e linhas SSE.
+        let pieces: Vec<Vec<u8>> = bytes.chunks(3).map(<[u8]>::to_vec).collect();
+        let server = serve(vec![
+            Canned::sse_bytes(pieces, Duration::ZERO),
+            Canned::plain(
+                r#"{"choices":[{"message":{"content":"Sem stream"},"finish_reason":"stop"}]}"#,
+            ),
+        ]);
+        let c = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", server.base),
+            model: "m".into(),
+            api_key: None,
+            max_tokens: 100,
+        };
+        let client = build_client().unwrap();
+        let out = complete(&client, &c, "S", "U", &[], Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(out, CompletionOutput::complete("ação — 🚀"));
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let fallback = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            Some(&tx),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fallback, CompletionOutput::complete("Sem stream"));
+        drop(tx);
+        assert_eq!(
+            rx.recv().await,
+            Some(StreamEvent::Delta("Sem stream".into()))
         );
     }
 

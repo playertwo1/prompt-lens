@@ -18,7 +18,7 @@ use promptlens_core::attachments::{AttachmentStore, SavedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
-use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
+use promptlens_core::fallback::{Attempt, FallbackOn, StreamEvent, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{KeySource, Profile, secret_key_name};
 use promptlens_core::prompts::Style;
@@ -30,6 +30,7 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
 use promptlens_core::storage::{Project, Settings, new_id, normalize_project_key, now_ms};
+use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::set_autostart;
 use promptlens_platform::opener::OpenRequest;
@@ -161,6 +162,68 @@ pub struct FallbackLine {
     pub reason: String,
 }
 
+/// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
+pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
+
+/// Estado efêmero da resposta em transmissão ao vivo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamingState {
+    pub profile_id: String,
+    pub model: String,
+    pub text: String,
+    pub started_at: std::time::Instant,
+    pub truncated: bool,
+}
+
+/// Agrupa deltas em rajadas de 30 ms, liberando imediatamente `Started`, `Reset` e `Truncated`.
+#[derive(Debug, Default)]
+pub struct StreamBatcher {
+    events: Vec<StreamEvent>,
+    pending_delta: String,
+    last_flush: Option<std::time::Instant>,
+}
+
+impl StreamBatcher {
+    pub fn push(&mut self, event: StreamEvent, now: std::time::Instant) -> bool {
+        match event {
+            StreamEvent::Delta(chunk) => {
+                self.pending_delta.push_str(&chunk);
+                self.last_flush
+                    .is_none_or(|t| now.saturating_duration_since(t) >= STREAM_BATCH_CADENCE)
+            }
+            StreamEvent::Reset => {
+                self.pending_delta.clear();
+                self.events.push(StreamEvent::Reset);
+                true
+            }
+            other @ (StreamEvent::Started { .. } | StreamEvent::Truncated) => {
+                self.flush_pending_delta();
+                self.events.push(other);
+                true
+            }
+        }
+    }
+
+    fn flush_pending_delta(&mut self) {
+        if !self.pending_delta.is_empty() {
+            let text = std::mem::take(&mut self.pending_delta);
+            self.events.push(StreamEvent::Delta(text));
+        }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.events.is_empty() || !self.pending_delta.is_empty()
+    }
+
+    pub fn take_batch(&mut self, now: std::time::Instant) -> Vec<StreamEvent> {
+        self.flush_pending_delta();
+        if !self.events.is_empty() {
+            self.last_flush = Some(now);
+        }
+        std::mem::take(&mut self.events)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Enhanced {
     pub text: String,
@@ -169,6 +232,8 @@ pub struct Enhanced {
     pub profile_id: Option<String>,
     pub ms: u64,
     pub bypassed: bool,
+    /// `true` quando o provedor parou por limite de tokens e o texto parcial foi preservado.
+    pub truncated: bool,
     pub quick: QuickSel,
     /// `Some` quando outro modelo da cadeia respondeu depois de falhas.
     pub fell_back: Option<(Vec<FallbackLine>, String)>,
@@ -243,6 +308,7 @@ pub struct AppState {
     ctx_cancel: Option<CancellationToken>,
 
     pub phase: Phase,
+    pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
     enhance_gen: u64,
@@ -387,6 +453,7 @@ impl AppState {
             ctx_gen: 0,
             ctx_cancel: None,
             phase: Phase::Idle,
+            stream: None,
             result: None,
             undo: Vec::new(),
             enhance_gen: 0,
@@ -1231,6 +1298,7 @@ impl AppState {
         if let Some(token) = self.cancel.take() {
             token.cancel();
         }
+        self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -1244,6 +1312,7 @@ impl AppState {
             return false;
         }
         self.cancel = None;
+        self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -1262,11 +1331,89 @@ impl AppState {
         true
     }
 
+    /// Aplica um lote de eventos de streaming pertencentes a `generation`.
+    pub fn apply_stream_events(&mut self, generation: u64, events: &[StreamEvent]) -> bool {
+        if self.enhance_gen != generation || self.phase != Phase::Calling || events.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for ev in events {
+            match ev {
+                StreamEvent::Started { profile_id, model } => {
+                    let display = self.streaming_model_label(profile_id, model);
+                    self.stream = Some(StreamingState {
+                        profile_id: profile_id.clone(),
+                        model: display,
+                        text: String::new(),
+                        started_at: std::time::Instant::now(),
+                        truncated: false,
+                    });
+                    changed = true;
+                }
+                StreamEvent::Delta(chunk) => {
+                    if !chunk.is_empty() {
+                        if self.stream.is_none() {
+                            let model = self
+                                .chain_labels()
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "…".into());
+                            self.stream = Some(StreamingState {
+                                profile_id: String::new(),
+                                model,
+                                text: String::new(),
+                                started_at: std::time::Instant::now(),
+                                truncated: false,
+                            });
+                        }
+                        if let Some(st) = &mut self.stream {
+                            st.text.push_str(chunk);
+                        }
+                        changed = true;
+                    }
+                }
+                StreamEvent::Reset => {
+                    if let Some(st) = &mut self.stream {
+                        st.text.clear();
+                        st.truncated = false;
+                        changed = true;
+                    }
+                }
+                StreamEvent::Truncated => {
+                    if let Some(st) = &mut self.stream {
+                        st.truncated = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn streaming_model_label(&self, profile_id: &str, model: &str) -> String {
+        let profile_label = self
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .map(|p| p.label.trim())
+            .filter(|l| !l.is_empty());
+        let model_trimmed = model.trim();
+        match (profile_label, model_trimmed.is_empty()) {
+            (Some(label), false) if !label.eq_ignore_ascii_case(model_trimmed) => {
+                format!("{label} · {model_trimmed}")
+            }
+            (Some(label), _) => label.to_string(),
+            (None, false) => model_trimmed.to_string(),
+            (None, true) => profile_id.to_string(),
+        }
+    }
+
     fn apply_join_error_for_gen(&mut self, generation: u64, error: String) -> bool {
         if self.enhance_gen != generation {
             return false;
         }
         self.cancel = None;
+        self.stream = None;
         self.phase = Phase::Failed(error);
         if let Some(entry) = self.undo.pop() {
             self.result = entry.result;
@@ -1297,6 +1444,7 @@ impl AppState {
             text: prompt.clone(),
             result: self.result.take(),
         });
+        self.stream = None;
         self.phase = Phase::Gathering;
         let request = self.context_request(&prompt);
         let preview = self
@@ -1416,7 +1564,83 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let handle = promptlens_core::runtime::shared().spawn(run_job(job, cancel.clone()));
+            let (stream_tx, mut stream_rx) = stream_channel();
+            let handle = promptlens_core::runtime::shared().spawn(run_job(
+                job,
+                cancel.clone(),
+                Some(stream_tx),
+            ));
+            let stream_this = this.clone();
+            let stream_cancel = cancel.clone();
+            cx.spawn(async move |cx| {
+                let mut batcher = StreamBatcher::default();
+                let mut idle_ticks: u8 = 0;
+                loop {
+                    let mut disconnected = false;
+                    let now = std::time::Instant::now();
+                    let mut flush_now = false;
+                    loop {
+                        match stream_rx.try_recv() {
+                            Ok(ev) => {
+                                if batcher.push(ev, now) {
+                                    flush_now = true;
+                                }
+                            }
+                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
+                    {
+                        let batch = batcher.take_batch(now);
+                        if !batch.is_empty() {
+                            idle_ticks = 0;
+                            let alive = stream_this
+                                .update(cx, |state, cx| {
+                                    if state.enhance_gen != generation {
+                                        return false;
+                                    }
+                                    if state.apply_stream_events(generation, &batch) {
+                                        cx.notify();
+                                    }
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !alive {
+                                break;
+                            }
+                        }
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
+                        if idle_ticks >= 4 {
+                            idle_ticks = 0;
+                            let alive = stream_this
+                                .update(cx, |state, cx| {
+                                    if state.enhance_gen != generation
+                                        || state.phase != Phase::Calling
+                                    {
+                                        return false;
+                                    }
+                                    cx.notify();
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !alive {
+                                break;
+                            }
+                        }
+                    }
+                    if disconnected || stream_cancel.is_cancelled() {
+                        break;
+                    }
+                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
+                }
+            })
+            .detach();
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| match outcome {
                 Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
@@ -1444,6 +1668,7 @@ impl AppState {
             return None;
         }
         self.cancel = None;
+        self.stream = None;
         match &outcome.result {
             Ok(out) => {
                 if let Some(pid) = &out.profile_id {
@@ -1554,6 +1779,7 @@ impl AppState {
             profile_id: out.profile_id.clone(),
             ms: out.ms,
             bypassed: out.bypassed,
+            truncated: out.truncated,
             quick,
             fell_back,
             secrets: block.secrets_masked + outcome.prompt_secrets,
@@ -2617,6 +2843,7 @@ mod tests {
         let stale_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "stale result".into(),
+                truncated: false,
                 profile_id: Some("p1".into()),
                 model: Some("m1".into()),
                 ms: 42,
@@ -2649,6 +2876,7 @@ mod tests {
         let fresh_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "fresh result".into(),
+                truncated: false,
                 profile_id: Some("p2".into()),
                 model: Some("m2".into()),
                 ms: 120,
@@ -2784,6 +3012,7 @@ mod tests {
             profile_id: None,
             ms: 250,
             bypassed: false,
+            truncated: false,
             quick: QuickSel::Auto,
             fell_back: None,
             secrets: 0,
@@ -2861,6 +3090,111 @@ mod tests {
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(extra.len(), 100);
+    }
+
+    #[test]
+    fn stream_batcher_coalesces_deltas_within_30ms_and_resets_immediately() {
+        let mut batcher = StreamBatcher::default();
+        let t0 = std::time::Instant::now();
+        // Primeiro delta libera imediatamente.
+        assert!(batcher.push(StreamEvent::Delta("A".into()), t0));
+        assert_eq!(batcher.take_batch(t0), vec![StreamEvent::Delta("A".into())]);
+
+        // Rajada dentro da janela de 30 ms é acumulada em um único delta.
+        let t1 = t0 + Duration::from_millis(5);
+        assert!(!batcher.push(StreamEvent::Delta("B".into()), t1));
+        assert!(!batcher.push(StreamEvent::Delta("C".into()), t1));
+        let t2 = t0 + Duration::from_millis(31);
+        assert!(batcher.push(StreamEvent::Delta("D".into()), t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("BCD".into())]
+        );
+
+        // Reset descarta delta pendente e sinaliza flush imediato.
+        assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
+        assert!(batcher.push(StreamEvent::Reset, t2));
+        assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+    }
+
+    #[test]
+    fn streaming_state_handles_deltas_fallback_reset_and_cancel_restoration() {
+        let mut state = AppState::new();
+        let previous = sample_enhanced("anterior", "orig");
+        state.undo.push(UndoEntry {
+            text: "novo".into(),
+            result: Some(previous.clone()),
+        });
+        state.enhance_gen = 7;
+        state.phase = Phase::Calling;
+
+        assert!(state.apply_stream_events(
+            7,
+            &[
+                StreamEvent::Started {
+                    profile_id: "p1".into(),
+                    model: "sonnet".into(),
+                },
+                StreamEvent::Delta("parcial".into()),
+            ]
+        ));
+        assert_eq!(state.stream.as_ref().unwrap().text, "parcial");
+
+        // Fallback reseta buffer e atualiza modelo.
+        assert!(state.apply_stream_events(
+            7,
+            &[
+                StreamEvent::Reset,
+                StreamEvent::Started {
+                    profile_id: "p2".into(),
+                    model: "gpt-4.1".into(),
+                },
+                StreamEvent::Delta("limpo".into()),
+            ]
+        ));
+        assert_eq!(state.stream.as_ref().unwrap().model, "gpt-4.1");
+        assert_eq!(state.stream.as_ref().unwrap().text, "limpo");
+
+        // Cancelar limpa o stream e restaura o resultado anterior do undo.
+        state.begin_cancel_enhance();
+        assert!(state.stream.is_none());
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert_eq!(state.result, Some(previous));
+    }
+
+    #[test]
+    fn truncated_outcome_preserves_visible_result_with_flag() {
+        let mut state = AppState::new();
+        state.enhance_gen = 3;
+        state.phase = Phase::Calling;
+        let outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Texto parcial salvo".into(),
+                truncated: true,
+                profile_id: Some("p1".into()),
+                model: Some("sonnet".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 420,
+            }),
+            labels: HashMap::from([("p1".into(), "Claude".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "orig".into(),
+            redactions: Vec::new(),
+        };
+        let out = state.apply_enhance_outcome(
+            3,
+            &outcome,
+            &ContextBlock::default(),
+            "orig".into(),
+            QuickSel::Auto,
+            Lang::PtBr,
+        );
+        assert!(out.is_some());
+        assert_eq!(state.phase, Phase::Done);
+        assert!(state.has_visible_result());
+        assert!(state.result.as_ref().unwrap().truncated);
+        assert_eq!(state.result.as_ref().unwrap().text, "Texto parcial salvo");
     }
 }
 

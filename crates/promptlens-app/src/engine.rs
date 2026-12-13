@@ -9,7 +9,7 @@ use promptlens_core::context::secrets::{RedactionEntry, redact_secrets_detailed}
 use promptlens_core::context::{AttachedImage, CancellationToken, ContextBlock};
 use promptlens_core::error::{ErrorCode, LlmError};
 use promptlens_core::fallback::{
-    ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, Telemetry,
+    ChainOptions, ChainProfile, DefaultCompleter, FallbackOn, StreamSender, Telemetry,
 };
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
 use promptlens_core::presets::{
@@ -249,7 +249,11 @@ fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) 
 }
 
 /// Monta o pedido, resolve a cadeia (chaves no Credential Manager) e chama os modelos.
-pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
+pub async fn run_job(
+    job: RunJob,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
     let env = EnvKeyFallback::new(job.allow_env);
     let prepared = prepare_inputs(
         &job.prompt,
@@ -368,6 +372,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
                 &opts,
                 &cancel,
                 Some(&telemetry),
+                stream.as_ref(),
             )
             .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
