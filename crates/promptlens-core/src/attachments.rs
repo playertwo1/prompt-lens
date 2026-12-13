@@ -248,7 +248,7 @@ impl RedactedAttachment {
             });
         }
         let raw = decode_text(&std::fs::read(&attachment.path)?);
-        let report = crate::context::secrets::redact_file_detailed(&attachment.name, &raw);
+        let report = crate::context::secrets::redact_attachment_detailed(&attachment.name, &raw);
         if report.count == 0 {
             return Ok(Self {
                 path: attachment.path.clone(),
@@ -601,6 +601,31 @@ mod tests {
             !temp_path.exists(),
             "temp redacted attachment should be removed on drop"
         );
+    }
+
+    #[test]
+    fn text_attachments_mask_unquoted_config_secrets_but_source_code_does_not_change() {
+        let (_d, s) = store();
+        let key = concat!("sk", "-proj-", "abcdef1234567890abcdef123456");
+        let raw = format!("password=hunter2abc\nAPI_KEY={key}\n");
+        let send = |name: &str| {
+            let saved = s.save(name, raw.as_bytes()).unwrap();
+            let prepared = RedactedAttachment::prepare(&saved).unwrap();
+            std::fs::read_to_string(&prepared.path).unwrap()
+        };
+
+        for name in ["notes.txt", "app.log", "data.json", "LEIAME"] {
+            let sent = send(name);
+            assert!(!sent.contains("hunter2abc"), "{name}: {sent}");
+            assert!(!sent.contains(key), "{name}: {sent}");
+        }
+
+        // Código-fonte segue com a máscara conservadora de sempre.
+        let sent = send("main.rs");
+        let current = crate::context::secrets::redact_file_detailed("main.rs", &raw);
+        assert_eq!(sent, current.text);
+        assert!(sent.contains("password=hunter2abc"), "{sent}");
+        assert!(!sent.contains(key), "{sent}");
     }
 
     #[test]

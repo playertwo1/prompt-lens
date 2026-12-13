@@ -330,6 +330,12 @@ static DIGITS_VALUE: LazyLock<Regex> = LazyLock::new(|| re(r"^[0-9]+[\]})]*$"));
 static CONFIG_ENDING: LazyLock<Regex> = LazyLock::new(|| {
     re_i(r"\.(?:ya?ml|properties|ini|conf|cfg|cnf|toml|env|sh|bash|zsh|ksh|fish|ps1|bat|cmd)$")
 });
+static SOURCE_ENDING: LazyLock<Regex> = LazyLock::new(|| {
+    re_i(concat!(
+        r"\.(?:rs|[cm]?[jt]s|[jt]sx|py|go|java|kts?|c|h|cc|cpp|cxx|hpp|cs|swift|rb|php|scala",
+        r"|dart|lua|vue|svelte|astro|mm?|zig|exs?|clj|hs|ml)$"
+    ))
+});
 static CONFIG_NAME: LazyLock<Regex> = LazyLock::new(|| {
     re_i(
         r"^(?:(?:[A-Za-z0-9_.-]+\.)?(?:dockerfile|containerfile)(?:\.[A-Za-z0-9_.-]+)?|\.[A-Za-z0-9_-]+rc|(?:npm|yarn|net|pypi|curl|wget)rc|\.?env(?:[._-](?:example|sample|template|dist|defaults?|local|dev|development|prod|production|stage|staging|test|ci|docker))*)$",
@@ -572,8 +578,16 @@ fn redact_code_cow<'a>(text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> {
 }
 
 fn redact_file_cow<'a>(path: &str, text: &'a str, tracker: &mut Tracker) -> Cow<'a, str> {
+    redact_code_and_config_cow(text, is_config_file(path), tracker)
+}
+
+fn redact_code_and_config_cow<'a>(
+    text: &'a str,
+    config: bool,
+    tracker: &mut Tracker,
+) -> Cow<'a, str> {
     let mut out = redact_code_cow(text, tracker);
-    if is_config_file(path) {
+    if config {
         // Evita reexecutar `mask_formats` (KEY_BLOCK, mask_key_tails, SECRET_PATTERNS) em configs:
         // apenas `DASHED_KEY` irrestrito e as regras contextuais precisam rodar.
         if has_dashed_prefix(&out) {
@@ -686,6 +700,19 @@ pub fn redact_file_counted(path: &str, text: &str) -> (String, usize) {
 pub fn redact_file_detailed(path: &str, text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(true);
     let out = redact_file_cow(path, text, &mut tracker);
+    RedactionReport {
+        text: out.into_owned(),
+        count: tracker.count,
+        entries: tracker.entries,
+    }
+}
+
+/// Máscara para anexos de texto: só código-fonte reconhecido fica com a máscara conservadora;
+/// o resto (`.txt`, `.log`, `.json`, sem extensão…) também recebe as regras de configuração.
+pub fn redact_attachment_detailed(name: &str, text: &str) -> RedactionReport {
+    let mut tracker = Tracker::new(true);
+    let config = is_config_file(name) || !SOURCE_ENDING.is_match(basename(name));
+    let out = redact_code_and_config_cow(text, config, &mut tracker);
     RedactionReport {
         text: out.into_owned(),
         count: tracker.count,
