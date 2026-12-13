@@ -2377,6 +2377,74 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
     }
 }
 
+#[test]
+fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
+    let val = concat!("Zq8rT2vW", "5yB7nM4k");
+
+    // 1. Repeated keywords in one identifier must match once and never double-count.
+    let repeated_code = format!("const SECRET_API_KEY_TOKEN = \"{val}\";");
+    let code_rep = secrets::redact_code_detailed(&repeated_code);
+    assert_eq!(code_rep.count, 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries.len(), 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries[0].count, 1);
+    assert_eq!(
+        code_rep.text,
+        "const SECRET_API_KEY_TOKEN = \"[REDACTED_SECRET_API_KEY_TOKEN]\";"
+    );
+
+    let repeated_flag = format!("curl --my-token-secret-password {val}");
+    let flag_rep = secrets::redact_secrets_detailed(&repeated_flag);
+    assert_eq!(flag_rep.count, 1, "{flag_rep:?}");
+    assert_eq!(flag_rep.entries.len(), 1, "{flag_rep:?}");
+    assert_eq!(
+        flag_rep.text,
+        "curl --my-token-secret-password [REDACTED_MY_TOKEN_SECRET_PASSWORD]"
+    );
+
+    let repeated_assign = format!("SECRET_API_KEY_TOKEN={val}");
+    let assign_rep = secrets::redact_secrets_detailed(&repeated_assign);
+    assert_eq!(assign_rep.count, 1, "{assign_rep:?}");
+    assert_eq!(
+        assign_rep.text,
+        "SECRET_API_KEY_TOKEN=[REDACTED_SECRET_API_KEY_TOKEN]"
+    );
+
+    // 2. Multiline SECRET_LITERAL assignments (including uppercase `OR` in GIVEN) preserve newlines.
+    let multiline = format!(
+        "const API_TOKEN =\n\n\n\"{val}\";\nlet fallback = get(secret_key) OR\n\"{val}\";\n"
+    );
+    let ml_rep = secrets::redact_code_detailed(&multiline);
+    assert_eq!(ml_rep.count, 2, "{ml_rep:?}");
+    assert!(!ml_rep.text.contains(val), "vazou: {}", ml_rep.text);
+    assert_eq!(
+        ml_rep.text.matches('\n').count(),
+        multiline.matches('\n').count()
+    );
+
+    // 3. Non-ASCII bytes before a keyword: non-word punctuation/emoji matches; Unicode word char does not.
+    for prefix in ["🔑", "“", "—"] {
+        let input = format!("{prefix}API_TOKEN = \"{val}\"");
+        let rep = secrets::redact_code_detailed(&input);
+        assert_eq!(rep.count, 1, "prefix {prefix:?}: {rep:?}");
+        assert_eq!(
+            rep.text,
+            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
+        );
+
+        let sec_rep = secrets::redact_secrets_detailed(&input);
+        assert_eq!(sec_rep.count, 1, "prefix {prefix:?}: {sec_rep:?}");
+        assert_eq!(
+            sec_rep.text,
+            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
+        );
+    }
+
+    // Unicode word character before ASCII identifier (`código_token`): `\b` is not satisfied after `ó`.
+    let non_boundary = format!("código_token = \"{val}\"");
+    assert_eq!(secrets::redact_code_counted(&non_boundary).1, 0);
+    assert_eq!(secrets::redact_secrets_counted(&non_boundary).1, 0);
+}
+
 // ---------------------------------------------------------------------------
 // Per-project filters: always_include globs, .promptlensignore/.ignore & cache
 // ---------------------------------------------------------------------------
