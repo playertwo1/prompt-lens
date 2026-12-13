@@ -92,10 +92,10 @@ fn preceding_var_name(text: &str, start: usize) -> Option<&str> {
         .or_else(|| prefix.strip_suffix(':'))?
         .trim_end();
     let prefix = prefix.trim_end_matches(['"', '\'']).trim_end();
-    let name_start = prefix
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .map_or(0, |i| i + 1);
-    let candidate = &prefix[name_start..];
+    let candidate = prefix
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .next()
+        .unwrap_or("");
     if candidate.len() >= 3
         && candidate.chars().any(|c| c.is_ascii_alphabetic())
         && !DASHED_KEY.is_match(candidate)
