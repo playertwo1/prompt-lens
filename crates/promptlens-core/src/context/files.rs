@@ -778,3 +778,73 @@ pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
     }
     out.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_caches_parent_dirs_and_handles_utf8_and_lossy_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("src/nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(sub.join("b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(sub.join("latin1.txt"), b"caf\xe9\n").unwrap();
+
+        let reader = Reader::new(dir.path());
+        assert_eq!(
+            reader.read_text("src/nested/a.rs", 1024).as_deref(),
+            Some("fn a() {}\n")
+        );
+        assert!(
+            reader
+                .parent_cache
+                .lock()
+                .unwrap()
+                .contains_key(&dir.path().join("src/nested"))
+        );
+        assert_eq!(
+            reader.read_text("src/nested/b.rs", 1024).as_deref(),
+            Some("fn b() {}\n")
+        );
+        assert_eq!(
+            reader.read_text("src/nested/latin1.txt", 1024).as_deref(),
+            Some("caf\u{FFFD}\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_blocks_symlink_leaves_and_symlink_parents_escaping_or_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), "nope").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), "SECRET=1").unwrap();
+        std::fs::create_dir_all(root.path().join("secrets")).unwrap();
+        std::fs::write(root.path().join("secrets/token.txt"), "topsecret").unwrap();
+        std::fs::write(root.path().join("ok.txt"), "safe").unwrap();
+
+        // Symlink leaf -> refused file
+        std::os::unix::fs::symlink(root.path().join(".env"), root.path().join("README.md"))
+            .unwrap();
+        // Symlink leaf -> outside root
+        std::os::unix::fs::symlink(
+            outside.path().join("outside.txt"),
+            root.path().join("escape.txt"),
+        )
+        .unwrap();
+        // Symlink parent -> secrets dir
+        std::os::unix::fs::symlink(root.path().join("secrets"), root.path().join("docs")).unwrap();
+        // Symlink parent -> outside dir
+        std::os::unix::fs::symlink(outside.path(), root.path().join("ext")).unwrap();
+
+        let reader = Reader::new(root.path());
+        assert_eq!(reader.read_text("ok.txt", 1024).as_deref(), Some("safe"));
+        assert!(reader.read_text("README.md", 1024).is_none());
+        assert!(reader.read_text("escape.txt", 1024).is_none());
+        assert!(reader.read_text("docs/token.txt", 1024).is_none());
+        assert!(reader.read_text("ext/outside.txt", 1024).is_none());
+    }
+}

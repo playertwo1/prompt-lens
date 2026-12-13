@@ -733,5 +733,87 @@ mod zero_copy_tests {
             Cow::Borrowed(_)
         ));
         assert_eq!(t3.count, 0);
+
+        // Pattern matches, but callback rejects -> still borrows without allocating.
+        let count_line = "max_tokens: 200000\nconst password = readPassword()\n";
+        let mut t4 = Tracker::new(false);
+        assert!(matches!(
+            redact_secrets_cow(count_line, &mut t4),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(t4.count, 0);
+
+        // Contains marker on line 0 only, no KEY_END on subsequent lines -> borrows.
+        let header_only = "-----BEGIN PRIVATE KEY-----";
+        let mut t5 = Tracker::new(false);
+        assert!(matches!(
+            mask_key_tails_cow(Cow::Borrowed(header_only), &mut t5),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(t5.count, 0);
+    }
+
+    #[test]
+    fn config_file_redacts_formats_and_contextual_rules_once() {
+        let input = "\
+OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456
+GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123
+DB_PASSWORD=plain-value-pw-2026
+const apiKey = \"a1b2c3d4e5f6g7h8\";
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEA
+-----END RSA PRIVATE KEY-----
+";
+        let (out, n) = redact_file_counted("deploy/app.yml", input);
+        assert_eq!(n, 5, "{out}");
+        assert!(out.contains("OPENAI_API_KEY=[redacted]"));
+        assert!(out.contains("GITHUB_TOKEN=[redacted]"));
+        assert!(out.contains("DB_PASSWORD=[redacted]"));
+        assert!(out.contains("const apiKey = \"[redacted]\";"));
+        assert!(!out.contains("MIIEowIBAAKCAQEA"));
+        assert_eq!(out.matches('\n').count(), input.matches('\n').count());
+    }
+
+    #[test]
+    fn prefilters_match_all_secret_patterns_and_contextual_rules() {
+        assert_eq!(SECRET_PATTERNS.len(), SECRET_PATTERNS_SET.len());
+        let samples = [
+            concat!("sk_live_", "1234567890abcdef"),
+            concat!("ghp_", "1234567890abcdefghij"),
+            concat!("github_pat_", "1234567890abcdefghij"),
+            concat!("glpat-", "1234567890abcdefghij"),
+            concat!("npm_", "1234567890abcdefghijklmnopqrstuvwxyz"),
+            concat!("AIza", "SyA12345678901234567890123456789012"),
+            concat!("AKIA", "IOSFODNN7EXAMPLE"),
+            concat!("xoxb-", "1234567890-abcdef"),
+            concat!(
+                "eyJ",
+                "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+            ),
+            concat!("hf_", "1234567890abcdefghijklmnopqrstuvwxyz"),
+            concat!("xai-", "1234567890abcdefghijklmnopqrstuvwxyz"),
+            concat!("gsk_", "1234567890abcdefghijklmnopqrstuvwxyz"),
+            concat!(
+                "SG.",
+                "1234567890123456789012.",
+                "1234567890123456789012345678901234567890123"
+            ),
+            concat!("whsec_", "123456789012345678901234"),
+            concat!(
+                "dop_v1_",
+                "0123456789abcdef0123456789abcdef",
+                "0123456789abcdef0123456789abcdef"
+            ),
+            concat!("123456789:", "AA123456789012345678901234567890123"),
+            concat!(
+                "hooks.slack.com/",
+                "services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXX"
+            ),
+        ];
+        for sample in samples {
+            let (out, n) = redact_secrets_counted(sample);
+            assert_eq!(n, 1, "failed to redact {sample}: {out}");
+            assert_eq!(out, REDACTED, "unexpected output for {sample}");
+        }
     }
 }

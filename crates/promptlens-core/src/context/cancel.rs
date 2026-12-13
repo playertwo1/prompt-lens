@@ -136,4 +136,25 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(200));
         handle.await.unwrap();
     }
+
+    #[test]
+    fn subscribe_wakes_promptly_on_cancel() {
+        let token = CancellationToken::new();
+        let signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let _guard = token.subscribe(Arc::clone(&signal));
+        let trigger = token.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let mut done = signal.0.lock().unwrap();
+        while !*done {
+            let (g, _) = signal.1.wait_timeout(done, Duration::from_secs(5)).unwrap();
+            done = g;
+        }
+        assert!(token.is_cancelled());
+        assert!(started.elapsed() < Duration::from_millis(250));
+        handle.join().unwrap();
+    }
 }

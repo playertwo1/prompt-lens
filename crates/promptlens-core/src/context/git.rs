@@ -530,3 +530,21 @@ fn diff_b_path(part: &str) -> Option<String> {
     let idx = rest.rfind(" b/")?;
     Some(rest[idx + 3..].to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_start_keeps_public_unredacted_behavior() {
+        let raw = format!(
+            "prefix OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456 {}",
+            "word ".repeat(600)
+        );
+        let (cut, n) = masked_start(&raw, 64);
+        assert_eq!(n, 1);
+        assert!(cut.contains("[redacted]"));
+        assert!(!cut.contains("sk-abcdef"));
+        assert!(cut.chars().count() <= 64);
+    }
+}
