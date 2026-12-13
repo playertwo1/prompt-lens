@@ -17,9 +17,7 @@ use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::providers::ModelInfo;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt, sanitize_library};
-use crate::rules::{
-    Rule, Structure, applicable_rules, project_scope, sanitize_rules, sanitize_structures,
-};
+use crate::rules::{Rule, Structure, project_scope, sanitize_rules, sanitize_structures};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -481,21 +479,6 @@ impl Storage {
         Ok(rule)
     }
 
-    pub fn remove_rule(&self, id: &str) -> Result<bool> {
-        let mut all = self.rules()?;
-        let before = all.len();
-        all.retain(|r| r.id != id);
-        let removed = all.len() != before;
-        self.save_rules(all)?;
-        Ok(removed)
-    }
-
-    /// Textos das regras habilitadas que valem para `project` (globais + as dele).
-    pub fn rules_for(&self, workspace: &str, project: Option<&Path>) -> Result<Vec<String>> {
-        let key = project.map(canonical_project_key);
-        Ok(applicable_rules(&self.rules()?, workspace, key.as_deref()))
-    }
-
     // --- estruturas personalizadas ---------------------------------------------------------
 
     pub fn structures(&self) -> Result<Vec<Structure>> {
@@ -534,19 +517,6 @@ impl Storage {
         Ok(self.quick()?.folders)
     }
 
-    /// Cria ou substitui (pelo `id`) um snippet. Se ele pedir um slot já ocupado no mesmo
-    /// escopo, o ocupante anterior é desafixado (nenhum outro slot muda).
-    pub fn upsert_quick_prompt(&self, prompt: QuickPrompt) -> Result<()> {
-        let mut lib = self.quick()?;
-        let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
-        match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
-            Some(existing) => *existing = prompt,
-            None => lib.prompts.push(prompt),
-        }
-        crate::quick::assign_slot(&mut lib.prompts, &id, slot, now_ms());
-        self.save_quick(lib)
-    }
-
     pub fn delete_quick_prompt(&self, id: &str) -> Result<bool> {
         let mut lib = self.quick()?;
         let before = lib.prompts.len();
@@ -554,15 +524,6 @@ impl Storage {
         let removed = lib.prompts.len() != before;
         self.save_quick(lib)?;
         Ok(removed)
-    }
-
-    pub fn upsert_quick_folder(&self, folder: QuickFolder) -> Result<()> {
-        let mut lib = self.quick()?;
-        match lib.folders.iter_mut().find(|f| f.id == folder.id) {
-            Some(existing) => *existing = folder,
-            None => lib.folders.push(folder),
-        }
-        self.save_quick(lib)
     }
 
     /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
@@ -661,13 +622,6 @@ impl Storage {
         self.save_projects(list)
     }
 
-    pub fn forget_project(&self, path: &Path) -> Result<()> {
-        let key = canonical_project_key(path);
-        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
-        list.retain(|p| p.key != key);
-        self.save_projects(list)
-    }
-
     // --- telemetria e catálogo de modelos --------------------------------------------------
 
     pub fn telemetry(&self) -> Result<Telemetry> {
@@ -703,7 +657,7 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::presets::Profile;
-    use crate::rules::Structure;
+    use crate::rules::{Structure, applicable_rules};
 
     fn store() -> (tempfile::TempDir, Storage) {
         let dir = tempfile::tempdir().unwrap();
@@ -864,26 +818,22 @@ mod tests {
         s.add_rule("use pnpm", None).unwrap();
         s.add_rule("only app", Some(&app)).unwrap();
         s.add_rule("only other", Some(&other)).unwrap();
-        assert_eq!(
-            s.rules_for("ws", Some(&app)).unwrap(),
-            ["use pnpm", "only app"]
-        );
-        assert_eq!(
-            s.rules_for("ws", Some(&other)).unwrap(),
-            ["use pnpm", "only other"]
-        );
-        assert_eq!(s.rules_for("ws", None).unwrap(), ["use pnpm"]);
+        let active = |ws: &str, proj: Option<&Path>| {
+            let key = proj.map(canonical_project_key);
+            applicable_rules(&s.rules().unwrap(), ws, key.as_deref())
+        };
+        assert_eq!(active("ws", Some(&app)), ["use pnpm", "only app"]);
+        assert_eq!(active("ws", Some(&other)), ["use pnpm", "only other"]);
+        assert_eq!(active("ws", None), ["use pnpm"]);
         // o mesmo projeto por um caminho equivalente (com `..`) acha as mesmas regras
         let alias = app.join("..").join("app");
-        assert_eq!(
-            s.rules_for("ws", Some(&alias)).unwrap(),
-            ["use pnpm", "only app"]
-        );
-        // remover
-        let id = s.rules().unwrap()[0].id.clone();
-        assert!(s.remove_rule(&id).unwrap());
-        assert!(!s.remove_rule(&id).unwrap());
-        assert_eq!(s.rules_for("ws", Some(&app)).unwrap(), ["only app"]);
+        assert_eq!(active("ws", Some(&alias)), ["use pnpm", "only app"]);
+        // remover via save_rules (mesmo caminho usado em produção)
+        let mut all = s.rules().unwrap();
+        let id = all[0].id.clone();
+        all.retain(|r| r.id != id);
+        s.save_rules(all).unwrap();
+        assert_eq!(active("ws", Some(&app)), ["only app"]);
     }
 
     #[test]
@@ -892,7 +842,7 @@ mod tests {
         let mut r = s.add_rule("off", None).unwrap();
         r.enabled = false;
         s.save_rules(vec![r]).unwrap();
-        assert!(s.rules_for("ws", None).unwrap().is_empty());
+        assert!(applicable_rules(&s.rules().unwrap(), "ws", None).is_empty());
     }
 
     #[test]
@@ -937,10 +887,9 @@ mod tests {
         s.touch_project_at(&a, 500).unwrap();
         assert_eq!(s.projects().unwrap().len(), 3);
         assert!(s.projects().unwrap()[0].pinned);
-        s.forget_project(&c).unwrap();
-        assert_eq!(names(&s), ["alpha", "beta"]);
+        let unknown = project(&d, "delta");
         assert!(matches!(
-            s.set_project_pinned(&c, true),
+            s.set_project_pinned(&unknown, true),
             Err(StorageError::NotFound)
         ));
     }
@@ -997,24 +946,31 @@ mod tests {
 
     #[test]
     fn quick_library_roundtrips_and_keeps_slots_positional() {
-        use crate::quick::{DeliveryMode, QuickFolder, QuickPrompt, QuickScope, resolve_slots};
+        use crate::quick::{
+            DeliveryMode, QuickFolder, QuickPrompt, QuickScope, assign_slot, resolve_slots,
+        };
         let (_d, s) = store();
         assert!(s.quick().unwrap().prompts.is_empty());
-        s.upsert_quick_folder(QuickFolder::new("f", "Git", 1))
-            .unwrap();
+        let mut lib = s.quick().unwrap();
+        lib.folders.push(QuickFolder::new("f", "Git", 1));
         for (id, slot) in [("a", 4u8), ("b", 5)] {
             let mut p = QuickPrompt::new(id, id, format!("texto {id}"), 1);
             p.pin_slot = Some(slot);
             p.folder_id = Some("f".into());
             p.scope = QuickScope::project("c:/app");
             p.delivery_mode = DeliveryMode::Send;
-            s.upsert_quick_prompt(p).unwrap();
+            lib.prompts.push(p);
+            assign_slot(&mut lib.prompts, id, Some(slot), 1);
         }
+        s.save_quick(lib).unwrap();
         // um novo snippet no slot 4 desafixa só o ocupante anterior
+        let mut lib = s.quick().unwrap();
         let mut c = QuickPrompt::new("c", "c", "x", 1);
         c.pin_slot = Some(4);
         c.scope = QuickScope::project("c:/app");
-        s.upsert_quick_prompt(c).unwrap();
+        lib.prompts.push(c);
+        assign_slot(&mut lib.prompts, "c", Some(4), 2);
+        s.save_quick(lib).unwrap();
         let prompts = s.quick_prompts().unwrap();
         let slots = resolve_slots(&prompts, Some("c:/app"));
         assert_eq!(slots[3].unwrap().id, "c");

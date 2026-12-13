@@ -8,7 +8,7 @@
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::presets::Profile;
-use crate::presets::{ProviderKind, effective_base_url, effective_model, preset_or_custom};
+use crate::presets::{ProviderKind, effective_base_url, effective_model};
 use crate::prompts::strip_think;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -473,11 +473,6 @@ pub async fn fetch_models(
         .unwrap_err());
     }
     parse_models(&body)
-}
-
-/// Os presets só entram na lista de "adicionar provedor" quando o perfil é de API.
-pub fn is_api_preset(preset_id: &str) -> bool {
-    preset_or_custom(preset_id).provider != ProviderKind::Cli
 }
 
 #[cfg(test)]
@@ -1108,7 +1103,13 @@ mod tests {
 
     #[test]
     fn api_presets_exclude_clis() {
-        assert!(is_api_preset("openai"));
-        assert!(!is_api_preset("codex"));
+        assert_ne!(
+            crate::presets::preset_or_custom("openai").provider,
+            ProviderKind::Cli
+        );
+        assert_eq!(
+            crate::presets::preset_or_custom("codex").provider,
+            ProviderKind::Cli
+        );
     }
 }

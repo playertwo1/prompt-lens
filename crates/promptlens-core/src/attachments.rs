@@ -650,7 +650,7 @@ mod tests {
 
         // Código-fonte segue com a máscara conservadora de sempre.
         let sent = send("main.rs");
-        let current = crate::context::secrets::redact_file_detailed("main.rs", &raw);
+        let current = crate::context::secrets::redact_attachment_detailed("main.rs", &raw);
         assert_eq!(sent, current.text);
         assert!(sent.contains("password=hunter2abc"), "{sent}");
         assert!(!sent.contains(key), "{sent}");
