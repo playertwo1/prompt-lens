@@ -55,6 +55,8 @@ pub const SKIP_IN_SKILLS: &[&str] = &[
     "data",
 ];
 pub const OUTPUT_FOLDERS: &[&str] = &["dist", "build", "out", "coverage"];
+/// Arquivos de exclusão somente leitura descobertos na raiz do projeto.
+pub const IGNORE_FILES: &[&str] = &[".promptlensignore", ".ignore"];
 
 pub const MAX_WALK_FILES: usize = 8000;
 pub const MAX_WALK_DEPTH: usize = 6;
@@ -290,6 +292,39 @@ fn wildcard_match(pat: &[u8], text: &[u8]) -> bool {
         p += 1;
     }
     p == pat.len()
+}
+
+/// Resumo somente leitura dos arquivos de exclusão detectados na raiz do projeto.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IgnoreFilesInfo {
+    pub files: Vec<String>,
+    pub rule_count: usize,
+}
+
+const MAX_IGNORE_FILE_BYTES: usize = 64 * 1024;
+
+/// Lê `.promptlensignore` e `.ignore` da raiz do repositório via leitura confinada.
+/// Nunca escreve no repositório e rejeita symlinks que escapam da raiz.
+pub(super) fn read_ignore_files(reader: &Reader) -> (Vec<String>, IgnoreFilesInfo) {
+    let mut patterns = Vec::new();
+    let mut info = IgnoreFilesInfo::default();
+    for name in IGNORE_FILES {
+        let Some(text) = reader.read_text(name, MAX_IGNORE_FILE_BYTES) else {
+            continue;
+        };
+        let mut count = 0usize;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            patterns.push(line.to_string());
+            count += 1;
+        }
+        info.files.push((*name).to_string());
+        info.rule_count += count;
+    }
+    (patterns, info)
 }
 
 /// Padrões de exclusão compilados (`dist/`, `*.lock`, ...).
@@ -536,8 +571,8 @@ fn rel_path(root: &Path, p: &Path) -> Option<String> {
     )
 }
 
-/// Caminha pelo projeto respeitando o `.gitignore` de cada diretório (nunca
-/// `.git/info/exclude`, ignore global ou `.gitignore` acima da raiz).
+/// Caminha pelo projeto respeitando `.gitignore`, `.ignore` e `.promptlensignore`
+/// de cada diretório (nunca `.git/info/exclude`, ignore global ou arquivos acima da raiz).
 pub fn walk_files(
     root: &Path,
     max_files: usize,
@@ -551,6 +586,8 @@ pub fn walk_files(
         .require_git(false)
         .git_ignore(true)
         .add_custom_ignore_filename(".gitignore")
+        .add_custom_ignore_filename(".ignore")
+        .add_custom_ignore_filename(".promptlensignore")
         .max_depth(Some(max_depth + 1))
         .filter_entry(|e| {
             if e.depth() == 0 || !entry_is_dir(e) {

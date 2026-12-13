@@ -57,16 +57,6 @@ impl Variables {
         self
     }
 
-    /// Alias de [`Variables::from_project`] (mantido para compatibilidade; ambos leem `.git/HEAD`
-    /// sem criar processos).
-    pub fn from_project_fast(
-        root: Option<&Path>,
-        workspace_name: &str,
-        clipboard: Option<String>,
-    ) -> Self {
-        Self::from_project(root, workspace_name, clipboard)
-    }
-
     fn value(&self, name: &str) -> Option<&str> {
         match name {
             "branch" => self.branch.as_deref(),
@@ -329,7 +319,7 @@ mod tests {
             read_branch_fast(&repo.join("src")).as_deref(),
             Some("feat/p5")
         );
-        let v = Variables::from_project_fast(Some(&repo), "", Some("c".into()));
+        let v = Variables::from_project(Some(&repo), "", Some("c".into()));
         assert_eq!(
             (
                 v.branch.as_deref(),

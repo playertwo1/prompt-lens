@@ -21,13 +21,14 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $cargoTomlPath = Join-Path $repoRoot 'Cargo.toml'
 $iconPath = Join-Path $repoRoot 'assets\promptlens.ico'
 $installerPath = Join-Path $repoRoot 'scripts\install-local.ps1'
+$versionParserPath = Join-Path $PSScriptRoot 'get-workspace-version.ps1'
 
 if (-not $Tag) {
-    $cargoToml = Get-Content -Raw -LiteralPath $cargoTomlPath
-    if ($cargoToml -notmatch '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+    $cargoVersion = & $versionParserPath -ManifestPath $cargoTomlPath
+    if (-not $cargoVersion) {
         throw "Could not parse [workspace.package] version from $cargoTomlPath"
     }
-    $Tag = "v$($Matches[1])"
+    $Tag = "v$cargoVersion"
 }
 
 if ($Tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {

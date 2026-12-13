@@ -5,11 +5,13 @@ use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
-    quick_pills, result_badge, result_card, secrets_banner, setup_card, structure_label, style_key,
+    composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
+    level_summary, paste_recovery_banner, progress_view, quick_pills, result_badge, result_card,
+    secrets_banner, setup_card, streaming_badge, structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui_component::input::Input;
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
@@ -121,6 +123,119 @@ fn options_row(
         ))
 }
 
+fn filter_drawer(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    let excludes = s.effective_exclude_patterns();
+    let ignore_notice = if s.ignore_files.files.is_empty() {
+        None
+    } else {
+        let files = s.ignore_files.files.join(", ");
+        let count = s.ignore_files.rule_count;
+        let text = if count == 1 {
+            ui.l.f("ui.ignore_file_detected_one", &[("files", &files)])
+        } else {
+            ui.l.f(
+                "ui.ignore_file_detected",
+                &[("files", &files), ("count", &count.to_string())],
+            )
+        };
+        Some(text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(14.))
+        .py(px(8.))
+        .border_b_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .children(excludes.into_iter().enumerate().map(|(i, pat)| {
+                    let remove_pat = pat.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border_control())
+                        .bg(p.card())
+                        .child(ui.mono(pat, TEXT_MICRO).text_color(p.text()))
+                        .child(
+                            div()
+                                .id(("rm-excl", i))
+                                .px(px(2.))
+                                .rounded(px(3.))
+                                .cursor_pointer()
+                                .text_size(px(TEXT_MICRO))
+                                .text_color(p.muted())
+                                .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
+                                .focusable_ring(this.focus.get(format!("rm-excl:{i}"), cx), p)
+                                .child("×")
+                                .on_activate(cx, move |this, _window, cx| {
+                                    let prompt = this.composer_text(cx);
+                                    let pat = remove_pat.clone();
+                                    this.st.update(cx, |s, cx| {
+                                        s.remove_exclude_pattern(&pat, prompt, cx)
+                                    });
+                                }),
+                        )
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(170.))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border_control())
+                        .bg(p.card())
+                        .child(
+                            Input::new(&this.inp.exclude_glob)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
+                )
+                .child(
+                    ui.btn_ghost(
+                        "restore-default-excludes",
+                        ui.l.t("ui.restore_defaults"),
+                        this.focus.get("restore-default-excludes", cx),
+                    )
+                    .text_color(p.primary())
+                    .on_activate(cx, |this, _window, cx| {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.restore_default_excludes(prompt, cx));
+                    }),
+                ),
+        )
+        .when_some(ignore_notice, |d, notice| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(ui.micro("ⓘ").text_color(p.muted()))
+                    .child(ui.mono(notice, TEXT_MICRO).text_color(p.muted())),
+            )
+        })
+}
+
 fn context_checklist(
     this: &PromptLens,
     ui: &Ui,
@@ -130,6 +245,7 @@ fn context_checklist(
     let p = ui.p;
     let used = s.context_chars();
     let secrets = s.active_context_secrets();
+    let has_project = s.project.is_some();
     div()
         .flex()
         .flex_col()
@@ -142,48 +258,121 @@ fn context_checklist(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(6.))
                 .px(px(14.))
                 .py(px(10.))
                 .border_b_1()
                 .border_color(p.border())
                 .child(ui.label(ui.l.t("ui.project_context")))
-                .when(secrets > 0, |d| {
-                    d.child(
-                        ui.micro(ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())]))
-                            .text_color(p.warning()),
-                    )
-                })
                 .child(
                     div()
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(9999.))
-                        .bg(if used > 0 && used >= s.level.budget() {
-                            p.warning_tint()
-                        } else {
-                            p.hover()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(has_project, |d| {
+                            d.child(
+                                div()
+                                    .id("pin-file-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.border_control())
+                                    .bg(p.surface())
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover()))
+                                    .focusable_ring(this.focus.get("pin-file-btn", cx), p)
+                                    .child(ui.micro(ui.l.t("ui.pin_file")).text_color(p.text()))
+                                    .on_activate(cx, |this, window, cx| {
+                                        this.open_pop(Pop::PinFile, window, cx)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("toggle-filters-btn")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .when(this.filters_open, |d| {
+                                        d.border_color(p.primary())
+                                            .bg(p.primary_tint())
+                                            .text_color(p.primary())
+                                    })
+                                    .when(!this.filters_open, |d| {
+                                        d.border_color(p.border_control())
+                                            .bg(p.surface())
+                                            .text_color(p.text())
+                                            .hover(move |s| s.bg(p.hover()))
+                                    })
+                                    .focusable_ring(this.focus.get("toggle-filters-btn", cx), p)
+                                    .child(
+                                        ui.micro(format!("▽ {}", ui.l.t("ui.filters"))).text_color(
+                                            if this.filters_open {
+                                                p.primary()
+                                            } else {
+                                                p.text()
+                                            },
+                                        ),
+                                    )
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.filters_open = !this.filters_open;
+                                        cx.notify();
+                                    }),
+                            )
+                        })
+                        .when(secrets > 0, |d| {
+                            d.child(
+                                ui.micro(
+                                    ui.l.f(
+                                        "ui.secrets_masked_n",
+                                        &[("count", &secrets.to_string())],
+                                    ),
+                                )
+                                .text_color(p.warning()),
+                            )
                         })
                         .child(
-                            ui.micro(ui.l.f(
-                                "ui.ctx_budget_chars",
-                                &[
-                                    ("used", &used.to_string()),
-                                    ("budget", &s.level.budget().to_string()),
-                                    ("tokens", &used.div_ceil(4).to_string()),
-                                ],
-                            ))
-                            .text_color(
-                                if used > 0 && used >= s.level.budget() {
-                                    p.warning()
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(9999.))
+                                .bg(if used > 0 && used >= s.level.budget() {
+                                    p.warning_tint()
                                 } else {
-                                    p.text2()
-                                },
-                            ),
+                                    p.hover()
+                                })
+                                .child(
+                                    ui.micro(ui.l.f(
+                                        "ui.ctx_budget_chars",
+                                        &[
+                                            ("used", &used.to_string()),
+                                            ("budget", &s.level.budget().to_string()),
+                                            ("tokens", &used.div_ceil(4).to_string()),
+                                        ],
+                                    ))
+                                    .text_color(
+                                        if used > 0 && used >= s.level.budget() {
+                                            p.warning()
+                                        } else {
+                                            p.text2()
+                                        },
+                                    ),
+                                ),
                         ),
                 ),
         )
+        .when(this.filters_open && has_project, |d| {
+            d.child(filter_drawer(this, ui, s, cx))
+        })
         .child(
             div()
                 .id("context-scroll")
@@ -204,9 +393,11 @@ fn context_checklist(
                 .children(s.context.iter().enumerate().map(|(i, c)| {
                     let checked = !s.excluded.contains(&c.id);
                     let id = c.id.clone();
+                    let pinned = c.pinned;
                     let openable =
                         matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
                     let open_label = c.label.clone();
+                    let unpin_label = c.label.clone();
                     let trimmed = c.note.as_deref() == Some("trimmed");
                     let suffix = if trimmed {
                         ui.l.t("ui.truncated").to_string()
@@ -235,9 +426,16 @@ fn context_checklist(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .min_w_0()
                             .child(ui.checkbox_mark(checked))
+                            .when(pinned, |d| {
+                                d.child(
+                                    ui.micro(ui.l.t("ui.pinned_badge"))
+                                        .text_color(p.primary())
+                                        .flex_none(),
+                                )
+                            })
                             .child(
                                 ui.mono(c.label.clone(), TEXT_SMALL)
                                     .text_color(if checked { p.text() } else { p.muted() })
@@ -249,7 +447,12 @@ fn context_checklist(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(6.))
+                            .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
+                                p.warning()
+                            } else {
+                                p.muted()
+                            }))
                             .when(openable, |d| {
                                 d.child(
                                     ui.icon_btn(
@@ -270,11 +473,29 @@ fn context_checklist(
                                     ),
                                 )
                             })
-                            .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
-                                p.warning()
-                            } else {
-                                p.muted()
-                            })),
+                            .when(pinned, |d| {
+                                d.child(
+                                    ui.icon_btn(
+                                        ("ctx-unpin", i),
+                                        "×",
+                                        ui.l.t("ui.unpin_file"),
+                                        true,
+                                        this.focus.get(format!("ctx-unpin:{}", c.id), cx),
+                                    )
+                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
+                                    .on_activate(
+                                        cx,
+                                        move |this, _w, cx| {
+                                            cx.stop_propagation();
+                                            let prompt = this.composer_text(cx);
+                                            let label = unpin_label.clone();
+                                            this.st.update(cx, |s, cx| {
+                                                s.unpin_context_item(&label, prompt, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                            }),
                     )
                     .on_activate(cx, move |this, _window, cx| {
                         let id = id.clone();
@@ -364,7 +585,7 @@ fn right_column(
     let p = ui.p;
     let has_result = s.has_visible_result();
     let body: AnyElement = if s.phase.busy() {
-        progress_view(this, ui, s, cx)
+        progress_view(this, ui, s, true, cx)
     } else if has_result {
         div()
             .flex()
@@ -372,6 +593,8 @@ fn right_column(
             .flex_1()
             .min_h_0()
             .gap(px(8.))
+            .children(truncation_banner(ui, s))
+            .children(dropped_attachments_banner(this, ui, s, cx))
             .children(secrets_banner(this, ui, s, cx))
             .children(fallback_log(ui, s))
             .child(
@@ -475,7 +698,9 @@ fn right_column(
                         .items_center()
                         .min_w_0()
                         .gap(px(8.))
-                        .children(if has_result {
+                        .children(if s.phase.busy() {
+                            streaming_badge(ui, s)
+                        } else if has_result {
                             result_badge(ui, s)
                         } else {
                             None
@@ -493,6 +718,7 @@ fn right_column(
                         }),
                 ),
         )
+        .children(paste_recovery_banner(this, ui, s, cx))
         .child(body)
         .child(
             div()
