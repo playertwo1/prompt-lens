@@ -2390,6 +2390,9 @@ mod tests {
     use super::*;
     use promptlens_core::quick::{QuickPrompt, QuickScope};
 
+    // `SESSION_SNAPSHOT` é global. Estes testes correm no mesmo processo.
+    static SNAPSHOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn floating_height_scales_with_content_and_clamps_to_max() {
         let mut s = AppState::new();
@@ -2580,6 +2583,9 @@ mod tests {
 
     #[test]
     fn session_snapshot_roundtrip_and_clear() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         clear_session_snapshot();
         assert!(take_session_snapshot().is_none());
         save_session_snapshot(SessionSnapshot {
@@ -2605,6 +2611,9 @@ mod tests {
 
     #[test]
     fn paste_failure_preserves_snapshot_and_requests_reopen_while_success_clears() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let rx = install_paste_reopen_channel();
         let sample_snapshot = || SessionSnapshot {
             composer: "draft idea".into(),
