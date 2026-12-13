@@ -21,7 +21,7 @@ use gpui::{
     Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
-use promptlens_core::attachments::SavedAttachment;
+use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::context::Level;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
@@ -37,6 +37,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Registro persistente de `FocusHandle`s indexados por chave estável entre re-renders.
@@ -112,7 +113,9 @@ actions!(
         ToggleStyles,
         AddFolder,
         OpenTerminal,
-        ToggleMode
+        ToggleMode,
+        RetryEnhance,
+        SwitchModel
     ]
 );
 
@@ -195,6 +198,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-s", ToggleStyles, Some(ctx)),
             KeyBinding::new("ctrl-l", ToggleLevel, Some(ctx)),
             KeyBinding::new("ctrl-shift-e", ToggleMode, Some(ctx)),
+            KeyBinding::new("ctrl-r", RetryEnhance, Some(ctx)),
+            KeyBinding::new("ctrl-shift-r", SwitchModel, Some(ctx)),
             KeyBinding::new("ctrl-1", Slot1, Some(ctx)),
             KeyBinding::new("ctrl-2", Slot2, Some(ctx)),
             KeyBinding::new("ctrl-3", Slot3, Some(ctx)),
@@ -314,6 +319,21 @@ pub fn clear_session_snapshot() {
     }
 }
 
+static DELIVERED_REDACTED_FILES: std::sync::Mutex<Vec<Arc<RedactedFileGuard>>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub fn retain_delivered_redacted_files(guards: Vec<Arc<RedactedFileGuard>>) {
+    if let Ok(mut slot) = DELIVERED_REDACTED_FILES.lock() {
+        *slot = guards;
+    }
+}
+
+pub fn clear_delivered_redacted_files() {
+    if let Ok(mut slot) = DELIVERED_REDACTED_FILES.lock() {
+        slot.clear();
+    }
+}
+
 /// Popover aberto (no máximo um por vez).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pop {
@@ -326,6 +346,7 @@ pub enum Pop {
     Structure,
     HistoryProject,
     HistoryModel,
+    Model,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1467,8 +1488,39 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.enhance(text, cx));
     }
 
+    pub fn enhance_with_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        let composer = self.composer_text(cx);
+        let text = if !composer.trim().is_empty() {
+            composer
+        } else {
+            self.st
+                .read(cx)
+                .visible_result()
+                .map(|r| r.original.clone())
+                .unwrap_or(composer)
+        };
+        self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
+        self.st
+            .update(cx, |s, cx| s.enhance_with_profile(text, profile_id, cx));
+    }
+
+    pub fn copy_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.copy_text(message, cx);
+    }
+
+    pub fn dismiss_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| s.dismiss_error(cx));
+        self.refocus(window, cx);
+    }
+
     pub fn regenerate(&mut self, cx: &mut Context<Self>) {
-        let original = self.st.read(cx).result.as_ref().map(|r| r.original.clone());
+        let original = self
+            .st
+            .read(cx)
+            .visible_result()
+            .map(|r| r.original.clone());
         let text = original.unwrap_or_else(|| self.composer_text(cx));
         self.editing_draft = false;
         self.st.update(cx, |s, cx| {
@@ -1477,12 +1529,12 @@ impl PromptLens {
         });
     }
 
-    /// Texto que será entregue: o rascunho em edição, o resultado ou, sem resultado, o composer.
+    /// Texto que será entregue: o rascunho em edição, o resultado visível ou, sem resultado, o composer.
     pub fn delivery_text(&self, cx: &App) -> String {
         let state = self.st.read(cx);
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
-        let result = state.result.as_ref().map(|r| r.text.as_str());
+        let result = state.visible_result().map(|r| r.text.as_str());
         let text = resolve_delivery_source(self.editing_draft, &draft, result, &composer);
         state.expand_for_delivery(text, cx)
     }
@@ -1492,7 +1544,7 @@ impl PromptLens {
         let state = self.st.read(cx);
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
-        let result = state.result.as_ref().map(|r| r.text.as_str());
+        let result = state.visible_result().map(|r| r.text.as_str());
         !resolve_delivery_source(self.editing_draft, &draft, result, &composer)
             .trim()
             .is_empty()
@@ -1623,7 +1675,17 @@ impl PromptLens {
                 let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
-            Ok(()) => close_window(window, cx, self.previous, PasteKind::Paste(mode)),
+            Ok(()) => {
+                let guards = self
+                    .st
+                    .read(cx)
+                    .result
+                    .as_ref()
+                    .map(|r| r.redacted_files.clone())
+                    .unwrap_or_default();
+                retain_delivered_redacted_files(guards);
+                close_window(window, cx, self.previous, PasteKind::Paste(mode));
+            }
             Err(error) => {
                 let msg = trx(
                     self.st.read(cx).lang,
@@ -1786,9 +1848,16 @@ impl PromptLens {
                 cx.stop_propagation();
                 crate::views::shared::pop_apply(self, pop, index, window, cx);
             }
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if pop == Pop::Cli && no_mods => {
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                if matches!(pop, Pop::Cli | Pop::Model) && no_mods =>
+            {
                 let index = key.parse::<usize>().unwrap_or(1) - 1;
-                if index < self.st.read(cx).clis.len() {
+                let max = match pop {
+                    Pop::Cli => self.st.read(cx).clis.len(),
+                    Pop::Model => self.st.read(cx).profiles.len(),
+                    _ => 0,
+                };
+                if index < max {
                     cx.stop_propagation();
                     crate::views::shared::pop_apply(self, pop, index, window, cx);
                 }
@@ -1921,6 +1990,31 @@ impl Render for PromptLens {
             .capture_action(cx.listener(|this, _: &ToggleMode, window, cx| {
                 if this.focus_scope(cx).allows_window_shortcuts() {
                     this.toggle_mode(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &RetryEnhance, _window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    let s = this.st.read(cx);
+                    if s.phase.busy() {
+                        return;
+                    }
+                    let has_visible = s.has_visible_result();
+                    if has_visible {
+                        this.regenerate(cx);
+                    } else {
+                        this.enhance(cx);
+                    }
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &SwitchModel, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Model, window, cx);
                 }
             }))
             .capture_action(
@@ -2259,6 +2353,43 @@ mod tests {
     }
 
     #[test]
+    fn delivery_text_never_uses_hidden_result_during_phase_failed() {
+        let mut state = AppState::new();
+        state.result = Some(Enhanced {
+            text: "hidden old result".into(),
+            original: "orig".into(),
+            model: "m".into(),
+            profile_id: Some("p".into()),
+            ms: 10,
+            bypassed: false,
+            quick: QuickSel::Auto,
+            fell_back: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            redactions: Vec::new(),
+            notes: Vec::new(),
+            redacted_files: Vec::new(),
+        });
+        state.phase = Phase::Failed("HTTP 429".into());
+        let visible = state.visible_result().map(|r| r.text.as_str());
+        assert_eq!(visible, None);
+        assert_eq!(
+            resolve_delivery_source(false, "", visible, "composer draft"),
+            "composer draft"
+        );
+        assert_eq!(resolve_delivery_source(false, "", visible, ""), "");
+
+        // After dismissing the error, the prior result becomes visible and deliverable again.
+        assert!(state.dismiss_error_state());
+        let visible_after = state.visible_result().map(|r| r.text.as_str());
+        assert_eq!(visible_after, Some("hidden old result"));
+        assert_eq!(
+            resolve_delivery_source(false, "", visible_after, "composer draft"),
+            "hidden old result"
+        );
+    }
+
+    #[test]
     fn has_unsaved_draft_edits_detects_dirty_vs_clean_state() {
         assert!(!has_unsaved_draft_edits(false, "changed", Some("orig")));
         assert!(!has_unsaved_draft_edits(true, "same", Some("same")));
@@ -2317,5 +2448,53 @@ mod tests {
         assert_eq!(taken.composer, "draft idea");
         assert!(taken.excluded.contains("ctx-1"));
         assert!(take_session_snapshot().is_none());
+    }
+
+    #[test]
+    fn delivered_redacted_files_replace_previous_and_clear_on_exit() {
+        use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-app-guard-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_guard = |name: &str| {
+            let path = dir.join(name);
+            let secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+            std::fs::write(&path, secret).unwrap();
+            let saved = SavedAttachment {
+                path,
+                name: name.into(),
+                bytes: secret.len() as u64,
+                kind: AttachmentKind::Text,
+            };
+            let prepared = RedactedAttachment::prepare(&saved).unwrap();
+            let temp_path = prepared.path.clone();
+            let guard = Arc::new(prepared.into_guard().unwrap());
+            (temp_path, guard)
+        };
+
+        clear_delivered_redacted_files();
+        let (first_path, first_guard) = make_guard("first.env");
+        retain_delivered_redacted_files(vec![first_guard]);
+        assert!(first_path.exists());
+
+        let (second_path, second_guard) = make_guard("second.env");
+        retain_delivered_redacted_files(vec![second_guard]);
+        assert!(
+            !first_path.exists(),
+            "replacing delivered slot should delete previous delivered temp file"
+        );
+        assert!(second_path.exists());
+
+        clear_delivered_redacted_files();
+        assert!(
+            !second_path.exists(),
+            "clearing delivered slot should delete current delivered temp file"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

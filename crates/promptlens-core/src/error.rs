@@ -33,6 +33,7 @@ pub struct LlmError {
     pub message: String,
     pub detail: Option<String>,
     pub status: Option<u16>,
+    pub retry_after_secs: Option<u64>,
 }
 
 impl LlmError {
@@ -42,6 +43,7 @@ impl LlmError {
             message: message.to_string(),
             detail: None,
             status: None,
+            retry_after_secs: None,
         }
     }
 
@@ -53,6 +55,11 @@ impl LlmError {
 
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
+        self
+    }
+
+    pub fn with_retry_after_secs(mut self, secs: u64) -> Self {
+        self.retry_after_secs = (secs > 0).then_some(secs);
         self
     }
 

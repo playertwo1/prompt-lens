@@ -218,6 +218,7 @@ fn footer_input(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
+    let failed = matches!(s.phase, Phase::Failed(_));
     div()
         .flex()
         .flex_none()
@@ -228,15 +229,27 @@ fn footer_input(
         .border_t_1()
         .border_color(ui.p.border())
         .child(model_indicator(this, ui, s, cx))
-        .child(
+        .child(if failed {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(shortcut_hint(ui, "Ctrl+R", ui.l.t("ui.shortcut_retry")))
+                .child(shortcut_hint(
+                    ui,
+                    "Ctrl+Shift+R",
+                    ui.l.t("ui.shortcut_model"),
+                ))
+                .child(shortcut_hint(ui, "Esc", ui.l.t("ui.close")))
+        } else {
             div()
                 .flex()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
                 .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
-                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
-        )
+                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back")))
+        })
 }
 
 fn footer_result(
