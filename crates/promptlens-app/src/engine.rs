@@ -114,32 +114,17 @@ struct PreparedInputs {
     total_secrets: usize,
 }
 
-fn prepare_inputs(
+enum PrepareOutcome {
+    Ready(PreparedInputs),
+    Cancelled(PreparedInputs),
+}
+
+fn prepare_text_inputs(
     prompt: &str,
     rules: &[String],
     structure: Option<&Structure>,
     custom_instructions: &str,
-    attachments: &[SavedAttachment],
-    mask_secrets: bool,
 ) -> PreparedInputs {
-    if !mask_secrets {
-        let other_files = attachments
-            .iter()
-            .filter(|a| !a.is_image())
-            .map(|a| a.path.to_string_lossy().into_owned())
-            .collect();
-        return PreparedInputs {
-            prompt: prompt.to_string(),
-            rules: rules.to_vec(),
-            structure: structure.cloned(),
-            custom_instructions: custom_instructions.to_string(),
-            other_files,
-            redacted_files: Vec::new(),
-            redactions: Vec::new(),
-            total_secrets: 0,
-        };
-    }
-
     let mut redactions = Vec::new();
     let mut total_secrets = 0usize;
 
@@ -201,42 +186,149 @@ fn prepare_inputs(
         });
     }
 
-    let mut other_files = Vec::new();
-    let mut redacted_files = Vec::new();
-    for a in attachments.iter().filter(|a| !a.is_image()) {
-        // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
-        if let Ok(prepared) = RedactedAttachment::prepare(a) {
-            if prepared.report.count > 0 {
-                total_secrets += prepared.report.count;
-                redactions.push(RedactionGroup {
-                    source: RedactionSource::Attachment(a.name.clone()),
-                    entries: prepared.report.entries.clone(),
-                });
-            }
-            other_files.push(prepared.path.to_string_lossy().into_owned());
-            redacted_files.push(prepared);
-        }
-    }
-
     PreparedInputs {
         prompt: prompt_rep.text,
         rules: sent_rules,
         structure: sent_structure,
         custom_instructions: instr_rep.text,
-        other_files,
-        redacted_files,
+        other_files: Vec::new(),
+        redacted_files: Vec::new(),
         redactions,
         total_secrets,
     }
 }
 
-fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) -> RunOutcome {
+fn unmasked_inputs(
+    prompt: &str,
+    rules: &[String],
+    structure: Option<&Structure>,
+    custom_instructions: &str,
+    attachments: &[SavedAttachment],
+) -> PreparedInputs {
+    let other_files = attachments
+        .iter()
+        .filter(|a| !a.is_image())
+        .map(|a| a.path.to_string_lossy().into_owned())
+        .collect();
+    PreparedInputs {
+        prompt: prompt.to_string(),
+        rules: rules.to_vec(),
+        structure: structure.cloned(),
+        custom_instructions: custom_instructions.to_string(),
+        other_files,
+        redacted_files: Vec::new(),
+        redactions: Vec::new(),
+        total_secrets: 0,
+    }
+}
+
+async fn cleanup_redacted_files(redacted_files: Vec<RedactedAttachment>) {
+    for attachment in redacted_files {
+        if let Some(guard) = attachment.into_guard() {
+            guard.remove_async().await;
+        }
+    }
+}
+
+#[cfg(test)]
+fn prepare_inputs(
+    prompt: &str,
+    rules: &[String],
+    structure: Option<&Structure>,
+    custom_instructions: &str,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+) -> PreparedInputs {
+    if !mask_secrets {
+        return unmasked_inputs(prompt, rules, structure, custom_instructions, attachments);
+    }
+
+    let mut prepared = prepare_text_inputs(prompt, rules, structure, custom_instructions);
+    for a in attachments.iter().filter(|a| !a.is_image()) {
+        // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
+        if let Ok(item) = RedactedAttachment::prepare(a) {
+            if item.report.count > 0 {
+                prepared.total_secrets += item.report.count;
+                prepared.redactions.push(RedactionGroup {
+                    source: RedactionSource::Attachment(a.name.clone()),
+                    entries: item.report.entries.clone(),
+                });
+            }
+            prepared
+                .other_files
+                .push(item.path.to_string_lossy().into_owned());
+            prepared.redacted_files.push(item);
+        }
+    }
+    prepared
+}
+
+async fn prepare_inputs_async(
+    prompt: &str,
+    rules: &[String],
+    structure: Option<&Structure>,
+    custom_instructions: &str,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+    cancel: &CancellationToken,
+) -> PrepareOutcome {
+    if !mask_secrets {
+        let prepared = unmasked_inputs(prompt, rules, structure, custom_instructions, attachments);
+        return if cancel.is_cancelled() {
+            PrepareOutcome::Cancelled(prepared)
+        } else {
+            PrepareOutcome::Ready(prepared)
+        };
+    }
+
+    let mut prepared = prepare_text_inputs(prompt, rules, structure, custom_instructions);
+    for a in attachments.iter().filter(|a| !a.is_image()) {
+        if cancel.is_cancelled() {
+            let created = std::mem::take(&mut prepared.redacted_files);
+            prepared.other_files.clear();
+            cleanup_redacted_files(created).await;
+            return PrepareOutcome::Cancelled(prepared);
+        }
+        // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
+        if let Ok(item) = RedactedAttachment::prepare_async(a).await {
+            if cancel.is_cancelled() {
+                if let Some(guard) = item.into_guard() {
+                    guard.remove_async().await;
+                }
+                let created = std::mem::take(&mut prepared.redacted_files);
+                prepared.other_files.clear();
+                cleanup_redacted_files(created).await;
+                return PrepareOutcome::Cancelled(prepared);
+            }
+            if item.report.count > 0 {
+                prepared.total_secrets += item.report.count;
+                prepared.redactions.push(RedactionGroup {
+                    source: RedactionSource::Attachment(a.name.clone()),
+                    entries: item.report.entries.clone(),
+                });
+            }
+            prepared
+                .other_files
+                .push(item.path.to_string_lossy().into_owned());
+            prepared.redacted_files.push(item);
+        }
+    }
+
+    PrepareOutcome::Ready(prepared)
+}
+
+async fn cancelled_outcome(
+    labels: HashMap<String, String>,
+    prepared: PreparedInputs,
+) -> RunOutcome {
     let PreparedInputs {
         prompt: sent_prompt,
+        redacted_files,
         redactions,
         total_secrets: prompt_secrets,
         ..
     } = prepared;
+    cleanup_redacted_files(redacted_files).await;
     RunOutcome {
         result: Err(EnhanceError {
             error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
@@ -250,7 +342,7 @@ fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) 
     }
 }
 
-fn finish_outcome(
+async fn finish_outcome(
     result: Result<EnhanceOutput, EnhanceError>,
     labels: HashMap<String, String>,
     prepared: PreparedInputs,
@@ -269,7 +361,7 @@ fn finish_outcome(
             .map(Arc::new)
             .collect()
     } else {
-        drop(redacted_files);
+        cleanup_redacted_files(redacted_files).await;
         Vec::new()
     };
     RunOutcome {
@@ -285,15 +377,6 @@ fn finish_outcome(
 /// Monta o pedido, resolve a cadeia (chaves no Credential Manager) e chama os modelos.
 pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let env = EnvKeyFallback::new(job.allow_env);
-    let prepared = prepare_inputs(
-        &job.prompt,
-        &job.rules,
-        job.structure.as_ref(),
-        &job.custom_instructions,
-        &job.attachments,
-        job.mask_secrets,
-    );
-
     let mut profiles = job.profiles.clone();
     if profiles.is_empty() {
         profiles = profiles_from_clis(&job.clis);
@@ -305,8 +388,24 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         .iter()
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
+
+    let prepared = match prepare_inputs_async(
+        &job.prompt,
+        &job.rules,
+        job.structure.as_ref(),
+        &job.custom_instructions,
+        &job.attachments,
+        job.mask_secrets,
+        &cancel,
+    )
+    .await
+    {
+        PrepareOutcome::Ready(prepared) => prepared,
+        PrepareOutcome::Cancelled(prepared) => return cancelled_outcome(labels, prepared).await,
+    };
+
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared);
+        return cancelled_outcome(labels, prepared).await;
     }
 
     let selected = candidates(&profiles, job.preferred.as_deref(), job.fallback);
@@ -333,7 +432,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         .unwrap_or_default();
 
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared);
+        return cancelled_outcome(labels, prepared).await;
     }
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
@@ -347,7 +446,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let mut images = Vec::new();
     for a in &job.attachments {
         if cancel.is_cancelled() {
-            return cancelled_outcome(labels, prepared);
+            return cancelled_outcome(labels, prepared).await;
         }
         if a.is_image() {
             images.push(AttachedImage {
@@ -367,7 +466,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     }
 
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared);
+        return cancelled_outcome(labels, prepared).await;
     }
 
     let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
@@ -418,7 +517,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
             attempts: Vec::new(),
         }),
     };
-    finish_outcome(result, labels, prepared)
+    finish_outcome(result, labels, prepared).await
 }
 
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
@@ -599,10 +698,12 @@ mod tests {
             kind: AttachmentKind::Text,
         }];
 
+        let rt = promptlens_core::runtime::shared();
+
         // Ok outcome transfers guard ownership and keeps the masked file alive until drop.
         let prepared_ok = prepare_inputs("p", &[], None, "", &attachments, true);
         let ok_temp = std::path::PathBuf::from(&prepared_ok.other_files[0]);
-        let outcome_ok = finish_outcome(
+        let outcome_ok = rt.block_on(finish_outcome(
             Ok(EnhanceOutput {
                 text: "enhanced".into(),
                 profile_id: None,
@@ -613,7 +714,7 @@ mod tests {
             }),
             HashMap::new(),
             prepared_ok,
-        );
+        ));
         assert_eq!(outcome_ok.redacted_files.len(), 1);
         assert!(ok_temp.exists());
         drop(outcome_ok);
@@ -622,23 +723,162 @@ mod tests {
         // Err outcome deletes masked files immediately.
         let prepared_err = prepare_inputs("p", &[], None, "", &attachments, true);
         let err_temp = std::path::PathBuf::from(&prepared_err.other_files[0]);
-        let outcome_err = finish_outcome(
+        let outcome_err = rt.block_on(finish_outcome(
             Err(EnhanceError {
                 error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
                 attempts: Vec::new(),
             }),
             HashMap::new(),
             prepared_err,
-        );
+        ));
         assert!(outcome_err.redacted_files.is_empty());
         assert!(!err_temp.exists());
 
         // Cancelled outcome deletes masked files immediately.
         let prepared_cancel = prepare_inputs("p", &[], None, "", &attachments, true);
         let cancel_temp = std::path::PathBuf::from(&prepared_cancel.other_files[0]);
-        let outcome_cancel = cancelled_outcome(HashMap::new(), prepared_cancel);
+        let outcome_cancel = rt.block_on(cancelled_outcome(HashMap::new(), prepared_cancel));
         assert!(outcome_cancel.redacted_files.is_empty());
         assert!(!cancel_temp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_inputs_async_keeps_shared_runtime_responsive_and_cleans_up_on_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-async-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut payload = "benign log line without secrets\n".repeat(160_000);
+        payload.push_str("OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456\n");
+        let large_a = dir.join("large-a.log");
+        let large_b = dir.join("large-b.log");
+        std::fs::write(&large_a, &payload).unwrap();
+        std::fs::write(&large_b, &payload).unwrap();
+
+        let attachments = vec![
+            SavedAttachment {
+                path: large_a,
+                name: "large-a.log".into(),
+                bytes: payload.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: large_b,
+                name: "large-b.log".into(),
+                bytes: payload.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+        ];
+
+        let rt = promptlens_core::runtime::shared();
+
+        // 1. Verify two concurrent redaction jobs do not starve the 2-worker shared runtime.
+        let (tx, rx) = async_channel::unbounded::<Instant>();
+        let stop_ticker = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = Arc::clone(&stop_ticker);
+        let ticker = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if stop_for_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                if tx.send_blocking(Instant::now()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let peak_jitter = rt.block_on(async {
+            let max_jitter = Arc::new(Mutex::new(Duration::ZERO));
+            let jitter_ref = Arc::clone(&max_jitter);
+            let watcher = rt.spawn(async move {
+                while let Ok(sent_at) = rx.recv().await {
+                    let delay = sent_at.elapsed();
+                    let mut peak = jitter_ref.lock().unwrap();
+                    if delay > *peak {
+                        *peak = delay;
+                    }
+                }
+            });
+
+            let cancel = CancellationToken::new();
+            let a1 = attachments.clone();
+            let a2 = attachments.clone();
+            let c1 = cancel.clone();
+            let c2 = cancel.clone();
+            let j1 = rt.spawn(async move {
+                match prepare_inputs_async("p", &[], None, "", &a1, true, &c1).await {
+                    PrepareOutcome::Ready(prepared) => {
+                        assert_eq!(prepared.other_files.len(), 2);
+                        let paths: Vec<std::path::PathBuf> = prepared
+                            .other_files
+                            .iter()
+                            .map(std::path::PathBuf::from)
+                            .collect();
+                        cleanup_redacted_files(prepared.redacted_files).await;
+                        for p in paths {
+                            assert!(!p.exists());
+                        }
+                    }
+                    PrepareOutcome::Cancelled(_) => panic!("unexpected cancellation"),
+                }
+            });
+            let j2 = rt.spawn(async move {
+                match prepare_inputs_async("p", &[], None, "", &a2, true, &c2).await {
+                    PrepareOutcome::Ready(prepared) => {
+                        assert_eq!(prepared.other_files.len(), 2);
+                        let paths: Vec<std::path::PathBuf> = prepared
+                            .other_files
+                            .iter()
+                            .map(std::path::PathBuf::from)
+                            .collect();
+                        cleanup_redacted_files(prepared.redacted_files).await;
+                        for p in paths {
+                            assert!(!p.exists());
+                        }
+                    }
+                    PrepareOutcome::Cancelled(_) => panic!("unexpected cancellation"),
+                }
+            });
+
+            j1.await.unwrap();
+            j2.await.unwrap();
+            stop_ticker.store(true, Ordering::Relaxed);
+            let _ = ticker.join();
+            watcher.await.unwrap();
+            *max_jitter.lock().unwrap()
+        });
+
+        assert!(
+            peak_jitter < Duration::from_millis(150),
+            "2-worker shared runtime starved during prepare_inputs_async: peak jitter {peak_jitter:?}"
+        );
+
+        // 2. Verify cancellation during preparation cleans up temp files and returns Cancelled.
+        let cancel_now = CancellationToken::new();
+        cancel_now.cancel();
+        let outcome = rt.block_on(async {
+            match prepare_inputs_async("p", &[], None, "", &attachments, true, &cancel_now).await {
+                PrepareOutcome::Cancelled(prepared) => {
+                    assert!(prepared.redacted_files.is_empty());
+                    assert!(prepared.other_files.is_empty());
+                    cancelled_outcome(HashMap::new(), prepared).await
+                }
+                PrepareOutcome::Ready(_) => panic!("expected cancelled outcome"),
+            }
+        });
+        assert!(outcome.redacted_files.is_empty());
+        assert!(matches!(
+            outcome.result,
+            Err(EnhanceError { error, .. }) if error.code == ErrorCode::Cancelled
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
