@@ -14,7 +14,7 @@ use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
 use gpui::{Context, EventEmitter};
-use promptlens_core::attachments::{AttachmentStore, SavedAttachment};
+use promptlens_core::attachments::{AttachmentStore, RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
@@ -176,6 +176,7 @@ pub struct Enhanced {
     pub masked_labels: Vec<String>,
     pub redactions: Vec<RedactionGroup>,
     pub notes: Vec<String>,
+    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1603,6 +1604,7 @@ impl AppState {
             masked_labels,
             redactions,
             notes: block.notes.clone(),
+            redacted_files: outcome.redacted_files.clone(),
         }
     }
 
@@ -2705,6 +2707,7 @@ mod tests {
             prompt_secrets: 0,
             sent_prompt: "first".into(),
             redactions: Vec::new(),
+            redacted_files: Vec::new(),
         };
         assert!(
             state
@@ -2737,6 +2740,7 @@ mod tests {
             prompt_secrets: 0,
             sent_prompt: "second".into(),
             redactions: Vec::new(),
+            redacted_files: Vec::new(),
         };
         let out = state.apply_enhance_outcome(
             3,
@@ -2868,6 +2872,7 @@ mod tests {
             masked_labels: Vec::new(),
             redactions: Vec::new(),
             notes: Vec::new(),
+            redacted_files: Vec::new(),
         }
     }
 
@@ -3005,6 +3010,124 @@ mod tests {
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(extra.len(), 100);
+    }
+
+    #[test]
+    fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
+        use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-state-guard-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_guard = |name: &str| {
+            let path = dir.join(name);
+            let secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+            std::fs::write(&path, secret).unwrap();
+            let saved = SavedAttachment {
+                path,
+                name: name.into(),
+                bytes: secret.len() as u64,
+                kind: AttachmentKind::Text,
+            };
+            let prepared = RedactedAttachment::prepare(&saved).unwrap();
+            let temp_path = prepared.path.clone();
+            let guard = Arc::new(prepared.into_guard().unwrap());
+            (temp_path, guard)
+        };
+
+        let mut state = AppState::new();
+        state.enhance_gen = 2;
+        state.phase = Phase::Calling;
+
+        // Stale-generation outcome is ignored and drops its guard immediately.
+        let (stale_path, stale_guard) = make_guard("stale.env");
+        let stale_outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "stale".into(),
+                profile_id: None,
+                model: None,
+                ms: 10,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 1,
+            sent_prompt: "stale".into(),
+            redactions: Vec::new(),
+            redacted_files: vec![stale_guard],
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    1,
+                    &stale_outcome,
+                    &ContextBlock::default(),
+                    "stale".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        drop(stale_outcome);
+        assert!(
+            !stale_path.exists(),
+            "stale-generation redacted file should be deleted immediately"
+        );
+
+        // Current-generation outcome transfers guard into AppState.result.
+        let (live_path, live_guard) = make_guard("live.env");
+        let fresh_outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "fresh".into(),
+                profile_id: None,
+                model: None,
+                ms: 20,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 1,
+            sent_prompt: "fresh".into(),
+            redactions: Vec::new(),
+            redacted_files: vec![live_guard],
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    2,
+                    &fresh_outcome,
+                    &ContextBlock::default(),
+                    "fresh".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        drop(fresh_outcome);
+        assert!(
+            live_path.exists(),
+            "redacted file should stay alive while held by AppState.result"
+        );
+
+        // Pushing to undo keeps the file alive even after result is replaced.
+        assert!(state.push_result_undo_and_replace("edited".into()));
+        state.result = None;
+        assert!(
+            live_path.exists(),
+            "redacted file should stay alive while held by AppState.undo"
+        );
+
+        // Clearing undo drops the final reference and deletes the temp file.
+        state.undo.clear();
+        assert!(
+            !live_path.exists(),
+            "redacted file should be deleted once result and undo are cleared"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
