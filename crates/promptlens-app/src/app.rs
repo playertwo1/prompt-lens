@@ -84,6 +84,7 @@ impl<H: Clone> FocusRegistryInner<H> {
         entry.0.clone()
     }
 
+    #[cfg(test)]
     fn lookup(&self, key: &str) -> Option<H> {
         self.handles.get(key).map(|(handle, _)| handle.clone())
     }
@@ -117,11 +118,6 @@ impl FocusRegistry {
         self.inner
             .borrow_mut()
             .get_or_insert_with(key.into(), || cx.focus_handle().tab_stop(false))
-    }
-
-    /// Consulta um handle já registrado sem criar nem atualizar o frame visto.
-    pub fn lookup(&self, key: &str) -> Option<FocusHandle> {
-        self.inner.borrow().lookup(key)
     }
 
     /// Remove chaves dinâmicas que não foram renderizadas no frame atual nem no prepaint anterior.
