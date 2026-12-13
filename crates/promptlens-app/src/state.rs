@@ -2363,35 +2363,80 @@ impl AppState {
         self.persist_profiles(profiles, cx);
     }
 
-    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+    fn update_chain_user_emptied(&mut self, profiles: &[Profile]) -> bool {
         // Esvaziar a cadeia é escolha do usuário: lembrar para não semeá-la de novo no próximo start.
         let emptied = profiles.is_empty();
         if emptied != self.prefs.chain_user_emptied {
             self.prefs.chain_user_emptied = emptied;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_chain_user_emptied(&mut self, profiles: &[Profile], cx: &mut Context<Self>) {
+        if self.update_chain_user_emptied(profiles) {
             self.save_prefs(cx);
         }
-        self.profiles = profiles.clone();
+    }
+
+    fn apply_profiles_persist_result(
+        &mut self,
+        generation: u64,
+        result: Result<HashMap<String, KeySource>, String>,
+        toast: Option<String>,
+    ) -> ProfilesPersistEffect {
+        match result {
+            Ok(sources) if self.profiles_gen == generation => {
+                self.key_sources = sources;
+                match toast {
+                    Some(text) => ProfilesPersistEffect::Notify(text),
+                    None => ProfilesPersistEffect::None,
+                }
+            }
+            Ok(_) => ProfilesPersistEffect::None,
+            Err(error) => ProfilesPersistEffect::SaveError(error),
+        }
+    }
+
+    /// Persiste perfis/configurações em segundo plano e recalcula `key_sources` com guarda de
+    /// geração (`profiles_gen`), exibindo um toast opcional quando a geração ainda é a atual.
+    fn persist_profiles_bg(
+        &mut self,
+        cx: &mut Context<Self>,
+        toast: Option<String>,
+        save: impl FnOnce(&Backend, &[Profile]) -> Result<(), String> + Send + 'static,
+    ) {
         self.profiles_gen += 1;
         let generation = self.profiles_gen;
+        let profiles = self.profiles.clone();
         let allow_env = self.settings.allow_env_keys;
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
+                save(&b, &profiles)?;
                 Ok::<_, String>(b.key_sources(&profiles, allow_env))
             },
             move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
+                match state.apply_profiles_persist_result(generation, result, toast) {
+                    ProfilesPersistEffect::None => {}
+                    ProfilesPersistEffect::Notify(text) => state.notify_user(text, cx),
+                    ProfilesPersistEffect::SaveError(error) => state.report_save(Err(error), cx),
                 }
                 cx.notify();
             },
         );
         cx.notify();
+    }
+
+    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+        self.sync_chain_user_emptied(&profiles, cx);
+        self.profiles = profiles;
+        self.persist_profiles_bg(cx, None, move |b, profiles| {
+            b.storage
+                .save_profiles(profiles.to_vec())
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager antes de
@@ -2402,40 +2447,20 @@ impl AppState {
             Some(existing) => *existing = profile.clone(),
             None => profiles.push(profile.clone()),
         }
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
-            self.save_prefs(cx);
-        }
-        self.profiles = profiles.clone();
+        self.sync_chain_user_emptied(&profiles, cx);
+        self.profiles = profiles;
         self.draft = None;
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
-        let allow_env = self.settings.allow_env_keys;
         let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let profile_id = profile.id;
-        self.run_bg(
-            cx,
-            move |b| {
-                if let Some(secret) = secret {
-                    let name = secret_key_name(&profile_id);
-                    b.secrets.set(&name, &secret)?;
-                }
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, allow_env))
-            },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
-        );
-        cx.notify();
+        self.persist_profiles_bg(cx, None, move |b, profiles| {
+            if let Some(secret) = secret {
+                let name = secret_key_name(&profile_id);
+                b.secrets.set(&name, &secret)?;
+            }
+            b.storage
+                .save_profiles(profiles.to_vec())
+                .map_err(|e| e.to_string())
+        });
     }
 
     pub fn test_profile(
@@ -2504,28 +2529,12 @@ impl AppState {
 
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
         let settings = self.settings.clone();
-        let profiles = self.profiles.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .save_settings(&settings)
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, on))
-            },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
-        );
-        cx.notify();
+        self.persist_profiles_bg(cx, None, move |b, _| {
+            b.storage
+                .save_settings(&settings)
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// Ativa `allow_env_keys` mediante confirmação explícita do usuário e adiciona provedores
@@ -2540,42 +2549,26 @@ impl AppState {
                 profiles.push(Profile::from_preset(&new_id(), preset.id));
             }
         }
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
-            self.save_prefs(cx);
-        }
-        self.profiles = profiles.clone();
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
+        self.sync_chain_user_emptied(&profiles, cx);
+        self.profiles = profiles;
         let settings = self.settings.clone();
-        let lang = self.lang;
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .save_settings(&settings)
-                    .map_err(|e| e.to_string())?;
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, true))
-            },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => {
-                        state.key_sources = sources;
-                        let text = tx(lang, "ui.env_keys_enabled").to_string();
-                        state.notify_user(text, cx);
-                    }
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
-        );
-        cx.notify();
+        let toast = tx(self.lang, "ui.env_keys_enabled").to_string();
+        self.persist_profiles_bg(cx, Some(toast), move |b, profiles| {
+            b.storage
+                .save_settings(&settings)
+                .map_err(|e| e.to_string())?;
+            b.storage
+                .save_profiles(profiles.to_vec())
+                .map_err(|e| e.to_string())
+        });
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProfilesPersistEffect {
+    None,
+    Notify(String),
+    SaveError(String),
 }
 
 pub fn format_warnings(lang: Lang, warnings: &[String]) -> Option<String> {
@@ -3274,6 +3267,74 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_chain_user_emptied_toggles_only_on_change() {
+        let mut state = AppState::new();
+        assert!(!state.prefs.chain_user_emptied);
+
+        // Non-empty profiles keep chain_user_emptied = false without triggering a save.
+        let profile = Profile::from_preset("p1", "claude-code");
+        assert!(!state.update_chain_user_emptied(std::slice::from_ref(&profile)));
+        assert!(!state.prefs.chain_user_emptied);
+
+        // Emptying the chain sets the flag and reports a change once.
+        assert!(state.update_chain_user_emptied(&[]));
+        assert!(state.prefs.chain_user_emptied);
+        assert!(!state.update_chain_user_emptied(&[]));
+        assert!(state.prefs.chain_user_emptied);
+
+        // Adding a profile clears the flag and reports a change once.
+        assert!(state.update_chain_user_emptied(std::slice::from_ref(&profile)));
+        assert!(!state.prefs.chain_user_emptied);
+        assert!(!state.update_chain_user_emptied(std::slice::from_ref(&profile)));
+        assert!(!state.prefs.chain_user_emptied);
+    }
+
+    #[test]
+    fn apply_profiles_persist_result_guards_stale_generations_toasts_and_errors() {
+        let mut state = AppState::new();
+        state.profiles_gen = 2;
+
+        // Stale Ok(sources) does not overwrite key_sources and suppresses toast.
+        let stale_sources = HashMap::from([("old".into(), KeySource::Secret)]);
+        assert_eq!(
+            state.apply_profiles_persist_result(1, Ok(stale_sources), Some("enabled".into())),
+            ProfilesPersistEffect::None
+        );
+        assert!(state.key_sources.is_empty());
+
+        // Matching generation updates key_sources without a toast when toast is None.
+        let current_sources = HashMap::from([("p1".into(), KeySource::Env)]);
+        assert_eq!(
+            state.apply_profiles_persist_result(2, Ok(current_sources.clone()), None),
+            ProfilesPersistEffect::None
+        );
+        assert_eq!(state.key_sources, current_sources);
+
+        // Matching generation updates key_sources and emits the requested toast.
+        let next_sources = HashMap::from([("p2".into(), KeySource::Subscription)]);
+        assert_eq!(
+            state.apply_profiles_persist_result(
+                2,
+                Ok(next_sources.clone()),
+                Some(tx(Lang::En, "ui.env_keys_enabled").to_string())
+            ),
+            ProfilesPersistEffect::Notify(tx(Lang::En, "ui.env_keys_enabled").to_string())
+        );
+        assert_eq!(state.key_sources, next_sources);
+
+        // Errors are always reported via SaveError (even for stale generations) without touching key_sources.
+        assert_eq!(
+            state.apply_profiles_persist_result(1, Err("disk full".into()), Some("ignored".into())),
+            ProfilesPersistEffect::SaveError("disk full".into())
+        );
+        assert_eq!(
+            state.apply_profiles_persist_result(2, Err("io error".into()), None),
+            ProfilesPersistEffect::SaveError("io error".into())
+        );
+        assert_eq!(state.key_sources, next_sources);
     }
 }
 
