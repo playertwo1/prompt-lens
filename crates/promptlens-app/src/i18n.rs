@@ -1043,6 +1043,31 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.quick_slots_bar", "Slots", "Slots"),
     (
+        "ui.quick_search_placeholder",
+        "Buscar quick prompts por título, texto ou pasta…",
+        "Search quick prompts by title, text, or folder…",
+    ),
+    ("ui.quick_scope_all", "Todos", "All"),
+    ("ui.quick_scope_global", "Global", "Global"),
+    ("ui.quick_badge_insert", "Insere", "Insert"),
+    ("ui.quick_slot_badge", "Slot {n}", "Slot {n}"),
+    ("ui.quick_matches_count", "{n} resultados", "{n} matches"),
+    (
+        "ui.quick_search_empty",
+        "Nenhum quick prompt corresponde ao filtro atual.",
+        "No quick prompts match the current filter.",
+    ),
+    (
+        "ui.quick_open_picker",
+        "Abrir Quick Prompts (Ctrl+K)",
+        "Open Quick Prompts (Ctrl+K)",
+    ),
+    (
+        "ui.quick_confirm_armed",
+        "Pressione Enter ou clique de novo para disparar",
+        "Press Enter or click again to run",
+    ),
+    (
         "ui.quick_no_project",
         "Abra um projeto para criar snippets só dele.",
         "Open a project to create project-only snippets.",

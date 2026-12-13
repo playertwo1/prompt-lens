@@ -27,8 +27,9 @@ use promptlens_core::presets::{KeySource, PRESETS, Profile, secret_key_name};
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, merge_imported_library,
-    merge_starter_pack, parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
+    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, SLOT_COUNT, assign_slot,
+    merge_imported_library, merge_starter_pack, parse_imported_snippets, resolve_slots,
+    sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
@@ -262,6 +263,8 @@ pub struct AppState {
     pub quick_lib: QuickLibrary,
     /// Aba Quick Prompts: `true` = grade, `false` = lista.
     pub quick_grid: bool,
+    /// Filtro de escopo da biblioteca na aba Quick Prompts.
+    pub quick_library_scope: QuickScopeFilter,
     /// Modo Append: disparar um Quick Prompt anexa ao rascunho em vez de substituí-lo.
     pub append_mode: bool,
     pub history_count: i64,
@@ -419,6 +422,7 @@ impl AppState {
             structures: Vec::new(),
             quick_lib: QuickLibrary::default(),
             quick_grid: true,
+            quick_library_scope: QuickScopeFilter::All,
             append_mode: false,
             history_count: 0,
             level: Level::Standard,
