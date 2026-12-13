@@ -308,15 +308,6 @@ pub fn uipi_blocks(target_elevated: bool, self_elevated: bool) -> bool {
     target_elevated && !self_elevated
 }
 
-pub trait GlobalHotkey {
-    fn register_prompt_lens(&self) -> Result<(), String>;
-}
-pub trait SystemTray {
-    fn create(&self) -> Result<(), String>;
-}
-pub trait PasteBack {
-    fn paste_text(&self, text: &str) -> Result<(), String>;
-}
 pub trait SecretStore {
     fn get(&self, key: &str) -> Result<Option<String>, String>;
     fn set(&self, key: &str, value: &str) -> Result<(), String>;
@@ -333,6 +324,7 @@ pub trait TerminalLauncher {
 pub trait FileOpener {
     fn open(&self, request: &crate::opener::OpenRequest) -> Result<(), String>;
 }
+
 pub trait Notifier {
     fn notify(&self, title: &str, body: &str) -> Result<(), String>;
 }

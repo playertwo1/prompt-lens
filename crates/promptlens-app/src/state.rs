@@ -32,7 +32,7 @@ use promptlens_core::quick::{
     sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
-use promptlens_core::storage::history::{Entry, NewEntry, Query};
+use promptlens_core::storage::history::{Entry, EntrySummary, NewEntry, Query};
 use promptlens_core::storage::{
     Project, ProjectFilters, Settings, new_id, normalize_project_key, now_ms,
     sanitize_project_filters,
@@ -355,7 +355,8 @@ pub struct AppState {
     enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
-    pub history: Vec<Entry>,
+    pub history: Vec<EntrySummary>,
+    pub history_detail: Option<Entry>,
     pub history_query: String,
     pub history_project: Option<String>,
     pub history_model: Option<String>,
@@ -365,6 +366,7 @@ pub struct AppState {
     pub history_has_more: bool,
     pub history_loading_more: bool,
     history_gen: u64,
+    history_detail_gen: u64,
     history_filters_dirty: bool,
     history_filters_gen: u64,
 
@@ -511,6 +513,7 @@ impl AppState {
             enhance_gen: 0,
             cancel: None,
             history: Vec::new(),
+            history_detail: None,
             history_query: String::new(),
             history_project: None,
             history_model: None,
@@ -520,6 +523,7 @@ impl AppState {
             history_has_more: false,
             history_loading_more: false,
             history_gen: 0,
+            history_detail_gen: 0,
             history_filters_dirty: true,
             history_filters_gen: 0,
             projects_gen: 0,
@@ -2224,13 +2228,104 @@ impl AppState {
 
     pub const HISTORY_PAGE_SIZE: usize = 100;
 
-    fn history_page_truncate(list: &mut Vec<Entry>, page_size: usize) -> bool {
+    fn history_page_truncate<T>(list: &mut Vec<T>, page_size: usize) -> bool {
         if list.len() > page_size {
             list.truncate(page_size);
             true
         } else {
             false
         }
+    }
+
+    fn next_history_page_query(&self) -> Query {
+        let text = Some(self.history_query.clone()).filter(|t| !t.trim().is_empty());
+        let (before, offset) = if text.is_some() {
+            (None, self.history.len())
+        } else {
+            (self.history.last().map(|e| (e.created_ms, e.id)), 0)
+        };
+        Query {
+            text,
+            project: self.history_project.clone(),
+            model: self.history_model.clone(),
+            before,
+            limit: Self::HISTORY_PAGE_SIZE + 1,
+            offset,
+        }
+    }
+
+    fn apply_history_detail_for_gen(&mut self, generation: u64, entry: Entry) -> bool {
+        if self.history_detail_gen != generation || self.history_selected != Some(entry.id) {
+            return false;
+        }
+        self.history_detail = Some(entry);
+        true
+    }
+
+    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        self.history_selected = id;
+        self.history_detail_gen += 1;
+        let generation = self.history_detail_gen;
+        let Some(id) = id else {
+            self.history_detail = None;
+            cx.notify();
+            return;
+        };
+        if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
+            cx.notify();
+            return;
+        }
+        self.history_detail = None;
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .history()
+                    .and_then(|h| h.get(id))
+                    .map_err(|e| e.to_string())
+            },
+            move |state, result, cx| {
+                if let Ok(entry) = result {
+                    state.apply_history_detail_for_gen(generation, entry);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.history_selected = Some(id);
+        self.history_detail_gen += 1;
+        let generation = self.history_detail_gen;
+        if let Some(entry) = self.history_detail.as_ref().filter(|e| e.id == id) {
+            let text = entry.original.clone();
+            self.tab = Tab::Improve;
+            cx.emit(StateEvent::SetComposer(text));
+            cx.notify();
+            return;
+        }
+        self.history_detail = None;
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .history()
+                    .and_then(|h| h.get(id))
+                    .map_err(|e| e.to_string())
+            },
+            move |state, result, cx| {
+                if let Ok(entry) = result {
+                    let text = entry.original.clone();
+                    if state.apply_history_detail_for_gen(generation, entry) {
+                        state.tab = Tab::Improve;
+                        cx.emit(StateEvent::SetComposer(text));
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub fn search_history(&mut self, cx: &mut Context<Self>) {
@@ -2261,6 +2356,7 @@ impl AppState {
             text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
             project: self.history_project.clone(),
             model: self.history_model.clone(),
+            before: None,
             limit: Self::HISTORY_PAGE_SIZE + 1,
             offset: 0,
         };
@@ -2280,7 +2376,9 @@ impl AppState {
                 .background_executor()
                 .spawn(async move {
                     let history = backend.storage.history().map_err(|e| e.to_string())?;
-                    let list = history.search(&query).map_err(|e| e.to_string())?;
+                    let list = history
+                        .search_summaries(&query)
+                        .map_err(|e| e.to_string())?;
                     let filters = if fetch_filters {
                         let projects = history.projects().unwrap_or_default();
                         let models = history.models().unwrap_or_default();
@@ -2310,7 +2408,12 @@ impl AppState {
                         .history_selected
                         .is_none_or(|id| !state.history.iter().any(|e| e.id == id))
                     {
-                        state.history_selected = state.history.first().map(|e| e.id);
+                        let next = state.history.first().map(|e| e.id);
+                        state.select_history(next, cx);
+                    } else if let Some(id) = state.history_selected
+                        && state.history_detail.as_ref().is_none_or(|e| e.id != id)
+                    {
+                        state.select_history(Some(id), cx);
                     }
                 }
                 cx.notify();
@@ -2325,19 +2428,13 @@ impl AppState {
         }
         let generation = self.history_gen;
         self.history_loading_more = true;
-        let query = Query {
-            text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
-            project: self.history_project.clone(),
-            model: self.history_model.clone(),
-            limit: Self::HISTORY_PAGE_SIZE + 1,
-            offset: self.history.len(),
-        };
+        let query = self.next_history_page_query();
         cx.notify();
         self.run_bg(
             cx,
             move |b| {
                 let history = b.storage.history().map_err(|e| e.to_string())?;
-                history.search(&query).map_err(|e| e.to_string())
+                history.search_summaries(&query).map_err(|e| e.to_string())
             },
             move |state, result, cx| {
                 if state.history_gen != generation {
@@ -2361,8 +2458,13 @@ impl AppState {
             .position(|e| e.id == id)
             .map(|idx| (idx, self.history.remove(idx)));
         let prev_selected = self.history_selected;
+        let prev_detail = self.history_detail.clone();
         if self.history_selected == Some(id) {
-            self.history_selected = self.history.first().map(|e| e.id);
+            let next = self.history.first().map(|e| e.id);
+            self.select_history(next, cx);
+        } else if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
+            self.history_detail = None;
+            self.history_detail_gen += 1;
         }
         self.run_bg(
             cx,
@@ -2386,6 +2488,13 @@ impl AppState {
                             state.history.insert(pos, entry);
                         }
                         state.history_selected = prev_selected;
+                        state.history_detail = prev_detail;
+                        state.history_detail_gen += 1;
+                        if let Some(sel) = state.history_selected
+                            && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
+                        {
+                            state.select_history(Some(sel), cx);
+                        }
                         state.report_save(Err(error), cx);
                     }
                 }
@@ -2398,6 +2507,8 @@ impl AppState {
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         let prev_history = std::mem::take(&mut self.history);
         let prev_selected = self.history_selected.take();
+        let prev_detail = self.history_detail.take();
+        self.history_detail_gen += 1;
         let prev_count = self.history_count;
         self.history_count = 0;
         self.history_has_more = false;
@@ -2419,6 +2530,8 @@ impl AppState {
                     Err(error) => {
                         state.history = prev_history;
                         state.history_selected = prev_selected;
+                        state.history_detail = prev_detail;
+                        state.history_detail_gen += 1;
                         state.history_count = prev_count;
                         state.report_save(Err(error), cx);
                     }
@@ -3636,30 +3749,92 @@ mod tests {
 
     #[test]
     fn history_pagination_truncates_and_sets_has_more() {
-        let mk = |id| Entry {
+        let mk = |id| EntrySummary {
             id,
             created_ms: id,
             project: None,
             model: "m".into(),
-            profile_id: "p".into(),
-            style: "balanced".into(),
-            original: "o".into(),
-            enhanced: "e".into(),
-            duration_ms: 10,
+            original_preview: "o".into(),
         };
-        let mut exact: Vec<Entry> = (0..100).map(mk).collect();
+        let mut exact: Vec<EntrySummary> = (0..100).map(mk).collect();
         assert!(!AppState::history_page_truncate(
             &mut exact,
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(exact.len(), 100);
 
-        let mut extra: Vec<Entry> = (0..101).map(mk).collect();
+        let mut extra: Vec<EntrySummary> = (0..101).map(mk).collect();
         assert!(AppState::history_page_truncate(
             &mut extra,
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(extra.len(), 100);
+    }
+
+    #[test]
+    fn next_history_page_query_uses_keyset_for_chronological_and_offset_for_fts() {
+        let mut state = AppState::new();
+        state.history = vec![
+            EntrySummary {
+                id: 10,
+                created_ms: 2000,
+                project: Some("c:/work/app".into()),
+                model: "gpt-4.1-mini".into(),
+                original_preview: "first".into(),
+            },
+            EntrySummary {
+                id: 9,
+                created_ms: 1500,
+                project: Some("c:/work/app".into()),
+                model: "gpt-4.1-mini".into(),
+                original_preview: "second".into(),
+            },
+        ];
+        state.history_project = Some("c:/work/app".into());
+        state.history_model = Some("gpt-4.1-mini".into());
+
+        let chronological = state.next_history_page_query();
+        assert_eq!(chronological.before, Some((1500, 9)));
+        assert_eq!(chronological.offset, 0);
+        assert_eq!(chronological.limit, AppState::HISTORY_PAGE_SIZE + 1);
+        assert_eq!(chronological.text, None);
+
+        state.history_query = "login".into();
+        let fts = state.next_history_page_query();
+        assert_eq!(fts.before, None);
+        assert_eq!(fts.offset, 2);
+        assert_eq!(fts.text.as_deref(), Some("login"));
+    }
+
+    #[test]
+    fn history_detail_gen_discards_stale_responses() {
+        let mut state = AppState::new();
+        state.history_selected = Some(2);
+        state.history_detail_gen = 5;
+
+        let stale = Entry {
+            id: 2,
+            created_ms: 100,
+            project: None,
+            model: "m".into(),
+            profile_id: "p".into(),
+            style: "balanced".into(),
+            original: "old".into(),
+            enhanced: "enh".into(),
+            duration_ms: 10,
+        };
+        assert!(!state.apply_history_detail_for_gen(4, stale.clone()));
+        assert!(state.history_detail.is_none());
+
+        let wrong_id = Entry {
+            id: 1,
+            ..stale.clone()
+        };
+        assert!(!state.apply_history_detail_for_gen(5, wrong_id));
+        assert!(state.history_detail.is_none());
+
+        assert!(state.apply_history_detail_for_gen(5, stale.clone()));
+        assert_eq!(state.history_detail, Some(stale));
     }
 
     #[test]
