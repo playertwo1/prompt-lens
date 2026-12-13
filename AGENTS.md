@@ -24,6 +24,9 @@ Run all configured hooks manually across the repository:
 pre-commit run --all-files
 ```
 
+- `cargo-fmt` runs `cargo fmt --all -- --check` when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `rustfmt.toml`, or `rust-toolchain.toml`.
+- `cargo-clippy` runs via `scripts/precommit_clippy.py` (`language: python`), so it works in native Windows PowerShell without requiring `sh` or `uname`. On Windows (`win32`, `msys`, `cygwin`) it checks `--workspace`; on Linux, macOS, and WSL Linux shells it checks `-p promptlens-core -p promptlens-platform`. It triggers when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `Cargo.lock`, or `rust-toolchain.toml`.
+
 Both hooks run in strict mode (`cargo-fmt` and `cargo-clippy`) and fail with a non-zero exit code on any formatting or lint violation. Do not bypass hooks with `--no-verify`.
 
 ## Local Verification Commands (CI Parity)

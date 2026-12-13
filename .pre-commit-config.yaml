@@ -5,16 +5,12 @@ repos:
         name: cargo fmt
         entry: cargo fmt --all -- --check
         language: system
-        types: [rust]
+        files: '(^|/)Cargo\.toml$|^rustfmt\.toml$|^rust-toolchain\.toml$|\.rs$'
         pass_filenames: false
 
       - id: cargo-clippy
         name: cargo clippy
-        entry: >-
-          sh -c 'case "$(uname -s)" in
-            MINGW*|MSYS*|CYGWIN*) cargo clippy --workspace --all-targets --locked -- -D warnings ;;
-            *) cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked -- -D warnings ;;
-          esac'
-        language: system
-        types: [rust]
+        entry: python scripts/precommit_clippy.py
+        language: python
+        files: '(^|/)Cargo\.toml$|^Cargo\.lock$|^rust-toolchain\.toml$|\.rs$'
         pass_filenames: false
