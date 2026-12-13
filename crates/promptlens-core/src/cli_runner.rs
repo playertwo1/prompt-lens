@@ -12,8 +12,8 @@ use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -351,93 +351,60 @@ pub fn expand_env_vars(text: &str, lookup: impl Fn(&str) -> Option<String>) -> S
     out
 }
 
+/// Colmeia do Registro do Windows consultada para ler o `Path`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryHive {
+    CurrentUser,
+    LocalMachine,
+}
+
+/// Callback injetado pelo aplicativo para ler um valor string do Registro do Windows.
+pub type RegistryStringReader = fn(RegistryHive, &str, &str) -> Result<Option<String>, String>;
+
+static REGISTRY_READER: OnceLock<RegistryStringReader> = OnceLock::new();
+
+/// Registra o leitor de strings do Registro do Windows usado por [`search_path`].
+///
+/// Deve ser chamado uma vez na inicialização do aplicativo. Chamadas subsequentes são ignoradas.
+pub fn register_registry_reader(reader: RegistryStringReader) {
+    let _ = REGISTRY_READER.set(reader);
+}
+
 /// `Path` de usuário e de máquina gravados no Registro: o que um programa aberto pelo Menu Iniciar
 /// ou pelo Explorer deveria enxergar, mesmo com o ambiente herdado desatualizado.
-#[cfg(windows)]
 fn registry_path_dirs() -> Vec<PathBuf> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    let user = read_registry_path(HKEY_CURRENT_USER, "Environment");
-    let machine = read_registry_path(
-        HKEY_LOCAL_MACHINE,
+    let Some(reader) = REGISTRY_READER.get() else {
+        return Vec::new();
+    };
+    registry_path_dirs_with(reader, |v| std::env::var(v).ok())
+}
+
+fn registry_path_dirs_with<R, E>(reader: R, env_lookup: E) -> Vec<PathBuf>
+where
+    R: Fn(RegistryHive, &str, &str) -> Result<Option<String>, String>,
+    E: Fn(&str) -> Option<String>,
+{
+    let user = reader(RegistryHive::CurrentUser, "Environment", "Path")
+        .ok()
+        .flatten();
+    let machine = reader(
+        RegistryHive::LocalMachine,
         r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-    );
+        "Path",
+    )
+    .ok()
+    .flatten();
     [user, machine]
         .into_iter()
         .flatten()
+        .filter(|raw| !raw.is_empty())
         .flat_map(|raw| {
-            let expanded = expand_env_vars(&raw, |v| std::env::var(v).ok());
+            let expanded = expand_env_vars(&raw, &env_lookup);
             std::env::split_paths(&expanded)
                 .filter(|d| !d.as_os_str().is_empty())
                 .collect::<Vec<_>>()
         })
         .collect()
-}
-
-#[cfg(not(windows))]
-fn registry_path_dirs() -> Vec<PathBuf> {
-    Vec::new()
-}
-
-#[cfg(windows)]
-fn read_registry_path(
-    root: windows::Win32::System::Registry::HKEY,
-    subkey: &str,
-) -> Option<String> {
-    use windows::Win32::System::Registry::{
-        KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
-    };
-    use windows::core::PCWSTR;
-    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
-    let name: Vec<u16> = "Path".encode_utf16().chain(Some(0)).collect();
-    let mut key = windows::Win32::System::Registry::HKEY::default();
-    unsafe {
-        if RegOpenKeyExW(
-            root,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_QUERY_VALUE,
-            &mut key,
-        )
-        .is_err()
-        {
-            return None;
-        }
-        let mut bytes = 0u32;
-        let mut value = None;
-        if RegQueryValueExW(
-            key,
-            PCWSTR(name.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut bytes),
-        )
-        .is_ok()
-            && bytes > 0
-        {
-            let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
-            let mut size = (buf.len() * 2) as u32;
-            if RegQueryValueExW(
-                key,
-                PCWSTR(name.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-            .is_ok()
-            {
-                let units = (size as usize / 2).min(buf.len());
-                value = Some(
-                    String::from_utf16_lossy(&buf[..units])
-                        .trim_end_matches('\0')
-                        .to_string(),
-                );
-            }
-        }
-        let _ = RegCloseKey(key);
-        value
-    }
 }
 
 fn default_pathext() -> String {
@@ -456,14 +423,19 @@ pub fn search_path() -> OsString {
     search_path_from(&std::env::var_os("PATH").unwrap_or_default())
 }
 
-fn search_path_from(base: &OsStr) -> OsString {
+/// Versão de [`search_path`] a partir de um `PATH` base explícito.
+pub fn search_path_from(base: &OsStr) -> OsString {
     if !cfg!(windows) {
         return base.to_os_string();
     }
+    search_path_from_with(base, registry_path_dirs())
+}
+
+fn search_path_from_with(base: &OsStr, registry_dirs: Vec<PathBuf>) -> OsString {
     let known = windows_cli_dirs(|var| std::env::var_os(var))
         .into_iter()
         .filter(|d| d.is_dir());
-    merge_search_paths(base, registry_path_dirs().into_iter().chain(known))
+    merge_search_paths(base, registry_dirs.into_iter().chain(known))
 }
 
 /// Detecta `claude`, `codex` e `agy` onde um usuário os instalaria de fato: no `PATH` do
@@ -1320,60 +1292,126 @@ mod tests {
         assert_eq!(expand_env_vars("%%x", lookup), "%%x");
     }
 
-    /// Verificação real nesta máquina (depende do que está instalado): `cargo test -p promptlens-core
-    /// -- --ignored detects_claude_codex_and_agy_even_with_a_stale_path --nocapture`.
-    #[cfg(windows)]
     #[test]
-    #[ignore = "depende das CLIs instaladas nesta máquina"]
-    fn detects_claude_codex_and_agy_even_with_a_stale_path() {
-        // PATH "velho" como o de um app aberto pelo Menu Iniciar: sem nenhuma pasta de CLI.
-        let stale = OsStr::new(r"C:\Windows\System32");
-        assert!(detect_clis(stale, &default_pathext()).is_empty());
-        let found = detect_clis(&search_path_from(stale), &default_pathext());
-        for cli in &found {
-            println!("{:?} -> {}", cli.kind, cli.path.display());
-        }
-        let kinds: Vec<_> = found.iter().map(|d| d.kind).collect();
-        assert!(
-            kinds.contains(&CliKind::ClaudeCode),
-            "claude não encontrado: {found:?}"
+    fn registry_path_dirs_expands_user_and_machine_entries() {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let user_raw = format!("%USERPROFILE%/tools{sep}{sep}/extra/user");
+        let machine_raw = format!("/system/bin{sep}%SYSTEMROOT%/utils");
+        let dirs = registry_path_dirs_with(
+            |hive, subkey, name| {
+                assert_eq!(name, "Path");
+                match hive {
+                    RegistryHive::CurrentUser => {
+                        assert_eq!(subkey, "Environment");
+                        Ok(Some(user_raw.clone()))
+                    }
+                    RegistryHive::LocalMachine => {
+                        assert_eq!(
+                            subkey,
+                            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+                        );
+                        Ok(Some(machine_raw.clone()))
+                    }
+                }
+            },
+            |var| match var {
+                "USERPROFILE" => Some("/home/tester".into()),
+                "SYSTEMROOT" => Some("/sys".into()),
+                _ => None,
+            },
         );
-        assert!(
-            kinds.contains(&CliKind::Codex),
-            "codex não encontrado: {found:?}"
-        );
-        assert!(
-            kinds.contains(&CliKind::AgyCli),
-            "agy não encontrado: {found:?}"
-        );
-        let agy = found.iter().find(|d| d.kind == CliKind::AgyCli).unwrap();
         assert_eq!(
-            agy.path.file_name().and_then(OsStr::to_str),
-            Some("agy.exe"),
-            "{:?}",
-            agy.path
+            dirs,
+            vec![
+                PathBuf::from("/home/tester/tools"),
+                PathBuf::from("/extra/user"),
+                PathBuf::from("/system/bin"),
+                PathBuf::from("/sys/utils"),
+            ]
         );
-        for cli in &found {
-            let ext = cli
-                .path
-                .extension()
-                .and_then(OsStr::to_str)
-                .unwrap_or_default()
-                .to_lowercase();
-            assert!(
-                ["exe", "cmd", "bat", "com"].contains(&ext.as_str()),
-                "{:?}",
-                cli.path
-            );
+    }
+
+    #[test]
+    fn registry_path_dirs_ignores_missing_errors_and_empty_strings() {
+        let missing = registry_path_dirs_with(|_, _, _| Ok(None), |_| None);
+        assert!(missing.is_empty());
+
+        let errored = registry_path_dirs_with(|_, _, _| Err("access denied".into()), |_| None);
+        assert!(errored.is_empty());
+
+        let empty = registry_path_dirs_with(|_, _, _| Ok(Some(String::new())), |_| None);
+        assert!(empty.is_empty());
+
+        let mixed = registry_path_dirs_with(
+            |hive, _, _| match hive {
+                RegistryHive::CurrentUser => Err("denied".into()),
+                RegistryHive::LocalMachine => Ok(Some("/only/machine".into())),
+            },
+            |_| None,
+        );
+        assert_eq!(mixed, vec![PathBuf::from("/only/machine")]);
+    }
+
+    #[test]
+    fn search_path_from_merges_injected_registry_dirs_without_duplicates() {
+        let base_dir = tempfile::tempdir().unwrap();
+        let reg_dir = tempfile::tempdir().unwrap();
+        let base = std::env::join_paths([base_dir.path()]).unwrap();
+        let merged = search_path_from_with(
+            &base,
+            vec![
+                reg_dir.path().to_path_buf(),
+                base_dir.path().to_path_buf(),
+                reg_dir.path().to_path_buf(),
+            ],
+        );
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(dirs[0], base_dir.path());
+        assert_eq!(dirs[1], reg_dir.path());
+        assert_eq!(
+            dirs.iter().filter(|d| *d == reg_dir.path()).count(),
+            1,
+            "registry dir should appear once"
+        );
+        assert_eq!(
+            dirs.iter().filter(|d| *d == base_dir.path()).count(),
+            1,
+            "base dir should appear once"
+        );
+    }
+
+    #[test]
+    fn register_registry_reader_wires_once_lock_hook() {
+        fn first_reader(
+            hive: RegistryHive,
+            _subkey: &str,
+            _name: &str,
+        ) -> Result<Option<String>, String> {
+            match hive {
+                RegistryHive::CurrentUser => Ok(Some("/promptlens-mock-user-bin".into())),
+                RegistryHive::LocalMachine => Ok(None),
+            }
         }
-        // E o `detect_installed_clis()` do processo atual enxerga o mesmo.
-        let real: Vec<_> = detect_installed_clis().iter().map(|d| d.kind).collect();
-        assert!(
-            real.contains(&CliKind::ClaudeCode)
-                && real.contains(&CliKind::Codex)
-                && real.contains(&CliKind::AgyCli),
-            "{real:?}"
+        fn second_reader(
+            _hive: RegistryHive,
+            _subkey: &str,
+            _name: &str,
+        ) -> Result<Option<String>, String> {
+            Ok(Some("/promptlens-mock-second-bin".into()))
+        }
+
+        register_registry_reader(first_reader);
+        register_registry_reader(second_reader);
+        assert_eq!(
+            registry_path_dirs(),
+            vec![PathBuf::from("/promptlens-mock-user-bin")]
         );
+        #[cfg(windows)]
+        {
+            let stale = OsStr::new(r"C:\Windows\System32");
+            let dirs: Vec<PathBuf> = std::env::split_paths(&search_path_from(stale)).collect();
+            assert!(dirs.contains(&PathBuf::from("/promptlens-mock-user-bin")));
+        }
     }
 
     #[test]

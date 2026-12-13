@@ -32,9 +32,9 @@ use windows::{
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             ProcessStatus::K32EmptyWorkingSet,
             Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-                REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
-                RegQueryValueExW, RegSetValueExW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
+                REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
+                RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Threading::{
                 AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
@@ -1008,8 +1008,99 @@ impl FileOpener for WindowsFileOpener {
     }
 }
 
+/// Colmeia raiz suportada por [`read_registry_string`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistryRoot {
+    CurrentUser,
+    LocalMachine,
+}
+
+struct HkeyGuard(HKEY);
+
+impl Drop for HkeyGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = RegCloseKey(self.0);
+        }
+    }
+}
+
+/// Lê um valor string UTF-16 (`REG_SZ` / `REG_EXPAND_SZ`) do Registro do Windows.
+///
+/// Chave ou valor ausente (`ERROR_FILE_NOT_FOUND`) retorna `Ok(None)`.
+pub fn read_registry_string(
+    root: RegistryRoot,
+    subkey: &str,
+    value_name: &str,
+) -> Result<Option<String>, String> {
+    let hkey_root = match root {
+        RegistryRoot::CurrentUser => HKEY_CURRENT_USER,
+        RegistryRoot::LocalMachine => HKEY_LOCAL_MACHINE,
+    };
+    let wide_subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let wide_name: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
+    let mut raw_key = HKEY::default();
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            hkey_root,
+            PCWSTR(wide_subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE,
+            &mut raw_key,
+        )
+    };
+    if open_status.0 == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    open_status.ok().map_err(|e| format!("registro: {e}"))?;
+    let key = HkeyGuard(raw_key);
+
+    let mut len = 0u32;
+    let probe = unsafe {
+        RegQueryValueExW(
+            key.0,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut len),
+        )
+    };
+    if probe.0 == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    probe.ok().map_err(|e| format!("registro: {e}"))?;
+    if len == 0 {
+        return Ok(Some(String::new()));
+    }
+
+    let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+    let mut bytes = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.0 == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    status.ok().map_err(|e| format!("registro: {e}"))?;
+    let units = (bytes as usize / 2).min(buf.len());
+    Ok(Some(
+        String::from_utf16_lossy(&buf[..units])
+            .trim_end_matches('\0')
+            .to_string(),
+    ))
+}
+
 /// `RunKeyStore` sobre `HKCU\<subkey>` (por padrão a chave `Run` do Windows).
 pub struct RegistryRunKey {
+    subkey_name: String,
     subkey: Vec<u16>,
 }
 
@@ -1023,6 +1114,7 @@ impl RegistryRunKey {
     /// Outra subchave de `HKCU` (testes manuais usam uma descartável).
     pub fn at(subkey: &str) -> Self {
         Self {
+            subkey_name: subkey.to_string(),
             subkey: subkey.encode_utf16().chain(Some(0)).collect(),
         }
     }
@@ -1066,39 +1158,7 @@ impl RegistryRunKey {
 
 impl RunKeyStore for RegistryRunKey {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else {
-            return Ok(None);
-        };
-        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let mut len = 0u32;
-        let result = unsafe {
-            let probe =
-                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
-            if probe.0 == 2 {
-                let _ = RegCloseKey(key);
-                return Ok(None);
-            }
-            let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
-            let mut bytes = (buf.len() * 2) as u32;
-            let status = RegQueryValueExW(
-                key,
-                PCWSTR(wide.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            );
-            status.ok().map(|()| {
-                let units = (bytes as usize / 2).min(buf.len());
-                String::from_utf16_lossy(&buf[..units])
-                    .trim_end_matches('\0')
-                    .to_string()
-            })
-        };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        result.map(Some).map_err(|e| format!("registro: {e}"))
+        read_registry_string(RegistryRoot::CurrentUser, &self.subkey_name, name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
@@ -1185,18 +1245,34 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn read_registry_string_returns_none_for_missing_key() {
+        let subkey = format!(r"Software\PromptLensNonExistent_{}", std::process::id());
+        assert_eq!(
+            read_registry_string(RegistryRoot::CurrentUser, &subkey, "Missing").unwrap(),
+            None
+        );
+    }
+
     /// Registro real, mas numa subchave descartável (nunca na `Run` do usuário). Rode com
     /// `cargo test -p promptlens-platform -- --ignored registry`.
     #[test]
     #[ignore = "toca no registro (subchave descartável em HKCU)"]
     fn registry_run_key_round_trips_in_a_scratch_key() {
-        let store = RegistryRunKey::at(&format!(r"Software\PromptLensTest\{}", std::process::id()));
+        let subkey = format!(r"Software\PromptLensTest\{}", std::process::id());
+        let store = RegistryRunKey::at(&subkey);
         assert_eq!(store.get("PromptLens").unwrap(), None);
         store
             .set("PromptLens", r#""C:\x y\promptlens.exe" --tray"#)
             .unwrap();
         assert_eq!(
             store.get("PromptLens").unwrap().as_deref(),
+            Some(r#""C:\x y\promptlens.exe" --tray"#)
+        );
+        assert_eq!(
+            read_registry_string(RegistryRoot::CurrentUser, &subkey, "PromptLens")
+                .unwrap()
+                .as_deref(),
             Some(r#""C:\x y\promptlens.exe" --tray"#)
         );
         store.remove("PromptLens").unwrap();

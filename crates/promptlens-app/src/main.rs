@@ -302,7 +302,25 @@ async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn register_windows_registry_reader() {
+    promptlens_core::cli_runner::register_registry_reader(|hive, subkey, name| {
+        let root = match hive {
+            promptlens_core::cli_runner::RegistryHive::CurrentUser => {
+                promptlens_platform::windows::RegistryRoot::CurrentUser
+            }
+            promptlens_core::cli_runner::RegistryHive::LocalMachine => {
+                promptlens_platform::windows::RegistryRoot::LocalMachine
+            }
+        };
+        promptlens_platform::windows::read_registry_string(root, subkey, name)
+    });
+}
+
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    register_windows_registry_reader();
+
     let mut tray_only = false;
     let mut benchmark = false;
     for arg in std::env::args().skip(1) {
@@ -336,5 +354,71 @@ fn main() -> std::process::ExitCode {
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::register_windows_registry_reader;
+    use promptlens_core::cli_runner::{
+        CliKind, detect_clis, detect_installed_clis, search_path_from,
+    };
+    use std::ffi::OsStr;
+
+    /// Verificação real nesta máquina (depende do que está instalado): `cargo test -p promptlens-app
+    /// -- --ignored detects_claude_codex_and_agy_even_with_a_stale_path --nocapture`.
+    #[test]
+    #[ignore = "depende das CLIs instaladas nesta máquina"]
+    fn detects_claude_codex_and_agy_even_with_a_stale_path() {
+        register_windows_registry_reader();
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        // PATH "velho" como o de um app aberto pelo Menu Iniciar: sem nenhuma pasta de CLI.
+        let stale = OsStr::new(r"C:\Windows\System32");
+        assert!(detect_clis(stale, &pathext).is_empty());
+        let found = detect_clis(&search_path_from(stale), &pathext);
+        for cli in &found {
+            println!("{:?} -> {}", cli.kind, cli.path.display());
+        }
+        let kinds: Vec<_> = found.iter().map(|d| d.kind).collect();
+        assert!(
+            kinds.contains(&CliKind::ClaudeCode),
+            "claude não encontrado: {found:?}"
+        );
+        assert!(
+            kinds.contains(&CliKind::Codex),
+            "codex não encontrado: {found:?}"
+        );
+        assert!(
+            kinds.contains(&CliKind::AgyCli),
+            "agy não encontrado: {found:?}"
+        );
+        let agy = found.iter().find(|d| d.kind == CliKind::AgyCli).unwrap();
+        assert_eq!(
+            agy.path.file_name().and_then(OsStr::to_str),
+            Some("agy.exe"),
+            "{:?}",
+            agy.path
+        );
+        for cli in &found {
+            let ext = cli
+                .path
+                .extension()
+                .and_then(OsStr::to_str)
+                .unwrap_or_default()
+                .to_lowercase();
+            assert!(
+                ["exe", "cmd", "bat", "com"].contains(&ext.as_str()),
+                "{:?}",
+                cli.path
+            );
+        }
+        // E o `detect_installed_clis()` do processo atual enxerga o mesmo.
+        let real: Vec<_> = detect_installed_clis().iter().map(|d| d.kind).collect();
+        assert!(
+            real.contains(&CliKind::ClaudeCode)
+                && real.contains(&CliKind::Codex)
+                && real.contains(&CliKind::AgyCli),
+            "{real:?}"
+        );
     }
 }
