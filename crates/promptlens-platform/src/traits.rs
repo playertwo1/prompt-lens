@@ -345,23 +345,6 @@ impl fmt::Display for TrayError {
 
 impl std::error::Error for TrayError {}
 
-/// Erro ao enviar notificação nativa do sistema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NotifierError {
-    SendFailed { detail: Option<String> },
-}
-
-impl fmt::Display for NotifierError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SendFailed { detail: Some(d) } => write!(f, "notification failed: {d}"),
-            Self::SendFailed { detail: None } => write!(f, "notification failed"),
-        }
-    }
-}
-
-impl std::error::Error for NotifierError {}
-
 /// Erro em operações Win32 de janela (posicionamento, foco, tamanho mínimo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowError {
@@ -370,7 +353,6 @@ pub enum WindowError {
     WorkAreaUnavailable { detail: Option<String> },
     MeasureFailed { detail: Option<String> },
     PositionFailed { detail: Option<String> },
-    TopmostFailed { detail: Option<String> },
     MinSizeFailed,
 }
 
@@ -389,10 +371,6 @@ impl fmt::Display for WindowError {
                 write!(f, "could not position window: {d}")
             }
             Self::PositionFailed { detail: None } => write!(f, "could not position window"),
-            Self::TopmostFailed { detail: Some(d) } => {
-                write!(f, "could not update window z-order: {d}")
-            }
-            Self::TopmostFailed { detail: None } => write!(f, "could not update window z-order"),
             Self::MinSizeFailed => write!(f, "could not install window min-size subclass"),
         }
     }
@@ -682,15 +660,6 @@ pub fn uipi_blocks(target_elevated: bool, self_elevated: bool) -> bool {
     target_elevated && !self_elevated
 }
 
-pub trait GlobalHotkey {
-    fn register_prompt_lens(&self) -> Result<(), HotkeyError>;
-}
-pub trait SystemTray {
-    fn create(&self) -> Result<(), TrayError>;
-}
-pub trait PasteBack {
-    fn paste_text(&self, text: &str) -> Result<(), PasteError>;
-}
 pub trait SecretStore {
     fn get(&self, key: &str) -> Result<Option<String>, SecretError>;
     fn set(&self, key: &str, value: &str) -> Result<(), SecretError>;
@@ -706,9 +675,6 @@ pub trait TerminalLauncher {
 /// Abre um arquivo no editor (ver `crate::opener`).
 pub trait FileOpener {
     fn open(&self, request: &crate::opener::OpenRequest) -> Result<(), FileOpenError>;
-}
-pub trait Notifier {
-    fn notify(&self, title: &str, body: &str) -> Result<(), NotifierError>;
 }
 
 #[cfg(test)]
