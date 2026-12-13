@@ -482,6 +482,47 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Configure provider",
     ),
     (
+        "ui.setup_use_env_keys",
+        "Usar chaves do ambiente",
+        "Use Env API Keys",
+    ),
+    (
+        "ui.env_keys_enabled",
+        "Chaves de ambiente ativadas.",
+        "Environment API keys enabled.",
+    ),
+    ("ui.quick_import", "Importar snippets", "Import Snippets"),
+    (
+        "ui.quick_restore_starters",
+        "Restaurar pacote inicial",
+        "Restore Starter Pack",
+    ),
+    (
+        "ui.quick_restored",
+        "Pacote inicial restaurado.",
+        "Starter pack restored.",
+    ),
+    (
+        "ui.quick_imported",
+        "{count} snippet(s) importado(s).",
+        "Imported {count} snippet(s).",
+    ),
+    (
+        "ui.quick_import_empty",
+        "Nenhum snippet novo encontrado no arquivo.",
+        "No new snippets found in the file.",
+    ),
+    (
+        "ui.quick_import_error",
+        "Não foi possível importar snippets: {error}",
+        "Could not import snippets: {error}",
+    ),
+    (
+        "ui.api_key_required",
+        "Informe a chave de API deste provedor.",
+        "Enter an API key for this provider.",
+    ),
+    (
         "ui.modal_title_cli",
         "Configurar {name}",
         "Configure {name}",

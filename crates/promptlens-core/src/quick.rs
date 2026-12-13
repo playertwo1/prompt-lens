@@ -318,9 +318,460 @@ pub fn append_to_draft(draft: &str, snippet: &str) -> String {
     format!("{}\n\n{}", draft.trim_end(), snippet)
 }
 
+/// Deterministic ID for the built-in Starter Pack folder.
+pub const STARTER_FOLDER_ID: &str = "starter-pack";
+
+/// Built-in localized starter quick prompt library with deterministic IDs and slots 1–4 pinned.
+///
+/// 100% local (zero network calls); all templates use supported live variables
+/// (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`).
+pub fn starter_pack(lang: crate::i18n::Lang, now: i64) -> QuickLibrary {
+    use crate::i18n::Lang;
+
+    let (folder_name, items): (&str, [(&str, &str, &str, u8); 4]) = match lang {
+        Lang::PtBr => (
+            "Pacote Inicial",
+            [
+                (
+                    "starter-fix-bug",
+                    "Corrigir Bug",
+                    "Analise o problema na branch {{branch}} em {{workspace}} e proponha uma correção mínima com testes para:\n\n{{clipboard}}",
+                    1,
+                ),
+                (
+                    "starter-review-diff",
+                    "Revisar Diff",
+                    "Revise as alterações na branch {{branch}} em {{workspace}} buscando bugs, casos de borda e regressões:\n\n{{clipboard}}",
+                    2,
+                ),
+                (
+                    "starter-explain-code",
+                    "Explicar Código",
+                    "Explique o fluxo de controle, responsabilidades e efeitos colaterais deste código em {{workspace}}:\n\n{{clipboard}}",
+                    3,
+                ),
+                (
+                    "starter-refactor",
+                    "Refatorar",
+                    "Refatore o trecho abaixo em {{workspace}} para melhorar clareza e manutenção mantendo o comportamento:\n\n{{clipboard}}",
+                    4,
+                ),
+            ],
+        ),
+        Lang::En => (
+            "Starter Pack",
+            [
+                (
+                    "starter-fix-bug",
+                    "Fix Bug",
+                    "Analyze the issue on branch {{branch}} in {{workspace}} and propose a minimal fix with tests for:\n\n{{clipboard}}",
+                    1,
+                ),
+                (
+                    "starter-review-diff",
+                    "Review Diff",
+                    "Review the changes on branch {{branch}} in {{workspace}} for bugs, edge cases, and regressions:\n\n{{clipboard}}",
+                    2,
+                ),
+                (
+                    "starter-explain-code",
+                    "Explain Code",
+                    "Explain the control flow, responsibilities, and side effects of this code from {{workspace}}:\n\n{{clipboard}}",
+                    3,
+                ),
+                (
+                    "starter-refactor",
+                    "Refactor",
+                    "Refactor the snippet below from {{workspace}} for clarity and maintainability while preserving behavior:\n\n{{clipboard}}",
+                    4,
+                ),
+            ],
+        ),
+    };
+
+    let folder = QuickFolder::new(STARTER_FOLDER_ID, folder_name, now);
+    let prompts = items
+        .into_iter()
+        .map(|(id, title, text, slot)| QuickPrompt {
+            folder_id: Some(STARTER_FOLDER_ID.to_string()),
+            pin_slot: Some(slot),
+            ..QuickPrompt::new(id, title, text, now)
+        })
+        .collect();
+
+    sanitize_library(QuickLibrary {
+        folders: vec![folder],
+        prompts,
+    })
+}
+
+/// Restores missing starter prompts/folder into `existing` without duplicating IDs or
+/// overwriting existing user prompts or pinned slots.
+pub fn merge_starter_pack(
+    existing: QuickLibrary,
+    lang: crate::i18n::Lang,
+    now: i64,
+) -> QuickLibrary {
+    let (merged, _) = merge_imported_library(existing, starter_pack(lang, now));
+    merged
+}
+
+/// Merges `imported` folders and prompts into `existing`, skipping duplicate IDs and
+/// preserving existing pinned slots. Returns `(merged_library, added_prompt_count)`.
+pub fn merge_imported_library(
+    mut existing: QuickLibrary,
+    imported: QuickLibrary,
+) -> (QuickLibrary, usize) {
+    let existing_folder_ids: HashSet<String> =
+        existing.folders.iter().map(|f| f.id.clone()).collect();
+    for folder in imported.folders {
+        if !existing_folder_ids.contains(&folder.id) {
+            existing.folders.push(folder);
+        }
+    }
+
+    let existing_prompt_ids: HashSet<String> =
+        existing.prompts.iter().map(|p| p.id.clone()).collect();
+    let taken_slots: HashSet<(QuickScope, u8)> = existing
+        .prompts
+        .iter()
+        .filter_map(|p| p.pin_slot.map(|slot| (p.scope.clone(), slot)))
+        .collect();
+
+    let mut added = 0usize;
+    for mut prompt in imported.prompts {
+        if existing_prompt_ids.contains(&prompt.id) {
+            continue;
+        }
+        if let Some(slot) = prompt.pin_slot
+            && taken_slots.contains(&(prompt.scope.clone(), slot))
+        {
+            prompt.pin_slot = None;
+        }
+        existing.prompts.push(prompt);
+        added += 1;
+    }
+
+    let sanitized = sanitize_library(existing);
+    (sanitized, added)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SimpleSnippetItem {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, alias = "name")]
+    title: String,
+    #[serde(default, alias = "replace", alias = "content")]
+    text: String,
+}
+
+/// Parses imported snippets from:
+/// - PromptLens Sync JSON (`SyncFile` with `quickFolders` / `quickPrompts`)
+/// - PromptLens `QuickLibrary` JSON (`{ "folders": [...], "prompts": [...] }`)
+/// - Simple JSON snippet array (`[{ "title" | "name", "text" }]`)
+/// - Espanso YAML match files (`matches:` with `trigger`/`triggers`, optional `label`, `replace`)
+pub fn parse_imported_snippets(
+    raw: &str,
+    filename_hint: Option<&str>,
+    now: i64,
+) -> std::result::Result<QuickLibrary, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty snippet file".into());
+    }
+
+    let is_yaml_hint = filename_hint.is_some_and(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(".yml") || lower.ends_with(".yaml")
+    });
+
+    if !is_yaml_hint && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return parse_json_snippets(trimmed, now);
+    }
+
+    if is_yaml_hint || trimmed.contains("matches:") {
+        let lib = parse_espanso_yaml(trimmed, now)?;
+        if !lib.prompts.is_empty() {
+            return Ok(lib);
+        }
+        return Err("no valid Espanso matches found".into());
+    }
+
+    // Fallback: attempt JSON even if leading BOM/whitespace differed, then Espanso YAML.
+    parse_json_snippets(trimmed, now).or_else(|_| parse_espanso_yaml(trimmed, now))
+}
+
+fn parse_json_snippets(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+
+    if value.get("quickPrompts").is_some() || value.get("quickFolders").is_some() {
+        let sync: crate::storage::sync::SyncFile = serde_json::from_value(value)
+            .map_err(|e| format!("invalid PromptLens sync JSON: {e}"))?;
+        let folders = sync
+            .quick_folders
+            .into_iter()
+            .filter(|e| !e.deleted)
+            .filter_map(|e| e.value)
+            .collect();
+        let prompts = sync
+            .quick_prompts
+            .into_iter()
+            .filter(|e| !e.deleted)
+            .filter_map(|e| e.value)
+            .collect();
+        return Ok(sanitize_library(QuickLibrary { folders, prompts }));
+    }
+
+    if value.get("prompts").is_some() || value.get("folders").is_some() {
+        let lib: QuickLibrary =
+            serde_json::from_value(value).map_err(|e| format!("invalid QuickLibrary JSON: {e}"))?;
+        return Ok(sanitize_library(lib));
+    }
+
+    if value.is_array() {
+        let items: Vec<SimpleSnippetItem> = serde_json::from_value(value)
+            .map_err(|e| format!("invalid snippet array JSON: {e}"))?;
+        let prompts = items
+            .into_iter()
+            .enumerate()
+            .filter(|(_, item)| !item.text.trim().is_empty())
+            .map(|(idx, item)| {
+                let id = item.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                    format!(
+                        "imported-json-{}-{idx}",
+                        short_hash(&item.title, &item.text)
+                    )
+                });
+                QuickPrompt::new(id, item.title, item.text, now)
+            })
+            .collect();
+        return Ok(sanitize_library(QuickLibrary {
+            folders: Vec::new(),
+            prompts,
+        }));
+    }
+
+    Err("unrecognized JSON snippet format".into())
+}
+
+fn short_hash(a: &str, b: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in a.as_bytes().iter().chain(b"\0").chain(b.as_bytes()) {
+        h ^= u64::from(*byte);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:012x}")
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return s[1..s.len() - 1].replace("''", "'");
+    }
+    // Strip trailing inline comment for unquoted scalars (`value # comment`).
+    if let Some(idx) = s.find(" #") {
+        s[..idx].trim_end().to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_inline_yaml_list_first(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let inner = s.strip_prefix('[')?.strip_suffix(']')?;
+    let first = inner.split(',').next()?.trim();
+    let val = unquote_yaml_scalar(first);
+    (!val.is_empty()).then_some(val)
+}
+
+#[derive(Default)]
+struct EspansoMatch {
+    trigger: Option<String>,
+    label: Option<String>,
+    replace: Option<String>,
+}
+
+fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut in_matches = false;
+    let mut matches_indent = 0usize;
+    let mut items: Vec<EspansoMatch> = Vec::new();
+    let mut current: Option<EspansoMatch> = None;
+
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            i += 1;
+            continue;
+        }
+
+        if !in_matches {
+            if trimmed == "matches:" || trimmed.starts_with("matches:") {
+                in_matches = true;
+                matches_indent = indent;
+            }
+            i += 1;
+            continue;
+        }
+
+        // Another top-level YAML key ends the `matches:` block.
+        if indent <= matches_indent && !trimmed.starts_with('-') && trimmed.contains(':') {
+            break;
+        }
+
+        let field_line = if let Some(rest) = trimmed.strip_prefix("- ") {
+            if let Some(prev) = current.take() {
+                items.push(prev);
+            }
+            current = Some(EspansoMatch::default());
+            rest.trim_start()
+        } else if trimmed == "-" {
+            if let Some(prev) = current.take() {
+                items.push(prev);
+            }
+            current = Some(EspansoMatch::default());
+            i += 1;
+            continue;
+        } else {
+            trimmed
+        };
+
+        let Some(entry) = current.as_mut() else {
+            i += 1;
+            continue;
+        };
+
+        if let Some((key, rest)) = field_line.split_once(':') {
+            let key = key.trim();
+            let val = rest.trim();
+            match key {
+                "trigger" => {
+                    let v = unquote_yaml_scalar(val);
+                    if !v.is_empty() {
+                        entry.trigger = Some(v);
+                    }
+                }
+                "triggers" => {
+                    if let Some(v) = parse_inline_yaml_list_first(val) {
+                        entry.trigger = Some(v);
+                    }
+                }
+                "label" => {
+                    let v = unquote_yaml_scalar(val);
+                    if !v.is_empty() {
+                        entry.label = Some(v);
+                    }
+                }
+                "replace" => {
+                    if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+                        let folded = val.starts_with('>');
+                        let field_indent = indent;
+                        let mut block_lines: Vec<String> = Vec::new();
+                        let mut block_indent: Option<usize> = None;
+                        i += 1;
+                        while i < lines.len() {
+                            let bline = lines[i];
+                            if bline.trim().is_empty() {
+                                block_lines.push(String::new());
+                                i += 1;
+                                continue;
+                            }
+                            let bindent = bline.len() - bline.trim_start_matches(' ').len();
+                            if bindent <= field_indent {
+                                break;
+                            }
+                            let base = *block_indent.get_or_insert(bindent);
+                            let cut = base.min(bline.len());
+                            block_lines.push(bline[cut..].to_string());
+                            i += 1;
+                        }
+                        while block_lines.last().is_some_and(|l| l.is_empty()) {
+                            block_lines.pop();
+                        }
+                        let joined = if folded {
+                            block_lines.join(" ")
+                        } else {
+                            block_lines.join("\n")
+                        };
+                        if !joined.trim().is_empty() {
+                            entry.replace = Some(joined);
+                        }
+                        continue;
+                    } else {
+                        let v = unquote_yaml_scalar(val);
+                        if !v.is_empty() {
+                            entry.replace = Some(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+
+    if let Some(last) = current.take() {
+        items.push(last);
+    }
+
+    let prompts: Vec<QuickPrompt> = items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, m)| {
+            let text = m.replace?;
+            if text.trim().is_empty() {
+                return None;
+            }
+            let title = m
+                .label
+                .or(m.trigger)
+                .unwrap_or_else(|| clip(text.lines().next().unwrap_or_default(), 40));
+            let id = format!("imported-espanso-{}-{idx}", short_hash(&title, &text));
+            Some(QuickPrompt::new(id, title, text, now))
+        })
+        .collect();
+
+    Ok(sanitize_library(QuickLibrary {
+        folders: Vec::new(),
+        prompts,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Lang;
     use std::time::Instant;
 
     fn pinned(id: &str, slot: u8) -> QuickPrompt {
@@ -533,5 +984,136 @@ mod tests {
             "{json}"
         );
         assert_eq!(serde_json::from_str::<QuickPrompt>(&json).unwrap(), scoped);
+    }
+
+    #[test]
+    fn starter_pack_is_localized_deterministic_pinned_and_fast() {
+        let en = starter_pack(Lang::En, 100);
+        let pt = starter_pack(Lang::PtBr, 100);
+        assert_eq!(en.folders.len(), 1);
+        assert_eq!(en.folders[0].id, STARTER_FOLDER_ID);
+        assert_eq!(en.folders[0].name, "Starter Pack");
+        assert_eq!(pt.folders[0].name, "Pacote Inicial");
+        assert_eq!(en.prompts.len(), 4);
+        assert_eq!(pt.prompts.len(), 4);
+
+        let expected_ids = [
+            "starter-fix-bug",
+            "starter-review-diff",
+            "starter-explain-code",
+            "starter-refactor",
+        ];
+        assert_eq!(
+            en.prompts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            expected_ids
+        );
+        assert_eq!(
+            pt.prompts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            expected_ids
+        );
+
+        let slots = resolve_slots(&en.prompts, None);
+        assert_eq!(
+            ids(&slots)[..4],
+            [
+                "starter-fix-bug",
+                "starter-review-diff",
+                "starter-explain-code",
+                "starter-refactor"
+            ]
+        );
+        assert!(slots[4..].iter().all(Option::is_none));
+
+        let vars = Variables {
+            branch: Some("main".into()),
+            workspace: Some("prompt-lens".into()),
+            clipboard: Some("panic at line 12".into()),
+        };
+        let started = Instant::now();
+        for prompt in &en.prompts {
+            let expanded = run_quick(prompt, &vars);
+            assert!(expanded.text.contains("prompt-lens"));
+            assert!(expanded.text.contains("panic at line 12"));
+        }
+        assert!(
+            started.elapsed().as_millis() < 20,
+            "starter expansion took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn merge_starter_pack_is_idempotent_and_preserves_user_slots() {
+        let user = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![pinned("custom-1", 1)],
+        };
+        let merged = merge_starter_pack(user, Lang::En, 50);
+        assert_eq!(merged.prompts.len(), 5);
+        let slots = resolve_slots(&merged.prompts, None);
+        assert_eq!(slots[0].unwrap().id, "custom-1");
+        assert_eq!(slots[1].unwrap().id, "starter-review-diff");
+        assert_eq!(slots[2].unwrap().id, "starter-explain-code");
+        assert_eq!(slots[3].unwrap().id, "starter-refactor");
+
+        // Second merge does not duplicate starter IDs or folders.
+        let again = merge_starter_pack(merged.clone(), Lang::En, 60);
+        assert_eq!(again.folders.len(), 1);
+        assert_eq!(again.prompts.len(), 5);
+    }
+
+    #[test]
+    fn parse_imported_snippets_supports_promptlens_sync_json() {
+        let raw = r#"{
+            "version": 1,
+            "exportedAt": 10,
+            "quickFolders": [
+                { "id": "f1", "updatedAt": 10, "deleted": false, "value": { "id": "f1", "name": "Work" } }
+            ],
+            "quickPrompts": [
+                { "id": "p1", "updatedAt": 10, "deleted": false, "value": { "id": "p1", "title": "PR Review", "text": "Review {{branch}}", "folderId": "f1" } },
+                { "id": "p2", "updatedAt": 10, "deleted": true, "value": { "id": "p2", "title": "Gone", "text": "skip" } }
+            ]
+        }"#;
+        let lib = parse_imported_snippets(raw, Some("sync.json"), 20).unwrap();
+        assert_eq!(lib.folders.len(), 1);
+        assert_eq!(lib.folders[0].name, "Work");
+        assert_eq!(lib.prompts.len(), 1);
+        assert_eq!(lib.prompts[0].id, "p1");
+        assert_eq!(lib.prompts[0].folder_id.as_deref(), Some("f1"));
+    }
+
+    #[test]
+    fn parse_imported_snippets_supports_espanso_yaml_matches() {
+        let yaml = r#"
+# Espanso starter matches
+matches:
+  - trigger: ":espanso"
+    replace: "Hi there!\nLine 2"
+  - trigger: ":bug"
+    label: "Bug Report"
+    replace: |
+      Analyze {{branch}}
+      and fix {{clipboard}}
+  - triggers: [":hello", ":hi"]
+    replace: 'It''s working'
+"#;
+        let lib = parse_imported_snippets(yaml, Some("base.yml"), 42).unwrap();
+        assert_eq!(lib.prompts.len(), 3);
+        assert_eq!(lib.prompts[0].title, ":espanso");
+        assert_eq!(lib.prompts[0].text, "Hi there!\nLine 2");
+        assert_eq!(lib.prompts[1].title, "Bug Report");
+        assert_eq!(
+            lib.prompts[1].text,
+            "Analyze {{branch}}\nand fix {{clipboard}}"
+        );
+        assert_eq!(lib.prompts[2].title, ":hello");
+        assert_eq!(lib.prompts[2].text, "It's working");
+    }
+
+    #[test]
+    fn parse_imported_snippets_rejects_empty_or_invalid() {
+        assert!(parse_imported_snippets("   ", Some("empty.json"), 1).is_err());
+        assert!(parse_imported_snippets("matches:\n  - trigger: :x\n", Some("a.yml"), 1).is_err());
     }
 }

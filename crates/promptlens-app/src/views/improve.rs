@@ -6,7 +6,7 @@ use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
-    quick_pills, result_badge, result_card, secrets_banner, structure_label, style_key,
+    quick_pills, result_badge, result_card, secrets_banner, setup_card, structure_label, style_key,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -423,6 +423,14 @@ fn right_column(
             .flex_col()
             .flex_1()
             .child(failure_view(this, ui, message, cx))
+            .into_any_element()
+    } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .justify_center()
+            .child(setup_card(this, ui, s, "improve", cx))
             .into_any_element()
     } else {
         div()
