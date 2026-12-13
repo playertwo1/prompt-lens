@@ -36,6 +36,13 @@ pub const LOCKFILES: &[&str] = &[
 pub const MAX_DIFF_EXCLUSIONS: usize = 300;
 pub const MAX_STATUS_LINES: usize = 60;
 
+/// Resultado interno de um `git`: distingue estouro de `max_bytes` de outras falhas.
+pub(super) enum GitOutput {
+    Ok(String),
+    TooLarge,
+    Failed,
+}
+
 /// Resultado de um `git`: `Ok(None)` em erro/timeout; `Err` só se cancelado.
 fn run_git(
     root: &Path,
@@ -44,6 +51,19 @@ fn run_git(
     max_bytes: usize,
     cancel: &CancellationToken,
 ) -> Result<Option<String>, Cancelled> {
+    match run_git_raw(root, args, timeout, max_bytes, cancel)? {
+        GitOutput::Ok(text) => Ok(Some(text)),
+        GitOutput::TooLarge | GitOutput::Failed => Ok(None),
+    }
+}
+
+fn run_git_raw(
+    root: &Path,
+    args: &[String],
+    timeout: Duration,
+    max_bytes: usize,
+    cancel: &CancellationToken,
+) -> Result<GitOutput, Cancelled> {
     cancel.check()?;
     let mut cmd = Command::new("git");
     cmd.args([
@@ -67,11 +87,11 @@ fn run_git(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let Ok(mut child) = cmd.spawn() else {
-        return Ok(None);
+        return Ok(GitOutput::Failed);
     };
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
-        return Ok(None);
+        return Ok(GitOutput::Failed);
     };
 
     // Sinal compartilhado entre a thread leitora de stdout e o CancellationToken:
@@ -127,14 +147,14 @@ fn run_git(
         // Estourou o timeout enquanto o filho ainda estava rodando.
         let _ = child.kill();
         let _ = child.wait();
-        return Ok(None);
+        return Ok(GitOutput::Failed);
     }
 
     let buf = reader.join().unwrap_or_default();
     if buf.len() > max_bytes {
         let _ = child.kill();
         let _ = child.wait();
-        return Ok(None);
+        return Ok(GitOutput::TooLarge);
     }
 
     // Stdout já fechou; colhe o status de saída respeitando o prazo restante.
@@ -154,25 +174,25 @@ fn run_git(
                         if Instant::now() >= deadline {
                             let _ = child.kill();
                             let _ = child.wait();
-                            return Ok(None);
+                            return Ok(GitOutput::Failed);
                         }
                         std::thread::yield_now();
                     }
-                    Err(_) => return Ok(None),
+                    Err(_) => return Ok(GitOutput::Failed),
                 }
             }
         }
-        Err(_) => return Ok(None),
+        Err(_) => return Ok(GitOutput::Failed),
     };
 
     if !status.success() {
-        return Ok(None);
+        return Ok(GitOutput::Failed);
     }
     let text = match String::from_utf8(buf) {
         Ok(s) => s,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     };
-    Ok(Some(text))
+    Ok(GitOutput::Ok(text))
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -181,7 +201,7 @@ fn args(list: &[&str]) -> Vec<String> {
 
 /// `.git` (pasta ou arquivo de worktree/submódulo) na raiz ou em algum ancestral.
 /// Sem isso não há repositório e evitamos o custo de iniciar um processo.
-fn has_git_marker(root: &Path) -> bool {
+pub(super) fn has_git_marker(root: &Path) -> bool {
     let start = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     start.ancestors().any(|dir| dir.join(".git").exists())
 }
@@ -247,6 +267,30 @@ fn porcelain_path(line: &str) -> Option<String> {
     Some(path.trim().trim_matches('"').to_string())
 }
 
+/// Caminhos de uma linha rastreada do `--porcelain=v1` (ambos os lados em `R`/`C`).
+fn porcelain_tracked_paths(line: &str) -> Vec<String> {
+    if line.len() < 4
+        || line.starts_with("## ")
+        || line.starts_with("?? ")
+        || line.starts_with("!! ")
+    {
+        return Vec::new();
+    }
+    let Some(rest) = line.get(3..) else {
+        return Vec::new();
+    };
+    let clean = |s: &str| s.trim().trim_matches('"').to_string();
+    let is_rename_or_copy = matches!(line.as_bytes().first(), Some(b'R' | b'C'));
+    if is_rename_or_copy && let Some((old, new)) = rest.split_once(" -> ") {
+        return vec![clean(old), clean(new)];
+    }
+    vec![clean(rest)]
+}
+
+fn is_diff_refused(path: &str, excludes: &Excludes) -> bool {
+    is_sensitive(path) || is_agent_config(path) || !excludes.allows(path)
+}
+
 pub struct GitStatus {
     /// Texto para o item `git:status` (cabeçalho `## branch` + até 60 linhas).
     pub text: String,
@@ -254,6 +298,12 @@ pub struct GitStatus {
     pub changed: HashSet<String>,
     /// `true` se o porcelain bruto teve qualquer linha não-cabeçalho que não começa com `?? `.
     pub has_tracked_changes: bool,
+    /// Caminhos rastreados alterados (incluindo origem/destino em renomeações/cópias).
+    pub tracked_changed: HashSet<String>,
+    /// Caminhos rastreados recusados para diff (`is_sensitive`, `is_agent_config` ou `!excludes.allows`).
+    pub refused_tracked: HashSet<String>,
+    /// Quantidade de entradas rastreadas mantidas para diff.
+    pub kept_tracked_entries: usize,
 }
 
 pub fn git_status(
@@ -275,6 +325,9 @@ pub fn git_status(
     let mut lines = Vec::new();
     let mut changed = HashSet::new();
     let mut has_tracked_changes = false;
+    let mut tracked_changed = HashSet::new();
+    let mut refused_tracked = HashSet::new();
+    let mut kept_tracked_entries = 0usize;
     for line in out.lines() {
         if let Some(branch) = line.strip_prefix("## ") {
             header = format!("## {branch}");
@@ -282,6 +335,16 @@ pub fn git_status(
         }
         if !line.is_empty() && !line.starts_with("?? ") {
             has_tracked_changes = true;
+            let tracked = porcelain_tracked_paths(line);
+            if !tracked.is_empty() {
+                let any_refused = tracked.iter().any(|p| is_diff_refused(p, excludes));
+                if any_refused {
+                    refused_tracked.extend(tracked.iter().cloned());
+                } else {
+                    kept_tracked_entries += 1;
+                }
+                tracked_changed.extend(tracked);
+            }
         }
         let Some(path) = porcelain_path(line) else {
             continue;
@@ -305,6 +368,9 @@ pub fn git_status(
         text,
         changed,
         has_tracked_changes,
+        tracked_changed,
+        refused_tracked,
+        kept_tracked_entries,
     }))
 }
 
@@ -353,6 +419,40 @@ pub struct GitDiff {
     pub entries: Vec<RedactionEntry>,
 }
 
+const MAX_DIFF_BYTES: usize = 4_000_000;
+
+/// Executa o diff combinado (`--stat=100` + `-p -U2 --no-ext-diff`) em um único processo,
+/// sempre com `safe_pathspecs()` e exclusões literais opcionais extras.
+pub(super) fn run_combined_diff(
+    root: &Path,
+    extra_excludes: &[String],
+    cancel: &CancellationToken,
+) -> Result<GitOutput, Cancelled> {
+    let mut diff_args = args(&[
+        "diff",
+        "HEAD",
+        "-M",
+        "--stat=100",
+        "-p",
+        "-U2",
+        "--no-ext-diff",
+        "--",
+    ]);
+    diff_args.extend(safe_pathspecs());
+    diff_args.extend(
+        extra_excludes
+            .iter()
+            .map(|p| format!(":(exclude,literal){p}")),
+    );
+    run_git_raw(
+        root,
+        &diff_args,
+        Duration::from_millis(4000),
+        MAX_DIFF_BYTES,
+        cancel,
+    )
+}
+
 /// Diff contra `HEAD` (stat + patch), recusando arquivos sensíveis/excluídos.
 /// Devolve `None` se houver exclusões demais (evita vazar por omissão) ou árvore limpa.
 pub fn git_diff(
@@ -371,79 +471,112 @@ pub(super) fn git_diff_with_mask(
     mask_secrets: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<GitDiff>, Cancelled> {
-    let Some(names) = run_git(
-        root,
-        &args(&["diff", "HEAD", "--name-status", "-z", "-M", "--", "."]),
-        Duration::from_millis(4000),
-        2_000_000,
-        cancel,
-    )?
-    else {
-        return Ok(None);
-    };
-    let mut refused: HashSet<String> = HashSet::new();
-    let mut kept_entries = 0usize;
-    let mut tokens = names.split('\0').filter(|t| !t.is_empty());
-    while let Some(status) = tokens.next() {
-        let n_paths = if status.starts_with('R') || status.starts_with('C') {
-            2
-        } else {
-            1
-        };
-        let paths: Vec<&str> = tokens.by_ref().take(n_paths).collect();
-        if paths.is_empty() {
-            continue;
-        }
-        let any_refused = paths
-            .iter()
-            .any(|p| is_sensitive(p) || is_agent_config(p) || !excludes.allows(p));
-        if any_refused {
-            refused.extend(paths.iter().map(|p| p.to_string()));
-        } else {
-            kept_entries += 1;
-        }
-    }
-    if kept_entries == 0 || refused.len() > MAX_DIFF_EXCLUSIONS {
-        return Ok(None);
-    }
-    let mut specs = safe_pathspecs();
-    specs.extend(refused.iter().map(|p| format!(":(exclude,literal){p}")));
-
-    let mut stat_args = args(&["diff", "HEAD", "-M", "--stat=100", "--"]);
-    stat_args.extend(specs.iter().cloned());
-    let mut patch_args = args(&["diff", "HEAD", "-M", "-U2", "--no-ext-diff", "--"]);
-    patch_args.extend(specs);
-
-    let (stat_res, patch_res) = std::thread::scope(|s| {
-        let h_stat = s.spawn(|| {
-            run_git(
-                root,
-                &stat_args,
-                Duration::from_millis(4000),
-                4_000_000,
-                cancel,
-            )
-        });
-        let h_patch = s.spawn(|| {
-            run_git(
-                root,
-                &patch_args,
-                Duration::from_millis(4000),
-                4_000_000,
-                cancel,
-            )
-        });
-        let stat_res = h_stat.join().unwrap_or(Err(Cancelled));
-        let patch_res = h_patch.join().unwrap_or(Err(Cancelled));
-        (stat_res, patch_res)
+    let (status_res, raw_res) = std::thread::scope(|s| {
+        let h_status = s.spawn(|| git_status(root, excludes, cancel));
+        let h_diff = s.spawn(|| run_combined_diff(root, &[], cancel));
+        (
+            h_status.join().unwrap_or(Err(Cancelled)),
+            h_diff.join().unwrap_or(Err(Cancelled)),
+        )
     });
-    let stat = stat_res?;
-    let Some(patch) = patch_res? else {
-        return Ok(None);
-    };
-    if patch.trim().is_empty() {
+    let status = status_res?;
+    let raw = raw_res?;
+    finalize_combined_diff(
+        root,
+        raw,
+        status.as_ref(),
+        max_chars,
+        excludes,
+        mask_secrets,
+        cancel,
+    )
+}
+
+/// Filtra em memória o resultado do diff combinado, aplica fallback em estouro de 4 MB,
+/// mascara segredos e trunca no limite de caracteres.
+pub(super) fn finalize_combined_diff(
+    root: &Path,
+    raw: GitOutput,
+    status: Option<&GitStatus>,
+    max_chars: usize,
+    excludes: &Excludes,
+    mask_secrets: bool,
+    cancel: &CancellationToken,
+) -> Result<Option<GitDiff>, Cancelled> {
+    if let Some(st) = status
+        && (!st.has_tracked_changes
+            || st.kept_tracked_entries == 0
+            || st.refused_tracked.len() > MAX_DIFF_EXCLUSIONS)
+    {
         return Ok(None);
     }
+
+    let combined = match raw {
+        GitOutput::Ok(text) => text,
+        GitOutput::TooLarge => {
+            let Some(st) = status.filter(|s| {
+                s.kept_tracked_entries > 0
+                    && !s.refused_tracked.is_empty()
+                    && s.refused_tracked.len() <= MAX_DIFF_EXCLUSIONS
+            }) else {
+                return Ok(None);
+            };
+            let extra: Vec<String> = st.refused_tracked.iter().cloned().collect();
+            match run_combined_diff(root, &extra, cancel)? {
+                GitOutput::Ok(text) => text,
+                GitOutput::TooLarge | GitOutput::Failed => return Ok(None),
+            }
+        }
+        GitOutput::Failed => return Ok(None),
+    };
+
+    if combined.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let (raw_stat, raw_patch) = split_combined_diff(&combined);
+    if raw_patch.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let all_blocks = split_diff(raw_patch);
+    let mut block_kept: Vec<bool> = Vec::with_capacity(all_blocks.len());
+    let mut kept_blocks: Vec<(&str, String)> = Vec::with_capacity(all_blocks.len());
+    let mut dropped_paths: HashSet<String> = HashSet::new();
+
+    for part in &all_blocks {
+        let (a_path, b_path) = diff_block_paths(part);
+        let refused_block = a_path
+            .as_deref()
+            .is_some_and(|p| is_diff_refused(p, excludes))
+            || b_path
+                .as_deref()
+                .is_some_and(|p| is_diff_refused(p, excludes));
+        if refused_block {
+            block_kept.push(false);
+            if let Some(p) = a_path {
+                dropped_paths.insert(p);
+            }
+            if let Some(p) = b_path {
+                dropped_paths.insert(p);
+            }
+        } else {
+            block_kept.push(true);
+            let path = b_path.or(a_path).unwrap_or_default();
+            kept_blocks.push((*part, path));
+        }
+    }
+
+    if kept_blocks.is_empty() || dropped_paths.len() > MAX_DIFF_EXCLUSIONS {
+        return Ok(None);
+    }
+
+    let kept_parts: Vec<&str> = kept_blocks.iter().map(|(part, _)| *part).collect();
+    let empty_refused = HashSet::new();
+    let refused_set = status.map_or(&empty_refused, |s| &s.refused_tracked);
+    let filtered_stat = raw_stat.and_then(|stat| {
+        filter_stat_section(stat, &block_kept, &kept_parts, excludes, refused_set)
+    });
 
     let mut masked = 0usize;
     let mut entries: Vec<RedactionEntry> = Vec::new();
@@ -451,13 +584,12 @@ pub(super) fn git_diff_with_mask(
     let mut acc_chars = 0usize;
     let mut truncated = false;
 
-    for part in split_diff(&patch) {
+    for (part, path) in kept_blocks {
         if acc_chars >= max_chars {
             truncated = true;
             break;
         }
         let remaining = max_chars - acc_chars;
-        let path = diff_b_path(part).unwrap_or_default();
         let chunk_text = if mask_secrets {
             let report = redact_file_with_entries(&path, part);
             masked += report.count;
@@ -478,7 +610,7 @@ pub(super) fn git_diff_with_mask(
     }
 
     let mut text = String::new();
-    if let Some(stat) = stat.filter(|s| !s.trim().is_empty()) {
+    if let Some(stat) = filtered_stat.filter(|s| !s.trim().is_empty()) {
         if mask_secrets {
             let report = redact_secrets_with_entries(stat.trim_end());
             masked += report.count;
@@ -500,6 +632,20 @@ pub(super) fn git_diff_with_mask(
         masked,
         entries,
     }))
+}
+
+/// Separa o cabeçalho `--stat` dos blocos `diff --git ` em uma saída combinada.
+fn split_combined_diff(raw: &str) -> (Option<&str>, &str) {
+    if raw.starts_with("diff --git ") {
+        return (None, raw);
+    }
+    let Some(idx) = raw.find("\ndiff --git ") else {
+        return (None, "");
+    };
+    let stat = raw[..idx].trim_end_matches(['\r', '\n']);
+    let patch = &raw[idx + 1..];
+    let stat_opt = (!stat.trim().is_empty()).then_some(stat);
+    (stat_opt, patch)
 }
 
 /// Divide o patch em blocos que começam em `diff --git `.
@@ -524,11 +670,192 @@ fn split_diff(patch: &str) -> Vec<&str> {
     parts
 }
 
-fn diff_b_path(part: &str) -> Option<String> {
-    let first = part.lines().next()?;
-    let rest = first.strip_prefix("diff --git ")?;
-    let idx = rest.rfind(" b/")?;
-    Some(rest[idx + 3..].to_string())
+/// Extrai os caminhos `a/` e `b/` de um bloco `diff --git`.
+fn diff_block_paths(part: &str) -> (Option<String>, Option<String>) {
+    let clean = |s: &str| s.trim().trim_matches('"').to_string();
+    let mut from_path: Option<String> = None;
+    let mut to_path: Option<String> = None;
+    for line in part.lines().skip(1).take(8) {
+        if line.starts_with("@@ ") || line.starts_with("--- ") || line.starts_with("+++ ") {
+            break;
+        }
+        if let Some(p) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("copy from "))
+        {
+            from_path = Some(clean(p));
+        } else if let Some(p) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            to_path = Some(clean(p));
+        }
+    }
+    if from_path.is_some() || to_path.is_some() {
+        return (from_path, to_path);
+    }
+    let Some(first) = part.lines().next() else {
+        return (None, None);
+    };
+    let Some(rest) = first.strip_prefix("diff --git ") else {
+        return (None, None);
+    };
+    if let Some(after_a) = rest.strip_prefix("a/")
+        && after_a.len() >= 3
+        && (after_a.len() - 3).is_multiple_of(2)
+    {
+        let half = (after_a.len() - 3) / 2;
+        if after_a.is_char_boundary(half)
+            && after_a.is_char_boundary(half + 3)
+            && &after_a[half..half + 3] == " b/"
+            && after_a[..half] == after_a[half + 3..]
+        {
+            let p = clean(&after_a[..half]);
+            return (Some(p.clone()), Some(p));
+        }
+    }
+    let Some(idx) = rest.rfind(" b/") else {
+        return (None, None);
+    };
+    let a = rest[..idx]
+        .strip_prefix("a/")
+        .map(clean)
+        .filter(|s| !s.is_empty());
+    let b = Some(clean(&rest[idx + 3..])).filter(|s| !s.is_empty());
+    (a, b)
+}
+
+/// Filtra a seção `--stat`, removendo linhas de arquivos recusados.
+fn filter_stat_section(
+    stat: &str,
+    block_kept: &[bool],
+    kept_blocks: &[&str],
+    excludes: &Excludes,
+    refused: &HashSet<String>,
+) -> Option<String> {
+    let lines: Vec<&str> = stat.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let (file_lines, summary_line) = if lines.last().is_some_and(|l| !l.contains(" | ")) {
+        (&lines[..lines.len() - 1], lines.last().copied())
+    } else {
+        (&lines[..], None)
+    };
+
+    let any_dropped = block_kept.iter().any(|&k| !k);
+    let mut kept_lines: Vec<String> = Vec::with_capacity(file_lines.len());
+
+    if file_lines.len() == block_kept.len() {
+        for (line, &keep) in file_lines.iter().zip(block_kept.iter()) {
+            if keep {
+                kept_lines.push((*line).to_string());
+            }
+        }
+    } else {
+        for &line in file_lines {
+            if !stat_line_is_refused(line, excludes, refused) {
+                kept_lines.push(line.to_string());
+            }
+        }
+    }
+
+    if kept_lines.is_empty() {
+        return None;
+    }
+
+    if !any_dropped {
+        if let Some(summary) = summary_line {
+            kept_lines.push(summary.to_string());
+        }
+    } else {
+        kept_lines.push(summarize_kept_blocks(kept_blocks));
+    }
+
+    Some(kept_lines.join("\n"))
+}
+
+fn stat_line_is_refused(line: &str, excludes: &Excludes, refused: &HashSet<String>) -> bool {
+    let Some((left, _)) = line.split_once(" | ") else {
+        return false;
+    };
+    let raw = left.trim();
+    let check_path = |p: &str| {
+        let p = p.trim().trim_matches('"');
+        if is_diff_refused(p, excludes) || refused.contains(p) {
+            return true;
+        }
+        if let Some(suffix) = p.strip_prefix("...") {
+            return refused.iter().any(|r| r.ends_with(suffix));
+        }
+        false
+    };
+    if let Some((old, new)) = expand_stat_rename(raw) {
+        return check_path(&old) || check_path(&new);
+    }
+    check_path(raw)
+}
+
+fn expand_stat_rename(raw: &str) -> Option<(String, String)> {
+    if let (Some(open), Some(close)) = (raw.find('{'), raw.rfind('}'))
+        && open < close
+        && let Some((old_mid, new_mid)) = raw[open + 1..close].split_once(" => ")
+    {
+        let prefix = &raw[..open];
+        let suffix = &raw[close + 1..];
+        let join_parts = |mid: &str| {
+            let mut s = format!("{prefix}{mid}{suffix}");
+            while s.contains("//") {
+                s = s.replace("//", "/");
+            }
+            s.trim_start_matches('/').to_string()
+        };
+        return Some((join_parts(old_mid), join_parts(new_mid)));
+    }
+    raw.split_once(" => ")
+        .map(|(old, new)| (old.trim().to_string(), new.trim().to_string()))
+}
+
+fn summarize_kept_blocks(kept_blocks: &[&str]) -> String {
+    let files = kept_blocks.len();
+    let mut insertions = 0usize;
+    let mut deletions = 0usize;
+    for block in kept_blocks {
+        let mut in_hunk = false;
+        for line in block.lines() {
+            if line.starts_with("@@ ") {
+                in_hunk = true;
+                continue;
+            }
+            if !in_hunk {
+                continue;
+            }
+            if line.starts_with('+') && !line.starts_with("+++ ") {
+                insertions += 1;
+            } else if line.starts_with('-') && !line.starts_with("--- ") {
+                deletions += 1;
+            }
+        }
+    }
+    let file_word = if files == 1 { "file" } else { "files" };
+    let mut summary = format!(" {files} {file_word} changed");
+    if insertions > 0 {
+        let word = if insertions == 1 {
+            "insertion"
+        } else {
+            "insertions"
+        };
+        summary.push_str(&format!(", {insertions} {word}(+)"));
+    }
+    if deletions > 0 {
+        let word = if deletions == 1 {
+            "deletion"
+        } else {
+            "deletions"
+        };
+        summary.push_str(&format!(", {deletions} {word}(-)"));
+    }
+    summary
 }
 
 #[cfg(test)]
