@@ -1086,32 +1086,127 @@ pub fn failure_view(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
+    let has_prev_result = this.st.read(cx).result.is_some();
+    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
+    let primary = lines.next().unwrap_or(message).to_string();
+    let attempts: Vec<String> = lines.map(str::to_string).collect();
+    let full_error = message.to_string();
+    let dismiss_label = if has_prev_result {
+        ui.l.t("ui.back_to_result")
+    } else {
+        ui.l.t("ui.dismiss_error")
+    };
+    let model_open = this.pop == Some(Pop::Model);
+
     div()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(RADIUS_SM))
+        .gap(px(10.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(p.danger())
         .bg(p.danger_tint())
-        .child(ui.label(ui.l.t("ui.failed_title")).text_color(p.danger()))
-        .child(ui.body_sm(message.to_string()).text_color(p.text()))
         .child(
             div()
                 .flex()
+                .items_center()
+                .justify_between()
                 .gap(px(8.))
                 .child(
-                    ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
-                        .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(ui.label("⚠").text_color(p.danger()))
+                        .child(
+                            ui.title_md(ui.l.t("ui.failed_title"))
+                                .text_color(p.danger()),
+                        ),
                 )
                 .child(
                     ui.btn_secondary(
+                        "copy-error",
+                        format!("⧉ {}", ui.l.t("ui.copy_error")),
+                        this.focus.get("copy-error", cx),
+                    )
+                    .flex_none()
+                    .on_activate(cx, move |this, _window, cx| {
+                        this.copy_error(full_error.clone(), cx)
+                    }),
+                ),
+        )
+        .child(ui.body_sm(primary).text_color(p.text()))
+        .when(!attempts.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.surface())
+                    .overflow_hidden()
+                    .children(attempts.into_iter().enumerate().map(|(i, line)| {
+                        div()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .when(i > 0, |row| row.border_t_1().border_color(p.border()))
+                            .child(ui.mono(line, TEXT_MICRO).text_color(p.text2()))
+                    })),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    ui.btn_primary(
+                        "retry",
+                        ui.l.t("common.retry"),
+                        Some("Ctrl+R"),
+                        this.focus.get("retry", cx),
+                    )
+                    .flex_none()
+                    .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "switch-model",
+                        format!("{} ▾", ui.l.t("ui.switch_model")),
+                        this.focus.get("switch-model", cx),
+                    )
+                    .child(ui.kbd("Ctrl+Shift+R"))
+                    .flex_none()
+                    .when(model_open, |b| b.border_color(p.primary()))
+                    .on_activate_at(cx, |this, anchor, window, cx| {
+                        if let Some(pos) = anchor {
+                            this.open_pop_at(Pop::Model, pos, window, cx);
+                        } else {
+                            this.open_pop(Pop::Model, window, cx);
+                        }
+                    }),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "dismiss-error",
+                        dismiss_label,
+                        this.focus.get("dismiss-error", cx),
+                    )
+                    .flex_none()
+                    .on_activate(cx, |this, window, cx| this.dismiss_error(window, cx)),
+                )
+                .child(
+                    ui.btn_ghost(
                         "configure-models",
                         ui.l.t("ui.configure_models"),
                         this.focus.get("configure-models", cx),
                     )
+                    .ml_auto()
+                    .flex_none()
                     .on_activate(cx, |this, window, cx| {
                         this.open_workbench_at(Tab::Models, window, cx)
                     }),
@@ -1345,6 +1440,7 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
         Pop::Cli => s.clis.len() + 1,
+        Pop::Model => s.profiles.len() + 1,
         Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
@@ -1419,6 +1515,17 @@ pub fn pop_apply(
             let binary = this.st.read(cx).clis.get(index).map(|c| c.binary.clone());
             this.launch_cli(binary, cx);
             this.close_pop(window, cx);
+            return;
+        }
+        Pop::Model => {
+            let profile_id = this.st.read(cx).profiles.get(index).map(|p| p.id.clone());
+            if let Some(pid) = profile_id {
+                this.enhance_with_profile(pid, cx);
+                this.close_pop(window, cx);
+            } else {
+                this.close_pop(window, cx);
+                this.open_workbench_at(Tab::Models, window, cx);
+            }
             return;
         }
         Pop::Style => {
@@ -2112,6 +2219,131 @@ pub fn menu_popover(
 }
 
 /// Camada de popover: captura o foco/teclado enquanto está aberta e fecha ao clicar fora.
+fn profile_is_ready(s: &AppState, profile: &promptlens_core::presets::Profile) -> bool {
+    if !profile.enabled {
+        return false;
+    }
+    if !promptlens_core::presets::needs_key(profile) {
+        return true;
+    }
+    matches!(
+        s.key_sources.get(&profile.id),
+        Some(
+            promptlens_core::presets::KeySource::Secret
+                | promptlens_core::presets::KeySource::Env
+                | promptlens_core::presets::KeySource::Subscription
+                | promptlens_core::presets::KeySource::NotNeeded
+        )
+    )
+}
+
+pub fn model_popover(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    max_height: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let count = s.profiles.len();
+    let configure_idx = count;
+    ui.popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            ui.l.t("ui.switch_model_title"),
+            Some(ui.kbd("Esc").into_any_element()),
+        ))
+        .child(
+            div()
+                .id("model-pop-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(s.profiles.iter().enumerate().map(|(i, profile)| {
+                    let active = this.pop_sel == i;
+                    let ready = profile_is_ready(s, profile);
+                    let model = promptlens_core::presets::effective_model(profile);
+                    let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+                    let display = if model.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name} · {model}")
+                    };
+                    let badge_label = if ready {
+                        ui.l.t("ui.model_ready")
+                    } else {
+                        ui.l.t("ui.model_offline")
+                    };
+                    let badge = div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .when(ready, |b| {
+                            b.border_color(p.success())
+                                .bg(p.success_tint())
+                                .child(ui.micro(badge_label.clone()).text_color(p.success()))
+                        })
+                        .when(!ready, |b| {
+                            b.border_color(p.border())
+                                .bg(p.surface())
+                                .child(ui.micro(badge_label.clone()).text_color(p.muted()))
+                        });
+                    ui.menu_row(
+                        ("model-pop", i),
+                        active,
+                        this.focus.get(format!("pop-model:{}", profile.id), cx),
+                    )
+                    .justify_between()
+                    .gap(px(8.))
+                    .when(active, |d| d.border_l_2().border_color(p.primary()))
+                    .child(ui.label(display).min_w_0().truncate().text_color(if ready {
+                        p.text()
+                    } else {
+                        p.muted()
+                    }))
+                    .child(badge)
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::Model, i, window, cx)
+                    })
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(p.border())
+                .p(px(6.))
+                .child(
+                    ui.menu_row(
+                        "model-pop-configure",
+                        this.pop_sel == configure_idx,
+                        this.focus.get("pop-model-configure", cx),
+                    )
+                    .justify_between()
+                    .when(this.pop_sel == configure_idx, |d| {
+                        d.border_l_2().border_color(p.primary())
+                    })
+                    .child(ui.label(ui.l.t("ui.configure_models")).text_color(p.text()))
+                    .child(ui.micro("⚙").text_color(p.muted()))
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::Model, configure_idx, window, cx)
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn overlay(
     this: &PromptLens,
     ui: &Ui,
@@ -2126,6 +2358,7 @@ pub fn overlay(
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
         Pop::Cli => (320.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
+        Pop::Model => (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 }),
         _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
@@ -2134,6 +2367,18 @@ pub fn overlay(
             (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
             (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
             (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
+            (_, Pop::Model) if this.pop_anchor.is_some() => {
+                let anchor = this.pop_anchor.unwrap_or_default();
+                (
+                    Some(anchor.x.as_f32() - 20.),
+                    Some(anchor.y.as_f32() + 18.),
+                    None,
+                    None,
+                )
+            }
+            (Mode::Floating, Pop::Model) => (Some(160.), None, None, Some(52.)),
+            (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
+            (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
             (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
             (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
@@ -2174,6 +2419,7 @@ pub fn overlay(
         Pop::Level => level_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Model => model_popover(this, ui, s, placement.width, placement.max_height, cx),
         other => menu_popover(
             this,
             ui,

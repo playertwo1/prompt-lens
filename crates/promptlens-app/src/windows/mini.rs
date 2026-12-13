@@ -207,10 +207,14 @@ fn body(
                 .into_any_element(),
         )
     } else if let Phase::Failed(message) = &s.phase {
+        let full_error = message.clone();
         Some(
             div()
                 .id("mini-error")
-                .max_h(px(96.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .max_h(px(120.))
                 .overflow_y_scroll()
                 .rounded(px(RADIUS_SM))
                 .border_1()
@@ -218,6 +222,25 @@ fn body(
                 .bg(p.danger_tint())
                 .px(px(10.))
                 .py(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(ui.label(ui.l.t("ui.failed_title")).text_color(p.danger()))
+                        .child(
+                            ui.btn_ghost(
+                                "mini-copy-error",
+                                format!("⧉ {}", ui.l.t("ui.copy_error")),
+                                this.focus.get("mini-copy-error", cx),
+                            )
+                            .flex_none()
+                            .on_activate(cx, move |this, _window, cx| {
+                                this.copy_error(full_error.clone(), cx)
+                            }),
+                        ),
+                )
                 .child(ui.body_sm(message.clone()).text_color(p.text()))
                 .into_any_element(),
         )
@@ -317,7 +340,13 @@ fn footer(
         );
     }
     if matches!(s.phase, Phase::Failed(_)) {
+        let dismiss_label = if s.result.is_some() {
+            ui.l.t("ui.back_to_result")
+        } else {
+            ui.l.t("ui.dismiss_error")
+        };
         return bar
+            .flex_wrap()
             .child(
                 ui.btn_primary(
                     "mini-retry",
@@ -330,6 +359,26 @@ fn footer(
             )
             .child(
                 ui.btn_secondary(
+                    "mini-switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    this.focus.get("mini-switch-model", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| {
+                    this.open_pop(crate::app::Pop::Model, window, cx)
+                }),
+            )
+            .child(
+                ui.btn_secondary(
+                    "mini-dismiss-error",
+                    dismiss_label,
+                    this.focus.get("mini-dismiss-error", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| this.dismiss_error(window, cx)),
+            )
+            .child(
+                ui.btn_ghost(
                     "mini-configure",
                     ui.l.t("ui.configure_models"),
                     this.focus.get("mini-configure", cx),
