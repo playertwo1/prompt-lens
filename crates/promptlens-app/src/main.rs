@@ -161,7 +161,7 @@ impl PendingCapture {
     }
 
     fn accept(&mut self, generation: u64) -> bool {
-        if generation != self.generation {
+        if generation != self.generation || self.cancel.is_none() {
             return false;
         }
         self.cancel = None;
