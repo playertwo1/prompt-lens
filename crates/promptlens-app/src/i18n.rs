@@ -230,6 +230,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.improve", "Melhorar", "Enhance"),
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
+    (
+        "ui.streaming",
+        "Transmitindo resposta…",
+        "Streaming response…",
+    ),
+    (
+        "ui.truncated_title",
+        "Limite de tokens atingido",
+        "Token limit reached",
+    ),
+    (
+        "ui.truncated_desc",
+        "A resposta parou no limite de tokens. Todo o texto gerado foi preservado e pode ser copiado ou colado.",
+        "The response stopped at the token limit. All generated text was preserved and can still be copied or pasted.",
+    ),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (

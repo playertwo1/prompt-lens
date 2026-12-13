@@ -12,9 +12,9 @@ use crate::views::shared::{
     expand_button, failure_view, fallback_log, level_pill, model_indicator, overlay,
     paste_recovery_banner, progress_view, project_pill, quick_pills, quick_prompts_trigger,
     result_badge, result_card, secrets_banner, settings_button, setup_card, shortcut_hint,
-    window_controls,
+    streaming_badge, truncation_banner, window_controls,
 };
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 pub fn render(
@@ -46,7 +46,10 @@ pub fn render(
                 .gap(px(12.))
                 .child(brand(ui))
                 .child(project_pill(this, ui, s, cx))
-                .child(if has_result {
+                .child(if busy {
+                    streaming_badge(ui, s)
+                        .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
+                } else if has_result {
                     result_badge(ui, s)
                         .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
                 } else {
@@ -67,8 +70,8 @@ pub fn render(
 
     let (body, footer): (AnyElement, AnyElement) = if busy {
         (
-            progress_view(this, ui, s, cx),
-            footer_input(this, ui, s, cx).into_any_element(),
+            progress_view(this, ui, s, false, cx),
+            footer_streaming(this, ui, cx).into_any_element(),
         )
     } else if has_result {
         let can_deliver = !busy && this.has_delivery_text(cx);
@@ -181,11 +184,36 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .min_h_0()
         .gap(px(8.))
         .children(paste_recovery_banner(this, ui, s, cx))
+        .children(truncation_banner(ui, s))
         .children(dropped_attachments_banner(this, ui, s, cx))
         .children(secrets_banner(this, ui, s, cx))
         .children(fallback_log(ui, s))
         .child(result_card(this, ui, s, cx))
         .into_any_element()
+}
+
+fn footer_streaming(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(ui.p.border())
+        .child(
+            ui.btn_secondary(
+                "floating-cancel-enhance",
+                ui.l.t("improve.cancel"),
+                this.focus.get("floating-cancel-enhance", cx),
+            )
+            .child(ui.kbd("Esc"))
+            .on_activate(cx, |this, _window, cx| {
+                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+            }),
+        )
+        .child(delivery_bar(this, ui, false, cx))
 }
 
 fn footer_input(
