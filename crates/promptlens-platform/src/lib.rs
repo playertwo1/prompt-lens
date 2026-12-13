@@ -6,3 +6,6 @@ pub mod terminal;
 pub mod traits;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(not(windows))]
+#[path = "windows/stub.rs"]
+pub mod windows;

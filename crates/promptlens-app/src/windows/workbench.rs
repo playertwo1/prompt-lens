@@ -127,12 +127,12 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                                     .w(px(16.))
                                     .flex_none()
                                     .text_size(px(TEXT_SMALL))
-                                    .text_color(if active { p.primary() } else { p.text2() })
+                                    .text_color(if active { p.primary_text() } else { p.text2() })
                                     .child(glyph),
                             )
                             .child(
                                 ui.label(ui.l.t(tab.label_key()))
-                                    .text_color(if active { p.primary() } else { p.text() })
+                                    .text_color(if active { p.primary_text() } else { p.text() })
                                     .truncate(),
                             ),
                     )
@@ -140,7 +140,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                     .on_activate(cx, move |this, window, cx| this.set_tab(tab, window, cx))
             }));
 
-    let projects = s.projects.iter().take(12).enumerate().map(|(i, project)| {
+    let projects = s.projects.iter().enumerate().map(|(i, project)| {
         let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
         let target = project.clone();
         div()
@@ -162,7 +162,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                 div()
                     .text_size(px(TEXT_MICRO))
                     .text_color(if project.pinned {
-                        p.primary()
+                        p.primary_text()
                     } else {
                         p.muted()
                     })
@@ -170,7 +170,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
             )
             .child(
                 ui.label(project.name.clone())
-                    .text_color(if current { p.primary() } else { p.text() })
+                    .text_color(if current { p.primary_text() } else { p.text() })
                     .truncate(),
             )
             .on_activate(cx, move |this, _window, cx| {
@@ -238,7 +238,11 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                                 )
                                 .child(
                                     ui.label(ui.l.t("context.no_project"))
-                                        .text_color(if current { p.primary() } else { p.text() }),
+                                        .text_color(if current {
+                                            p.primary_text()
+                                        } else {
+                                            p.text()
+                                        }),
                                 )
                                 .on_activate(cx, |this, _window, cx| {
                                     let prompt = this.composer_text(cx);

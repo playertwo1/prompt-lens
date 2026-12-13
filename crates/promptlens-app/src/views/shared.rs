@@ -105,7 +105,7 @@ pub fn project_pill(
         .py(px(4.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(p.border())
+        .border_color(p.border_control())
         .bg(p.card())
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
@@ -144,7 +144,7 @@ pub fn level_pill(
         .py(px(4.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(p.border())
+        .border_color(p.border_control())
         .bg(p.card())
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
@@ -730,7 +730,8 @@ pub fn result_card(
     let Some(result) = &s.result else {
         return div().into_any_element();
     };
-    let long = result.text.chars().count() > 900;
+    let parsed = this.cached_markdown(&result.text);
+    let long = parsed.is_long;
     let head = div()
         .flex()
         .items_center()
@@ -748,7 +749,7 @@ pub fn result_card(
                         .bg(p.primary_tint())
                         .child(
                             ui.micro(ui.l.t(result.quick.label_key()))
-                                .text_color(p.primary()),
+                                .text_color(p.primary_text()),
                         ),
                 )
                 .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
@@ -795,7 +796,7 @@ pub fn result_card(
             )
             .into_any_element()
     } else {
-        markdown::render(p, &ui.fonts, &result.text)
+        markdown::render_parsed(p, &ui.fonts, &parsed)
     };
     div()
         .flex()
@@ -1032,9 +1033,28 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
     list
 }
 
+/// Estilos disponíveis no seletor: oculta `Style::Custom` quando não há `custom_instructions` configuradas.
+pub fn available_styles(s: &AppState) -> Vec<Style> {
+    let has_custom = !s.settings.custom_instructions.trim().is_empty();
+    Style::ALL
+        .iter()
+        .copied()
+        .filter(|st| *st != Style::Custom || has_custom)
+        .collect()
+}
+
 /// Itens dos menus simples: `(rótulo, selecionado)`.
 pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     match pop {
+        Pop::Style => available_styles(s)
+            .into_iter()
+            .map(|st| {
+                (
+                    ui.l.t(style_key(st)).to_string(),
+                    s.settings.style == st.as_str(),
+                )
+            })
+            .collect(),
         Pop::Output => vec![
             (
                 ui.l.t("ui.output_auto").to_string(),
@@ -1093,11 +1113,10 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     }
 }
 
-fn matching_styles(ui: &Ui, query: &str) -> Vec<Style> {
+fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<Style> {
     let q = query.to_lowercase();
-    Style::ALL
-        .iter()
-        .copied()
+    available_styles(s)
+        .into_iter()
         .filter(|st| ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q))
         .collect()
 }
@@ -1116,7 +1135,7 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
         Pop::Cli => s.clis.len() + 1,
-        Pop::Style => matching_styles(&ui, &this.style_query).len(),
+        Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
 }
@@ -1193,10 +1212,13 @@ pub fn pop_apply(
             return;
         }
         Pop::Style => {
-            if let Some(style) = matching_styles(&items_ui, &this.style_query)
-                .get(index)
-                .copied()
-            {
+            let style = {
+                let s = this.st.read(cx);
+                matching_styles(&items_ui, s, &this.style_query)
+                    .get(index)
+                    .copied()
+            };
+            if let Some(style) = style {
                 this.st.update(cx, |s, cx| s.set_style(style, cx));
             }
         }
@@ -1303,7 +1325,7 @@ pub fn projects_popover(
                 .flex_col()
                 .min_w_0()
                 .child(ui.label(project.name.clone()).text_color(if current {
-                    p.primary()
+                    p.primary_text()
                 } else {
                     p.text()
                 }))
@@ -1318,7 +1340,9 @@ pub fn projects_popover(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .when(active, |d| d.child(ui.micro("↵").text_color(p.primary())))
+                .when(active, |d| {
+                    d.child(ui.micro("↵").text_color(p.primary_text()))
+                })
                 .child(if pinned_section {
                     ui.micro(ui.l.t("context.unpin")).into_any_element()
                 } else {
@@ -1338,7 +1362,7 @@ pub fn projects_popover(
                         this.focus.get(format!("pop-pin:{}", project.key), cx),
                     )
                     .text_color(if pinned_section {
-                        p.primary()
+                        p.primary_text()
                     } else {
                         p.muted()
                     })
@@ -1515,13 +1539,14 @@ pub fn level_popover(
                             )
                             .child(
                                 div().min_w(px(30.)).child(
-                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
-                                        .text_color(if active { p.primary() } else { p.muted() }),
+                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO).text_color(
+                                        if active { p.primary_text() } else { p.muted() },
+                                    ),
                                 ),
                             )
                             .child(
                                 ui.label(ui.l.t(level_label_key(*level)))
-                                    .text_color(if active { p.primary() } else { p.text() }),
+                                    .text_color(if active { p.primary_text() } else { p.text() }),
                             )
                             .when(active, |d| {
                                 d.child(
@@ -1529,7 +1554,7 @@ pub fn level_popover(
                                         .flex_1()
                                         .flex()
                                         .justify_end()
-                                        .text_color(p.primary())
+                                        .text_color(p.primary_text())
                                         .child("✓"),
                                 )
                             })
@@ -1640,7 +1665,7 @@ pub fn skills_popover(
                             .flex_col()
                             .min_w_0()
                             .child(ui.label(e.title).text_color(if selected {
-                                p.primary()
+                                p.primary_text()
                             } else {
                                 p.text()
                             }))
@@ -1802,7 +1827,7 @@ pub fn menu_popover(
 ) -> AnyElement {
     let p = ui.p;
     let items = if pop == Pop::Style {
-        matching_styles(ui, &this.style_query)
+        matching_styles(ui, s, &this.style_query)
             .into_iter()
             .map(|st| {
                 (
@@ -1827,7 +1852,7 @@ pub fn menu_popover(
                         ui.l.t("ui.search_style"),
                         this.style_query
                     ))
-                    .text_color(p.primary()),
+                    .text_color(p.primary_text()),
                 ),
             )
         })
@@ -1859,13 +1884,13 @@ pub fn menu_popover(
                         if pop == Pop::Style && label == ui.l.t("style.custom") {
                             p.warning()
                         } else if selected {
-                            p.primary()
+                            p.primary_text()
                         } else {
                             p.text()
                         },
                     ))
                     .when(selected, |d| {
-                        d.child(div().text_color(p.primary()).child("✓"))
+                        d.child(div().text_color(p.primary_text()).child("✓"))
                     })
                     .on_activate(cx, move |this, window, cx| {
                         pop_apply(this, pop, i, window, cx)
@@ -1993,4 +2018,19 @@ pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
             .text_color(p.danger())
             .into_any_element(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn available_styles_hides_custom_until_instructions_exist() {
+        let mut s = AppState::new();
+        assert!(!available_styles(&s).contains(&Style::Custom));
+        s.settings.custom_instructions = "   \n  ".into();
+        assert!(!available_styles(&s).contains(&Style::Custom));
+        s.settings.custom_instructions = "Always reply in bullet points.".into();
+        assert!(available_styles(&s).contains(&Style::Custom));
+    }
 }

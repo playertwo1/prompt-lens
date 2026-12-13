@@ -171,17 +171,30 @@ impl GlobalHotkey for WindowsHotkey {
     }
 }
 
+/// Localized labels for the Windows system tray context menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayLabels {
+    pub open: String,
+    pub toggle: String,
+    pub mini: String,
+    pub exit: String,
+}
+
 pub struct WindowsTray {
     _tray: TrayIcon,
+    open: MenuItem,
+    toggle: MenuItem,
+    mini: MenuItem,
+    exit: MenuItem,
 }
 
 impl WindowsTray {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(labels: &TrayLabels) -> Result<Self, String> {
         let menu = Menu::new();
-        let open = MenuItem::with_id(TRAY_OPEN_ID, "Abrir PromptLens", true, None);
-        let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, "Alternar Modo", true, None);
-        let mini = MenuItem::with_id(TRAY_MINI_ID, "Modo Mini", true, None);
-        let exit = MenuItem::with_id(TRAY_EXIT_ID, "Sair", true, None);
+        let open = MenuItem::with_id(TRAY_OPEN_ID, &labels.open, true, None);
+        let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, &labels.toggle, true, None);
+        let mini = MenuItem::with_id(TRAY_MINI_ID, &labels.mini, true, None);
+        let exit = MenuItem::with_id(TRAY_EXIT_ID, &labels.exit, true, None);
         menu.append_items(&[&open, &toggle, &mini, &exit])
             .map_err(|e| e.to_string())?;
 
@@ -207,7 +220,20 @@ impl WindowsTray {
             .with_menu_on_left_click(false)
             .build()
             .map_err(|e| format!("could not create system tray icon: {e}"))?;
-        Ok(Self { _tray: tray })
+        Ok(Self {
+            _tray: tray,
+            open,
+            toggle,
+            mini,
+            exit,
+        })
+    }
+
+    pub fn set_labels(&self, labels: &TrayLabels) {
+        self.open.set_text(&labels.open);
+        self.toggle.set_text(&labels.toggle);
+        self.mini.set_text(&labels.mini);
+        self.exit.set_text(&labels.exit);
     }
 
     pub fn on_event(&self, emit: impl Fn(DesktopEvent) + Clone + Send + Sync + 'static) {

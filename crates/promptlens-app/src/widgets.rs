@@ -256,7 +256,7 @@ impl Ui {
             .py(px(1.))
             .rounded(px(RADIUS_SM))
             .border_1()
-            .border_color(self.p.border())
+            .border_color(self.p.border_control())
             .bg(self.p.hover())
             .font_family(self.fonts.mono.clone())
             .text_size(px(TEXT_MICRO))
@@ -271,12 +271,12 @@ impl Ui {
         div()
             .rounded(px(RADIUS_MD))
             .border_1()
-            .border_color(self.p.border())
+            .border_color(self.p.border_subtle())
             .bg(self.p.card())
     }
 
     pub fn divider(&self) -> Div {
-        div().h(px(1.)).w_full().bg(self.p.border())
+        div().h(px(1.)).w_full().bg(self.p.border_subtle())
     }
 
     /// Pill de modo rápido; ativa usa o tint do acento.
@@ -301,12 +301,16 @@ impl Ui {
             .when(active, |d| {
                 d.bg(p.primary_tint())
                     .border_color(p.primary())
-                    .text_color(p.primary())
+                    .text_color(p.primary_text())
             })
             .when(!active, |d| {
-                d.border_color(p.border())
+                d.border_color(p.border_subtle())
                     .text_color(p.text2())
-                    .hover(|s| s.bg(p.hover()).text_color(p.text()))
+                    .hover(|s| {
+                        s.bg(p.hover())
+                            .border_color(p.border_control())
+                            .text_color(p.text())
+                    })
             })
             .focusable_ring(focus, p)
             .child(label.into())
@@ -331,9 +335,11 @@ impl Ui {
             .rounded(px(RADIUS_SM))
             .border_1()
             .cursor_pointer()
-            .when(checked, |d| d.border_color(p.border()).bg(p.card()))
-            .when(!checked, |d| d.border_color(p.border()).bg(p.surface()))
-            .hover(|s| s.bg(p.hover()))
+            .when(checked, |d| d.border_color(p.border_subtle()).bg(p.card()))
+            .when(!checked, |d| {
+                d.border_color(p.border_subtle()).bg(p.surface())
+            })
+            .hover(|s| s.bg(p.hover()).border_color(p.border_control()))
             .focusable_ring(focus, p)
             .child(self.checkbox_mark(checked))
             .child(
@@ -360,7 +366,7 @@ impl Ui {
                     .text_color(p.on_primary())
                     .child("✓")
             })
-            .when(!checked, |d| d.border_color(p.border()))
+            .when(!checked, |d| d.border_color(p.border_control()))
     }
 
     pub fn btn_primary(
@@ -453,7 +459,7 @@ impl Ui {
             .py(px(6.))
             .rounded(px(RADIUS_SM))
             .border_1()
-            .border_color(p.border())
+            .border_color(p.border_control())
             .bg(p.card())
             .text_size(px(TEXT_SMALL))
             .line_height(px(16.))
@@ -632,7 +638,9 @@ impl Ui {
                 d.bg(p.primary()).border_color(p.primary()).justify_end()
             })
             .when(!on, |d| {
-                d.bg(p.hover()).border_color(p.border()).justify_start()
+                d.bg(p.hover())
+                    .border_color(p.border_control())
+                    .justify_start()
             })
             .focusable_ring(focus, p)
             .child(div().size(px(14.)).rounded(px(RADIUS_FULL)).bg(if on {
@@ -705,7 +713,7 @@ impl Ui {
         self.label(s).pb(px(4.))
     }
 
-    /// Campo de texto com hairline (envolve um `Input`/`Textarea` do gpui-component).
+    /// Campo de texto com contorno de controle (envolve um `Input`/`Textarea` do gpui-component).
     pub fn field_frame(&self) -> Div {
         self.field_frame_state(false)
     }
@@ -718,7 +726,7 @@ impl Ui {
             .border_color(if invalid {
                 self.p.danger()
             } else {
-                self.p.border()
+                self.p.border_control()
             })
             .bg(self.p.card())
             .px(px(8.))

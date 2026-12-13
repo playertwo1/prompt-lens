@@ -151,7 +151,7 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
                             focus,
                         )
                         .when(selected, |d| {
-                            d.bg(ui.p.primary_tint()).text_color(ui.p.primary())
+                            d.bg(ui.p.primary_tint()).text_color(ui.p.primary_text())
                         })
                         .on_activate(cx, move |this, _w, cx| {
                             if let Some(form) = &mut this.quick_form {
@@ -186,7 +186,7 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
             .absolute()
             .inset_0()
             .occlude()
-            .bg(gpui::black().opacity(0.6))
+            .bg(ui.p.overlay())
             .flex()
             .justify_center()
             .items_center()
@@ -270,6 +270,7 @@ impl PromptLens {
     pub fn close_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_form = None;
         self.refocus(window, cx);
+        self.reconcile_mini_collapse(window, cx);
         cx.notify();
     }
 
@@ -319,6 +320,7 @@ impl PromptLens {
         }
         if let Some(form) = self.quick_form.take() {
             self.run_quick_with_form(&form.id, form.append, &form.values, window, cx);
+            self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
     }
@@ -654,7 +656,85 @@ impl PromptLens {
 // Barra de slots 1–8 (Modo Flutuante e topo da aba)
 // ------------------------------------------------------------------------------------------
 
-/// Barra compacta dos slots fixos `1–8` (`Ctrl+1..8`) + toggle Append.
+/// Barra compacta dos slots fixos `1–8` no Modo Flutuante: oculta completamente quando todos os
+/// slots estão vazios e mostra apenas os preenchidos + chip `Append` quando há ao menos um.
+pub fn floating_slots_bar(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    let slots = s.quick_slots();
+    if slots.iter().all(Option::is_none) {
+        return None;
+    }
+    let p = ui.p;
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(ui.micro(ui.l.t("ui.quick_slots_bar")).text_color(p.muted()))
+            .children(slots.into_iter().enumerate().filter_map(|(i, slot)| {
+                let q = slot?;
+                let n = i + 1;
+                let armed = this.is_armed(&format!("quick:{}", q.id));
+                let id = q.id.clone();
+                let label = first_line(&q.title, 14);
+                let accent = tone(p, &q.color);
+                Some(
+                    div()
+                        .id(("slot", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .max_w(px(112.))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .cursor_pointer()
+                        .when(!armed, |d| {
+                            d.border_color(p.border_subtle())
+                                .bg(p.card())
+                                .hover(|d| d.bg(p.primary_tint()).border_color(p.primary()))
+                        })
+                        .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
+                        .focusable_ring(this.focus.get(format!("slot:{i}"), cx), p)
+                        .child(ui.kbd(n.to_string()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(TEXT_MICRO))
+                                .text_color(if armed { p.danger() } else { accent })
+                                .truncate()
+                                .child(label),
+                        )
+                        .on_activate_shift(cx, move |this, shift, window, cx| {
+                            this.run_quick(&id, shift, window, cx);
+                        }),
+                )
+            }))
+            .child(
+                ui.check_chip(
+                    "append-toggle",
+                    ui.l.t("ui.quick_append"),
+                    s.append_mode,
+                    this.focus.get("append-toggle", cx),
+                )
+                .on_activate(cx, |this, _w, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.append_mode = !s.append_mode;
+                        cx.notify();
+                    });
+                }),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Barra completa dos slots fixos `1–8` (`Ctrl+1..8`) + toggle Append (aba Quick Prompts).
 pub fn slots_bar(
     this: &PromptLens,
     ui: &Ui,

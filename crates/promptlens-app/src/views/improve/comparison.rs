@@ -13,15 +13,16 @@ fn words(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-type Change = (Range<usize>, Range<usize>);
+pub(crate) type Change = (Range<usize>, Range<usize>);
 
-struct DiffResult {
-    edits: Vec<Change>,
-    truncated_large: bool,
+#[derive(Clone)]
+pub(crate) struct DiffResult {
+    pub(crate) edits: Vec<Change>,
+    pub(crate) truncated_large: bool,
 }
 
 // Longest common subsequence, with a hard ceiling on the matrix for large pastes.
-fn changes(a: &str, b: &str) -> DiffResult {
+pub(crate) fn changes(a: &str, b: &str) -> DiffResult {
     if a == b {
         return DiffResult {
             edits: vec![],
@@ -96,8 +97,8 @@ pub(super) fn panel(
         .find(|other| other.original == r.original && other.text != r.text);
     let active = previous.filter(|_| this.compare_previous);
     let base = active.map_or(&r.original, |other| &other.text);
-    let diff = changes(base, &r.text);
-    let edits = diff.edits;
+    let diff = this.cached_diff(base, &r.text);
+    let edits = &diff.edits;
     let side = |new: bool, value: &str| {
         let color = if new { p.success() } else { p.danger() };
         let marks: Vec<_> = edits
@@ -132,7 +133,7 @@ pub(super) fn panel(
                             format!("+ {}", r.model)
                         } else {
                             active.map_or_else(
-                                || "− Original".into(),
+                                || format!("− {}", ui.l.t("ui.original")),
                                 |other| format!("− {}", other.model),
                             )
                         })
@@ -165,7 +166,7 @@ pub(super) fn panel(
                         ui.btn_secondary(
                             "compare-base",
                             if active.is_some() {
-                                "Original".into()
+                                ui.l.t("ui.original")
                             } else {
                                 ui.l.t("ui.previous_version")
                             },

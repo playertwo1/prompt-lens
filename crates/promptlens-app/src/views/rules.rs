@@ -421,11 +421,15 @@ fn structures_list(
 ) -> AnyElement {
     let p = ui.p;
     let default_id = s.settings.structure_id.clone();
+    let all_structures: Vec<Structure> = built_in_structures()
+        .into_iter()
+        .chain(s.structures.iter().cloned())
+        .collect();
     let list = ui
         .card()
         .flex()
         .flex_col()
-        .children(s.structures.iter().enumerate().map(|(i, st)| {
+        .children(all_structures.into_iter().enumerate().map(|(i, st)| {
             let builtin = is_built_in(&st.id);
             let is_default = default_id.as_deref() == Some(st.id.as_str());
             let id_default = st.id.clone();
@@ -445,7 +449,26 @@ fn structures_list(
                         .flex()
                         .flex_col()
                         .min_w_0()
-                        .child(ui.title_md(label))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(ui.title_md(label))
+                                .when(builtin, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(9999.))
+                                            .bg(p.hover())
+                                            .child(
+                                                ui.micro(ui.l.t("ui.built_in"))
+                                                    .text_color(p.text2()),
+                                            ),
+                                    )
+                                }),
+                        )
                         .child(
                             ui.mono(st.sections.join("  ›  "), TEXT_MICRO)
                                 .text_color(p.muted())
@@ -459,7 +482,7 @@ fn structures_list(
                         .gap(px(6.))
                         .when(is_default, |d| {
                             d.child(ui.status_badge(
-                                p.primary(),
+                                p.primary_text(),
                                 p.primary_tint(),
                                 ui.l.t("rules.default"),
                             ))

@@ -12,9 +12,9 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, bind_keys, capture_selection_enabled, close_window, focus_editor,
-    install_rebind_channel, mode_size, push_startup_warning, set_active_hotkey,
-    set_capture_selection, trim_when_idle,
+    PasteKind, PromptLens, StartupWarning, bind_keys, capture_selection_enabled, close_window,
+    focus_editor, install_rebind_channel, install_tray_label_channel, mode_min_size, mode_size,
+    push_startup_warning, set_active_hotkey, set_capture_selection, tray_labels, trim_when_idle,
 };
 use async_channel::Sender;
 use gpui::{
@@ -49,6 +49,7 @@ fn open_window(
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(mode_min_size(mode)),
             // Sem a barra nativa: o cabeçalho do PromptLens desenha título, arrasto e controles,
             // e o Windows mantém resize, snap e sombra.
             titlebar: Some(TitlebarOptions {
@@ -96,31 +97,52 @@ fn open_window(
     )
 }
 
+fn initial_lang() -> i18n::Lang {
+    let dir = promptlens_core::storage::Storage::default_dir();
+    promptlens_core::storage::Storage::open(&dir)
+        .and_then(|s| s.settings())
+        .map(|s| i18n::Lang::from_tag(&s.ui_language))
+        .unwrap_or(i18n::Lang::PtBr)
+}
+
 /// Atalho das preferências; inválido vira o padrão (com aviso na janela).
 fn configured_hotkey(text: &str) -> HotkeySpec {
     HotkeySpec::parse(text).unwrap_or_else(|error| {
-        push_startup_warning(format!(
-            "Atalho configurado inválido ({error}). Usando {}.",
-            HotkeySpec::default_hotkey()
-        ));
+        push_startup_warning(StartupWarning::InvalidHotkey {
+            error,
+            fallback: HotkeySpec::default_hotkey().to_string(),
+        });
         HotkeySpec::default_hotkey()
     })
 }
 
 async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     let (send, events) = async_channel::unbounded();
+    let (initial_prefs, lang) = cx
+        .background_executor()
+        .spawn(async move {
+            let prefs = prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir());
+            let lang = initial_lang();
+            (prefs, lang)
+        })
+        .await;
     // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
-    let tray = WindowsTray::new()?;
+    let tray = Rc::new(WindowsTray::new(&tray_labels(lang))?);
     tray.on_event({
         let send = send.clone();
         move |event| {
             let _ = send.try_send(event);
         }
     });
-    let initial_prefs = cx
-        .background_executor()
-        .spawn(async move { prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir()) })
-        .await;
+    let tray_label_rx = install_tray_label_channel();
+    let tray_label_task = cx.spawn({
+        let tray = tray.clone();
+        async move |_cx| {
+            while let Ok(labels) = tray_label_rx.recv().await {
+                tray.set_labels(&labels);
+            }
+        }
+    });
     set_capture_selection(initial_prefs.capture_selection);
     let requested = configured_hotkey(&initial_prefs.hotkey);
     let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
@@ -130,9 +152,15 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         // Atalho ocupado por outro programa: cai em Ctrl+Alt+P e avisa na janela.
         let outcome = hotkey.register(&requested)?;
         set_active_hotkey(outcome.active.to_string());
-        if let Some(warning) = outcome.warning {
+        if let Some(warning) = &outcome.warning {
             eprintln!("PromptLens: {warning}");
-            push_startup_warning(warning);
+        }
+        if let Some(fb) = outcome.fallback {
+            push_startup_warning(StartupWarning::HotkeyFallback {
+                requested: fb.requested.to_string(),
+                active: fb.active.to_string(),
+                error: fb.reason,
+            });
         }
         Ok(hotkey)
     }));
@@ -156,9 +184,9 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     });
     if let Err(error) = &*hotkey {
         eprintln!("PromptLens: {error}");
-        push_startup_warning(format!(
-            "Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja."
-        ));
+        push_startup_warning(StartupWarning::HotkeyFailed {
+            error: error.clone(),
+        });
     }
     if tray_only {
         trim_when_idle(cx).await;
@@ -229,6 +257,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             Err(error) => eprintln!("PromptLens: {error}"),
         }
     }
+    drop(tray_label_task);
     drop(rebind_task);
     drop(hotkey);
     drop(tray);

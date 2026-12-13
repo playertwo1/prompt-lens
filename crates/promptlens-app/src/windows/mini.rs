@@ -40,8 +40,10 @@ pub fn render(
         .child(footer(this, ui, s, has_result, busy, has_delivery_text, cx));
 
     div()
+        .id("mini-root")
         .size_full()
         .relative()
+        .on_hover(cx.listener(|this, &hovered, window, cx| this.on_mini_hover(hovered, window, cx)))
         .child(panel)
         .children(crate::views::shared::overlay(
             this,
@@ -70,10 +72,20 @@ fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
         .bg(p.primary_tint())
         .cursor_pointer()
         .focusable_ring(this.focus.get("mini-peek", cx), p)
-        .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
+        .child(
+            div()
+                .text_size(px(18.))
+                .text_color(p.primary_text())
+                .child("◎"),
+        )
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
+        .on_hover(cx.listener(|this, &hovered, window, cx| {
+            if hovered {
+                this.mini_expand(window, cx);
+            }
+        }))
         .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
         .into_any_element()
 }
@@ -92,7 +104,9 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
             .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .text_size(px(TEXT_SMALL))
-            .when(active, |d| d.bg(p.primary_tint()).text_color(p.primary()))
+            .when(active, |d| {
+                d.bg(p.primary_tint()).text_color(p.primary_text())
+            })
             .when(!active, |d| {
                 d.text_color(p.text2())
                     .hover(|h| h.bg(p.hover()).text_color(p.text()))
@@ -141,7 +155,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 .cursor_pointer()
                 .text_size(px(TEXT_MICRO))
                 .when(auto_hide, |d| {
-                    d.bg(p.primary_tint()).text_color(p.primary())
+                    d.bg(p.primary_tint()).text_color(p.primary_text())
                 })
                 .when(!auto_hide, |d| {
                     d.text_color(p.text2()).hover(|h| h.bg(p.hover()))
@@ -284,7 +298,6 @@ fn footer(
     let p = ui.p;
     let bar = div()
         .flex()
-        .flex_wrap()
         .items_center()
         .flex_none()
         .gap(px(6.))
