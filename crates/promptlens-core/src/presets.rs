@@ -196,6 +196,21 @@ impl EnvKeyFallback {
     }
 }
 
+/// Detects standard provider API key environment variables that are currently set and non-empty.
+/// Returns only variable names (never values) so the UI can offer an explicit opt-in without
+/// enabling `allow_env_keys` automatically.
+pub fn detect_present_env_vars() -> Vec<&'static str> {
+    detect_present_env_vars_from(|v| std::env::var(v).ok())
+}
+
+/// Injectable variant of [`detect_present_env_vars`] for deterministic tests.
+pub fn detect_present_env_vars_from(env: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    env_var_names()
+        .into_iter()
+        .filter(|v| env(v).is_some_and(|val| !val.trim().is_empty()))
+        .collect()
+}
+
 /// Perfil de modelo salvo pelo usuário. **Nunca** carrega a chave: ela mora no `SecretStore`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -683,6 +698,20 @@ mod tests {
         assert_eq!(
             f.get_from("UNLISTED_API_KEY", |_| Some("secret".into())),
             None
+        );
+    }
+
+    #[test]
+    fn detect_present_env_vars_reports_only_non_empty_known_vars() {
+        let env = env_of(&[
+            ("OPENAI_API_KEY", "sk-test"),
+            ("ANTHROPIC_API_KEY", "   "),
+            ("GEMINI_API_KEY", "gm-key"),
+            ("AWS_SECRET_ACCESS_KEY", "ignored"),
+        ]);
+        assert_eq!(
+            detect_present_env_vars_from(env),
+            vec!["OPENAI_API_KEY", "GEMINI_API_KEY"]
         );
     }
 }

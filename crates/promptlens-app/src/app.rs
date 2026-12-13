@@ -30,8 +30,9 @@ use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
     TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
-    copy_to_clipboard, cursor_pos, paste_keys_released, position_window_corner,
-    set_window_min_size, trim_working_set, window_rect,
+    clipboard_sequence_number, copy_to_clipboard, cursor_pos, paste_keys_released,
+    position_window_corner, read_clipboard_text, set_window_min_size, trim_working_set,
+    window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -113,7 +114,9 @@ actions!(
         ToggleStyles,
         AddFolder,
         OpenTerminal,
-        ToggleMode
+        ToggleMode,
+        RetryEnhance,
+        SwitchModel
     ]
 );
 
@@ -196,6 +199,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-s", ToggleStyles, Some(ctx)),
             KeyBinding::new("ctrl-l", ToggleLevel, Some(ctx)),
             KeyBinding::new("ctrl-shift-e", ToggleMode, Some(ctx)),
+            KeyBinding::new("ctrl-r", RetryEnhance, Some(ctx)),
+            KeyBinding::new("ctrl-shift-r", SwitchModel, Some(ctx)),
             KeyBinding::new("ctrl-1", Slot1, Some(ctx)),
             KeyBinding::new("ctrl-2", Slot2, Some(ctx)),
             KeyBinding::new("ctrl-3", Slot3, Some(ctx)),
@@ -342,6 +347,7 @@ pub enum Pop {
     Structure,
     HistoryProject,
     HistoryModel,
+    Model,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,10 +411,26 @@ pub struct Inputs {
     pub cli_template: Entity<InputState>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardBackup {
+    pub previous_text: String,
+    pub expected_sequence: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteKind {
     None,
-    Paste(PasteMode),
+    Paste {
+        mode: PasteMode,
+        backup: Option<ClipboardBackup>,
+    },
+}
+
+const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
+
+fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
+    let backup = backup?;
+    (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
 }
 
 /// Avisos que nascem fora da janela (antes do idioma salvo carregar) e são formatados após `Loaded`.
@@ -741,6 +763,7 @@ impl PromptLens {
             ("struct_label", &inp.struct_label),
             ("quick_folder", &inp.quick_folder),
             ("prov_url", &inp.prov_url),
+            ("prov_key", &inp.prov_key),
             ("prov_model", &inp.prov_model),
             ("prov_cmd", &inp.prov_cmd),
         ] {
@@ -936,6 +959,7 @@ impl PromptLens {
                 let draft = s.draft.as_mut()?;
                 match provider {
                     "prov_url" => draft.url_error.take(),
+                    "prov_key" => draft.key_error.take(),
                     "prov_model" => draft.model_error.take(),
                     "prov_cmd" => draft.command_error.take(),
                     _ => None,
@@ -1483,6 +1507,7 @@ impl PromptLens {
         self.st.update(cx, |s, _| {
             s.result = None;
             s.phase = Phase::Idle;
+            s.captured_selection = (!text.is_empty()).then(|| text.to_string());
         });
         self.set_composer(text, window, cx);
     }
@@ -1495,8 +1520,39 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.enhance(text, cx));
     }
 
+    pub fn enhance_with_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        let composer = self.composer_text(cx);
+        let text = if !composer.trim().is_empty() {
+            composer
+        } else {
+            self.st
+                .read(cx)
+                .visible_result()
+                .map(|r| r.original.clone())
+                .unwrap_or(composer)
+        };
+        self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
+        self.st
+            .update(cx, |s, cx| s.enhance_with_profile(text, profile_id, cx));
+    }
+
+    pub fn copy_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.copy_text(message, cx);
+    }
+
+    pub fn dismiss_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| s.dismiss_error(cx));
+        self.refocus(window, cx);
+    }
+
     pub fn regenerate(&mut self, cx: &mut Context<Self>) {
-        let original = self.st.read(cx).result.as_ref().map(|r| r.original.clone());
+        let original = self
+            .st
+            .read(cx)
+            .visible_result()
+            .map(|r| r.original.clone());
         let text = original.unwrap_or_else(|| self.composer_text(cx));
         self.editing_draft = false;
         self.st.update(cx, |s, cx| {
@@ -1505,12 +1561,12 @@ impl PromptLens {
         });
     }
 
-    /// Texto que será entregue: o rascunho em edição, o resultado ou, sem resultado, o composer.
+    /// Texto que será entregue: o rascunho em edição, o resultado visível ou, sem resultado, o composer.
     pub fn delivery_text(&self, cx: &App) -> String {
         let state = self.st.read(cx);
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
-        let result = state.result.as_ref().map(|r| r.text.as_str());
+        let result = state.visible_result().map(|r| r.text.as_str());
         let text = resolve_delivery_source(self.editing_draft, &draft, result, &composer);
         state.expand_for_delivery(text, cx)
     }
@@ -1520,7 +1576,7 @@ impl PromptLens {
         let state = self.st.read(cx);
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
-        let result = state.result.as_ref().map(|r| r.text.as_str());
+        let result = state.visible_result().map(|r| r.text.as_str());
         !resolve_delivery_source(self.editing_draft, &draft, result, &composer)
             .trim()
             .is_empty()
@@ -1635,23 +1691,38 @@ impl PromptLens {
             return;
         }
         self.commit_draft(cx);
-        let mode = PasteMode::from_pref(&self.st.read(cx).prefs.paste_shortcut);
-        let lang = self.st.read(cx).lang;
+        let (mode, lang, preserve_clipboard) = {
+            let s = self.st.read(cx);
+            (
+                PasteMode::from_pref(&s.prefs.paste_shortcut),
+                s.lang,
+                s.prefs.preserve_clipboard,
+            )
+        };
         let result = self.previous.validate_target().and_then(|()| {
             let handle = window.window_handle().map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
                 return Err(tx(lang, "ui.paste_win32_unavailable").into());
             };
-            copy_to_clipboard(handle.hwnd.get(), &text)
+            let elevated = self.previous.is_target_elevated();
+            let previous_text = (preserve_clipboard && !elevated)
+                .then(read_clipboard_text)
+                .flatten();
+            copy_to_clipboard(handle.hwnd.get(), &text)?;
+            let backup = previous_text.map(|previous_text| ClipboardBackup {
+                previous_text,
+                expected_sequence: clipboard_sequence_number(),
+            });
+            Ok((elevated, backup))
         });
         match result {
             // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard e a
             // janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-            Ok(()) if self.previous.is_target_elevated() => {
+            Ok((true, _)) => {
                 let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
-            Ok(()) => {
+            Ok((false, backup)) => {
                 let guards = self
                     .st
                     .read(cx)
@@ -1660,7 +1731,7 @@ impl PromptLens {
                     .map(|r| r.redacted_files.clone())
                     .unwrap_or_default();
                 retain_delivered_redacted_files(guards);
-                close_window(window, cx, self.previous, PasteKind::Paste(mode));
+                close_window(window, cx, self.previous, PasteKind::Paste { mode, backup });
             }
             Err(error) => {
                 let msg = trx(
@@ -1837,9 +1908,16 @@ impl PromptLens {
                 cx.stop_propagation();
                 crate::views::shared::pop_apply(self, pop, index, window, cx);
             }
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if pop == Pop::Cli && no_mods => {
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                if matches!(pop, Pop::Cli | Pop::Model) && no_mods =>
+            {
                 let index = key.parse::<usize>().unwrap_or(1) - 1;
-                if index < self.st.read(cx).clis.len() {
+                let max = match pop {
+                    Pop::Cli => self.st.read(cx).clis.len(),
+                    Pop::Model => self.st.read(cx).profiles.len(),
+                    _ => 0,
+                };
+                if index < max {
                     cx.stop_propagation();
                     crate::views::shared::pop_apply(self, pop, index, window, cx);
                 }
@@ -1974,6 +2052,31 @@ impl Render for PromptLens {
                     this.toggle_mode(window, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &RetryEnhance, _window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    let s = this.st.read(cx);
+                    if s.phase.busy() {
+                        return;
+                    }
+                    let has_visible = s.has_visible_result();
+                    if has_visible {
+                        this.regenerate(cx);
+                    } else {
+                        this.enhance(cx);
+                    }
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &SwitchModel, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Model, window, cx);
+                }
+            }))
             .capture_action(
                 cx.listener(|this, _: &Slot1, window, cx| this.run_slot_shortcut(1, window, cx)),
             )
@@ -2078,17 +2181,17 @@ pub fn close_window(
     previous: WindowsPasteBack,
     paste: PasteKind,
 ) {
-    if matches!(paste, PasteKind::Paste(_)) {
+    if matches!(paste, PasteKind::Paste { .. }) {
         clear_session_snapshot();
     }
     window.remove_window();
     cx.spawn(async move |cx| {
         // Resume after GPUI has removed the native window.
         if let Err(error) = previous.restore_focus() {
-            if paste != PasteKind::None {
+            if !matches!(paste, PasteKind::None) {
                 eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
             }
-        } else if paste != PasteKind::None {
+        } else if let PasteKind::Paste { mode, backup } = paste {
             // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
             let deadline = Instant::now() + Duration::from_secs(2);
             while !(previous.is_foreground() && paste_keys_released()) && Instant::now() < deadline
@@ -2105,15 +2208,29 @@ pub fn close_window(
             let result = if !previous.is_foreground() {
                 Err("a janela anterior não recebeu foco a tempo".into())
             } else if paste_keys_released() {
-                match paste {
-                    PasteKind::Paste(mode) => previous.paste_clipboard_with(mode),
-                    PasteKind::None => Ok(()),
-                }
+                previous.paste_clipboard_with(mode)
             } else {
                 Err("as teclas do atalho permaneceram pressionadas".into())
             };
-            if let Err(error) = result {
-                eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
+            match result {
+                Ok(()) => {
+                    if let Some(backup) = backup {
+                        cx.background_executor()
+                            .timer(CLIPBOARD_RESTORE_DELAY)
+                            .await;
+                        if let Some(previous_text) =
+                            clipboard_restore_text(Some(&backup), clipboard_sequence_number())
+                            && let Err(error) = copy_to_clipboard(0, previous_text)
+                        {
+                            eprintln!(
+                                "PromptLens: falha ao restaurar a área de transferência: {error}"
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
+                }
             }
         }
         trim_when_idle(cx).await;
@@ -2318,6 +2435,43 @@ mod tests {
     }
 
     #[test]
+    fn delivery_text_never_uses_hidden_result_during_phase_failed() {
+        let mut state = AppState::new();
+        state.result = Some(Enhanced {
+            text: "hidden old result".into(),
+            original: "orig".into(),
+            model: "m".into(),
+            profile_id: Some("p".into()),
+            ms: 10,
+            bypassed: false,
+            quick: QuickSel::Auto,
+            fell_back: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            redactions: Vec::new(),
+            notes: Vec::new(),
+            redacted_files: Vec::new(),
+        });
+        state.phase = Phase::Failed("HTTP 429".into());
+        let visible = state.visible_result().map(|r| r.text.as_str());
+        assert_eq!(visible, None);
+        assert_eq!(
+            resolve_delivery_source(false, "", visible, "composer draft"),
+            "composer draft"
+        );
+        assert_eq!(resolve_delivery_source(false, "", visible, ""), "");
+
+        // After dismissing the error, the prior result becomes visible and deliverable again.
+        assert!(state.dismiss_error_state());
+        let visible_after = state.visible_result().map(|r| r.text.as_str());
+        assert_eq!(visible_after, Some("hidden old result"));
+        assert_eq!(
+            resolve_delivery_source(false, "", visible_after, "composer draft"),
+            "hidden old result"
+        );
+    }
+
+    #[test]
     fn has_unsaved_draft_edits_detects_dirty_vs_clean_state() {
         assert!(!has_unsaved_draft_edits(false, "changed", Some("orig")));
         assert!(!has_unsaved_draft_edits(true, "same", Some("same")));
@@ -2390,6 +2544,20 @@ mod tests {
 
         assert!(should_capture_popover_enter(Pop::Cli, true, false));
         assert!(!should_capture_popover_enter(Pop::Cli, false, false));
+    }
+
+    #[test]
+    fn clipboard_restore_text_requires_matching_sequence_number() {
+        let backup = ClipboardBackup {
+            previous_text: "original clipboard".into(),
+            expected_sequence: 17,
+        };
+        assert_eq!(
+            clipboard_restore_text(Some(&backup), 17),
+            Some("original clipboard")
+        );
+        assert_eq!(clipboard_restore_text(Some(&backup), 18), None);
+        assert_eq!(clipboard_restore_text(None, 17), None);
     }
 
     #[test]

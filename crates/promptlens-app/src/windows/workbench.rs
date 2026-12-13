@@ -27,28 +27,43 @@ pub fn render(
         .border_b_1()
         .border_color(p.border())
         .bg(p.surface())
-        .child(
+        .child({
+            let project_name = s.project_name();
+            let tip = project_name.clone();
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
                 .items_center()
                 .gap(px(14.))
                 .child(crate::views::shared::brand(ui))
                 .child(
                     div()
                         .id("titlebar-project")
+                        .min_w_0()
+                        .max_w(px(230.))
                         .px(px(8.))
                         .py(px(3.))
                         .rounded(px(RADIUS_SM))
                         .cursor_pointer()
                         .hover(|d| d.bg(p.hover()))
                         .focusable_ring(this.focus.get("titlebar-project", cx), p)
-                        .child(ui.mono(s.project_name(), TEXT_SMALL).text_color(p.text2()))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .child(
+                            ui.mono(project_name, TEXT_SMALL)
+                                .text_color(p.text2())
+                                .min_w_0()
+                                .truncate(),
+                        )
                         .on_activate(cx, |this, window, cx| {
                             this.open_pop(crate::app::Pop::Projects, window, cx)
                         }),
-                ),
-        )
-        .child(drag_region())
+                )
+                .child(drag_region())
+        })
         .child(expand_button(this, ui, Mode::Workbench, cx))
         .child(window_controls(this, ui, Some(window.is_maximized()), cx));
 

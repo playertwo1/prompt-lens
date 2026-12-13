@@ -20,12 +20,12 @@ use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
 use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
-use promptlens_core::presets::{KeySource, Profile, secret_key_name};
+use promptlens_core::presets::{KeySource, PRESETS, Profile, secret_key_name};
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, resolve_slots,
-    sanitize_library,
+    QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, merge_imported_library,
+    merge_starter_pack, parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
@@ -195,6 +195,7 @@ pub struct ProviderDraft {
     pub models: Vec<ModelInfo>,
     /// Chaves i18n da validação inline do modal (`None` = campo sem erro).
     pub url_error: Option<&'static str>,
+    pub key_error: Option<&'static str>,
     pub model_error: Option<&'static str>,
     pub command_error: Option<&'static str>,
 }
@@ -219,6 +220,7 @@ pub struct AppState {
     pub project: Option<Project>,
     pub profiles: Vec<Profile>,
     pub key_sources: HashMap<String, KeySource>,
+    pub detected_env_vars: Vec<&'static str>,
     pub clis: Vec<DetectedCli>,
     pub telemetry: Telemetry,
     pub rules: Vec<Rule>,
@@ -271,6 +273,8 @@ pub struct AppState {
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
     live_vars_gen: u64,
+    /// Última seleção capturada de outra janela para expandir `{{selection}}`.
+    pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
     pub session_hydrated: bool,
 }
@@ -368,6 +372,7 @@ impl AppState {
             project: None,
             profiles: Vec::new(),
             key_sources: HashMap::new(),
+            detected_env_vars: Vec::new(),
             clis: Vec::new(),
             telemetry: Telemetry::default(),
             rules: Vec::new(),
@@ -411,6 +416,7 @@ impl AppState {
             draft: None,
             live_vars: Variables::default(),
             live_vars_gen: 0,
+            captured_selection: None,
             session_hydrated: false,
         }
     }
@@ -418,6 +424,30 @@ impl AppState {
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
     pub fn has_visible_result(&self) -> bool {
         self.result.is_some() && matches!(self.phase, Phase::Done | Phase::Cancelled)
+    }
+
+    /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).
+    pub fn visible_result(&self) -> Option<&Enhanced> {
+        self.result.as_ref().filter(|_| self.has_visible_result())
+    }
+
+    /// Sai de `Phase::Failed`: restaura `Phase::Done` quando há resultado anterior ou `Phase::Idle`.
+    pub fn dismiss_error_state(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Failed(_)) {
+            return false;
+        }
+        self.phase = if self.result.is_some() {
+            Phase::Done
+        } else {
+            Phase::Idle
+        };
+        true
+    }
+
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        if self.dismiss_error_state() {
+            cx.notify();
+        }
     }
 
     pub fn l(&self) -> L {
@@ -562,6 +592,7 @@ impl AppState {
                     state.apply_snapshot(snapshot, cx);
                     state.loaded = true;
                     state.seed_chain_from_clis(cx);
+                    state.seed_quick_starters(cx);
                     state.refresh_context(String::new(), cx);
                     state.refresh_live_vars(cx);
                     state.startup_sync(cx);
@@ -608,6 +639,7 @@ impl AppState {
         self.projects = snap.projects;
         self.profiles = snap.profiles;
         self.key_sources = snap.key_sources;
+        self.detected_env_vars = snap.detected_env_vars;
         self.clis = snap.clis;
         self.telemetry = snap.telemetry;
         self.rules = snap.rules;
@@ -736,18 +768,18 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Expande `{{branch}}`, `{{workspace}}` e `{{clipboard}}` no texto que vai ser entregue.
+    /// Expande variáveis vivas (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`, `{{date}}`,
+    /// `{{time}}`, `{{datetime}}`, `{{selection}}`) no texto que vai ser entregue.
     pub fn expand_for_delivery(&self, text: &str, cx: &gpui::App) -> String {
         if !text.contains("{{") {
             return text.to_string();
         }
-        let mut vars = self.live_vars.clone();
-        if vars.workspace.is_none() {
-            vars.workspace = self.project.as_ref().map(|p| p.name.clone());
-        }
-        if mentions_clipboard(text) {
-            vars.clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        }
+        let clipboard = if mentions_clipboard(text) {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        let vars = self.quick_vars_with_clipboard(clipboard);
         expand(text, &vars)
     }
 
@@ -1276,6 +1308,24 @@ impl AppState {
     }
 
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.enhance_inner(prompt, None, cx);
+    }
+
+    pub fn enhance_with_profile(
+        &mut self,
+        prompt: String,
+        profile_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.enhance_inner(prompt, Some(profile_id), cx);
+    }
+
+    fn enhance_inner(
+        &mut self,
+        prompt: String,
+        profile_override: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.phase.busy() {
             return;
         }
@@ -1373,7 +1423,11 @@ impl AppState {
             } else {
                 None
             };
-            let vars = cx
+            let captured_selection = this
+                .update(cx, |state, _| state.captured_selection.clone())
+                .ok()
+                .flatten();
+            let base_vars = cx
                 .background_executor()
                 .spawn(async move {
                     Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
@@ -1381,8 +1435,10 @@ impl AppState {
                 .await;
             let live = Variables {
                 clipboard: None,
-                ..vars.clone()
+                ..base_vars.clone()
             };
+            let mut vars = base_vars.with_now();
+            vars.selection = captured_selection;
             let still_active = this
                 .update(cx, |state, _| {
                     if state.enhance_gen != generation {
@@ -1411,7 +1467,7 @@ impl AppState {
                 mask_secrets: prefs.mask_secrets,
                 profiles,
                 clis,
-                preferred: settings.preferred_profile_id.clone(),
+                preferred: profile_override.or_else(|| settings.preferred_profile_id.clone()),
                 fallback: settings.fallback_enabled,
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
@@ -1461,13 +1517,14 @@ impl AppState {
                     self.phase = Phase::Cancelled;
                 } else {
                     for a in error.attempts.iter().filter(|a| !a.ok) {
-                        if let Some(e) = &a.error {
+                        let raw = a.error.as_deref().unwrap_or("");
+                        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
                             let name = outcome
                                 .labels
                                 .get(&a.profile_id)
                                 .cloned()
                                 .unwrap_or_else(|| a.profile_id.clone());
-                            text.push_str(&format!("\n{name}: {}", attempt_reason(lang, a, e)));
+                            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
                         }
                     }
                     self.phase = Phase::Failed(text);
@@ -2020,11 +2077,12 @@ impl AppState {
     }
 
     fn quick_vars_with_clipboard(&self, clipboard: Option<String>) -> Variables {
-        let mut vars = self.live_vars.clone();
+        let mut vars = self.live_vars.clone().with_now();
         if vars.workspace.is_none() {
             vars.workspace = self.project.as_ref().map(|p| p.name.clone());
         }
         vars.clipboard = clipboard;
+        vars.selection = self.captured_selection.clone();
         vars
     }
 
@@ -2105,10 +2163,84 @@ impl AppState {
 
     fn persist_quick(&mut self, lib: QuickLibrary, cx: &mut Context<Self>) {
         let lib = sanitize_library(lib);
+        let emptied = lib.prompts.is_empty();
+        if emptied != self.prefs.quick_user_emptied {
+            self.prefs.quick_user_emptied = emptied;
+            self.save_prefs(cx);
+        }
         self.quick_lib = lib.clone();
         self.persist_and_sync(cx, move |b| {
             b.storage.save_quick(lib).map_err(|e| e.to_string())
         });
+    }
+
+    /// Semeia o pacote inicial de Quick Prompts no primeiro uso, respeitando exclusão do usuário.
+    fn seed_quick_starters(&mut self, cx: &mut Context<Self>) {
+        let has_quick = !self.quick_lib.prompts.is_empty() || !self.quick_lib.folders.is_empty();
+        let plan = seed_plan(
+            has_quick,
+            true,
+            self.prefs.quick_auto_seeded,
+            self.prefs.quick_user_emptied,
+        );
+        match plan {
+            SeedPlan::Skip => {}
+            SeedPlan::MarkSeeded => {
+                self.prefs.quick_auto_seeded = true;
+                self.save_prefs(cx);
+            }
+            SeedPlan::Seed => {
+                let lib = starter_pack(self.lang, now_ms());
+                self.prefs.quick_auto_seeded = true;
+                self.prefs.quick_user_emptied = false;
+                self.save_prefs(cx);
+                self.persist_quick(lib, cx);
+            }
+        }
+    }
+
+    /// Restaura o pacote inicial de Quick Prompts sem duplicar IDs nem sobrescrever itens existentes.
+    pub fn restore_starter_quick_prompts(&mut self, cx: &mut Context<Self>) {
+        let lib = merge_starter_pack(self.quick_lib.clone(), self.lang, now_ms());
+        self.prefs.quick_auto_seeded = true;
+        self.prefs.quick_user_emptied = false;
+        self.save_prefs(cx);
+        self.persist_quick(lib, cx);
+        let text = tx(self.lang, "ui.quick_restored").to_string();
+        self.notify_user(text, cx);
+    }
+
+    /// Importa snippets de um arquivo JSON (Sync/QuickLibrary) ou YAML (Espanso) em segundo plano.
+    pub fn import_quick_snippets(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        let now = now_ms();
+        self.run_bg(
+            cx,
+            move |_| {
+                let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let hint = path.file_name().and_then(|n| n.to_str());
+                parse_imported_snippets(&raw, hint, now)
+            },
+            move |state, result, cx| match result {
+                Ok(imported) => {
+                    let (merged, added) = merge_imported_library(state.quick_lib.clone(), imported);
+                    if added == 0 {
+                        let text = tx(lang, "ui.quick_import_empty").to_string();
+                        state.notify_user(text, cx);
+                    } else {
+                        state.prefs.quick_auto_seeded = true;
+                        state.persist_quick(merged, cx);
+                        let count = added.to_string();
+                        let text = trx(lang, "ui.quick_imported", &[("count", &count)]);
+                        state.notify_user(text, cx);
+                    }
+                }
+                Err(error) => {
+                    let text = trx(lang, "ui.quick_import_error", &[("error", &error)]);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
     }
 
     // ------------------------------------------------------------------------------------
@@ -2395,6 +2527,55 @@ impl AppState {
         );
         cx.notify();
     }
+
+    /// Ativa `allow_env_keys` mediante confirmação explícita do usuário e adiciona provedores
+    /// correspondentes às variáveis de ambiente detectadas que ainda não estejam na cadeia.
+    pub fn enable_env_keys_and_seed_profiles(&mut self, cx: &mut Context<Self>) {
+        self.settings.allow_env_keys = true;
+        let mut profiles = self.profiles.clone();
+        for preset in PRESETS.iter().filter(|p| !p.env.is_empty()) {
+            if self.detected_env_vars.contains(&preset.env)
+                && !profiles.iter().any(|p| p.preset == preset.id)
+            {
+                profiles.push(Profile::from_preset(&new_id(), preset.id));
+            }
+        }
+        let emptied = profiles.is_empty();
+        if emptied != self.prefs.chain_user_emptied {
+            self.prefs.chain_user_emptied = emptied;
+            self.save_prefs(cx);
+        }
+        self.profiles = profiles.clone();
+        self.profiles_gen += 1;
+        let generation = self.profiles_gen;
+        let settings = self.settings.clone();
+        let lang = self.lang;
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .save_settings(&settings)
+                    .map_err(|e| e.to_string())?;
+                b.storage
+                    .save_profiles(profiles.clone())
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>(b.key_sources(&profiles, true))
+            },
+            move |state, result, cx| {
+                match result {
+                    Ok(sources) if state.profiles_gen == generation => {
+                        state.key_sources = sources;
+                        let text = tx(lang, "ui.env_keys_enabled").to_string();
+                        state.notify_user(text, cx);
+                    }
+                    Ok(_) => {}
+                    Err(error) => state.report_save(Err(error), cx),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
 }
 
 pub fn format_warnings(lang: Lang, warnings: &[String]) -> Option<String> {
@@ -2411,13 +2592,48 @@ pub fn format_warnings(lang: Lang, warnings: &[String]) -> Option<String> {
     }
 }
 
-/// Motivo curto de uma tentativa que falhou (texto traduzido quando o erro é uma chave i18n).
+/// Motivo curto e localizado de uma tentativa que falhou, usando os campos estruturados de `Attempt`.
 fn attempt_reason(lang: Lang, attempt: &Attempt, raw: &str) -> String {
-    match promptlens_core::i18n::keys().find(|k| *k == raw) {
-        Some(key) => tx(lang, key).to_string(),
-        None => attempt
-            .class
-            .map_or_else(|| raw.to_string(), |c| format!("{c:?}").to_lowercase()),
+    let base = if let Some(key) = attempt
+        .error_key
+        .as_deref()
+        .filter(|k| promptlens_core::i18n::has_key(k))
+    {
+        promptlens_core::i18n::t(lang, key).to_string()
+    } else if promptlens_core::i18n::has_key(raw) {
+        promptlens_core::i18n::t(lang, raw).to_string()
+    } else if let Some(class) = attempt.class {
+        promptlens_core::i18n::t(lang, error_class_key(class)).to_string()
+    } else {
+        raw.to_string()
+    };
+    let base = base.trim_end_matches('.');
+    let mut meta = Vec::new();
+    if let Some(status) = attempt.status {
+        meta.push(status.to_string());
+    }
+    if let Some(secs) = attempt.retry_after_secs {
+        meta.push(trx(lang, "error.wait_secs", &[("secs", &secs.to_string())]));
+    }
+    let meta_str = (!meta.is_empty()).then(|| meta.join(" · "));
+    let detail = attempt.detail.as_deref().filter(|d| !d.trim().is_empty());
+    match (meta_str, detail) {
+        (Some(m), Some(d)) => format!("{base} ({m}: {d})"),
+        (Some(m), None) => format!("{base} ({m})"),
+        (None, Some(d)) => format!("{base} ({d})"),
+        (None, None) => base.to_string(),
+    }
+}
+
+fn error_class_key(class: promptlens_core::fallback::ErrorClass) -> &'static str {
+    use promptlens_core::fallback::ErrorClass;
+    match class {
+        ErrorClass::Timeout => "error.class_timeout",
+        ErrorClass::RateLimited => "error.class_rate_limited",
+        ErrorClass::ServerError => "error.class_server",
+        ErrorClass::Auth => "error.class_auth",
+        ErrorClass::Cancelled => "error.class_cancelled",
+        ErrorClass::Other => "error.class_other",
     }
 }
 
@@ -2691,6 +2907,7 @@ mod tests {
             branch: Some("main".into()),
             workspace: Some("repo-b".into()),
             clipboard: None,
+            ..Default::default()
         };
         assert!(state.apply_live_vars(gen2, vars2.clone()));
         assert_eq!(state.live_vars, vars2);
@@ -2700,6 +2917,7 @@ mod tests {
             branch: Some("old".into()),
             workspace: Some("repo-a".into()),
             clipboard: None,
+            ..Default::default()
         };
         assert!(!state.apply_live_vars(gen1, vars1));
         assert_eq!(state.live_vars, vars2);
@@ -2752,11 +2970,17 @@ mod tests {
             branch: Some("feat/cached".into()),
             workspace: None,
             clipboard: None,
+            ..Default::default()
         };
+        state.captured_selection = Some("selected code".into());
         let vars = state.quick_vars_with_clipboard(Some("clip".into()));
         assert_eq!(vars.branch.as_deref(), Some("feat/cached"));
         assert_eq!(vars.workspace.as_deref(), Some("demo-app"));
         assert_eq!(vars.clipboard.as_deref(), Some("clip"));
+        assert_eq!(vars.selection.as_deref(), Some("selected code"));
+        assert!(vars.date.is_some());
+        assert!(vars.time.is_some());
+        assert!(vars.datetime.is_some());
     }
 
     #[test]
@@ -2825,6 +3049,72 @@ mod tests {
         state.result = None;
         state.phase = Phase::Cancelled;
         assert!(!state.has_visible_result());
+    }
+
+    #[test]
+    fn dismiss_error_restores_done_when_prior_result_exists_or_idle_otherwise() {
+        let mut state = AppState::new();
+        state.phase = Phase::Failed("boom".into());
+        assert!(state.dismiss_error_state());
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(!state.dismiss_error_state());
+
+        state.result = Some(sample_enhanced("previous", "orig"));
+        state.phase = Phase::Failed("boom".into());
+        assert!(!state.has_visible_result());
+        assert!(state.visible_result().is_none());
+        assert!(state.dismiss_error_state());
+        assert_eq!(state.phase, Phase::Done);
+        assert!(state.has_visible_result());
+        assert_eq!(
+            state.visible_result().map(|r| r.text.as_str()),
+            Some("previous")
+        );
+    }
+
+    #[test]
+    fn attempt_reason_uses_structured_fields_and_localized_error_class() {
+        use promptlens_core::fallback::ErrorClass;
+
+        let rate_attempt = Attempt {
+            profile_id: "claude".into(),
+            ok: false,
+            error: Some("error.http_rate_limited: quota".into()),
+            error_key: Some("error.http_rate_limited".into()),
+            detail: Some("quota".into()),
+            status: Some(429),
+            retry_after_secs: Some(15),
+            class: Some(ErrorClass::RateLimited),
+            ms: 120,
+        };
+        let en_reason = attempt_reason(Lang::En, &rate_attempt, "error.http_rate_limited: quota");
+        assert!(en_reason.contains("Rate limit reached"));
+        assert!(en_reason.contains("429 · wait 15s: quota"));
+        assert!(!en_reason.contains("ratelimited"));
+
+        let pt_reason = attempt_reason(Lang::PtBr, &rate_attempt, "error.http_rate_limited: quota");
+        assert!(pt_reason.contains("Limite de requisições atingido"));
+        assert!(pt_reason.contains("429 · aguarde 15s: quota"));
+
+        let fallback_class = Attempt {
+            profile_id: "openai".into(),
+            ok: false,
+            error: Some("custom error".into()),
+            error_key: None,
+            detail: None,
+            status: None,
+            retry_after_secs: None,
+            class: Some(ErrorClass::ServerError),
+            ms: 50,
+        };
+        assert_eq!(
+            attempt_reason(Lang::En, &fallback_class, "custom error"),
+            "Provider server error"
+        );
+        assert_eq!(
+            attempt_reason(Lang::PtBr, &fallback_class, "custom error"),
+            "Erro no servidor do provedor"
+        );
     }
 
     #[test]

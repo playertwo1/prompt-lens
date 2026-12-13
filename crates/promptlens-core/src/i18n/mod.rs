@@ -83,12 +83,31 @@ pub fn keys() -> impl Iterator<Item = &'static str> {
 
 /// Mensagem de erro traduzida, com o detalhe do provedor/CLI no fim quando houver.
 pub fn error_text(lang: Lang, e: &LlmError) -> String {
-    let base = t(lang, &e.message);
-    match (&e.detail, e.status) {
-        (Some(d), Some(s)) => format!("{base} ({s}: {d})"),
+    let used_wait_in_base = e.message == "error.http_rate_limited" && e.retry_after_secs.is_some();
+    let base = if let Some(secs) = e.retry_after_secs.filter(|_| used_wait_in_base) {
+        tr(
+            lang,
+            "error.http_rate_limited_wait",
+            &[("secs", &secs.to_string())],
+        )
+    } else {
+        t(lang, &e.message).to_string()
+    };
+    let wait_hint = e
+        .retry_after_secs
+        .filter(|_| !used_wait_in_base)
+        .map(|secs| tr(lang, "error.wait_secs", &[("secs", &secs.to_string())]));
+    let prefix = match (e.status, wait_hint) {
+        (Some(s), Some(w)) => Some(format!("{s} · {w}")),
+        (Some(s), None) => Some(s.to_string()),
+        (None, Some(w)) => Some(w),
+        (None, None) => None,
+    };
+    match (&e.detail, prefix) {
+        (Some(d), Some(p)) => format!("{base} ({p}: {d})"),
         (Some(d), None) => format!("{base} ({d})"),
-        (None, Some(s)) => format!("{base} ({s})"),
-        (None, None) => base.to_string(),
+        (None, Some(p)) => format!("{base} ({p})"),
+        (None, None) => base,
     }
 }
 
@@ -172,6 +191,19 @@ mod tests {
             "error.cut_off",
             "error.empty_answer",
             "error.http",
+            "error.http_auth",
+            "error.http_not_found",
+            "error.http_rate_limited",
+            "error.http_rate_limited_wait",
+            "error.http_server",
+            "error.connection_refused",
+            "error.wait_secs",
+            "error.class_timeout",
+            "error.class_rate_limited",
+            "error.class_server",
+            "error.class_auth",
+            "error.class_cancelled",
+            "error.class_other",
             "error.network",
             "error.bad_response",
             "error.model_timeout",
@@ -271,6 +303,34 @@ mod tests {
                 &LlmError::new(ErrorCode::ActionFailed, "error.unknown_key")
             ),
             "error.unknown_key"
+        );
+    }
+
+    #[test]
+    fn error_text_formats_rate_limit_wait_and_status_guidance() {
+        let rate = LlmError::new(ErrorCode::RateLimited, "error.http_rate_limited")
+            .with_status(429)
+            .with_retry_after_secs(15)
+            .with_detail("quota exceeded");
+        assert_eq!(
+            error_text(Lang::En, &rate),
+            "Rate limit reached. Wait 15s or switch models. (429: quota exceeded)"
+        );
+        assert_eq!(
+            error_text(Lang::PtBr, &rate),
+            "Limite de requisições atingido. Aguarde 15s ou troque de modelo. (429: quota exceeded)"
+        );
+
+        let auth = LlmError::new(ErrorCode::ActionFailed, "error.http_auth").with_status(401);
+        assert_eq!(
+            error_text(Lang::En, &auth),
+            "Invalid or expired API key. (401)"
+        );
+
+        let refused = LlmError::new(ErrorCode::Unavailable, "error.connection_refused");
+        assert_eq!(
+            error_text(Lang::PtBr, &refused),
+            "Conexão recusada. Verifique se o servidor local está em execução e acessível."
         );
     }
 }
