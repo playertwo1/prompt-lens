@@ -5,11 +5,11 @@ use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::widgets::{KeyboardControl as _, Ui, focus_ring};
+use crate::widgets::{KeyboardControl as _, Ui, focus_ring, next_tab_index, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Pixels, SharedString, Size, Styled, WindowControlArea, canvas, div, point,
-    prelude::*, px,
+    AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
+    WindowControlArea, canvas, div, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -1731,9 +1731,13 @@ pub fn projects_popover(
     s: &AppState,
     width: f32,
     max_height: f32,
+    window: &Window,
     cx: &Context<PromptLens>,
-) -> AnyElement {
+) -> (AnyElement, Vec<FocusHandle>) {
     let p = ui.p;
+    let search_focus = this.inp.project_filter.read(cx).focus_handle(cx);
+    let search_focused = search_focus.is_focused(window);
+    let mut tab_order = vec![search_focus];
     let filter = this.inp.project_filter.read(cx).value().to_string();
     let entries = project_entries(s, &filter);
     let pinned: Vec<(usize, &Project)> = entries
@@ -1746,79 +1750,92 @@ pub fn projects_popover(
         .enumerate()
         .filter(|(_, p)| !p.pinned)
         .collect();
-    let row = |i: usize, project: &Project, pinned_section: bool| {
+    let mut build_row = |i: usize, project: &Project, pinned_section: bool| {
         let project_c = project.clone();
         let pin_target = project.clone();
         let active = this.pop_sel == i;
         let current = s.project.as_ref().is_some_and(|c| c.key == project.key);
-        ui.menu_row(
-            ("proj", i),
-            active,
-            this.focus.get(format!("pop-proj:{}", project.key), cx),
-        )
-        .justify_between()
-        .when(active, |d| d.border_l_2().border_color(p.primary()))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(
-                    ui.label(project.name.clone())
-                        .text_color(if current { p.primary() } else { p.text() })
-                        .truncate(),
-                )
-                .child(
-                    ui.mono(project.path.clone(), TEXT_MICRO)
-                        .text_color(p.muted())
-                        .truncate(),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .when(active, |d| d.child(ui.micro("↵").text_color(p.primary())))
-                .child(if pinned_section {
-                    ui.micro(ui.l.t("context.unpin")).into_any_element()
-                } else {
-                    ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms))
-                        .into_any_element()
-                })
-                .child(
-                    ui.icon_btn(
-                        ("pin", i),
-                        "★",
-                        if pinned_section {
-                            ui.l.t("ui.unpin_project")
-                        } else {
-                            ui.l.t("ui.pin_project")
-                        },
-                        true,
-                        this.focus.get(format!("pop-pin:{}", project.key), cx),
+        let row_focus = this.focus.get(format!("pop-proj:{}", project.key), cx);
+        let pin_focus = this.focus.get(format!("pop-pin:{}", project.key), cx);
+        tab_order.push(row_focus.clone());
+        tab_order.push(pin_focus.clone());
+        ui.menu_row(("proj", i), active, row_focus)
+            .justify_between()
+            .when(active, |d| d.border_l_2().border_color(p.primary()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        ui.label(project.name.clone())
+                            .text_color(if current { p.primary() } else { p.text() })
+                            .truncate(),
                     )
-                    .text_color(if pinned_section {
-                        p.primary()
+                    .child(
+                        ui.mono(project.path.clone(), TEXT_MICRO)
+                            .text_color(p.muted())
+                            .truncate(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(active, |d| d.child(ui.micro("↵").text_color(p.primary())))
+                    .child(if pinned_section {
+                        ui.micro(ui.l.t("context.unpin")).into_any_element()
                     } else {
-                        p.muted()
+                        ui.micro(crate::state::ago(ui.l.lang(), project.last_used_ms))
+                            .into_any_element()
                     })
-                    .on_activate(cx, move |this, _window, cx| {
-                        let project = pin_target.clone();
-                        cx.stop_propagation();
-                        this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
-                    }),
-                ),
-        )
-        .on_activate(cx, move |this, window, cx| {
-            let prompt = this.composer_text(cx);
-            let project = project_c.clone();
-            this.st
-                .update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
-            this.close_pop(window, cx);
-        })
+                    .child(
+                        ui.icon_btn(
+                            ("pin", i),
+                            "★",
+                            if pinned_section {
+                                ui.l.t("ui.unpin_project")
+                            } else {
+                                ui.l.t("ui.pin_project")
+                            },
+                            true,
+                            pin_focus,
+                        )
+                        .text_color(if pinned_section {
+                            p.primary()
+                        } else {
+                            p.muted()
+                        })
+                        .on_activate(cx, move |this, _window, cx| {
+                            let project = pin_target.clone();
+                            cx.stop_propagation();
+                            this.st.update(cx, |s, cx| s.toggle_pin(&project, cx));
+                        }),
+                    ),
+            )
+            .on_activate(cx, move |this, window, cx| {
+                let prompt = this.composer_text(cx);
+                let project = project_c.clone();
+                this.st
+                    .update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
+                this.close_pop(window, cx);
+            })
+            .into_any_element()
     };
+    let pinned_rows: Vec<AnyElement> = pinned
+        .iter()
+        .map(|(i, pr)| build_row(*i, pr, true))
+        .collect();
+    let recent_rows: Vec<AnyElement> = recent
+        .iter()
+        .map(|(i, pr)| build_row(*i, pr, false))
+        .collect();
     let none_index = entries.len();
+    let none_focus = this.focus.get("pop-proj-none", cx);
+    let add_focus = this.focus.get("pop-proj-add", cx);
+    tab_order.push(none_focus.clone());
+    tab_order.push(add_focus.clone());
     let panel = ui
         .popover_surface()
         .w(px(width))
@@ -1833,8 +1850,9 @@ pub fn projects_popover(
         .child(
             div().flex_none().px(px(10.)).py(px(8.)).child(
                 ui.field_frame()
-                    .border_color(p.primary())
-                    .shadow(focus_ring(p))
+                    .when(search_focused, |d| {
+                        d.border_color(p.primary()).shadow(focus_ring(p))
+                    })
                     .child(
                         gpui_component::input::Input::new(&this.inp.project_filter)
                             .appearance(false)
@@ -1852,44 +1870,40 @@ pub fn projects_popover(
                 .pb(px(6.))
                 .flex()
                 .flex_col()
-                .when(!pinned.is_empty(), |d| {
+                .when(!pinned_rows.is_empty(), |d| {
                     d.child(
                         div()
                             .px(px(10.))
                             .py(px(4.))
                             .child(ui.micro(ui.l.t("ui.pinned")).text_color(p.muted())),
                     )
-                    .children(pinned.iter().map(|(i, pr)| row(*i, pr, true)))
+                    .children(pinned_rows)
                 })
-                .when(!recent.is_empty(), |d| {
+                .when(!recent_rows.is_empty(), |d| {
                     d.child(
                         div()
                             .px(px(10.))
                             .py(px(4.))
                             .child(ui.micro(ui.l.t("ui.recent")).text_color(p.muted())),
                     )
-                    .children(recent.iter().map(|(i, pr)| row(*i, pr, false)))
+                    .children(recent_rows)
                 })
                 .child(
-                    ui.menu_row(
-                        "proj-none",
-                        this.pop_sel == none_index,
-                        this.focus.get("pop-proj-none", cx),
-                    )
-                    .when(this.pop_sel == none_index, |d| {
-                        d.border_l_2().border_color(p.primary())
-                    })
-                    .flex_col()
-                    .items_start()
-                    .gap(px(0.))
-                    .child(ui.label(ui.l.t("context.no_project")).text_color(p.text()))
-                    .child(ui.micro(ui.l.t("ui.no_project_desc")).text_color(p.muted()))
-                    .on_activate(cx, |this, window, cx| {
-                        let prompt = this.composer_text(cx);
-                        this.st
-                            .update(cx, |s, cx| s.select_project(None, prompt, cx));
-                        this.close_pop(window, cx);
-                    }),
+                    ui.menu_row("proj-none", this.pop_sel == none_index, none_focus)
+                        .when(this.pop_sel == none_index, |d| {
+                            d.border_l_2().border_color(p.primary())
+                        })
+                        .flex_col()
+                        .items_start()
+                        .gap(px(0.))
+                        .child(ui.label(ui.l.t("context.no_project")).text_color(p.text()))
+                        .child(ui.micro(ui.l.t("ui.no_project_desc")).text_color(p.muted()))
+                        .on_activate(cx, |this, window, cx| {
+                            let prompt = this.composer_text(cx);
+                            this.st
+                                .update(cx, |s, cx| s.select_project(None, prompt, cx));
+                            this.close_pop(window, cx);
+                        }),
                 ),
         )
         .child(
@@ -1899,21 +1913,17 @@ pub fn projects_popover(
                 .border_color(p.border())
                 .p(px(6.))
                 .child(
-                    ui.menu_row(
-                        "proj-add",
-                        this.pop_sel == none_index + 1,
-                        this.focus.get("pop-proj-add", cx),
-                    )
-                    .when(this.pop_sel == none_index + 1, |d| {
-                        d.border_l_2().border_color(p.primary())
-                    })
-                    .justify_between()
-                    .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
-                    .child(ui.kbd("Ctrl+O"))
-                    .on_activate(cx, |this, window, cx| this.pick_folder(window, cx)),
+                    ui.menu_row("proj-add", this.pop_sel == none_index + 1, add_focus)
+                        .when(this.pop_sel == none_index + 1, |d| {
+                            d.border_l_2().border_color(p.primary())
+                        })
+                        .justify_between()
+                        .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
+                        .child(ui.kbd("Ctrl+O"))
+                        .on_activate(cx, |this, window, cx| this.pick_folder(window, cx)),
                 ),
         );
-    panel.into_any_element()
+    (panel.into_any_element(), tab_order)
 }
 
 pub fn level_popover(
@@ -1923,8 +1933,9 @@ pub fn level_popover(
     width: f32,
     max_height: f32,
     cx: &Context<PromptLens>,
-) -> AnyElement {
+) -> (AnyElement, Vec<FocusHandle>) {
     let p = ui.p;
+    let mut tab_order = Vec::with_capacity(LEVELS.len());
     let used = s.context_chars().div_ceil(4) as f64 / 1000.0;
     let budget = (s.level.budget() / 4) as f64 / 1000.0;
     let budget_text = ui.l.f(
@@ -1943,119 +1954,118 @@ pub fn level_popover(
         ("ui.ctx_item_files", Level::GIT_CHANGES),
         ("ui.ctx_item_max", Level::Max),
     ];
-    let panel =
-        ui.popover_surface()
-            .w(px(width))
-            .max_h(px(max_height))
-            .flex()
-            .flex_col()
-            .child(popover_header(
-                ui,
-                ui.l.t("ui.ctx_depth"),
-                Some(
-                    ui.mono(budget_text, TEXT_MICRO)
-                        .text_color(p.text2())
-                        .into_any_element(),
-                ),
-            ))
-            .child(
-                div()
-                    .id("level-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .child(div().flex().flex_col().p(px(6.)).children(
-                        LEVELS.iter().enumerate().map(|(i, level)| {
-                            let active = s.level == *level;
-                            ui.menu_row(
-                                ("level", i),
-                                this.pop_sel == i,
-                                this.focus.get(format!("pop-level:{i}"), cx),
-                            )
-                            .child(
-                                div().min_w(px(30.)).child(
-                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
-                                        .text_color(if active { p.primary() } else { p.muted() }),
-                                ),
-                            )
-                            .child(
-                                ui.label(ui.l.t(level_label_key(*level)))
-                                    .text_color(if active { p.primary() } else { p.text() }),
-                            )
-                            .when(active, |d| {
-                                d.child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .justify_end()
-                                        .text_color(p.primary())
-                                        .child("✓"),
-                                )
-                            })
-                            .on_activate(
-                                cx,
-                                move |this, window, cx| {
-                                    let prompt = this.composer_text(cx);
-                                    this.st
-                                        .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
-                                    this.close_pop(window, cx);
-                                },
-                            )
-                        }),
-                    ))
-                    .child(
+    let level_rows: Vec<AnyElement> = LEVELS
+        .iter()
+        .enumerate()
+        .map(|(i, level)| {
+            let active = s.level == *level;
+            let focus = this.focus.get(format!("pop-level:{i}"), cx);
+            tab_order.push(focus.clone());
+            ui.menu_row(("level", i), this.pop_sel == i, focus)
+                .child(
+                    div().min_w(px(30.)).child(
+                        ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
+                            .text_color(if active { p.primary() } else { p.muted() }),
+                    ),
+                )
+                .child(
+                    ui.label(ui.l.t(level_label_key(*level)))
+                        .text_color(if active { p.primary() } else { p.text() }),
+                )
+                .when(active, |d| {
+                    d.child(
                         div()
-                            .border_t_1()
-                            .border_color(p.border())
-                            .px(px(14.))
-                            .py(px(10.))
+                            .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .children(checklist.iter().map(|(key, min)| {
-                                let on = s.level.at_least(*min) && s.level != Level::Off;
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(ui.checkbox_mark(on))
-                                    .child(ui.body_sm(ui.l.t(key)).text_color(if on {
-                                        p.text()
-                                    } else {
-                                        p.muted()
-                                    }))
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(p.border())
-                    .px(px(14.))
-                    .py(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
-                    .child(
-                        ui.micro(if s.prefs.mask_secrets {
-                            ui.l.t("ui.secret_filter_on")
-                        } else {
-                            ui.l.t("ui.secret_filter_off")
-                        })
-                        .text_color(if s.prefs.mask_secrets {
-                            p.success()
-                        } else {
-                            p.warning()
-                        }),
-                    ),
-            );
-    panel.into_any_element()
+                            .justify_end()
+                            .text_color(p.primary())
+                            .child("✓"),
+                    )
+                })
+                .on_activate(cx, move |this, window, cx| {
+                    let prompt = this.composer_text(cx);
+                    this.st
+                        .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
+                    this.close_pop(window, cx);
+                })
+                .into_any_element()
+        })
+        .collect();
+    let panel = ui
+        .popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            ui.l.t("ui.ctx_depth"),
+            Some(
+                ui.mono(budget_text, TEXT_MICRO)
+                    .text_color(p.text2())
+                    .into_any_element(),
+            ),
+        ))
+        .child(
+            div()
+                .id("level-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .child(div().flex().flex_col().p(px(6.)).children(level_rows))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(p.border())
+                        .px(px(14.))
+                        .py(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(checklist.iter().map(|(key, min)| {
+                            let on = s.level.at_least(*min) && s.level != Level::Off;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(ui.checkbox_mark(on))
+                                .child(ui.body_sm(ui.l.t(key)).text_color(if on {
+                                    p.text()
+                                } else {
+                                    p.muted()
+                                }))
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(p.border())
+                .px(px(14.))
+                .py(px(8.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
+                .child(
+                    ui.micro(if s.prefs.mask_secrets {
+                        ui.l.t("ui.secret_filter_on")
+                    } else {
+                        ui.l.t("ui.secret_filter_off")
+                    })
+                    .text_color(if s.prefs.mask_secrets {
+                        p.success()
+                    } else {
+                        p.warning()
+                    }),
+                ),
+        );
+    (panel.into_any_element(), tab_order)
 }
 
 pub fn skills_popover(
@@ -2065,11 +2075,46 @@ pub fn skills_popover(
     width: f32,
     max_height: f32,
     cx: &Context<PromptLens>,
-) -> AnyElement {
+) -> (AnyElement, Vec<FocusHandle>) {
     let p = ui.p;
     let entries = skill_entries(ui, s);
     let count = entries.len().to_string();
-    ui.popover_surface()
+    let mut tab_order = Vec::with_capacity(entries.len());
+    let skill_rows: Vec<AnyElement> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let selected =
+                s.quick == e.quick.clone().unwrap_or(QuickSel::Auto) && e.quick.is_some();
+            let focus = this.focus.get(format!("pop-skill:{i}"), cx);
+            tab_order.push(focus.clone());
+            ui.menu_row(("skill", i), this.pop_sel == i, focus)
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            ui.label(e.title)
+                                .text_color(if selected { p.primary() } else { p.text() })
+                                .truncate(),
+                        )
+                        .child(ui.micro(e.desc).text_color(p.muted()).truncate()),
+                )
+                .child(
+                    ui.mono(e.trigger, TEXT_MICRO)
+                        .text_color(p.text2())
+                        .flex_none(),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    pop_apply(this, Pop::Skills, i, window, cx)
+                })
+                .into_any_element()
+        })
+        .collect();
+    let panel = ui
+        .popover_surface()
         .w(px(width))
         .max_h(px(max_height))
         .flex()
@@ -2088,36 +2133,7 @@ pub fn skills_popover(
                 .p(px(6.))
                 .flex()
                 .flex_col()
-                .children(entries.into_iter().enumerate().map(|(i, e)| {
-                    let selected =
-                        s.quick == e.quick.clone().unwrap_or(QuickSel::Auto) && e.quick.is_some();
-                    ui.menu_row(
-                        ("skill", i),
-                        this.pop_sel == i,
-                        this.focus.get(format!("pop-skill:{i}"), cx),
-                    )
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(
-                                ui.label(e.title)
-                                    .text_color(if selected { p.primary() } else { p.text() })
-                                    .truncate(),
-                            )
-                            .child(ui.micro(e.desc).text_color(p.muted()).truncate()),
-                    )
-                    .child(
-                        ui.mono(e.trigger, TEXT_MICRO)
-                            .text_color(p.text2())
-                            .flex_none(),
-                    )
-                    .on_activate(cx, move |this, window, cx| {
-                        pop_apply(this, Pop::Skills, i, window, cx)
-                    })
-                })),
+                .children(skill_rows),
         )
         .child(
             div()
@@ -2131,8 +2147,8 @@ pub fn skills_popover(
                 .justify_between()
                 .child(ui.micro(ui.l.t("ui.nav_hint")))
                 .child(ui.micro(ui.l.f("ui.skills_count", &[("count", &count)]))),
-        )
-        .into_any_element()
+        );
+    (panel.into_any_element(), tab_order)
 }
 
 pub fn cli_popover(
@@ -2142,10 +2158,63 @@ pub fn cli_popover(
     width: f32,
     max_height: f32,
     cx: &Context<PromptLens>,
-) -> AnyElement {
+) -> (AnyElement, Vec<FocusHandle>) {
     let p = ui.p;
     let n = s.clis.len();
-    ui.popover_surface()
+    let mut tab_order = Vec::with_capacity(n + 1);
+    let cli_rows: Vec<AnyElement> = s
+        .clis
+        .iter()
+        .enumerate()
+        .map(|(i, cli)| {
+            let name = match cli.kind {
+                promptlens_core::cli_runner::CliKind::ClaudeCode => "Claude Code CLI",
+                promptlens_core::cli_runner::CliKind::Codex => "Codex CLI",
+                promptlens_core::cli_runner::CliKind::AgyCli => "Agy CLI",
+                promptlens_core::cli_runner::CliKind::CustomCli => "CLI",
+            };
+            let armed = this.is_armed(&format!("cli:{i}"));
+            let focus = this.focus.get(format!("pop-cli:{i}"), cx);
+            tab_order.push(focus.clone());
+            ui.menu_row(("cli", i), this.pop_sel == i, focus)
+                .justify_between()
+                .when(armed, |d| {
+                    d.bg(p.danger_tint()).border_1().border_color(p.danger())
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            ui.label(name)
+                                .text_color(if armed { p.danger() } else { p.text() })
+                                .truncate(),
+                        )
+                        .child(
+                            ui.mono(
+                                if armed {
+                                    ui.l.t("ui.confirm_launch").to_string()
+                                } else {
+                                    cli.binary.clone()
+                                },
+                                TEXT_MICRO,
+                            )
+                            .text_color(if armed { p.danger() } else { p.muted() })
+                            .truncate(),
+                        ),
+                )
+                .child(ui.kbd((i + 1).to_string()).flex_none())
+                .on_activate(cx, move |this, window, cx| {
+                    pop_apply(this, Pop::Cli, i, window, cx)
+                })
+                .into_any_element()
+        })
+        .collect();
+    let wt_focus = this.focus.get("pop-cli-wt", cx);
+    tab_order.push(wt_focus.clone());
+    let panel = ui
+        .popover_surface()
         .w(px(width))
         .max_h(px(max_height))
         .flex()
@@ -2164,51 +2233,7 @@ pub fn cli_popover(
                 .p(px(6.))
                 .flex()
                 .flex_col()
-                .children(s.clis.iter().enumerate().map(|(i, cli)| {
-                    let name = match cli.kind {
-                        promptlens_core::cli_runner::CliKind::ClaudeCode => "Claude Code CLI",
-                        promptlens_core::cli_runner::CliKind::Codex => "Codex CLI",
-                        promptlens_core::cli_runner::CliKind::AgyCli => "Agy CLI",
-                        promptlens_core::cli_runner::CliKind::CustomCli => "CLI",
-                    };
-                    let armed = this.is_armed(&format!("cli:{i}"));
-                    ui.menu_row(
-                        ("cli", i),
-                        this.pop_sel == i,
-                        this.focus.get(format!("pop-cli:{i}"), cx),
-                    )
-                    .justify_between()
-                    .when(armed, |d| {
-                        d.bg(p.danger_tint()).border_1().border_color(p.danger())
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(
-                                ui.label(name)
-                                    .text_color(if armed { p.danger() } else { p.text() })
-                                    .truncate(),
-                            )
-                            .child(
-                                ui.mono(
-                                    if armed {
-                                        ui.l.t("ui.confirm_launch").to_string()
-                                    } else {
-                                        cli.binary.clone()
-                                    },
-                                    TEXT_MICRO,
-                                )
-                                .text_color(if armed { p.danger() } else { p.muted() })
-                                .truncate(),
-                            ),
-                    )
-                    .child(ui.kbd((i + 1).to_string()).flex_none())
-                    .on_activate(cx, move |this, window, cx| {
-                        pop_apply(this, Pop::Cli, i, window, cx)
-                    })
-                })),
+                .children(cli_rows),
         )
         .child(
             div()
@@ -2217,33 +2242,29 @@ pub fn cli_popover(
                 .border_color(p.border())
                 .p(px(6.))
                 .child(
-                    ui.menu_row(
-                        "cli-wt",
-                        this.pop_sel == n,
-                        this.focus.get("pop-cli-wt", cx),
-                    )
-                    .justify_between()
-                    .when(this.is_armed(&format!("cli:{n}")), |d| {
-                        d.bg(p.danger_tint()).border_1().border_color(p.danger())
-                    })
-                    .child(
-                        ui.label(if this.is_armed(&format!("cli:{n}")) {
-                            ui.l.t("ui.confirm_launch")
-                        } else {
-                            ui.l.t("ui.open_wt")
+                    ui.menu_row("cli-wt", this.pop_sel == n, wt_focus)
+                        .justify_between()
+                        .when(this.is_armed(&format!("cli:{n}")), |d| {
+                            d.bg(p.danger_tint()).border_1().border_color(p.danger())
                         })
-                        .text_color(
-                            if this.is_armed(&format!("cli:{n}")) {
-                                p.danger()
+                        .child(
+                            ui.label(if this.is_armed(&format!("cli:{n}")) {
+                                ui.l.t("ui.confirm_launch")
                             } else {
-                                p.text()
-                            },
-                        ),
-                    )
-                    .child(ui.kbd("Ctrl+T"))
-                    .on_activate(cx, move |this, window, cx| {
-                        pop_apply(this, Pop::Cli, n, window, cx)
-                    }),
+                                ui.l.t("ui.open_wt")
+                            })
+                            .text_color(
+                                if this.is_armed(&format!("cli:{n}")) {
+                                    p.danger()
+                                } else {
+                                    p.text()
+                                },
+                            ),
+                        )
+                        .child(ui.kbd("Ctrl+T"))
+                        .on_activate(cx, move |this, window, cx| {
+                            pop_apply(this, Pop::Cli, n, window, cx)
+                        }),
                 ),
         )
         .child(
@@ -2252,8 +2273,8 @@ pub fn cli_popover(
                 .px(px(14.))
                 .pb(px(8.))
                 .child(ui.micro(ui.l.t("ui.paste_hint")).text_color(p.muted())),
-        )
-        .into_any_element()
+        );
+    (panel.into_any_element(), tab_order)
 }
 
 pub fn menu_popover(
@@ -2264,7 +2285,7 @@ pub fn menu_popover(
     width: f32,
     max_height: f32,
     cx: &Context<PromptLens>,
-) -> AnyElement {
+) -> (AnyElement, Vec<FocusHandle>) {
     let p = ui.p;
     let items = if pop == Pop::Style {
         matching_styles(ui, s, &this.style_query)
@@ -2279,7 +2300,36 @@ pub fn menu_popover(
     } else {
         menu_items(ui, s, pop)
     };
-    ui.popover_surface()
+    let is_empty = items.is_empty();
+    let mut tab_order = Vec::with_capacity(items.len());
+    let menu_rows: Vec<AnyElement> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, selected))| {
+            let focus = this.focus.get(format!("pop-menu:{i}"), cx);
+            tab_order.push(focus.clone());
+            ui.menu_row(("menu", i), this.pop_sel == i, focus)
+                .justify_between()
+                .child(ui.label(label.clone()).text_color(
+                    if pop == Pop::Style && label == ui.l.t("style.custom") {
+                        p.warning()
+                    } else if selected {
+                        p.primary()
+                    } else {
+                        p.text()
+                    },
+                ))
+                .when(selected, |d| {
+                    d.child(div().text_color(p.primary()).child("✓"))
+                })
+                .on_activate(cx, move |this, window, cx| {
+                    pop_apply(this, pop, i, window, cx)
+                })
+                .into_any_element()
+        })
+        .collect();
+    let panel = ui
+        .popover_surface()
         .w(px(width))
         .max_h(px(max_height))
         .flex()
@@ -2305,7 +2355,7 @@ pub fn menu_popover(
                 .p(px(6.))
                 .flex()
                 .flex_col()
-                .when(pop == Pop::Style && items.is_empty(), |d| {
+                .when(pop == Pop::Style && is_empty, |d| {
                     d.child(
                         div().px(px(10.)).py(px(10.)).child(
                             ui.micro(ui.l.f("ui.style_empty", &[("query", &this.style_query)]))
@@ -2313,31 +2363,9 @@ pub fn menu_popover(
                         ),
                     )
                 })
-                .children(items.into_iter().enumerate().map(|(i, (label, selected))| {
-                    ui.menu_row(
-                        ("menu", i),
-                        this.pop_sel == i,
-                        this.focus.get(format!("pop-menu:{i}"), cx),
-                    )
-                    .justify_between()
-                    .child(ui.label(label.clone()).text_color(
-                        if pop == Pop::Style && label == ui.l.t("style.custom") {
-                            p.warning()
-                        } else if selected {
-                            p.primary()
-                        } else {
-                            p.text()
-                        },
-                    ))
-                    .when(selected, |d| {
-                        d.child(div().text_color(p.primary()).child("✓"))
-                    })
-                    .on_activate(cx, move |this, window, cx| {
-                        pop_apply(this, pop, i, window, cx)
-                    })
-                })),
-        )
-        .into_any_element()
+                .children(menu_rows),
+        );
+    (panel.into_any_element(), tab_order)
 }
 
 /// Camada de popover: captura o foco/teclado enquanto está aberta e fecha ao clicar fora.
@@ -2366,11 +2394,68 @@ pub fn model_popover(
     width: f32,
     max_height: f32,
     cx: &Context<PromptLens>,
-) -> AnyElement {
+) -> (AnyElement, Vec<FocusHandle>) {
     let p = ui.p;
     let count = s.profiles.len();
     let configure_idx = count;
-    ui.popover_surface()
+    let mut tab_order = Vec::with_capacity(count + 1);
+    let model_rows: Vec<AnyElement> = s
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, profile)| {
+            let active = this.pop_sel == i;
+            let ready = profile_is_ready(s, profile);
+            let model = promptlens_core::presets::effective_model(profile);
+            let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+            let display = if model.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} · {model}")
+            };
+            let badge_label = if ready {
+                ui.l.t("ui.model_ready")
+            } else {
+                ui.l.t("ui.model_offline")
+            };
+            let badge = div()
+                .flex_none()
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .when(ready, |b| {
+                    b.border_color(p.success())
+                        .bg(p.success_tint())
+                        .child(ui.micro(badge_label.clone()).text_color(p.success()))
+                })
+                .when(!ready, |b| {
+                    b.border_color(p.border())
+                        .bg(p.surface())
+                        .child(ui.micro(badge_label.clone()).text_color(p.muted()))
+                });
+            let focus = this.focus.get(format!("pop-model:{}", profile.id), cx);
+            tab_order.push(focus.clone());
+            ui.menu_row(("model-pop", i), active, focus)
+                .justify_between()
+                .gap(px(8.))
+                .when(active, |d| d.border_l_2().border_color(p.primary()))
+                .child(ui.label(display).min_w_0().truncate().text_color(if ready {
+                    p.text()
+                } else {
+                    p.muted()
+                }))
+                .child(badge)
+                .on_activate(cx, move |this, window, cx| {
+                    pop_apply(this, Pop::Model, i, window, cx)
+                })
+                .into_any_element()
+        })
+        .collect();
+    let configure_focus = this.focus.get("pop-model-configure", cx);
+    tab_order.push(configure_focus.clone());
+    let panel = ui
+        .popover_surface()
         .w(px(width))
         .max_h(px(max_height))
         .flex()
@@ -2390,55 +2475,7 @@ pub fn model_popover(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .children(s.profiles.iter().enumerate().map(|(i, profile)| {
-                    let active = this.pop_sel == i;
-                    let ready = profile_is_ready(s, profile);
-                    let model = promptlens_core::presets::effective_model(profile);
-                    let name = profile.label.split(" (").next().unwrap_or(&profile.label);
-                    let display = if model.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{name} · {model}")
-                    };
-                    let badge_label = if ready {
-                        ui.l.t("ui.model_ready")
-                    } else {
-                        ui.l.t("ui.model_offline")
-                    };
-                    let badge = div()
-                        .flex_none()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(RADIUS_SM))
-                        .border_1()
-                        .when(ready, |b| {
-                            b.border_color(p.success())
-                                .bg(p.success_tint())
-                                .child(ui.micro(badge_label.clone()).text_color(p.success()))
-                        })
-                        .when(!ready, |b| {
-                            b.border_color(p.border())
-                                .bg(p.surface())
-                                .child(ui.micro(badge_label.clone()).text_color(p.muted()))
-                        });
-                    ui.menu_row(
-                        ("model-pop", i),
-                        active,
-                        this.focus.get(format!("pop-model:{}", profile.id), cx),
-                    )
-                    .justify_between()
-                    .gap(px(8.))
-                    .when(active, |d| d.border_l_2().border_color(p.primary()))
-                    .child(ui.label(display).min_w_0().truncate().text_color(if ready {
-                        p.text()
-                    } else {
-                        p.muted()
-                    }))
-                    .child(badge)
-                    .on_activate(cx, move |this, window, cx| {
-                        pop_apply(this, Pop::Model, i, window, cx)
-                    })
-                })),
+                .children(model_rows),
         )
         .child(
             div()
@@ -2450,7 +2487,7 @@ pub fn model_popover(
                     ui.menu_row(
                         "model-pop-configure",
                         this.pop_sel == configure_idx,
-                        this.focus.get("pop-model-configure", cx),
+                        configure_focus,
                     )
                     .justify_between()
                     .when(this.pop_sel == configure_idx, |d| {
@@ -2462,8 +2499,21 @@ pub fn model_popover(
                         pop_apply(this, Pop::Model, configure_idx, window, cx)
                     }),
                 ),
-        )
-        .into_any_element()
+        );
+    (panel.into_any_element(), tab_order)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PopoverTabTarget {
+    Control(usize),
+    Overlay,
+}
+
+fn resolve_popover_tab(current: Option<usize>, len: usize, shift: bool) -> PopoverTabTarget {
+    match next_tab_index(current, len, shift) {
+        Some(index) => PopoverTabTarget::Control(index),
+        None => PopoverTabTarget::Overlay,
+    }
 }
 
 pub fn overlay(
@@ -2471,10 +2521,11 @@ pub fn overlay(
     ui: &Ui,
     s: &AppState,
     mode: Mode,
-    viewport: Size<Pixels>,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let pop = this.pop?;
+    let viewport = window.viewport_size();
     let (pref_w, pref_max_h) = match pop {
         Pop::Projects => (380.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
@@ -2536,8 +2587,16 @@ pub fn overlay(
         },
         OVERLAY_MARGIN,
     );
-    let panel = match pop {
-        Pop::Projects => projects_popover(this, ui, s, placement.width, placement.max_height, cx),
+    let (panel, tab_order) = match pop {
+        Pop::Projects => projects_popover(
+            this,
+            ui,
+            s,
+            placement.width,
+            placement.max_height,
+            window,
+            cx,
+        ),
         Pop::Level => level_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
@@ -2565,11 +2624,27 @@ pub fn overlay(
             .id("popover-layer")
             .absolute()
             .inset_0()
+            .occlude()
             .track_focus(&this.overlay_focus)
             .key_context("PromptLens Popover")
-            .capture_key_down(
-                cx.listener(|this, event, window, cx| this.on_overlay_key(event, window, cx)),
-            )
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let m = &event.keystroke.modifiers;
+                if event.keystroke.key == "tab" && !m.control && !m.alt && !m.platform {
+                    cx.stop_propagation();
+                    let current = tab_order.iter().position(|h| h.is_focused(window));
+                    match resolve_popover_tab(current, tab_order.len(), m.shift) {
+                        PopoverTabTarget::Control(_) => {
+                            trap_modal_tab(&tab_order, m.shift, window, cx);
+                        }
+                        PopoverTabTarget::Overlay => {
+                            this.overlay_focus.focus(window, cx);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                this.on_overlay_key(event, window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_pop(window, cx)),
@@ -2637,5 +2712,61 @@ mod tests {
         assert!(!available_styles(&s).contains(&Style::Custom));
         s.settings.custom_instructions = "Always reply in bullet points.".into();
         assert!(available_styles(&s).contains(&Style::Custom));
+    }
+
+    #[test]
+    fn popover_tab_wraps_within_populated_controls() {
+        assert_eq!(
+            resolve_popover_tab(None, 4, false),
+            PopoverTabTarget::Control(0)
+        );
+        assert_eq!(
+            resolve_popover_tab(None, 4, true),
+            PopoverTabTarget::Control(3)
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(0), 4, false),
+            PopoverTabTarget::Control(1)
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(3), 4, false),
+            PopoverTabTarget::Control(0)
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(0), 4, true),
+            PopoverTabTarget::Control(3)
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(2), 4, true),
+            PopoverTabTarget::Control(1)
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(0), 1, false),
+            PopoverTabTarget::Control(0)
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(0), 1, true),
+            PopoverTabTarget::Control(0)
+        );
+    }
+
+    #[test]
+    fn popover_tab_keeps_overlay_focus_when_empty() {
+        assert_eq!(
+            resolve_popover_tab(None, 0, false),
+            PopoverTabTarget::Overlay
+        );
+        assert_eq!(
+            resolve_popover_tab(None, 0, true),
+            PopoverTabTarget::Overlay
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(0), 0, false),
+            PopoverTabTarget::Overlay
+        );
+        assert_eq!(
+            resolve_popover_tab(Some(0), 0, true),
+            PopoverTabTarget::Overlay
+        );
     }
 }

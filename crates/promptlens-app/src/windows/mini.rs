@@ -51,7 +51,7 @@ pub fn render(
             ui,
             s,
             Mode::Mini,
-            window.viewport_size(),
+            window,
             cx,
         ))
         .into_any_element()

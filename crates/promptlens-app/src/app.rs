@@ -1863,16 +1863,33 @@ impl PromptLens {
         if count > 0 && self.pop_sel >= count {
             self.pop_sel = 0;
         }
+        let overlay_focused = self.overlay_focus.is_focused(window);
+        let project_search_focused = pop == Pop::Projects
+            && self
+                .inp
+                .project_filter
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
         match key {
             "down" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + 1) % count;
+                if !overlay_focused && !project_search_focused {
+                    self.overlay_focus.focus(window, cx);
+                }
                 cx.stop_propagation();
             }
             "up" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + count - 1) % count;
+                if !overlay_focused && !project_search_focused {
+                    self.overlay_focus.focus(window, cx);
+                }
                 cx.stop_propagation();
             }
-            "enter" if no_mods => {
+            "enter"
+                if no_mods
+                    && should_overlay_apply_enter(overlay_focused, project_search_focused) =>
+            {
                 cx.stop_propagation();
                 if count > 0 {
                     crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx);
@@ -2560,4 +2577,18 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn overlay_enter_delegates_to_focused_popover_control() {
+        assert!(should_overlay_apply_enter(true, false));
+        assert!(should_overlay_apply_enter(false, true));
+        assert!(should_overlay_apply_enter(true, true));
+        assert!(!should_overlay_apply_enter(false, false));
+    }
+}
+
+/// Decide se `Enter` em `on_overlay_key` deve aplicar `pop_sel` diretamente ou deixar o controle
+/// focado (como linhas ou botões `pop-pin:*`) tratar `Enter` via `on_activate`.
+pub fn should_overlay_apply_enter(overlay_focused: bool, project_search_focused: bool) -> bool {
+    overlay_focused || project_search_focused
 }
