@@ -279,7 +279,7 @@ const CONTEXT_HINT_MAX_CHARS: usize = 28;
 fn trim_context_tail(raw: &str, max_chars: usize) -> Option<String> {
     let cleaned = raw
         .trim()
-        .trim_end_matches(|c: char| matches!(c, ':' | '-' | '—' | '–' | '(' | '[' | '/'))
+        .trim_end_matches([':', '-', '—', '–', '(', '[', '/'])
         .trim();
     if cleaned.is_empty() {
         return None;
@@ -300,9 +300,7 @@ fn trim_context_tail(raw: &str, max_chars: usize) -> Option<String> {
 fn trim_context_head(raw: &str, max_chars: usize) -> Option<String> {
     let cleaned = raw
         .trim()
-        .trim_start_matches(|c: char| {
-            matches!(c, ':' | ',' | '.' | ';' | '-' | '—' | '–' | ')' | ']')
-        })
+        .trim_start_matches([':', ',', '.', ';', '-', '—', '–', ')', ']'])
         .trim();
     if cleaned.is_empty() {
         return None;
