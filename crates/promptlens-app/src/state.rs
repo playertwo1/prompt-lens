@@ -271,6 +271,8 @@ pub struct AppState {
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
     live_vars_gen: u64,
+    /// Última seleção capturada de outra janela para expandir `{{selection}}`.
+    pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
     pub session_hydrated: bool,
 }
@@ -411,6 +413,7 @@ impl AppState {
             draft: None,
             live_vars: Variables::default(),
             live_vars_gen: 0,
+            captured_selection: None,
             session_hydrated: false,
         }
     }
@@ -760,18 +763,18 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Expande `{{branch}}`, `{{workspace}}` e `{{clipboard}}` no texto que vai ser entregue.
+    /// Expande variáveis vivas (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`, `{{date}}`,
+    /// `{{time}}`, `{{datetime}}`, `{{selection}}`) no texto que vai ser entregue.
     pub fn expand_for_delivery(&self, text: &str, cx: &gpui::App) -> String {
         if !text.contains("{{") {
             return text.to_string();
         }
-        let mut vars = self.live_vars.clone();
-        if vars.workspace.is_none() {
-            vars.workspace = self.project.as_ref().map(|p| p.name.clone());
-        }
-        if mentions_clipboard(text) {
-            vars.clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        }
+        let clipboard = if mentions_clipboard(text) {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        let vars = self.quick_vars_with_clipboard(clipboard);
         expand(text, &vars)
     }
 
@@ -1415,7 +1418,11 @@ impl AppState {
             } else {
                 None
             };
-            let vars = cx
+            let captured_selection = this
+                .update(cx, |state, _| state.captured_selection.clone())
+                .ok()
+                .flatten();
+            let base_vars = cx
                 .background_executor()
                 .spawn(async move {
                     Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
@@ -1423,8 +1430,10 @@ impl AppState {
                 .await;
             let live = Variables {
                 clipboard: None,
-                ..vars.clone()
+                ..base_vars.clone()
             };
+            let mut vars = base_vars.with_now();
+            vars.selection = captured_selection;
             let still_active = this
                 .update(cx, |state, _| {
                     if state.enhance_gen != generation {
@@ -2063,11 +2072,12 @@ impl AppState {
     }
 
     fn quick_vars_with_clipboard(&self, clipboard: Option<String>) -> Variables {
-        let mut vars = self.live_vars.clone();
+        let mut vars = self.live_vars.clone().with_now();
         if vars.workspace.is_none() {
             vars.workspace = self.project.as_ref().map(|p| p.name.clone());
         }
         vars.clipboard = clipboard;
+        vars.selection = self.captured_selection.clone();
         vars
     }
 
@@ -2769,6 +2779,7 @@ mod tests {
             branch: Some("main".into()),
             workspace: Some("repo-b".into()),
             clipboard: None,
+            ..Default::default()
         };
         assert!(state.apply_live_vars(gen2, vars2.clone()));
         assert_eq!(state.live_vars, vars2);
@@ -2778,6 +2789,7 @@ mod tests {
             branch: Some("old".into()),
             workspace: Some("repo-a".into()),
             clipboard: None,
+            ..Default::default()
         };
         assert!(!state.apply_live_vars(gen1, vars1));
         assert_eq!(state.live_vars, vars2);
@@ -2830,11 +2842,17 @@ mod tests {
             branch: Some("feat/cached".into()),
             workspace: None,
             clipboard: None,
+            ..Default::default()
         };
+        state.captured_selection = Some("selected code".into());
         let vars = state.quick_vars_with_clipboard(Some("clip".into()));
         assert_eq!(vars.branch.as_deref(), Some("feat/cached"));
         assert_eq!(vars.workspace.as_deref(), Some("demo-app"));
         assert_eq!(vars.clipboard.as_deref(), Some("clip"));
+        assert_eq!(vars.selection.as_deref(), Some("selected code"));
+        assert!(vars.date.is_some());
+        assert!(vars.time.is_some());
+        assert!(vars.datetime.is_some());
     }
 
     #[test]
