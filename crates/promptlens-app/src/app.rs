@@ -1175,6 +1175,24 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.refresh_context(text, cx));
     }
 
+    /// Texto capturado da seleção da janela anterior: substitui o composer e descarta o
+    /// resultado de uma sessão restaurada, para que ele não esconda nem seja colado no lugar do
+    /// texto novo.
+    pub fn set_captured_selection(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_draft = false;
+        self.comparing = false;
+        self.st.update(cx, |s, _| {
+            s.result = None;
+            s.phase = Phase::Idle;
+        });
+        self.set_composer(text, window, cx);
+    }
+
     pub fn enhance(&mut self, cx: &mut Context<Self>) {
         let text = self.composer_text(cx);
         self.editing_draft = false;

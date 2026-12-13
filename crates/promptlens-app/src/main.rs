@@ -73,7 +73,7 @@ fn open_window(
             let view = cx.new(|cx| {
                 let mut view = PromptLens::new(mode, previous, window, cx);
                 if let Some(text) = &selection {
-                    view.set_composer(text, window, cx);
+                    view.set_captured_selection(text, window, cx);
                 }
                 // Uma sessão restaurada pode abrir direto no resultado, sem composer.
                 view.refocus(window, cx);
@@ -201,7 +201,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                             view.previous = target;
                         }
                         if let Some(text) = &selection {
-                            view.set_composer(text, window, cx);
+                            view.set_captured_selection(text, window, cx);
                         }
                         if mini {
                             view.set_mode(Mode::Mini, window, cx);
