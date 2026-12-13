@@ -376,6 +376,21 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             cx,
         )
         .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-preserve-clipboard",
+            "ui.preserve_clipboard",
+            s.prefs.preserve_clipboard,
+            |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.preserve_clipboard = !s.prefs.preserve_clipboard;
+                    s.save_prefs(cx);
+                })
+            },
+            cx,
+        )
+        .into_any_element(),
         text_row(
             this,
             ui,
