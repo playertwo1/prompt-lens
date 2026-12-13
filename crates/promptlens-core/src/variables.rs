@@ -38,8 +38,8 @@ impl Variables {
         }
     }
 
-    /// Como [`Variables::from_project`], mas **sem criar processos**: a branch sai direto de
-    /// `.git/HEAD`. Usado no disparo de Quick Prompts (meta `< 20 ms`).
+    /// Alias de [`Variables::from_project`] (mantido para compatibilidade; ambos leem `.git/HEAD`
+    /// sem criar processos).
     pub fn from_project_fast(
         root: Option<&Path>,
         workspace_name: &str,
@@ -229,6 +229,69 @@ mod tests {
         );
         let v_from = Variables::from_project(Some(&wt), "", None);
         assert_eq!(v_from.branch.as_deref(), Some("feat/worktree"));
+    }
+
+    #[test]
+    fn read_branch_fast_handles_nested_dirs_worktrees_and_detached_head() {
+        let dir = tempfile::tempdir().unwrap();
+        // Normal repo + nested subdirectory (fake .git without objects/refs proves no `git` spawn)
+        let repo = dir.path().join("main-repo");
+        let nested = repo.join("crates").join("core").join("src");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            repo.join(".git").join("HEAD"),
+            "ref: refs/heads/feature/fast-head\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_branch_fast(&repo).as_deref(),
+            Some("feature/fast-head")
+        );
+        assert_eq!(
+            read_branch_fast(&nested).as_deref(),
+            Some("feature/fast-head")
+        );
+
+        // Variables::from_project reads HEAD without spawning git
+        let vars = Variables::from_project(Some(&nested), "", None);
+        assert_eq!(vars.branch.as_deref(), Some("feature/fast-head"));
+
+        // Linked worktree with absolute gitdir
+        let wt_gitdir_abs = repo.join(".git").join("worktrees").join("wt-abs");
+        std::fs::create_dir_all(&wt_gitdir_abs).unwrap();
+        std::fs::write(wt_gitdir_abs.join("HEAD"), "ref: refs/heads/wt/abs\n").unwrap();
+        let wt_abs = dir.path().join("wt-abs");
+        let wt_abs_nested = wt_abs.join("sub").join("dir");
+        std::fs::create_dir_all(&wt_abs_nested).unwrap();
+        std::fs::write(
+            wt_abs.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir_abs.display()),
+        )
+        .unwrap();
+        assert_eq!(read_branch_fast(&wt_abs).as_deref(), Some("wt/abs"));
+        assert_eq!(read_branch_fast(&wt_abs_nested).as_deref(), Some("wt/abs"));
+
+        // Linked worktree with relative gitdir
+        let wt_gitdir_rel = repo.join(".git").join("worktrees").join("wt-rel");
+        std::fs::create_dir_all(&wt_gitdir_rel).unwrap();
+        std::fs::write(wt_gitdir_rel.join("HEAD"), "ref: refs/heads/wt/rel\n").unwrap();
+        let wt_rel = dir.path().join("wt-rel");
+        std::fs::create_dir_all(&wt_rel).unwrap();
+        std::fs::write(
+            wt_rel.join(".git"),
+            "gitdir: ../main-repo/.git/worktrees/wt-rel\n",
+        )
+        .unwrap();
+        assert_eq!(read_branch_fast(&wt_rel).as_deref(), Some("wt/rel"));
+
+        // Detached HEAD in worktree returns None
+        std::fs::write(
+            wt_gitdir_rel.join("HEAD"),
+            "deadbeef0123456789abcdef0123456789abcdef\n",
+        )
+        .unwrap();
+        assert_eq!(read_branch_fast(&wt_rel), None);
     }
 
     #[test]

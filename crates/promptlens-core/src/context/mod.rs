@@ -805,8 +805,8 @@ impl ContextEngine {
                     });
                     let status = status_res?;
                     let log = log_res?;
-                    let has_tracked_changes =
-                        status.as_ref().is_some_and(|s| s.has_tracked_changes);
+                    // Sem status (falha ou tempo esgotado) o diff roda e decide sozinho se há algo.
+                    let should_diff = status.as_ref().is_none_or(|s| s.has_tracked_changes);
 
                     if let Some(status) = status {
                         changed.extend(status.changed);
@@ -835,7 +835,7 @@ impl ContextEngine {
                                 .with_redactions(m, entries),
                         );
                     }
-                    if has_tracked_changes
+                    if should_diff
                         && let Some(diff) = git::git_diff_with_mask(
                             root,
                             level.diff_chars(),
