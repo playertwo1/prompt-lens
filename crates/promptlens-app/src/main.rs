@@ -303,6 +303,10 @@ async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
+    promptlens_core::cli_runner::set_registry_path_provider(
+        promptlens_platform::windows::registry_path_values,
+    );
+
     let mut tray_only = false;
     let mut benchmark = false;
     for arg in std::env::args().skip(1) {
