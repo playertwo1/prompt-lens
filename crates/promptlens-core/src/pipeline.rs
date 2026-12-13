@@ -3,7 +3,8 @@
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::fallback::{
-    Attempt, ChainOptions, ChainProfile, Completer, CompletionRequest, Telemetry, run_chain,
+    Attempt, ChainOptions, ChainProfile, Completer, CompletionRequest, StreamSender, Telemetry,
+    run_chain,
 };
 use crate::prompts::{EnhanceInput, finish_output};
 use crate::providers::ImageData;
@@ -12,6 +13,8 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnhanceOutput {
     pub text: String,
+    /// `true` quando o provedor atingiu o limite de tokens e o texto parcial foi preservado.
+    pub truncated: bool,
     /// `None` quando o prompt era só um comando e nenhum modelo foi chamado.
     pub profile_id: Option<String>,
     pub model: Option<String>,
@@ -33,6 +36,10 @@ pub struct Attachments {
     pub image_paths: Vec<String>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Pipeline recebe entradas, cadeia, anexos, opções, cancelamento, telemetria e canal de streaming."
+)]
 pub async fn run_enhance(
     input: &EnhanceInput,
     chain: &[ChainProfile],
@@ -41,10 +48,12 @@ pub async fn run_enhance(
     opts: &ChainOptions,
     cancel: &CancellationToken,
     telemetry: Option<&Mutex<Telemetry>>,
+    stream: Option<&StreamSender>,
 ) -> Result<EnhanceOutput, EnhanceError> {
     if let Some(text) = &input.bypass {
         return Ok(EnhanceOutput {
             text: text.clone(),
+            truncated: false,
             profile_id: None,
             model: None,
             bypassed: true,
@@ -58,11 +67,12 @@ pub async fn run_enhance(
         images: attachments.images.clone(),
         image_paths: attachments.image_paths.clone(),
     };
-    let outcome = run_chain(chain, completer, &req, opts, cancel, telemetry).await;
+    let outcome = run_chain(chain, completer, &req, opts, cancel, telemetry, stream).await;
     match outcome.result {
         Ok(success) => match finish_output(&success.text, input.active_command.as_deref()) {
             Some(text) => Ok(EnhanceOutput {
                 text,
+                truncated: success.truncated,
                 profile_id: Some(success.profile_id),
                 model: Some(success.model),
                 bypassed: false,
