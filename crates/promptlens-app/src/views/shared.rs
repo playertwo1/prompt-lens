@@ -660,6 +660,205 @@ fn format_redaction_entry(entry: &promptlens_core::context::secrets::RedactionEn
     }
 }
 
+pub fn paste_recovery_banner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    let reason = s.paste_recovery.as_ref()?;
+    let p = ui.p;
+    let message = reason.message(ui.l.lang());
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.danger())
+            .bg(p.danger_tint())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(TEXT_SMALL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.danger())
+                            .child("!"),
+                    )
+                    .child(ui.label(message).text_color(p.text())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        ui.btn_ghost(
+                            "retry-paste-recovery",
+                            ui.l.t("ui.paste_retry"),
+                            this.focus.get("retry-paste-recovery", cx),
+                        )
+                        .border_1()
+                        .border_color(p.danger())
+                        .bg(p.danger_tint())
+                        .text_color(p.danger())
+                        .on_activate(cx, |this, window, cx| this.paste_back(window, cx)),
+                    )
+                    .child(
+                        ui.btn_secondary(
+                            "copy-paste-recovery",
+                            ui.l.t("ui.copy"),
+                            this.focus.get("copy-paste-recovery", cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| this.copy_delivery(cx)),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+pub fn dropped_attachments_banner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    let result = s.result.as_ref()?;
+    if result.dropped_attachments.is_empty() {
+        return None;
+    }
+    let p = ui.p;
+    let lang = ui.l.lang();
+    let count = result.dropped_attachments.len();
+    let first = &result.dropped_attachments[0];
+    let summary = if count == 1 {
+        let reason = first.reason.label(lang);
+        ui.l.f(
+            "ui.attach_skipped_one",
+            &[("name", &first.name), ("reason", &reason)],
+        )
+    } else {
+        let count_str = count.to_string();
+        ui.l.f(
+            "ui.attach_skipped_many",
+            &[("count", &count_str), ("first", &first.name)],
+        )
+    };
+    let detail: Option<AnyElement> = if this.inspect_dropped {
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .pt(px(4.))
+                .border_t_1()
+                .border_color(p.border())
+                .children(result.dropped_attachments.iter().map(|item| {
+                    let reason = item.reason.label(lang);
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(ui.mono(item.path.clone(), TEXT_MICRO).text_color(p.text2()))
+                        .child(
+                            ui.mono(reason, TEXT_MICRO)
+                                .flex_none()
+                                .text_color(p.warning()),
+                        )
+                }))
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(TEXT_SMALL))
+                                    .text_color(p.warning())
+                                    .child("⚠"),
+                            )
+                            .child(ui.label(summary).text_color(p.text())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                ui.btn_ghost(
+                                    "inspect-dropped-attachments",
+                                    ui.l.t("ui.attach_details"),
+                                    this.focus.get("inspect-dropped-attachments", cx),
+                                )
+                                .text_color(p.warning())
+                                .on_activate(
+                                    cx,
+                                    |this, _window, cx| {
+                                        this.inspect_dropped = !this.inspect_dropped;
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                            .child(
+                                ui.btn_ghost(
+                                    "dropped-regenerate",
+                                    ui.l.t("ui.regenerate"),
+                                    this.focus.get("dropped-regenerate", cx),
+                                )
+                                .border_1()
+                                .border_color(p.warning())
+                                .bg(p.warning_tint())
+                                .text_color(p.warning())
+                                .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
+                            ),
+                    ),
+            )
+            .children(detail)
+            .into_any_element(),
+    )
+}
+
 pub fn secrets_banner(
     this: &PromptLens,
     ui: &Ui,

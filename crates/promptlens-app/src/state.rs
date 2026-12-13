@@ -8,7 +8,8 @@
 use crate::app::set_capture_selection;
 use crate::backend::{Backend, Snapshot, SyncedDomains, level_from_str};
 use crate::engine::{
-    RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job, test_connection,
+    DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
+    test_connection,
 };
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -162,6 +163,30 @@ pub struct FallbackLine {
     pub reason: String,
 }
 
+/// Motivo de falha pós-fechamento no fluxo de colar de volta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteFailureReason {
+    RestoreFocus(String),
+    FocusTimeout,
+    KeysStillPressed,
+    PasteCommand(String),
+}
+
+impl PasteFailureReason {
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::RestoreFocus(error) => {
+                trx(lang, "ui.paste_recovery_restore_focus", &[("error", error)])
+            }
+            Self::FocusTimeout => tx(lang, "ui.paste_recovery_focus_timeout").to_string(),
+            Self::KeysStillPressed => tx(lang, "ui.paste_recovery_keys_held").to_string(),
+            Self::PasteCommand(error) => {
+                trx(lang, "ui.paste_recovery_paste_failed", &[("error", error)])
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Enhanced {
     pub text: String,
@@ -178,6 +203,7 @@ pub struct Enhanced {
     pub redactions: Vec<RedactionGroup>,
     pub notes: Vec<String>,
     pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +306,10 @@ pub struct AppState {
     pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
     pub session_hydrated: bool,
+    /// Banner persistente exibido quando a janela é reaberta após falha ao colar de volta.
+    pub paste_recovery: Option<PasteFailureReason>,
+    /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
+    pub paste_manual_retry_only: bool,
 }
 
 /// O que o botão de sync faz.
@@ -422,6 +452,8 @@ impl AppState {
             live_vars_gen: 0,
             captured_selection: None,
             session_hydrated: false,
+            paste_recovery: None,
+            paste_manual_retry_only: false,
         }
     }
 
@@ -1352,6 +1384,8 @@ impl AppState {
             text: prompt.clone(),
             result: self.result.take(),
         });
+        self.paste_recovery = None;
+        self.paste_manual_retry_only = false;
         self.phase = Phase::Gathering;
         let request = self.context_request(&prompt);
         let preview = self
@@ -1623,6 +1657,7 @@ impl AppState {
             redactions,
             notes: block.notes.clone(),
             redacted_files: outcome.redacted_files.clone(),
+            dropped_attachments: outcome.dropped_attachments.clone(),
         }
     }
 
@@ -2850,6 +2885,7 @@ mod tests {
             sent_prompt: "first".into(),
             redactions: Vec::new(),
             redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -2883,6 +2919,7 @@ mod tests {
             sent_prompt: "second".into(),
             redactions: Vec::new(),
             redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
         };
         let out = state.apply_enhance_outcome(
             3,
@@ -3023,6 +3060,7 @@ mod tests {
             redactions: Vec::new(),
             notes: Vec::new(),
             redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
         }
     }
 
@@ -3208,6 +3246,7 @@ mod tests {
             sent_prompt: "stale".into(),
             redactions: Vec::new(),
             redacted_files: vec![stale_guard],
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -3243,6 +3282,7 @@ mod tests {
             sent_prompt: "fresh".into(),
             redactions: Vec::new(),
             redacted_files: vec![live_guard],
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
