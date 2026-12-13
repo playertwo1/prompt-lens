@@ -4,7 +4,7 @@
 use super::Item;
 use super::cancel::{CancellationToken, Cancelled};
 use super::files::{basename, read_text};
-use super::secrets::redact_file_counted;
+use super::secrets::{RedactionEntry, redact_file_with_entries};
 use fancy_regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -143,6 +143,8 @@ pub struct ScopedRule {
     pub path: String,
     pub globs: Vec<String>,
     pub content: String,
+    pub secrets_masked: usize,
+    pub masked_secrets: Vec<RedactionEntry>,
 }
 
 /// Regras com `globs` que casam com algum dos caminhos (máx. 4).
@@ -237,20 +239,41 @@ pub struct Rules {
     pub masked: usize,
 }
 
-fn read_masked(root: &Path, rel: &str, max_bytes: usize, masked: &mut usize) -> Option<String> {
+fn read_masked(
+    root: &Path,
+    rel: &str,
+    max_bytes: usize,
+    mask_secrets: bool,
+    masked: &mut usize,
+) -> Option<(String, usize, Vec<RedactionEntry>)> {
     let raw = read_text(root, rel, max_bytes)?;
-    let (text, n) = redact_file_counted(rel, &raw);
-    *masked += n;
-    Some(text)
+    if mask_secrets {
+        let report = redact_file_with_entries(rel, &raw);
+        *masked += report.count;
+        Some((report.text, report.count, report.entries))
+    } else {
+        Some((raw, 0, Vec::new()))
+    }
 }
 
 /// Lê regras, specs, arquivos "Always include" e o README dentro de `budget`.
-/// Mascara SEMPRE antes de truncar.
+/// Mascara SEMPRE antes de truncar (quando `mask_secrets` está ativo).
 pub fn read_project_rules(
     root: &Path,
     known: &[String],
     extra_files: &[String],
     budget: usize,
+    cancel: &CancellationToken,
+) -> Result<Rules, Cancelled> {
+    read_project_rules_with_mask(root, known, extra_files, budget, true, cancel)
+}
+
+pub(super) fn read_project_rules_with_mask(
+    root: &Path,
+    known: &[String],
+    extra_files: &[String],
+    budget: usize,
+    mask_secrets: bool,
     cancel: &CancellationToken,
 ) -> Result<Rules, Cancelled> {
     let mut out = Rules::default();
@@ -263,11 +286,15 @@ pub fn read_project_rules(
         if used >= budget {
             break;
         }
-        if let Some(text) = read_masked(root, rel, 200_000, &mut out.masked) {
+        if let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
             let content = cap(&text, MAX_RULE_CHARS.min(budget - used));
             used += content.chars().count();
-            out.extras
-                .push(Item::new(&format!("extra:{rel}"), "file", rel, content));
+            out.extras.push(
+                Item::new(&format!("extra:{rel}"), "file", rel, content)
+                    .with_redactions(n, entries),
+            );
         }
     }
 
@@ -280,11 +307,15 @@ pub fn read_project_rules(
         if spec_used >= half {
             break;
         }
-        if let Some(text) = read_masked(root, rel, 200_000, &mut out.masked) {
+        if let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
             let content = cap(&text, MAX_RULE_CHARS.min(half - spec_used));
             spec_used += content.chars().count();
             out.specs.push(
-                Item::new(&format!("spec:{rel}"), "spec", rel, content).with_note("project spec"),
+                Item::new(&format!("spec:{rel}"), "spec", rel, content)
+                    .with_note("project spec")
+                    .with_redactions(n, entries),
             );
         }
     }
@@ -296,7 +327,9 @@ pub fn read_project_rules(
     let mut unconditional = 0usize;
     for rel in modular.into_iter().take(MAX_MODULAR_READS) {
         cancel.check()?;
-        let Some(text) = read_masked(root, rel, 200_000, &mut out.masked) else {
+        let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        else {
             continue;
         };
         let fm = parse_frontmatter(&text);
@@ -307,13 +340,17 @@ pub fn read_project_rules(
             let content = cap(&fm.body, MAX_MODULAR_CHARS.min(modular_cap - modular_used));
             modular_used += content.chars().count();
             unconditional += 1;
-            out.rules
-                .push(Item::new(&format!("rules:{rel}"), "rules", rel, content));
+            out.rules.push(
+                Item::new(&format!("rules:{rel}"), "rules", rel, content)
+                    .with_redactions(n, entries),
+            );
         } else {
             out.scoped.push(ScopedRule {
                 path: rel.clone(),
                 globs: fm.globs,
                 content: cap(&fm.body, MAX_MODULAR_CHARS),
+                secrets_masked: n,
+                masked_secrets: entries,
             });
         }
     }
@@ -324,7 +361,9 @@ pub fn read_project_rules(
         if used >= budget {
             break;
         }
-        if let Some(text) = read_masked(root, rel, 200_000, &mut out.masked) {
+        if let Some((text, n, entries)) =
+            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+        {
             let content = cap(&text, MAX_RULE_CHARS.min(budget - used));
             used += content.chars().count();
             out.rules.insert(
@@ -332,7 +371,8 @@ pub fn read_project_rules(
                     .iter()
                     .take_while(|i| RULE_FILES.contains(&i.label.as_str()))
                     .count(),
-                Item::new(&format!("rules:{rel}"), "rules", rel, content),
+                Item::new(&format!("rules:{rel}"), "rules", rel, content)
+                    .with_redactions(n, entries),
             );
         }
     }
@@ -343,12 +383,16 @@ pub fn read_project_rules(
             .filter(|f| !f.contains('/'))
             .find(|f| README_NAME.is_match(basename(f)).unwrap_or(false));
         if let Some(rel) = readme
-            && let Some(text) = read_masked(root, rel, 200_000, &mut out.masked)
+            && let Some((text, n, entries)) =
+                read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
         {
             let digest = readme_digest(&text, 3500.min(budget - used));
             if !digest.is_empty() {
-                out.readme =
-                    Some(Item::new("readme", "file", rel, digest).with_note("README digest"));
+                out.readme = Some(
+                    Item::new("readme", "file", rel, digest)
+                        .with_note("README digest")
+                        .with_redactions(n, entries),
+                );
             }
         }
     }

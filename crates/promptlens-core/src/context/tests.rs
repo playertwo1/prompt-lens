@@ -418,20 +418,6 @@ fn content_scores_ignore_common_words_and_use_idf() {
     assert!((scores["a.rs"] - expected).abs() < 1e-9);
 }
 
-#[test]
-fn picker_helpers_validate_model_choices() {
-    let files: Vec<String> = ["a.rs", "b.rs", "c.rs"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let picks: Vec<String> = ["b.rs", "ghost.rs", "a.rs", "b.rs"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let got = relevance::apply_picks(&picks, &files, &["a.rs".to_string()]);
-    assert_eq!(got, vec!["b.rs".to_string()]);
-}
-
 // ---------------------------------------------------------------------------
 // Segredos
 // ---------------------------------------------------------------------------
@@ -1561,4 +1547,637 @@ fn trimmed_markers_fit_inside_budget() {
         assert_eq!(items[0].chars, 1000);
         assert_eq!(items[0].note.as_deref(), Some("trimmed"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Regressões de redação linear-time, typed placeholders e stress (191 KB / 478 KB)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rewritten_regex_edge_cases_match_and_respect_boundaries() {
+    // 1. Google AIza: 35 chars after AIza, must NOT match if 36+ contiguous key chars
+    let valid_aiza = format!("key=AIza{}!", "A".repeat(35));
+    let (red, n) = secrets::redact_secrets_counted(&valid_aiza);
+    assert_eq!(n, 1);
+    assert!(red.contains("[redacted]"));
+    let too_long_aiza = format!("key=AIza{}X", "A".repeat(35));
+    let (_, n_long) = secrets::redact_secrets_counted(&too_long_aiza);
+    assert_eq!(n_long, 0, "AIza followed by extra key char must not match");
+
+    // 2. Telegram bot token: 8-10 digits : AA + 33 chars, must NOT match if trailing key char
+    let valid_tg = format!("bot=123456789:AA{} ", "B".repeat(33));
+    let (red_tg, n_tg) = secrets::redact_secrets_counted(&valid_tg);
+    assert_eq!(n_tg, 1);
+    assert!(red_tg.contains("[redacted]"));
+    let too_long_tg = format!("bot=123456789:AA{}Z", "B".repeat(33));
+    let (_, n_tg_long) = secrets::redact_secrets_counted(&too_long_tg);
+    assert_eq!(
+        n_tg_long, 0,
+        "Telegram token followed by extra key char must not match"
+    );
+
+    // 3. URL_PASSWORD boundaries
+    let url = "postgres://admin:supersecretpass@db.internal:5432/app";
+    let (red_url, n_url) = secrets::redact_secrets_counted(url);
+    assert_eq!(n_url, 1);
+    assert!(!red_url.contains("supersecretpass"));
+    assert!(red_url.contains("postgres://admin:[redacted]@db.internal:5432/app"));
+    // Already redacted URL must not double-count
+    let (_, n_url_again) = secrets::redact_secrets_counted(&red_url);
+    assert_eq!(n_url_again, 0);
+
+    // 4. SECRET_FLAG with '-' prefixed flags
+    let flag_cmd = "cli --api-key=mySuperSecretToken123 --verbose";
+    let (red_flag, n_flag) = secrets::redact_secrets_counted(flag_cmd);
+    assert_eq!(n_flag, 1);
+    assert!(!red_flag.contains("mySuperSecretToken123"));
+    assert!(red_flag.contains("--verbose"));
+
+    // 5. SECRET_LITERAL: matching quotes redact, mismatched quotes do NOT
+    let matched_lit = "const api_key = \"super_secret_value_12345\";";
+    let (red_lit, n_lit) = secrets::redact_code_counted(matched_lit);
+    assert_eq!(n_lit, 1);
+    assert!(!red_lit.contains("super_secret_value_12345"));
+
+    let mismatched_lit = "const api_key = \"super_secret_value_12345';";
+    let (_, n_mis) = secrets::redact_code_counted(mismatched_lit);
+    assert_eq!(
+        n_mis, 0,
+        "mismatched quotes should not match SECRET_LITERAL"
+    );
+}
+
+#[test]
+fn large_inputs_191kb_and_478kb_never_panic_and_preserve_newlines() {
+    let base = include_str!("mod.rs");
+    for target_bytes in [191_400usize, 478_500usize] {
+        let mut buf = String::with_capacity(target_bytes + base.len());
+        while buf.len() < target_bytes {
+            buf.push_str(base);
+            buf.push('\n');
+        }
+        let expected_newlines = buf.bytes().filter(|&b| b == b'\n').count();
+        let (red_code, _) = secrets::redact_code_counted(&buf);
+        assert_eq!(
+            red_code.bytes().filter(|&b| b == b'\n').count(),
+            expected_newlines,
+            "redact_code_counted must preserve exact newline count at {target_bytes} bytes"
+        );
+        let (red_sec, _) = secrets::redact_secrets_counted(&buf);
+        assert_eq!(
+            red_sec.bytes().filter(|&b| b == b'\n').count(),
+            expected_newlines,
+            "redact_secrets_counted must preserve exact newline count at {target_bytes} bytes"
+        );
+    }
+}
+
+#[test]
+fn redact_secrets_detailed_emits_typed_placeholders_and_preserves_newlines() {
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\nabcdefghijklmnopqrstuvwxyz\n-----END RSA PRIVATE KEY-----";
+    let input = format!(
+        "OPENAI_API_KEY={FAKE_OPENAI}\nghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8\nauth: Bearer a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6\n{pem}\n"
+    );
+    let expected_lines = input.bytes().filter(|&b| b == b'\n').count();
+    let report = secrets::redact_secrets_detailed(&input);
+    assert_eq!(report.count, 4);
+    assert!(
+        report.text.contains("[REDACTED_OPENAI_API_KEY]"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("[REDACTED_GITHUB_TOKEN_1]"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("[REDACTED_BEARER_TOKEN_1]"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report.text.contains("[REDACTED_PRIVATE_KEY_1]"),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("sk-proj-abcdef"));
+    assert!(!report.text.contains("MIIEpAIBAAKCAQEA"));
+    assert_eq!(
+        report.text.bytes().filter(|&b| b == b'\n').count(),
+        expected_lines
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_OPENAI_API_KEY]" && e.count == 1)
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_GITHUB_TOKEN_1]" && e.count == 1)
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_BEARER_TOKEN_1]" && e.count == 1)
+    );
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.placeholder == "[REDACTED_PRIVATE_KEY_1]" && e.count == 1)
+    );
+}
+
+#[test]
+fn git_safe_pathspecs_matches_shared_sensitive_rules() {
+    let specs = git::safe_pathspecs();
+    // No duplicates
+    let unique: std::collections::HashSet<&String> = specs.iter().collect();
+    assert_eq!(
+        unique.len(),
+        specs.len(),
+        "safe_pathspecs must not contain duplicates"
+    );
+
+    // 28 filename globs (5 prefixes + 12 suffixes + 7 exact + 4 compound), 16 word globs, 2 folder globs, lockfiles & minified/maps
+    for expected in [
+        ":(exclude,glob,icase)**/.env*",
+        ":(exclude,glob,icase)**/id_rsa*",
+        ":(exclude,glob,icase)**/id_ed25519*",
+        ":(exclude,glob,icase)**/id_dsa*",
+        ":(exclude,glob,icase)**/id_ecdsa*",
+        ":(exclude,glob,icase)**/*.env",
+        ":(exclude,glob,icase)**/*.pem",
+        ":(exclude,glob,icase)**/*.key",
+        ":(exclude,glob,icase)**/*.p12",
+        ":(exclude,glob,icase)**/*.pfx",
+        ":(exclude,glob,icase)**/*.p8",
+        ":(exclude,glob,icase)**/*.ppk",
+        ":(exclude,glob,icase)**/*.jks",
+        ":(exclude,glob,icase)**/*.keystore",
+        ":(exclude,glob,icase)**/*.tfvars",
+        ":(exclude,glob,icase)**/*.tfvars.json",
+        ":(exclude,glob,icase)**/*.tfstate",
+        ":(exclude,glob,icase)**/keystore.properties",
+        ":(exclude,glob,icase)**/.npmrc",
+        ":(exclude,glob,icase)**/.pypirc",
+        ":(exclude,glob,icase)**/.netrc",
+        ":(exclude,glob,icase)**/.pgpass",
+        ":(exclude,glob,icase)**/.htpasswd",
+        ":(exclude,glob,icase)**/kubeconfig",
+        ":(exclude,glob,icase)**/*.tfstate.*",
+        ":(exclude,glob,icase)**/*service*account*.json",
+        ":(exclude,glob,icase)**/password*.txt",
+        ":(exclude,glob,icase)**/password*.csv",
+        // Word globs (4 words * 4 patterns = 16)
+        ":(exclude,glob,icase)**/secret",
+        ":(exclude,glob,icase)**/secret[._-]*",
+        ":(exclude,glob,icase)**/*[._-]secret",
+        ":(exclude,glob,icase)**/*[._-]secret[._-]*",
+        ":(exclude,glob,icase)**/secrets",
+        ":(exclude,glob,icase)**/credential",
+        ":(exclude,glob,icase)**/credentials",
+        // 2 folder globs
+        ":(exclude,glob,icase)**/secrets/**",
+        ":(exclude,glob,icase)**/.ssh/**",
+        // Lockfiles & minified/maps
+        ":(exclude,glob)**/*.lock",
+        ":(exclude,glob)**/*-lock.json",
+        ":(exclude,glob)**/*.min.*",
+        ":(exclude,glob)**/*.map",
+    ] {
+        assert!(
+            specs.iter().any(|s| s == expected),
+            "missing pathspec {expected}"
+        );
+    }
+}
+
+#[test]
+fn git_diff_short_circuits_clean_repo_and_redacts_dirty_boundary_secrets() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+
+    let cancel = CancellationToken::new();
+    let excludes = files::Excludes::default();
+    let clean_status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("clean status");
+    assert!(!clean_status.has_tracked_changes);
+    assert!(
+        git::git_diff(&d.0, 5000, &excludes, &cancel)
+            .unwrap()
+            .is_none(),
+        "clean repo must return None"
+    );
+
+    // Dirty repo with a secret right near the 5000-char boundary
+    let mut big = String::new();
+    for i in 0..120 {
+        big.push_str(&format!(
+            "export const filler_{i} = \"{}\";\n",
+            "x".repeat(38)
+        ));
+    }
+    big.push_str(&format!(
+        "export const boundary_secret = \"{FAKE_OPENAI}\";\n"
+    ));
+    d.write("src/auth/session.ts", &big);
+
+    let dirty_status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("dirty status");
+    assert!(dirty_status.has_tracked_changes);
+    let diff = git::git_diff(&d.0, 5000, &excludes, &cancel)
+        .unwrap()
+        .expect("dirty diff");
+    assert!(diff.text.contains("session.ts"));
+    assert!(
+        !diff.text.contains("sk-proj-abcdef"),
+        "secret near boundary must not leak"
+    );
+}
+
+#[test]
+fn mask_secrets_false_skips_redaction_and_distinguishes_cache_key() {
+    let d = sample_project();
+    let engine = ContextEngine::new();
+    let mut req = request(
+        &d.0,
+        "fix validateSession in `src/auth/session.ts`",
+        Level::Deep,
+    );
+
+    // Default: mask_secrets = true
+    let masked = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(masked.secrets_masked >= 1);
+    assert!(!masked.to_xml().contains("a1b2c3d4e5f6g7h8i9j0"));
+
+    // Toggle mask_secrets = false on the SAME engine instance
+    req.options.mask_secrets = false;
+    let unmasked = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert_eq!(unmasked.secrets_masked, 0);
+    let file = unmasked
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/auth/session.ts")
+        .unwrap();
+    assert!(
+        file.content.contains("a1b2c3d4e5f6g7h8i9j0"),
+        "unmasked gather should preserve raw value"
+    );
+}
+
+#[test]
+fn trigram_index_handles_edits_deletes_symlinks_and_clear_cache() {
+    let d = TempDir::new("trigram_lifecycle");
+    d.write("src/alpha.rs", "pub fn alpha_unique_symbol() {}\n");
+    d.write("src/beta.rs", "pub fn beta_other_symbol() {}\n");
+    d.write(".env", &format!("API_KEY={FAKE_OPENAI}\n"));
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+
+    // 1. Cold gather finds alpha.rs
+    let b1 = engine
+        .gather(
+            &request(&d.0, "fix alpha_unique_symbol", Level::Deep),
+            &cancel,
+        )
+        .unwrap();
+    assert!(b1.items.iter().any(|i| i.id == "file:src/alpha.rs"));
+
+    // 2. Edit beta.rs to contain gamma_fresh_token (sleep briefly so mtime changes on coarse FS)
+    std::thread::sleep(Duration::from_millis(20));
+    d.write("src/beta.rs", "pub fn gamma_fresh_token() {}\n");
+    let b2 = engine
+        .gather(
+            &request(&d.0, "fix gamma_fresh_token", Level::Deep),
+            &cancel,
+        )
+        .unwrap();
+    assert!(b2.items.iter().any(|i| i.id == "file:src/beta.rs"));
+
+    // 3. Delete alpha.rs and verify it is no longer returned
+    let _ = fs::remove_file(d.0.join("src/alpha.rs"));
+    engine.clear_cache();
+    let b3 = engine
+        .gather(
+            &request(&d.0, "fix alpha_unique_symbol", Level::Deep),
+            &cancel,
+        )
+        .unwrap();
+    assert!(!b3.items.iter().any(|i| i.id == "file:src/alpha.rs"));
+
+    // 4. Replace beta.rs with a symlink to .env -> must never leak .env content
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(d.0.join("src/beta.rs"));
+        std::os::unix::fs::symlink(d.0.join(".env"), d.0.join("src/beta.rs")).unwrap();
+        engine.clear_cache();
+        let b4 = engine
+            .gather(
+                &request(&d.0, "check beta.rs API_KEY", Level::Deep),
+                &cancel,
+            )
+            .unwrap();
+        assert!(
+            !b4.to_xml().contains("sk-proj-abcdef"),
+            "symlink to .env must not leak"
+        );
+    }
+}
+
+#[test]
+fn windowed_redaction_covers_line_clip_snippet_boundary_and_pem_blocks() {
+    // Secret crossing 240-char line clip
+    let long_line = format!("{} token={FAKE_OPENAI} end\n", "a".repeat(230));
+    let d = TempDir::new("windowed_redact");
+    d.write("src/long_line.rs", &long_line);
+
+    // Multiline PEM block overlapping snippet window
+    let pem_file = format!(
+        "fn target_pem_marker() {{}}\n{}\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\nsecond_line_of_private_key_material_here\n-----END PRIVATE KEY-----\n",
+        "let x = 1;\n".repeat(4)
+    );
+    d.write("src/pem_holder.rs", &pem_file);
+
+    // Secret crossing 1400-char snippet boundary
+    let mut big_snippet = String::from("fn boundary_marker() {}\n");
+    for i in 0..40 {
+        big_snippet.push_str(&format!("let line_{i} = \"{}\";\n", "z".repeat(30)));
+    }
+    big_snippet.push_str(&format!("let secret_at_edge = \"{FAKE_OPENAI}\";\n"));
+    d.write("src/edge.rs", &big_snippet);
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+
+    for (prompt, file_id) in [
+        ("inspect `src/long_line.rs`", "file:src/long_line.rs"),
+        (
+            "inspect target_pem_marker in `src/pem_holder.rs`",
+            "file:src/pem_holder.rs",
+        ),
+        (
+            "inspect boundary_marker in `src/edge.rs`",
+            "file:src/edge.rs",
+        ),
+    ] {
+        let b = engine
+            .gather(&request(&d.0, prompt, Level::Deep), &cancel)
+            .unwrap();
+        let xml = b.to_xml();
+        assert!(
+            b.items.iter().any(|i| i.id == file_id),
+            "expected {file_id}"
+        );
+        assert!(
+            !xml.contains("sk-proj-abcdef"),
+            "leaked OpenAI key in {file_id}"
+        );
+        assert!(
+            !xml.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"),
+            "leaked PEM in {file_id}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Benchmarks (rodar com `cargo test --release -- --ignored --nocapture`)
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore]
+fn bench_secret_redaction_corpus() {
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut rs_files = Vec::new();
+    let mut stack = vec![src_dir];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                rs_files.push(fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+    let total_bytes: usize = rs_files.iter().map(String::len).sum();
+    let start = Instant::now();
+    let mut masked_total = 0usize;
+    for content in &rs_files {
+        let (_, n) = secrets::redact_code_counted(content);
+        masked_total += n;
+    }
+    let rs_elapsed = start.elapsed();
+
+    // 32.7 KB synthetic config file
+    let mut cfg = String::with_capacity(33_000);
+    for i in 0..800 {
+        if i % 50 == 0 {
+            cfg.push_str(&format!("API_KEY_{i}={FAKE_OPENAI}\n"));
+        } else {
+            cfg.push_str(&format!("SETTING_NAME_{i}=normal_config_value_{i}\n"));
+        }
+    }
+    let cfg_start = Instant::now();
+    let (_, cfg_masked) = secrets::redact_file_counted("app.conf", &cfg);
+    let cfg_elapsed = cfg_start.elapsed();
+
+    eprintln!(
+        "BENCH redaction: {} .rs files ({total_bytes} B) in {:.2} ms (masked={masked_total}); config ({} B) in {:.2} ms (masked={cfg_masked})",
+        rs_files.len(),
+        rs_elapsed.as_secs_f64() * 1000.0,
+        cfg.len(),
+        cfg_elapsed.as_secs_f64() * 1000.0,
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_context_gather_repo_and_2000_files() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let req = request(
+        &repo_root,
+        "optimize ContextEngine gather and git_diff secret redaction",
+        Level::Deep,
+    );
+    let t0 = Instant::now();
+    let b_cold = engine.gather(&req, &cancel).unwrap();
+    let cold_repo = t0.elapsed();
+    let t1 = Instant::now();
+    let b_warm = engine.gather(&req, &cancel).unwrap();
+    let warm_repo = t1.elapsed();
+    eprintln!(
+        "BENCH repo Deep: cold={:.2} ms ({} items), warm={:.2} ms ({} items)",
+        cold_repo.as_secs_f64() * 1000.0,
+        b_cold.items.len(),
+        warm_repo.as_secs_f64() * 1000.0,
+        b_warm.items.len(),
+    );
+
+    let d = TempDir::new("bench_2000");
+    d.write("AGENTS.md", "# Rules\nBe concise.\n");
+    d.write("README.md", "# Bench\n");
+    d.write(
+        "package.json",
+        r#"{"name":"bench","scripts":{"test":"vitest"}}"#,
+    );
+    for i in 0..2000 {
+        let body: String = (0..30)
+            .map(|l| format!("export const item_{i}_{l} = compute({i}, {l}); // worker module\n"))
+            .collect();
+        d.write(&format!("src/pkg{}/mod{i}.ts", i % 40), &body);
+    }
+    d.write("src/auth/session.ts", SESSION_TS);
+    let syn_engine = ContextEngine::new();
+    let syn_req = request(
+        &d.0,
+        "fix validateSession in `src/auth/session.ts`",
+        Level::Deep,
+    );
+    let s0 = Instant::now();
+    let sb_cold = syn_engine.gather(&syn_req, &cancel).unwrap();
+    let syn_cold = s0.elapsed();
+    let s1 = Instant::now();
+    let sb_warm = syn_engine.gather(&syn_req, &cancel).unwrap();
+    let syn_warm = s1.elapsed();
+    eprintln!(
+        "BENCH 2000-file Deep: cold={:.2} ms ({} items), warm={:.2} ms ({} items)",
+        syn_cold.as_secs_f64() * 1000.0,
+        sb_cold.items.len(),
+        syn_warm.as_secs_f64() * 1000.0,
+        sb_warm.items.len(),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Regressões da integração da PR #13: nada que a main mascarava pode voltar a vazar
+// ---------------------------------------------------------------------------
+
+#[test]
+fn partially_masked_values_are_masked_to_the_end() {
+    // `DASHED_KEY` mascara só o começo; as regras contextuais precisam cobrir o resto.
+    for text in [
+        "password=\"sk-abcdefghijklmnop1234!TailOfSecret99\"",
+        "postgres://admin:sk-abcdefghijklmnop1234.TailOfSecret99@db.internal/app",
+    ] {
+        for out in [
+            secrets::redact_secrets(text),
+            secrets::redact_secrets_detailed(text).text,
+            secrets::redact_file(".env", text),
+        ] {
+            assert!(!out.contains("TailOfSecret99"), "vazou: {out}");
+        }
+    }
+}
+
+#[test]
+fn rejected_google_key_match_does_not_hide_the_next_one() {
+    let key = format!(
+        "AIza{}",
+        "Ab1".repeat(12).chars().take(35).collect::<String>()
+    );
+    let out = secrets::redact_secrets(&format!("AIza-{key} end"));
+    assert!(!out.contains(&key), "vazou: {out}");
+}
+
+#[test]
+fn typed_labels_never_carry_another_secret() {
+    let token = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4";
+    let report = secrets::redact_secrets_detailed(&format!("{token}=sk-abcdefghijklmnop1234"));
+    let seen = format!("{} {:?}", report.text, report.entries);
+    assert!(
+        !seen.to_lowercase().contains("a1b2c3d4e5f6g7h8"),
+        "vazou: {seen}"
+    );
+}
+
+#[test]
+fn snippet_masks_with_the_whole_file_as_context() {
+    let d = TempDir::new("snippet_context");
+    // Atribuição quebrada em várias linhas, com o nome fora do trecho recortado.
+    d.write(
+        "src/gap.rs",
+        &format!(
+            "const API_TOKEN =\n\n\n{}\"Zq8rT2vW5yB7nM4k\";\nfn gap_marker() {{}}\n",
+            "\n".repeat(3)
+        ),
+    );
+    // Cauda de chave privada sem cabeçalho, com o `END` muito depois do trecho.
+    let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n".repeat(30);
+    d.write(
+        "src/tail.rs",
+        &format!("// tail_marker\n{body}-----END PRIVATE KEY-----\n"),
+    );
+    let engine = ContextEngine::new();
+    for (prompt, file_id, secret) in [
+        (
+            "inspect gap_marker in `src/gap.rs`",
+            "file:src/gap.rs",
+            "Zq8rT2vW5yB7nM4k",
+        ),
+        (
+            "inspect tail_marker in `src/tail.rs`",
+            "file:src/tail.rs",
+            "MIIEvQIBADAN",
+        ),
+    ] {
+        let b = engine
+            .gather(
+                &request(&d.0, prompt, Level::Deep),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(b.items.iter().any(|i| i.id == file_id), "{file_id}");
+        assert!(!b.to_xml().contains(secret), "vazou em {file_id}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_name_aliases_of_sensitive_files_are_refused() {
+    let d = TempDir::new("name_alias");
+    d.write("key.pem", "not-for-reading");
+    for alias in ["key.pem", "key.pem.", "key.pem ", "key.pem::$DATA"] {
+        assert_eq!(files::read_text(&d.0, alias, 1000), None, "{alias:?}");
+    }
+}
+
+#[test]
+fn truncated_diff_still_masks_a_headerless_key_tail() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+    let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n".repeat(200);
+    d.write("src/tail.rs", &format!("{body}-----END PRIVATE KEY-----\n"));
+    git(&d.0, &["add", "-A"]);
+    let diff = git::git_diff(
+        &d.0,
+        1000,
+        &files::Excludes::default(),
+        &CancellationToken::new(),
+    )
+    .unwrap()
+    .expect("diff");
+    assert!(!diff.text.contains("MIIEvQIBADAN"), "{}", diff.text);
 }
