@@ -50,11 +50,13 @@ use windows::{
             },
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
             WindowsAndMessaging::{
-                GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
-                GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic,
-                IsWindow, MINMAXINFO, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
-                ShowWindowAsync, SystemParametersInfoW, WM_GETMINMAXINFO, WM_NCDESTROY,
+                CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
+                GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
+                HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, MINMAXINFO, SPI_GETWORKAREA,
+                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
+                SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
+                WM_NCDESTROY,
             },
         },
     },
@@ -564,10 +566,54 @@ pub fn clipboard_sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+struct TempClipboardOwner(Option<HWND>);
+
+impl Drop for TempClipboardOwner {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0 {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+/// `EmptyClipboard` requires a real HWND owner for `SetClipboardData` to succeed.
+/// When `owner` is 0 (e.g., headless restore after the PromptLens window closes),
+/// create a short-lived message-only window instead of passing `NULL`.
+fn ensure_copy_owner(owner: isize) -> (isize, TempClipboardOwner) {
+    if owner != 0 {
+        return (owner, TempClipboardOwner(None));
+    }
+    let temp = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+        .ok()
+    };
+    if let Some(hwnd) = temp {
+        return (hwnd.0 as isize, TempClipboardOwner(Some(hwnd)));
+    }
+    let foreground = unsafe { GetForegroundWindow().0 as isize };
+    (foreground, TempClipboardOwner(None))
+}
+
 pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let (resolved_owner, _owner_guard) = ensure_copy_owner(owner);
     unsafe {
-        open_clipboard_with_retry(owner)?;
+        open_clipboard_with_retry(resolved_owner)?;
         let result = (|| {
             let handle = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>())
                 .map_err(|e| format!("GlobalAlloc: {e}"))?;
@@ -1273,6 +1319,19 @@ mod tests {
     fn clipboard_owner_maps_zero_to_none_and_nonzero_to_hwnd() {
         assert_eq!(clipboard_owner(0), None);
         assert_eq!(clipboard_owner(42), Some(HWND(42isize as *mut _)));
+    }
+
+    #[test]
+    fn ensure_copy_owner_creates_valid_hwnd_when_zero() {
+        let (nonzero, guard) = ensure_copy_owner(42);
+        assert_eq!(nonzero, 42);
+        assert_eq!(guard.0, None);
+
+        let (resolved, guard) = ensure_copy_owner(0);
+        assert_ne!(resolved, 0);
+        assert!(unsafe { IsWindow(Some(HWND(resolved as *mut _))).as_bool() });
+        drop(guard);
+        assert!(!unsafe { IsWindow(Some(HWND(resolved as *mut _))).as_bool() });
     }
 
     #[test]
