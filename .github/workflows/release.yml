@@ -19,7 +19,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Verify tag format and Cargo.toml version parity
         env:
@@ -44,7 +44,7 @@ jobs:
           Write-Host "Verified tag $tag matches Cargo.toml version $cargoVersion."
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
         run: cargo build --release --locked -p promptlens-app
@@ -57,24 +57,44 @@ jobs:
           & ./scripts/package-windows.ps1 -Tag $env:GITHUB_REF_NAME -OutputDir dist/release
 
       - name: Upload release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promptlens-windows-x64-${{ github.ref_name }}
           path: dist/release/*
           if-no-files-found: error
           retention-days: 7
 
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    with:
+      run_release_build: false
+    permissions:
+      contents: read
+
+  lint:
+    name: Lint
+    uses: ./.github/workflows/lint.yml
+    permissions:
+      contents: read
+
+  hygiene:
+    name: Repository Hygiene
+    uses: ./.github/workflows/hygiene.yml
+    permissions:
+      contents: read
+
   publish:
     name: Attest and publish GitHub Release
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, ci, lint, hygiene]
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
       - name: Download release bundle artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: promptlens-windows-x64-${{ github.ref_name }}
           path: release
@@ -85,7 +105,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             release/PromptLens-${{ github.ref_name }}-windows-x64.exe
