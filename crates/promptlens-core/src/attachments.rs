@@ -708,19 +708,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let old_file = dir.path().join("old-secret.txt");
         std::fs::write(&old_file, "redacted old").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old_file)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
         let fresh_file = dir.path().join("fresh-secret.txt");
         std::fs::write(&fresh_file, "redacted fresh").unwrap();
 
         assert_eq!(
-            prune_dir_older_than(dir.path(), std::time::Duration::from_secs(3600)),
+            prune_dir_older_than(dir.path(), std::time::Duration::from_secs(3 * 3600)),
             0
         );
         assert!(old_file.exists());
         assert!(fresh_file.exists());
 
         assert_eq!(
-            prune_dir_older_than(dir.path(), std::time::Duration::from_millis(20)),
+            prune_dir_older_than(dir.path(), std::time::Duration::from_secs(3600)),
             1
         );
         assert!(!old_file.exists());
