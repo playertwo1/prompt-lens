@@ -11,47 +11,16 @@
 use base64::Engine as _;
 use std::path::{Path, PathBuf};
 
-/// Agentes com adaptador pronto, ou um template do usuário.
+/// Alvo resolvido para abrir no terminal externo: um binário no `PATH` ou um template do usuário.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CliAgent {
-    Claude,
-    Codex,
-    Agy,
+pub enum LaunchTarget {
+    /// Binário no `PATH` com flag opcional antes do prompt (ex.: `Some("-i")`).
+    Binary {
+        binary: String,
+        prompt_flag: Option<String>,
+    },
     /// Comando PowerShell do usuário. `{{prompt}}` vira a variável com o prompt e `{{dir}}` a pasta.
-    Custom(String),
-}
-
-impl CliAgent {
-    /// Binário (nome no `PATH`) dos adaptadores prontos.
-    pub fn binary(&self) -> Option<&'static str> {
-        match self {
-            Self::Claude => Some("claude"),
-            Self::Codex => Some("codex"),
-            Self::Agy => Some("agy"),
-            Self::Custom(_) => None,
-        }
-    }
-
-    /// `claude`, `claude.exe`, `Codex`, `agy-cli`... → adaptador; outro nome → `None`.
-    pub fn from_binary(name: &str) -> Option<Self> {
-        let lower = name.trim().to_ascii_lowercase();
-        let stem = lower.trim_end_matches(".exe").trim_end_matches(".cmd");
-        match stem {
-            "claude" | "claude-code" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            "agy" | "agy-cli" => Some(Self::Agy),
-            _ => None,
-        }
-    }
-
-    /// Como o prompt entra na CLI (`$p` é a variável do script).
-    fn prompt_args(&self) -> &'static str {
-        match self {
-            // `-i` = `--prompt-interactive`: abre a sessão já com o prompt, sem rodar em modo one-shot.
-            Self::Agy => "-i $p",
-            _ => "$p",
-        }
-    }
+    CustomTemplate(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +28,7 @@ pub struct LaunchRequest {
     /// Pasta do projeto (`None` = pasta padrão do terminal).
     pub dir: Option<PathBuf>,
     /// `None` abre só o terminal, sem CLI.
-    pub agent: Option<CliAgent>,
+    pub target: Option<LaunchTarget>,
     /// Preferência: `Windows Terminal` (padrão) ou `PowerShell`.
     pub terminal: String,
     /// Prompt pronto para a CLI (gravado em arquivo temporário pelo executor).
@@ -93,15 +62,15 @@ fn clean_dir(dir: &Path) -> String {
 
 /// Script PowerShell executado dentro do terminal.
 pub fn powershell_script(request: &LaunchRequest, prompt_file: &Path) -> String {
-    let Some(agent) = &request.agent else {
+    let Some(target) = &request.target else {
         return "Write-Host 'PromptLens: terminal pronto.'".to_string();
     };
     let read = format!(
         "$p = Get-Content -Raw -Encoding UTF8 -LiteralPath {f}; Remove-Item -LiteralPath {f} -Force -ErrorAction SilentlyContinue; ",
         f = ps_quote(&prompt_file.to_string_lossy())
     );
-    match agent {
-        CliAgent::Custom(template) => {
+    match target {
+        LaunchTarget::CustomTemplate(template) => {
             let dir = request
                 .dir
                 .as_deref()
@@ -112,16 +81,25 @@ pub fn powershell_script(request: &LaunchRequest, prompt_file: &Path) -> String 
                 .replace("{{dir}}", &dir);
             format!("{read}{body}")
         }
-        ready => {
-            let bin = ready.binary().expect("adaptadores prontos têm binário");
-            let args = ready.prompt_args();
+        LaunchTarget::Binary {
+            binary,
+            prompt_flag,
+        } => {
+            let args = match prompt_flag
+                .as_deref()
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+            {
+                Some(flag) => format!("{flag} $p"),
+                None => "$p".to_string(),
+            };
             // Windows PowerShell 5.1 não escapa aspas ao chamar executáveis nativos.
             format!(
-                "{read}$c = Get-Command {bin} -ErrorAction SilentlyContinue; \
+                "{read}$c = Get-Command {binary} -ErrorAction SilentlyContinue; \
                  if ($c -and $c.CommandType -eq 'Application' -and $c.Source -like '*.exe') {{ \
                  if ($PSVersionTable.PSVersion.Major -lt 7) {{ $p = $p -replace '(\\\\*)\"', '$1$1\\\"' }}; \
                  & $c.Source {args} }} \
-                 else {{ Write-Host 'PromptLens: prompt copiado; cole com Ctrl+Shift+V e revise antes de enviar.'; & {bin} }}"
+                 else {{ Write-Host 'PromptLens: prompt copiado; cole com Ctrl+Shift+V e revise antes de enviar.'; & {binary} }}"
             )
         }
     }
@@ -189,12 +167,19 @@ pub fn plan_launch(
 mod tests {
     use super::*;
 
-    fn request(agent: Option<CliAgent>, terminal: &str) -> LaunchRequest {
+    fn request(target: Option<LaunchTarget>, terminal: &str) -> LaunchRequest {
         LaunchRequest {
             dir: Some(PathBuf::from(r"C:\Users\me\meu projeto\")),
-            agent,
+            target,
             terminal: terminal.into(),
             prompt: "oi".into(),
+        }
+    }
+
+    fn binary_target(binary: &str, prompt_flag: Option<&str>) -> LaunchTarget {
+        LaunchTarget::Binary {
+            binary: binary.into(),
+            prompt_flag: prompt_flag.map(str::to_string),
         }
     }
 
@@ -210,21 +195,10 @@ mod tests {
     }
 
     #[test]
-    fn maps_binaries_to_adapters() {
-        assert_eq!(CliAgent::from_binary("claude"), Some(CliAgent::Claude));
-        assert_eq!(CliAgent::from_binary("Codex.EXE"), Some(CliAgent::Codex));
-        assert_eq!(CliAgent::from_binary("agy"), Some(CliAgent::Agy));
-        assert_eq!(CliAgent::from_binary("agy.exe"), Some(CliAgent::Agy));
-        assert_eq!(CliAgent::from_binary("Agy-CLI"), Some(CliAgent::Agy));
-        assert_eq!(CliAgent::Agy.binary(), Some("agy"));
-        assert_eq!(CliAgent::from_binary("aider"), None);
-    }
-
-    #[test]
     fn windows_terminal_comes_first_in_the_project_folder_with_pwsh() {
         let file = Path::new(r"C:\Temp\p.txt");
         let plans = plan_launch(
-            &request(Some(CliAgent::Claude), "Windows Terminal"),
+            &request(Some(binary_target("claude", None)), "Windows Terminal"),
             file,
             &|_| true,
         );
@@ -249,7 +223,7 @@ mod tests {
     #[test]
     fn falls_back_to_windows_powershell_when_pwsh_is_missing() {
         let plans = plan_launch(
-            &request(Some(CliAgent::Codex), "Windows Terminal"),
+            &request(Some(binary_target("codex", None)), "Windows Terminal"),
             Path::new("p.txt"),
             &|_| false,
         );
@@ -260,7 +234,7 @@ mod tests {
     #[test]
     fn powershell_preference_skips_windows_terminal() {
         let plans = plan_launch(
-            &request(Some(CliAgent::Agy), "PowerShell"),
+            &request(Some(binary_target("agy", Some("-i"))), "PowerShell"),
             Path::new("p.txt"),
             &|_| true,
         );
@@ -269,15 +243,26 @@ mod tests {
     }
 
     #[test]
-    fn ready_adapters_read_the_prompt_file_and_call_the_cli() {
+    fn binary_targets_read_the_prompt_file_and_call_the_cli() {
         let file = Path::new(r"C:\Temp\it's.txt");
-        for (agent, needle) in [
-            (CliAgent::Claude, "Get-Command claude"),
-            (CliAgent::Codex, "Get-Command codex"),
-            (CliAgent::Agy, "& $c.Source -i $p"),
+        for (target, needles) in [
+            (
+                binary_target("claude", None),
+                ["Get-Command claude", "& $c.Source $p", "& claude"],
+            ),
+            (
+                binary_target("codex", None),
+                ["Get-Command codex", "& $c.Source $p", "& codex"],
+            ),
+            (
+                binary_target("agy", Some("-i")),
+                ["Get-Command agy", "& $c.Source -i $p", "& agy"],
+            ),
         ] {
-            let script = powershell_script(&request(Some(agent), ""), file);
-            assert!(script.contains(needle), "{script}");
+            let script = powershell_script(&request(Some(target), ""), file);
+            for needle in needles {
+                assert!(script.contains(needle), "expected {needle:?} in {script}");
+            }
             assert!(
                 script.contains(r"'C:\Temp\it''s.txt'"),
                 "aspa simples escapada: {script}"
@@ -292,7 +277,11 @@ mod tests {
             );
         }
         // O comando enviado ao terminal é só Base64.
-        let plans = plan_launch(&request(Some(CliAgent::Claude), ""), file, &|_| true);
+        let plans = plan_launch(
+            &request(Some(binary_target("claude", None)), ""),
+            file,
+            &|_| true,
+        );
         let encoded = plans[0].args.last().unwrap();
         assert!(decode(encoded).contains("Get-Command claude"));
     }
@@ -301,7 +290,7 @@ mod tests {
     fn custom_template_expands_prompt_and_dir() {
         let template = "aider --message {{prompt}} --cwd {{dir}}".to_string();
         let script = powershell_script(
-            &request(Some(CliAgent::Custom(template)), ""),
+            &request(Some(LaunchTarget::CustomTemplate(template)), ""),
             Path::new("p.txt"),
         );
         assert!(
@@ -311,8 +300,9 @@ mod tests {
     }
 
     #[test]
-    fn no_agent_just_opens_the_terminal() {
+    fn no_target_just_opens_the_terminal() {
         let script = powershell_script(&request(None, ""), Path::new("p.txt"));
         assert!(!script.contains("Get-Content"));
+        assert_eq!(script, "Write-Host 'PromptLens: terminal pronto.'");
     }
 }

@@ -1145,6 +1145,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "No styles match \"{query}\".",
     ),
     (
+        "ui.projects_empty",
+        "Nenhum projeto encontrado para \"{query}\".",
+        "No projects match \"{query}\".",
+    ),
+    (
         "ui.base_url_required",
         "Informe a URL base do provedor.",
         "Enter the provider base URL.",

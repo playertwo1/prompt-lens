@@ -24,11 +24,12 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
+use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
 use promptlens_core::quick::QuickScopeFilter;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
-use promptlens_platform::terminal::{CliAgent, LaunchRequest};
+use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
@@ -1520,10 +1521,28 @@ impl PromptLens {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
-        if pop == Pop::Projects {
+        if pop == Pop::QuickPrompts {
             self.inp
+                .quick_search
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
+        self.focus_pop_container(pop, window, cx);
+        cx.notify();
+    }
+
+    fn focus_pop_container(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
+        if pop == Pop::Projects {
+            if !self
+                .inp
                 .project_filter
-                .update(cx, |input, cx| input.focus(window, cx));
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                self.inp
+                    .project_filter
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
         } else if pop == Pop::PinFile {
             self.st
                 .update(cx, |s, cx| s.load_project_files_if_needed(cx));
@@ -1532,14 +1551,20 @@ impl PromptLens {
                 input.focus(window, cx);
             });
         } else if pop == Pop::QuickPrompts {
-            self.inp.quick_search.update(cx, |input, cx| {
-                input.set_value(String::new(), window, cx);
-                input.focus(window, cx);
-            });
-        } else {
+            if !self
+                .inp
+                .quick_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                self.inp
+                    .quick_search
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        } else if !self.overlay_focus.is_focused(window) {
             self.overlay_focus.focus(window, cx);
         }
-        cx.notify();
     }
 
     pub fn close_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1933,7 +1958,7 @@ impl PromptLens {
 
     /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
     /// o agente escolhido. Nunca pressiona Enter por você.
-    pub fn launch_cli(&mut self, binary: Option<String>, cx: &mut Context<Self>) {
+    pub fn launch_cli(&mut self, kind: Option<CliKind>, cx: &mut Context<Self>) {
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1946,15 +1971,21 @@ impl PromptLens {
                 s.prefs.cli_template.clone(),
             )
         };
-        let agent = match binary.as_deref() {
-            Some(name) => CliAgent::from_binary(name),
-            None => None,
-        }
-        .or_else(|| (!template.trim().is_empty()).then(|| CliAgent::Custom(template.clone())));
+        let target = kind
+            .and_then(|k| {
+                k.binary().map(|binary| LaunchTarget::Binary {
+                    binary: binary.to_string(),
+                    prompt_flag: k.interactive_prompt_flag().map(str::to_string),
+                })
+            })
+            .or_else(|| {
+                (!template.trim().is_empty())
+                    .then(|| LaunchTarget::CustomTemplate(template.clone()))
+            });
         // Sem CLI escolhida e sem template: só abre o terminal (o prompt está no clipboard).
         let request = LaunchRequest {
             dir,
-            agent,
+            target,
             terminal,
             prompt: text,
         };
@@ -2063,13 +2094,31 @@ impl PromptLens {
         match key {
             "down" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + 1) % count;
+                self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
             "up" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + count - 1) % count;
+                self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
-            "enter" if no_mods => {
+            "enter"
+                if no_mods
+                    && should_capture_popover_enter(
+                        pop,
+                        self.overlay_focus.is_focused(window),
+                        self.inp
+                            .project_filter
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                        self.inp
+                            .quick_search
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                    ) =>
+            {
                 cx.stop_propagation();
                 if count > 0 {
                     crate::views::shared::pop_apply_with_shift(
@@ -2576,6 +2625,17 @@ fn can_auto_collapse_mini(
         && !quick_form_open
 }
 
+fn should_capture_popover_enter(
+    pop: Pop,
+    overlay_focused: bool,
+    project_filter_focused: bool,
+    quick_search_focused: bool,
+) -> bool {
+    overlay_focused
+        || (pop == Pop::Projects && project_filter_focused)
+        || (pop == Pop::QuickPrompts && quick_search_focused)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2799,6 +2859,76 @@ mod tests {
         assert!(taken.paste_recovery.is_none());
         assert!(!taken.manual_retry_only);
         assert!(take_session_snapshot().is_none());
+    }
+
+    #[test]
+    fn popover_capture_enter_only_runs_for_overlay_or_filter_focus() {
+        assert!(should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            true,
+            false
+        ));
+        assert!(should_capture_popover_enter(
+            Pop::Projects,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            false,
+            true
+        ));
+
+        assert!(should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            false,
+            true
+        ));
+        assert!(should_capture_popover_enter(
+            Pop::QuickPrompts,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            true,
+            false
+        ));
+
+        assert!(should_capture_popover_enter(Pop::Level, true, false, false));
+        assert!(!should_capture_popover_enter(
+            Pop::Level,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Level,
+            false,
+            true,
+            false
+        ));
+
+        assert!(should_capture_popover_enter(Pop::Cli, true, false, false));
+        assert!(!should_capture_popover_enter(Pop::Cli, false, false, false));
     }
 
     #[test]

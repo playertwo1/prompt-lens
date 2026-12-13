@@ -5,11 +5,11 @@ use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::widgets::{KeyboardControl as _, Ui, focus_ring};
+use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, MouseButton, ParentElement,
-    PathBuilder, Pixels, SharedString, Size, Styled, WindowControlArea, canvas, div, point,
-    prelude::*, px,
+    AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
+    WindowControlArea, canvas, div, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -2139,8 +2139,8 @@ pub fn pop_apply_with_shift(
                 this.pop_sel = index;
                 return;
             }
-            let binary = this.st.read(cx).clis.get(index).map(|c| c.binary.clone());
-            this.launch_cli(binary, cx);
+            let kind = this.st.read(cx).clis.get(index).map(|c| c.kind);
+            this.launch_cli(kind, cx);
             this.close_pop(window, cx);
             return;
         }
@@ -2247,10 +2247,17 @@ pub fn projects_popover(
     s: &AppState,
     width: f32,
     max_height: f32,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let filter = this.inp.project_filter.read(cx).value().to_string();
+    let filter_focused = this
+        .inp
+        .project_filter
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
     let entries = project_entries(s, &filter);
     let pinned: Vec<(usize, &Project)> = entries
         .iter()
@@ -2349,8 +2356,9 @@ pub fn projects_popover(
         .child(
             div().flex_none().px(px(10.)).py(px(8.)).child(
                 ui.field_frame()
-                    .border_color(p.primary())
-                    .shadow(focus_ring(p))
+                    .when(filter_focused, |d| {
+                        d.border_color(p.primary()).shadow(focus_ring(p))
+                    })
                     .child(
                         gpui_component::input::Input::new(&this.inp.project_filter)
                             .appearance(false)
@@ -2385,6 +2393,14 @@ pub fn projects_popover(
                             .child(ui.micro(ui.l.t("ui.recent")).text_color(p.muted())),
                     )
                     .children(recent.iter().map(|(i, pr)| row(*i, pr, false)))
+                })
+                .when(show_projects_empty(&filter, entries.is_empty()), |d| {
+                    d.child(
+                        div().px(px(10.)).py(px(10.)).child(
+                            ui.micro(ui.l.f("ui.projects_empty", &[("query", filter.trim())]))
+                                .text_color(p.muted()),
+                        ),
+                    )
                 })
                 .child(
                     ui.menu_row(
@@ -2451,10 +2467,17 @@ pub fn quick_prompts_popover(
     s: &AppState,
     width: f32,
     max_height: f32,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let compact = width < 400.0;
+    let search_focused = this
+        .inp
+        .quick_search
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
     let query = this.inp.quick_search.read(cx).value().to_string();
     let project_key = s.project_key();
     let matches = search_quick_prompts(
@@ -2612,8 +2635,9 @@ pub fn quick_prompts_popover(
                 .border_color(p.border())
                 .child(
                     ui.field_frame()
-                        .border_color(p.primary())
-                        .shadow(focus_ring(p))
+                        .when(search_focused, |d| {
+                            d.border_color(p.primary()).shadow(focus_ring(p))
+                        })
                         .child(
                             gpui_component::input::Input::new(&this.inp.quick_search)
                                 .appearance(false)
@@ -3119,6 +3143,88 @@ pub fn menu_popover(
         .into_any_element()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PopoverFocusItem {
+    ProjectFilter,
+    QuickSearch,
+    Key(String),
+}
+
+fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
+    !filter.trim().is_empty() && entries_empty
+}
+
+fn popover_focus_items(
+    pop: Pop,
+    ui: &Ui,
+    s: &AppState,
+    project_filter: &str,
+    quick_search: &str,
+    quick_pop_scope: QuickScopeFilter,
+    style_query: &str,
+) -> Vec<PopoverFocusItem> {
+    match pop {
+        Pop::Projects => {
+            let entries = project_entries(s, project_filter);
+            let mut items = Vec::with_capacity(entries.len() * 2 + 3);
+            items.push(PopoverFocusItem::ProjectFilter);
+            for pr in entries
+                .iter()
+                .filter(|p| p.pinned)
+                .chain(entries.iter().filter(|p| !p.pinned))
+            {
+                items.push(PopoverFocusItem::Key(format!("pop-proj:{}", pr.key)));
+                items.push(PopoverFocusItem::Key(format!("pop-pin:{}", pr.key)));
+            }
+            items.push(PopoverFocusItem::Key("pop-proj-none".into()));
+            items.push(PopoverFocusItem::Key("pop-proj-add".into()));
+            items
+        }
+        Pop::QuickPrompts => {
+            let project_key = s.project_key();
+            let matches = search_quick_prompts(
+                &s.quick_lib,
+                project_key.as_deref(),
+                quick_pop_scope,
+                quick_search,
+            );
+            let mut items = Vec::with_capacity(matches.len() + 4);
+            items.push(PopoverFocusItem::QuickSearch);
+            items.push(PopoverFocusItem::Key("qp-scope-all".into()));
+            items.push(PopoverFocusItem::Key("qp-scope-project".into()));
+            items.push(PopoverFocusItem::Key("qp-scope-global".into()));
+            for m in matches {
+                items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
+            }
+            items
+        }
+        Pop::Level => (0..LEVELS.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
+            .collect(),
+        Pop::Skills => (0..skill_entries(ui, s).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
+            .collect(),
+        Pop::Cli => (0..s.clis.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-cli:{i}")))
+            .chain(std::iter::once(PopoverFocusItem::Key("pop-cli-wt".into())))
+            .collect(),
+        Pop::Model => s
+            .profiles
+            .iter()
+            .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
+            .chain(std::iter::once(PopoverFocusItem::Key(
+                "pop-model-configure".into(),
+            )))
+            .collect(),
+        Pop::Style => (0..matching_styles(ui, s, style_query).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+            .collect(),
+        other => (0..menu_items(ui, s, other).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+            .collect(),
+    }
+}
+
 pub fn pin_file_popover(
     this: &PromptLens,
     ui: &Ui,
@@ -3385,10 +3491,11 @@ pub fn overlay(
     ui: &Ui,
     s: &AppState,
     mode: Mode,
-    viewport: Size<Pixels>,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let pop = this.pop?;
+    let viewport = window.viewport_size();
     let (pref_w, pref_max_h) = match pop {
         Pop::Projects => (380.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
         Pop::PinFile => (420.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
@@ -3456,11 +3563,25 @@ pub fn overlay(
         OVERLAY_MARGIN,
     );
     let panel = match pop {
-        Pop::Projects => projects_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Projects => projects_popover(
+            this,
+            ui,
+            s,
+            placement.width,
+            placement.max_height,
+            window,
+            cx,
+        ),
         Pop::PinFile => pin_file_popover(this, ui, s, placement.width, placement.max_height, cx),
-        Pop::QuickPrompts => {
-            quick_prompts_popover(this, ui, s, placement.width, placement.max_height, cx)
-        }
+        Pop::QuickPrompts => quick_prompts_popover(
+            this,
+            ui,
+            s,
+            placement.width,
+            placement.max_height,
+            window,
+            cx,
+        ),
         Pop::Level => level_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
@@ -3475,6 +3596,24 @@ pub fn overlay(
             cx,
         ),
     };
+    let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
+    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
+    let tab_order: Vec<FocusHandle> = popover_focus_items(
+        pop,
+        ui,
+        s,
+        &project_filter_text,
+        &quick_search_text,
+        this.quick_pop_scope,
+        &this.style_query,
+    )
+    .into_iter()
+    .map(|item| match item {
+        PopoverFocusItem::ProjectFilter => this.inp.project_filter.read(cx).focus_handle(cx),
+        PopoverFocusItem::QuickSearch => this.inp.quick_search.read(cx).focus_handle(cx),
+        PopoverFocusItem::Key(key) => this.focus.get(key, cx),
+    })
+    .collect();
     let anchored = div().absolute().left(px(placement.left));
     let anchored = match placement.vertical {
         VerticalEdge::Top(t) => anchored.top(px(t)),
@@ -3490,9 +3629,17 @@ pub fn overlay(
             .inset_0()
             .track_focus(&this.overlay_focus)
             .key_context("PromptLens Popover")
-            .capture_key_down(
-                cx.listener(|this, event, window, cx| this.on_overlay_key(event, window, cx)),
-            )
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let no_mods = !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform;
+                if event.keystroke.key == "tab" && no_mods {
+                    cx.stop_propagation();
+                    trap_modal_tab(&tab_order, event.keystroke.modifiers.shift, window, cx);
+                    return;
+                }
+                this.on_overlay_key(event, window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_pop(window, cx)),
@@ -3551,6 +3698,30 @@ pub fn conn_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{L, Lang};
+    use crate::theme::{DARK, Fonts};
+    use promptlens_core::cli_runner::{CliKind, DetectedCli};
+
+    fn test_ui() -> Ui {
+        Ui {
+            p: &DARK,
+            fonts: Fonts {
+                ui: "Inter".into(),
+                mono: "JetBrains Mono".into(),
+            },
+            l: L(Lang::PtBr),
+        }
+    }
+
+    fn make_project(key: &str, name: &str, pinned: bool) -> Project {
+        Project {
+            key: key.into(),
+            path: format!("C:\\dev\\{name}"),
+            name: name.into(),
+            pinned,
+            last_used_ms: 0,
+        }
+    }
 
     #[test]
     fn available_styles_hides_custom_until_instructions_exist() {
@@ -3560,5 +3731,178 @@ mod tests {
         assert!(!available_styles(&s).contains(&Style::Custom));
         s.settings.custom_instructions = "Always reply in bullet points.".into();
         assert!(available_styles(&s).contains(&Style::Custom));
+    }
+
+    #[test]
+    fn projects_popover_focus_order_includes_filter_pinned_recent_pins_and_fallbacks() {
+        let ui = test_ui();
+        let mut s = AppState::new();
+        s.projects = vec![
+            make_project("rec-1", "thermobook", false),
+            make_project("pin-1", "prompt-lens", true),
+        ];
+
+        assert_eq!(
+            popover_focus_items(Pop::Projects, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            vec![
+                PopoverFocusItem::ProjectFilter,
+                PopoverFocusItem::Key("pop-proj:pin-1".into()),
+                PopoverFocusItem::Key("pop-pin:pin-1".into()),
+                PopoverFocusItem::Key("pop-proj:rec-1".into()),
+                PopoverFocusItem::Key("pop-pin:rec-1".into()),
+                PopoverFocusItem::Key("pop-proj-none".into()),
+                PopoverFocusItem::Key("pop-proj-add".into()),
+            ]
+        );
+
+        assert_eq!(
+            popover_focus_items(
+                Pop::Projects,
+                &ui,
+                &s,
+                "no-such-project",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
+            vec![
+                PopoverFocusItem::ProjectFilter,
+                PopoverFocusItem::Key("pop-proj-none".into()),
+                PopoverFocusItem::Key("pop-proj-add".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_popovers_focus_order_matches_visible_controls() {
+        let ui = test_ui();
+        let mut s = AppState::new();
+        s.clis = vec![
+            DetectedCli {
+                kind: CliKind::ClaudeCode,
+                binary: "claude".into(),
+                path: std::path::PathBuf::from("claude"),
+            },
+            DetectedCli {
+                kind: CliKind::Codex,
+                binary: "codex".into(),
+                path: std::path::PathBuf::from("codex"),
+            },
+        ];
+        s.history_projects = vec!["C:/dev/prompt-lens".into()];
+        s.history_models = vec!["claude-sonnet".into()];
+
+        assert_eq!(
+            popover_focus_items(Pop::Level, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            (0..5)
+                .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Skills, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            (0..skill_entries(&ui, &s).len())
+                .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Cli, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            vec![
+                PopoverFocusItem::Key("pop-cli:0".into()),
+                PopoverFocusItem::Key("pop-cli:1".into()),
+                PopoverFocusItem::Key("pop-cli-wt".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Model, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            s.profiles
+                .iter()
+                .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
+                .chain(std::iter::once(PopoverFocusItem::Key(
+                    "pop-model-configure".into(),
+                )))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(
+                Pop::QuickPrompts,
+                &ui,
+                &s,
+                "",
+                "zzz-no-match",
+                QuickScopeFilter::All,
+                ""
+            ),
+            vec![
+                PopoverFocusItem::QuickSearch,
+                PopoverFocusItem::Key("qp-scope-all".into()),
+                PopoverFocusItem::Key("qp-scope-project".into()),
+                PopoverFocusItem::Key("qp-scope-global".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(
+                Pop::Style,
+                &ui,
+                &s,
+                "",
+                "",
+                QuickScopeFilter::All,
+                "zzz-no-match"
+            ),
+            Vec::<PopoverFocusItem>::new()
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Output, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+                PopoverFocusItem::Key("pop-menu:2".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Structure, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            (0..menu_items(&ui, &s, Pop::Structure).len())
+                .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            popover_focus_items(
+                Pop::HistoryProject,
+                &ui,
+                &s,
+                "",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(
+                Pop::HistoryModel,
+                &ui,
+                &s,
+                "",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn projects_empty_search_state_only_triggers_for_non_empty_query_with_zero_matches() {
+        assert!(!show_projects_empty("", true));
+        assert!(!show_projects_empty("   ", true));
+        assert!(!show_projects_empty("prompt", false));
+        assert!(show_projects_empty("prompt", true));
+        assert!(show_projects_empty("  prompt  ", true));
     }
 }
