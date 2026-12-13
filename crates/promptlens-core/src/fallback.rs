@@ -240,6 +240,10 @@ pub struct Attempt {
     pub profile_id: String,
     pub ok: bool,
     pub error: Option<String>,
+    pub error_key: Option<String>,
+    pub detail: Option<String>,
+    pub status: Option<u16>,
+    pub retry_after_secs: Option<u64>,
     pub class: Option<ErrorClass>,
     pub ms: u64,
 }
@@ -304,6 +308,10 @@ pub async fn run_chain(
                 profile_id: profile.id.clone(),
                 ok: false,
                 error: Some("no API key".into()),
+                error_key: Some("error.no_key".into()),
+                detail: None,
+                status: None,
+                retry_after_secs: None,
                 class: Some(ErrorClass::Auth),
                 ms: 0,
             });
@@ -349,6 +357,10 @@ pub async fn run_chain(
                     profile_id: profile.id.clone(),
                     ok: true,
                     error: None,
+                    error_key: None,
+                    detail: None,
+                    status: None,
+                    retry_after_secs: None,
                     class: None,
                     ms,
                 });
@@ -374,6 +386,10 @@ pub async fn run_chain(
                     profile_id: profile.id.clone(),
                     ok: false,
                     error: Some(err.to_string()),
+                    error_key: Some(err.message.clone()),
+                    detail: err.detail.clone(),
+                    status: err.status,
+                    retry_after_secs: err.retry_after_secs,
                     class: Some(class),
                     ms,
                 });
@@ -1127,6 +1143,50 @@ mod tests {
             matches!(events[2], StreamEvent::Started { ref profile_id, .. } if profile_id == "b")
         );
         assert_eq!(events[3], StreamEvent::Delta("recovered".into()));
+    }
+
+    #[tokio::test]
+    async fn run_chain_records_structured_attempt_error_fields() {
+        let p = Profile {
+            id: "openai".into(),
+            label: "OpenAI".into(),
+            preset: "openai".into(),
+            provider: ProviderKind::OpenAi,
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4.1-mini".into(),
+            effort: None,
+            command: String::new(),
+            custom_args: String::new(),
+            max_tokens: 1024,
+            enabled: true,
+        };
+        let err = LlmError::new(ErrorCode::RateLimited, "error.http_rate_limited")
+            .with_status(429)
+            .with_retry_after_secs(15)
+            .with_detail("quota exceeded");
+        let script = Script::with(vec![("openai", Step::Reply(Err(err)))]);
+        let list = vec![ChainProfile {
+            profile: p,
+            key: Some("sk-test".into()),
+        }];
+        let out = run_chain(
+            &list,
+            &script,
+            &CompletionRequest::default(),
+            &ChainOptions::default(),
+            &CancellationToken::new(),
+            None,
+            None,
+        )
+        .await;
+        assert!(out.result.is_err());
+        assert_eq!(out.attempts.len(), 1);
+        let a = &out.attempts[0];
+        assert_eq!(a.error_key.as_deref(), Some("error.http_rate_limited"));
+        assert_eq!(a.detail.as_deref(), Some("quota exceeded"));
+        assert_eq!(a.status, Some(429));
+        assert_eq!(a.retry_after_secs, Some(15));
+        assert_eq!(a.class, Some(ErrorClass::RateLimited));
     }
 
     #[allow(dead_code)]

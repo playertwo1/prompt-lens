@@ -1,4 +1,5 @@
-//! Variáveis vivas de template (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`).
+//! Variáveis vivas de template (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`, `{{date}}`,
+//! `{{time}}`, `{{datetime}}`, `{{selection}}`, `{{cursor}}`).
 //!
 //! Valem para regras, estruturas e prompts, e são expandidas **antes da entrega**. O casamento
 //! ignora maiúsculas/minúsculas e espaços internos (`{{ Branch }}` = `{{branch}}`). Variável
@@ -14,6 +15,10 @@ pub struct Variables {
     pub branch: Option<String>,
     pub workspace: Option<String>,
     pub clipboard: Option<String>,
+    pub date: Option<String>,
+    pub time: Option<String>,
+    pub datetime: Option<String>,
+    pub selection: Option<String>,
 }
 
 impl Variables {
@@ -35,7 +40,21 @@ impl Variables {
             branch,
             workspace,
             clipboard,
+            date: None,
+            time: None,
+            datetime: None,
+            selection: None,
         }
+    }
+
+    /// Preenche `date` (`YYYY-MM-DD`), `time` (`HH:MM`) e `datetime` (`YYYY-MM-DD HH:MM`) com o
+    /// relógio atual.
+    pub fn with_now(mut self) -> Self {
+        let (date, time, datetime) = current_date_time();
+        self.date = Some(date);
+        self.time = Some(time);
+        self.datetime = Some(datetime);
+        self
     }
 
     /// Alias de [`Variables::from_project`] (mantido para compatibilidade; ambos leem `.git/HEAD`
@@ -53,9 +72,86 @@ impl Variables {
             "branch" => self.branch.as_deref(),
             "workspace" => self.workspace.as_deref(),
             "clipboard" => self.clipboard.as_deref(),
+            "date" => self.date.as_deref(),
+            "time" => self.time.as_deref(),
+            "datetime" => self.datetime.as_deref(),
+            "selection" => self.selection.as_deref(),
             _ => None,
         }
     }
+}
+
+/// Retorna `(date, time, datetime)` no formato `YYYY-MM-DD`, `HH:MM` e `YYYY-MM-DD HH:MM`.
+pub fn current_date_time() -> (String, String, String) {
+    format_date_time_parts(current_date_time_parts())
+}
+
+fn format_date_time_parts((y, mo, d, h, mi): (i32, u8, u8, u8, u8)) -> (String, String, String) {
+    let date = format!("{y:04}-{mo:02}-{d:02}");
+    let time = format!("{h:02}:{mi:02}");
+    let datetime = format!("{date} {time}");
+    (date, time, datetime)
+}
+
+#[cfg(windows)]
+fn current_date_time_parts() -> (i32, u8, u8, u8, u8) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTimeWin {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+    }
+    let mut st = SystemTimeWin::default();
+    // SAFETY: `GetLocalTime` writes into a valid, aligned `SYSTEMTIME` struct.
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    (
+        i32::from(st.w_year),
+        st.w_month as u8,
+        st.w_day as u8,
+        st.w_hour as u8,
+        st.w_minute as u8,
+    )
+}
+
+#[cfg(not(windows))]
+fn current_date_time_parts() -> (i32, u8, u8, u8, u8) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    unix_secs_to_utc_parts(secs)
+}
+
+#[cfg(any(not(windows), test))]
+fn unix_secs_to_utc_parts(secs: i64) -> (i32, u8, u8, u8, u8) {
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = (secs_of_day / 3_600) as u8;
+    let minute = ((secs_of_day % 3_600) / 60) as u8;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = (y + i64::from(month <= 2)) as i32;
+    (year, month, day, hour, minute)
 }
 
 /// Branch atual lida de `.git/HEAD` (sobe pelas pastas; entende `.git` de worktree). HEAD
@@ -116,6 +212,31 @@ pub fn expand(text: &str, vars: &Variables) -> String {
     out
 }
 
+/// Remove o primeiro marcador `{{cursor}}` (case-insensitive, ignorando espaços internos) e
+/// devolve `(texto_limpo, Some(byte_offset))`. Se não houver marcador, devolve `(text, None)`.
+pub fn extract_cursor(text: &str) -> (String, Option<usize>) {
+    let mut rest = text;
+    let mut prefix_len = 0usize;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        if after[..end].trim().eq_ignore_ascii_case("cursor") {
+            let offset = prefix_len + start;
+            let tail = &after[end + 2..];
+            let mut out = String::with_capacity(offset + tail.len());
+            out.push_str(&text[..offset]);
+            out.push_str(tail);
+            return (out, Some(offset));
+        }
+        let advance = start + 2 + end + 2;
+        prefix_len += advance;
+        rest = &rest[advance..];
+    }
+    (text.to_string(), None)
+}
+
 /// Expande cada texto de uma lista (regras aplicáveis).
 pub fn expand_all(texts: &[String], vars: &Variables) -> Vec<String> {
     texts.iter().map(|t| expand(t, vars)).collect()
@@ -139,6 +260,10 @@ mod tests {
             branch: Some("feat/x".into()),
             workspace: Some("prompt-lens".into()),
             clipboard: Some("CLIP".into()),
+            date: Some("2026-12-13".into()),
+            time: Some("14:35".into()),
+            datetime: Some("2026-12-13 14:35".into()),
+            selection: Some("let x = 1;".into()),
         }
     }
 
@@ -298,5 +423,88 @@ mod tests {
     fn workspace_falls_back_to_the_folder_name() {
         let v = Variables::from_project(Some(Path::new("C:/tmp/meu-projeto")), "", None);
         assert_eq!(v.workspace.as_deref(), Some("meu-projeto"));
+    }
+
+    #[test]
+    fn expands_date_time_datetime_and_selection() {
+        let out = expand(
+            "{{date}} {{ TIME }} {{ datetime }} :: {{Selection}}",
+            &vars(),
+        );
+        assert_eq!(out, "2026-12-13 14:35 2026-12-13 14:35 :: let x = 1;");
+    }
+
+    #[test]
+    fn unavailable_selection_is_preserved_verbatim() {
+        let v = Variables {
+            selection: None,
+            ..vars()
+        };
+        assert_eq!(expand("Review: {{selection}}", &v), "Review: {{selection}}");
+    }
+
+    #[test]
+    fn single_pass_safety_applies_to_selection() {
+        let v = Variables {
+            selection: Some("{{date}} {{branch}}".into()),
+            ..vars()
+        };
+        assert_eq!(expand("{{selection}}", &v), "{{date}} {{branch}}");
+    }
+
+    #[test]
+    fn extract_cursor_strips_first_marker_and_returns_byte_offset() {
+        assert_eq!(
+            extract_cursor("Hello {{cursor}} world"),
+            ("Hello  world".into(), Some(6))
+        );
+        assert_eq!(
+            extract_cursor("Olá {{ CURSOR }}!"),
+            ("Olá !".into(), Some("Olá ".len()))
+        );
+        assert_eq!(
+            extract_cursor("a {{cursor}} b {{cursor}}"),
+            ("a  b {{cursor}}".into(), Some(2))
+        );
+        assert_eq!(
+            extract_cursor("{{branch}} {{cursor}}"),
+            ("{{branch}} ".into(), Some(11))
+        );
+        assert_eq!(
+            extract_cursor("no cursor here"),
+            ("no cursor here".into(), None)
+        );
+        assert_eq!(
+            extract_cursor("unclosed {{cursor"),
+            ("unclosed {{cursor".into(), None)
+        );
+    }
+
+    #[test]
+    fn unix_secs_formats_expected_date_and_time() {
+        // 2026-12-13 14:35:00 UTC = 1797172500
+        let parts = unix_secs_to_utc_parts(1_797_172_500);
+        assert_eq!(parts, (2026, 12, 13, 14, 35));
+        assert_eq!(
+            format_date_time_parts(parts),
+            (
+                "2026-12-13".to_string(),
+                "14:35".to_string(),
+                "2026-12-13 14:35".to_string()
+            )
+        );
+        // Leap day 2024-02-29 00:00:00 UTC = 1709164800
+        assert_eq!(unix_secs_to_utc_parts(1_709_164_800), (2024, 2, 29, 0, 0));
+    }
+
+    #[test]
+    fn with_now_populates_formatted_date_time_fields() {
+        let v = Variables::default().with_now();
+        let date = v.date.as_deref().unwrap();
+        let time = v.time.as_deref().unwrap();
+        let datetime = v.datetime.as_deref().unwrap();
+        assert_eq!(date.len(), 10);
+        assert_eq!(time.len(), 5);
+        assert_eq!(datetime, format!("{date} {time}"));
     }
 }
