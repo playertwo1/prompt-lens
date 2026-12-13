@@ -9,7 +9,8 @@ use crate::app::set_capture_selection;
 use crate::backend::{Backend, Snapshot, SyncedDomains, level_from_str};
 use crate::cache::{BackendLoad, mutate_cached_snapshot, request_backend, sync_cached_snapshot};
 use crate::engine::{
-    RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job, test_connection,
+    DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
+    test_connection,
 };
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -18,8 +19,10 @@ use gpui::{Context, EventEmitter};
 use promptlens_core::attachments::{AttachmentStore, RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
-use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
-use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
+use promptlens_core::context::{
+    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, Request,
+};
+use promptlens_core::fallback::{Attempt, FallbackOn, StreamEvent, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{
     KeySource, PRESETS, Profile, detect_present_env_vars, secret_key_name,
@@ -27,12 +30,17 @@ use promptlens_core::presets::{
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, SLOT_COUNT, assign_slot, merge_imported_library,
-    merge_starter_pack, parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
+    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, SLOT_COUNT, assign_slot,
+    merge_imported_library, merge_starter_pack, parse_imported_snippets, resolve_slots,
+    sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
-use promptlens_core::storage::history::{Entry, NewEntry, Query};
-use promptlens_core::storage::{Project, Settings, new_id, normalize_project_key, now_ms};
+use promptlens_core::storage::history::{Entry, EntrySummary, NewEntry, Query};
+use promptlens_core::storage::{
+    Project, ProjectFilters, Settings, new_id, normalize_project_key, now_ms,
+    sanitize_project_filters,
+};
+use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::{is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
@@ -153,6 +161,7 @@ pub struct CtxEntry {
     pub label: String,
     pub note: Option<String>,
     pub chars: usize,
+    pub pinned: bool,
     pub masked: bool,
     pub secrets_masked: usize,
     pub masked_secrets: Vec<RedactionEntry>,
@@ -164,6 +173,92 @@ pub struct FallbackLine {
     pub reason: String,
 }
 
+/// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
+pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
+
+/// Estado efêmero da resposta em transmissão ao vivo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamingState {
+    pub profile_id: String,
+    pub model: String,
+    pub text: String,
+    pub started_at: std::time::Instant,
+    pub truncated: bool,
+}
+
+/// Agrupa deltas em rajadas de 30 ms, liberando imediatamente `Started`, `Reset` e `Truncated`.
+#[derive(Debug, Default)]
+pub struct StreamBatcher {
+    events: Vec<StreamEvent>,
+    pending_delta: String,
+    last_flush: Option<std::time::Instant>,
+}
+
+impl StreamBatcher {
+    pub fn push(&mut self, event: StreamEvent, now: std::time::Instant) -> bool {
+        match event {
+            StreamEvent::Delta(chunk) => {
+                self.pending_delta.push_str(&chunk);
+                self.last_flush
+                    .is_none_or(|t| now.saturating_duration_since(t) >= STREAM_BATCH_CADENCE)
+            }
+            StreamEvent::Reset => {
+                self.pending_delta.clear();
+                self.events.push(StreamEvent::Reset);
+                true
+            }
+            other @ (StreamEvent::Started { .. } | StreamEvent::Truncated) => {
+                self.flush_pending_delta();
+                self.events.push(other);
+                true
+            }
+        }
+    }
+
+    fn flush_pending_delta(&mut self) {
+        if !self.pending_delta.is_empty() {
+            let text = std::mem::take(&mut self.pending_delta);
+            self.events.push(StreamEvent::Delta(text));
+        }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.events.is_empty() || !self.pending_delta.is_empty()
+    }
+
+    pub fn take_batch(&mut self, now: std::time::Instant) -> Vec<StreamEvent> {
+        self.flush_pending_delta();
+        if !self.events.is_empty() {
+            self.last_flush = Some(now);
+        }
+        std::mem::take(&mut self.events)
+    }
+}
+
+/// Motivo de falha pós-fechamento no fluxo de colar de volta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteFailureReason {
+    RestoreFocus(String),
+    FocusTimeout,
+    KeysStillPressed,
+    PasteCommand(String),
+}
+
+impl PasteFailureReason {
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::RestoreFocus(error) => {
+                trx(lang, "ui.paste_recovery_restore_focus", &[("error", error)])
+            }
+            Self::FocusTimeout => tx(lang, "ui.paste_recovery_focus_timeout").to_string(),
+            Self::KeysStillPressed => tx(lang, "ui.paste_recovery_keys_held").to_string(),
+            Self::PasteCommand(error) => {
+                trx(lang, "ui.paste_recovery_paste_failed", &[("error", error)])
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Enhanced {
     pub text: String,
@@ -172,6 +267,8 @@ pub struct Enhanced {
     pub profile_id: Option<String>,
     pub ms: u64,
     pub bypassed: bool,
+    /// `true` quando o provedor parou por limite de tokens e o texto parcial foi preservado.
+    pub truncated: bool,
     pub quick: QuickSel,
     /// `Some` quando outro modelo da cadeia respondeu depois de falhas.
     pub fell_back: Option<(Vec<FallbackLine>, String)>,
@@ -180,6 +277,7 @@ pub struct Enhanced {
     pub redactions: Vec<RedactionGroup>,
     pub notes: Vec<String>,
     pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +319,7 @@ pub struct AppState {
     pub prefs: Prefs,
     pub projects: Vec<Project>,
     pub project: Option<Project>,
+    pub project_filters: HashMap<String, ProjectFilters>,
     pub profiles: Vec<Profile>,
     pub key_sources: HashMap<String, KeySource>,
     pub detected_env_vars: Vec<&'static str>,
@@ -232,6 +331,8 @@ pub struct AppState {
     pub quick_lib: QuickLibrary,
     /// Aba Quick Prompts: `true` = grade, `false` = lista.
     pub quick_grid: bool,
+    /// Filtro de escopo da biblioteca na aba Quick Prompts.
+    pub quick_library_scope: QuickScopeFilter,
     /// Modo Append: disparar um Quick Prompt anexa ao rascunho em vez de substituí-lo.
     pub append_mode: bool,
     pub history_count: i64,
@@ -242,6 +343,8 @@ pub struct AppState {
     pub context: Vec<CtxEntry>,
     pub excluded: HashSet<String>,
     pub capabilities: Vec<Capability>,
+    pub ignore_files: IgnoreFilesInfo,
+    pub project_files: Vec<String>,
     pub context_busy: bool,
     pub context_secrets: usize,
     preview: Option<(String, ContextBlock)>,
@@ -249,12 +352,14 @@ pub struct AppState {
     ctx_cancel: Option<CancellationToken>,
 
     pub phase: Phase,
+    pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
     enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
-    pub history: Vec<Entry>,
+    pub history: Vec<EntrySummary>,
+    pub history_detail: Option<Entry>,
     pub history_query: String,
     pub history_project: Option<String>,
     pub history_model: Option<String>,
@@ -264,6 +369,7 @@ pub struct AppState {
     pub history_has_more: bool,
     pub history_loading_more: bool,
     history_gen: u64,
+    history_detail_gen: u64,
     history_filters_dirty: bool,
     history_filters_gen: u64,
 
@@ -280,6 +386,10 @@ pub struct AppState {
     pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
     pub session_hydrated: bool,
+    /// Banner persistente exibido quando a janela é reaberta após falha ao colar de volta.
+    pub paste_recovery: Option<PasteFailureReason>,
+    /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
+    pub paste_manual_retry_only: bool,
 }
 
 /// O que o botão de sync faz.
@@ -373,6 +483,7 @@ impl AppState {
             prefs: Prefs::default(),
             projects: Vec::new(),
             project: None,
+            project_filters: HashMap::new(),
             profiles: Vec::new(),
             key_sources: HashMap::new(),
             detected_env_vars: Vec::new(),
@@ -382,6 +493,7 @@ impl AppState {
             structures: Vec::new(),
             quick_lib: QuickLibrary::default(),
             quick_grid: true,
+            quick_library_scope: QuickScopeFilter::All,
             append_mode: false,
             history_count: 0,
             level: Level::Standard,
@@ -390,17 +502,21 @@ impl AppState {
             context: Vec::new(),
             excluded: HashSet::new(),
             capabilities: Vec::new(),
+            ignore_files: IgnoreFilesInfo::default(),
+            project_files: Vec::new(),
             context_busy: false,
             context_secrets: 0,
             preview: None,
             ctx_gen: 0,
             ctx_cancel: None,
             phase: Phase::Idle,
+            stream: None,
             result: None,
             undo: Vec::new(),
             enhance_gen: 0,
             cancel: None,
             history: Vec::new(),
+            history_detail: None,
             history_query: String::new(),
             history_project: None,
             history_model: None,
@@ -410,6 +526,7 @@ impl AppState {
             history_has_more: false,
             history_loading_more: false,
             history_gen: 0,
+            history_detail_gen: 0,
             history_filters_dirty: true,
             history_filters_gen: 0,
             projects_gen: 0,
@@ -421,6 +538,8 @@ impl AppState {
             live_vars_gen: 0,
             captured_selection: None,
             session_hydrated: false,
+            paste_recovery: None,
+            paste_manual_retry_only: false,
         }
     }
 
@@ -616,6 +735,11 @@ impl AppState {
             quick: self.quick_lib.clone(),
             clis: self.clis.clone(),
             telemetry: self.telemetry.clone(),
+            project_filters: self
+                .project_filters
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             key_sources: self.key_sources.clone(),
             detected_env_vars: self.detected_env_vars.clone(),
             history_count: self.history_count,
@@ -634,7 +758,7 @@ impl AppState {
     pub fn load(&mut self, initial_prompt: String, cx: &mut Context<Self>) {
         match request_backend(cx) {
             BackendLoad::Warm(backend, snapshot) => {
-                self.hydrate_loaded(backend, snapshot, initial_prompt, cx);
+                self.hydrate_loaded(backend, *snapshot, initial_prompt, cx);
             }
             BackendLoad::Pending(rx) => {
                 cx.spawn(async move |this, cx| {
@@ -779,6 +903,7 @@ impl AppState {
         self.settings = snap.settings;
         self.prefs = snap.prefs;
         self.projects = snap.projects;
+        self.project_filters = snap.project_filters.into_iter().collect();
         self.profiles = snap.profiles;
         self.key_sources = snap.key_sources;
         self.detected_env_vars = snap.detected_env_vars;
@@ -1083,6 +1208,8 @@ impl AppState {
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project.clone();
         self.excluded.clear();
+        self.project_files.clear();
+        self.ignore_files = IgnoreFilesInfo::default();
         self.save_prefs(cx);
         if let Some(p) = project {
             self.projects_gen += 1;
@@ -1229,6 +1356,208 @@ impl AppState {
     // Contexto (preview com checkboxes)
     // ------------------------------------------------------------------------------------
 
+    pub fn active_project_filters(&self) -> ProjectFilters {
+        self.project_key()
+            .and_then(|k| self.project_filters.get(&k))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn effective_exclude_patterns(&self) -> Vec<String> {
+        let filters = self.active_project_filters();
+        let mut out = Vec::new();
+        if filters.use_default_excludes {
+            for pat in DEFAULT_EXCLUDES.lines() {
+                let s = pat.to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        for pat in filters.exclude_patterns {
+            if !out.contains(&pat) {
+                out.push(pat);
+            }
+        }
+        out
+    }
+
+    fn save_active_project_filters(
+        &mut self,
+        filters: ProjectFilters,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.project_key() else {
+            return;
+        };
+        let clean = sanitize_project_filters(filters);
+        if clean.is_default() {
+            self.project_filters.remove(&key);
+        } else {
+            self.project_filters.insert(key.clone(), clean.clone());
+        }
+        self.sync_process_cache(cx);
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .save_project_filters_by_key(&key, clean)
+                    .map_err(|e| e.to_string())
+            },
+            |state, result, cx| state.report_save(result, cx),
+        );
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn pin_context_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = pattern.trim().replace('\\', "/");
+        let trimmed = trimmed.trim_start_matches("./").trim_start_matches('/');
+        if trimmed.is_empty() || self.project.is_none() {
+            return;
+        }
+        if trimmed.contains("..")
+            || promptlens_core::context::files::is_sensitive(trimmed)
+            || promptlens_core::context::files::is_agent_config(trimmed)
+            || promptlens_core::context::files::is_personal_notes(trimmed)
+            || promptlens_core::context::files::is_binary_path(trimmed)
+        {
+            let msg = self.l().t("ui.pin_file_blocked").to_string();
+            self.notify_user(msg, cx);
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if !filters.always_include.iter().any(|p| p == trimmed) {
+            filters.always_include.push(trimmed.to_string());
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn unpin_context_item(
+        &mut self,
+        path_or_pattern: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        let before = filters.always_include.len();
+        filters.always_include.retain(|p| p != path_or_pattern);
+        if filters.always_include.len() == before {
+            // Se o item veio de um glob, remove os globs que casam com esse caminho.
+            filters.always_include.retain(|pat| {
+                !promptlens_core::context::instructions::matches_extra_pattern(pat, path_or_pattern)
+            });
+        }
+        if filters.always_include.len() != before {
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn add_exclude_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if filters.use_default_excludes && DEFAULT_EXCLUDES.lines().any(|d| d == trimmed) {
+            return;
+        }
+        if !filters.exclude_patterns.iter().any(|p| p == trimmed) {
+            filters.exclude_patterns.push(trimmed.to_string());
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn remove_exclude_pattern(
+        &mut self,
+        pattern: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if filters.use_default_excludes && DEFAULT_EXCLUDES.lines().any(|d| d == pattern) {
+            let mut next: Vec<String> = DEFAULT_EXCLUDES
+                .lines()
+                .filter(|d| *d != pattern)
+                .map(str::to_string)
+                .collect();
+            for custom in filters.exclude_patterns {
+                if custom != pattern && !next.contains(&custom) {
+                    next.push(custom);
+                }
+            }
+            filters.use_default_excludes = false;
+            filters.exclude_patterns = next;
+            self.save_active_project_filters(filters, prompt, cx);
+            return;
+        }
+        let before = filters.exclude_patterns.len();
+        filters.exclude_patterns.retain(|p| p != pattern);
+        if filters.exclude_patterns.len() != before {
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn restore_default_excludes(&mut self, prompt: String, cx: &mut Context<Self>) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if !filters.use_default_excludes || !filters.exclude_patterns.is_empty() {
+            filters.use_default_excludes = true;
+            filters.exclude_patterns.clear();
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.project_files.is_empty() {
+            return;
+        }
+        let Some(root) = self.project_path() else {
+            return;
+        };
+        let expected_key = self.project_key();
+        let excludes = self.effective_exclude_patterns();
+        self.run_bg(
+            cx,
+            move |_b| {
+                let cancel = CancellationToken::new();
+                let compiled = promptlens_core::context::files::Excludes::compile(&excludes);
+                let listed = promptlens_core::context::files::walk_files(
+                    &root,
+                    promptlens_core::context::files::MAX_WALK_FILES,
+                    promptlens_core::context::files::MAX_WALK_DEPTH,
+                    &cancel,
+                )
+                .unwrap_or_default();
+                listed
+                    .into_iter()
+                    .filter(|f| {
+                        !promptlens_core::context::files::is_sensitive(f)
+                            && !promptlens_core::context::files::is_agent_config(f)
+                            && !promptlens_core::context::files::is_personal_notes(f)
+                            && !promptlens_core::context::files::is_binary_path(f)
+                            && compiled.allows(f)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |state, files, cx| {
+                if state.project_key() == expected_key && state.project_files.is_empty() {
+                    state.project_files = files;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     fn context_request(&self, prompt: &str) -> Request {
         let mut req = Request::new(prompt, self.level);
         req.root = self.project_path();
@@ -1239,6 +1568,9 @@ impl AppState {
             .unwrap_or_default();
         req.agent = self.settings.agent.clone();
         req.options.mask_secrets = self.prefs.mask_secrets;
+        let filters = self.active_project_filters();
+        req.options.always_include = filters.always_include;
+        req.options.exclude_patterns = self.effective_exclude_patterns();
 
         req
     }
@@ -1305,7 +1637,7 @@ impl AppState {
     }
 
     fn apply_block(&mut self, block: &ContextBlock) {
-        self.context = block
+        let mut entries: Vec<CtxEntry> = block
             .items
             .iter()
             .map(|i| CtxEntry {
@@ -1320,14 +1652,22 @@ impl AppState {
                     i.note.clone()
                 },
                 chars: i.chars,
+                pinned: i.id.starts_with("extra:"),
                 masked: i.secrets_masked > 0
                     || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
                 secrets_masked: i.secrets_masked,
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
+        // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
+        entries.sort_by_key(|e| !e.pinned);
+        self.context = entries;
         self.context_secrets = block.secrets_masked;
         self.capabilities = block.capabilities.clone();
+        self.ignore_files = block.ignore_files.clone();
+        if !block.files.is_empty() || self.project.is_none() {
+            self.project_files = block.files.clone();
+        }
     }
 
     pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1440,6 +1780,7 @@ impl AppState {
         if let Some(token) = self.cancel.take() {
             token.cancel();
         }
+        self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -1453,6 +1794,7 @@ impl AppState {
             return false;
         }
         self.cancel = None;
+        self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -1471,11 +1813,89 @@ impl AppState {
         true
     }
 
+    /// Aplica um lote de eventos de streaming pertencentes a `generation`.
+    pub fn apply_stream_events(&mut self, generation: u64, events: &[StreamEvent]) -> bool {
+        if self.enhance_gen != generation || self.phase != Phase::Calling || events.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for ev in events {
+            match ev {
+                StreamEvent::Started { profile_id, model } => {
+                    let display = self.streaming_model_label(profile_id, model);
+                    self.stream = Some(StreamingState {
+                        profile_id: profile_id.clone(),
+                        model: display,
+                        text: String::new(),
+                        started_at: std::time::Instant::now(),
+                        truncated: false,
+                    });
+                    changed = true;
+                }
+                StreamEvent::Delta(chunk) => {
+                    if !chunk.is_empty() {
+                        if self.stream.is_none() {
+                            let model = self
+                                .chain_labels()
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "…".into());
+                            self.stream = Some(StreamingState {
+                                profile_id: String::new(),
+                                model,
+                                text: String::new(),
+                                started_at: std::time::Instant::now(),
+                                truncated: false,
+                            });
+                        }
+                        if let Some(st) = &mut self.stream {
+                            st.text.push_str(chunk);
+                        }
+                        changed = true;
+                    }
+                }
+                StreamEvent::Reset => {
+                    if let Some(st) = &mut self.stream {
+                        st.text.clear();
+                        st.truncated = false;
+                        changed = true;
+                    }
+                }
+                StreamEvent::Truncated => {
+                    if let Some(st) = &mut self.stream {
+                        st.truncated = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn streaming_model_label(&self, profile_id: &str, model: &str) -> String {
+        let profile_label = self
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .map(|p| p.label.trim())
+            .filter(|l| !l.is_empty());
+        let model_trimmed = model.trim();
+        match (profile_label, model_trimmed.is_empty()) {
+            (Some(label), false) if !label.eq_ignore_ascii_case(model_trimmed) => {
+                format!("{label} · {model_trimmed}")
+            }
+            (Some(label), _) => label.to_string(),
+            (None, false) => model_trimmed.to_string(),
+            (None, true) => profile_id.to_string(),
+        }
+    }
+
     fn apply_join_error_for_gen(&mut self, generation: u64, error: String) -> bool {
         if self.enhance_gen != generation {
             return false;
         }
         self.cancel = None;
+        self.stream = None;
         self.phase = Phase::Failed(error);
         if let Some(entry) = self.undo.pop() {
             self.result = entry.result;
@@ -1524,6 +1944,9 @@ impl AppState {
             text: prompt.clone(),
             result: self.result.take(),
         });
+        self.stream = None;
+        self.paste_recovery = None;
+        self.paste_manual_retry_only = false;
         self.phase = Phase::Gathering;
         let request = self.context_request(&prompt);
         let preview = self
@@ -1649,7 +2072,83 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let handle = promptlens_core::runtime::shared().spawn(run_job(job, cancel.clone()));
+            let (stream_tx, mut stream_rx) = stream_channel();
+            let handle = promptlens_core::runtime::shared().spawn(run_job(
+                job,
+                cancel.clone(),
+                Some(stream_tx),
+            ));
+            let stream_this = this.clone();
+            let stream_cancel = cancel.clone();
+            cx.spawn(async move |cx| {
+                let mut batcher = StreamBatcher::default();
+                let mut idle_ticks: u8 = 0;
+                loop {
+                    let mut disconnected = false;
+                    let now = std::time::Instant::now();
+                    let mut flush_now = false;
+                    loop {
+                        match stream_rx.try_recv() {
+                            Ok(ev) => {
+                                if batcher.push(ev, now) {
+                                    flush_now = true;
+                                }
+                            }
+                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
+                    {
+                        let batch = batcher.take_batch(now);
+                        if !batch.is_empty() {
+                            idle_ticks = 0;
+                            let alive = stream_this
+                                .update(cx, |state, cx| {
+                                    if state.enhance_gen != generation {
+                                        return false;
+                                    }
+                                    if state.apply_stream_events(generation, &batch) {
+                                        cx.notify();
+                                    }
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !alive {
+                                break;
+                            }
+                        }
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
+                        if idle_ticks >= 4 {
+                            idle_ticks = 0;
+                            let alive = stream_this
+                                .update(cx, |state, cx| {
+                                    if state.enhance_gen != generation
+                                        || state.phase != Phase::Calling
+                                    {
+                                        return false;
+                                    }
+                                    cx.notify();
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !alive {
+                                break;
+                            }
+                        }
+                    }
+                    if disconnected || stream_cancel.is_cancelled() {
+                        break;
+                    }
+                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
+                }
+            })
+            .detach();
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| match outcome {
                 Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
@@ -1677,6 +2176,7 @@ impl AppState {
             return None;
         }
         self.cancel = None;
+        self.stream = None;
         match &outcome.result {
             Ok(out) => {
                 if let Some(pid) = &out.profile_id {
@@ -1792,6 +2292,7 @@ impl AppState {
             profile_id: out.profile_id.clone(),
             ms: out.ms,
             bypassed: out.bypassed,
+            truncated: out.truncated,
             quick,
             fell_back,
             secrets: block.secrets_masked + outcome.prompt_secrets,
@@ -1799,6 +2300,7 @@ impl AppState {
             redactions,
             notes: block.notes.clone(),
             redacted_files: outcome.redacted_files.clone(),
+            dropped_attachments: outcome.dropped_attachments.clone(),
         }
     }
 
@@ -1920,13 +2422,104 @@ impl AppState {
 
     pub const HISTORY_PAGE_SIZE: usize = 100;
 
-    fn history_page_truncate(list: &mut Vec<Entry>, page_size: usize) -> bool {
+    fn history_page_truncate<T>(list: &mut Vec<T>, page_size: usize) -> bool {
         if list.len() > page_size {
             list.truncate(page_size);
             true
         } else {
             false
         }
+    }
+
+    fn next_history_page_query(&self) -> Query {
+        let text = Some(self.history_query.clone()).filter(|t| !t.trim().is_empty());
+        let (before, offset) = if text.is_some() {
+            (None, self.history.len())
+        } else {
+            (self.history.last().map(|e| (e.created_ms, e.id)), 0)
+        };
+        Query {
+            text,
+            project: self.history_project.clone(),
+            model: self.history_model.clone(),
+            before,
+            limit: Self::HISTORY_PAGE_SIZE + 1,
+            offset,
+        }
+    }
+
+    fn apply_history_detail_for_gen(&mut self, generation: u64, entry: Entry) -> bool {
+        if self.history_detail_gen != generation || self.history_selected != Some(entry.id) {
+            return false;
+        }
+        self.history_detail = Some(entry);
+        true
+    }
+
+    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        self.history_selected = id;
+        self.history_detail_gen += 1;
+        let generation = self.history_detail_gen;
+        let Some(id) = id else {
+            self.history_detail = None;
+            cx.notify();
+            return;
+        };
+        if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
+            cx.notify();
+            return;
+        }
+        self.history_detail = None;
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .history()
+                    .and_then(|h| h.get(id))
+                    .map_err(|e| e.to_string())
+            },
+            move |state, result, cx| {
+                if let Ok(entry) = result {
+                    state.apply_history_detail_for_gen(generation, entry);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.history_selected = Some(id);
+        self.history_detail_gen += 1;
+        let generation = self.history_detail_gen;
+        if let Some(entry) = self.history_detail.as_ref().filter(|e| e.id == id) {
+            let text = entry.original.clone();
+            self.tab = Tab::Improve;
+            cx.emit(StateEvent::SetComposer(text));
+            cx.notify();
+            return;
+        }
+        self.history_detail = None;
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .history()
+                    .and_then(|h| h.get(id))
+                    .map_err(|e| e.to_string())
+            },
+            move |state, result, cx| {
+                if let Ok(entry) = result {
+                    let text = entry.original.clone();
+                    if state.apply_history_detail_for_gen(generation, entry) {
+                        state.tab = Tab::Improve;
+                        cx.emit(StateEvent::SetComposer(text));
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub fn search_history(&mut self, cx: &mut Context<Self>) {
@@ -1957,6 +2550,7 @@ impl AppState {
             text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
             project: self.history_project.clone(),
             model: self.history_model.clone(),
+            before: None,
             limit: Self::HISTORY_PAGE_SIZE + 1,
             offset: 0,
         };
@@ -1976,7 +2570,9 @@ impl AppState {
                 .background_executor()
                 .spawn(async move {
                     let history = backend.storage.history().map_err(|e| e.to_string())?;
-                    let list = history.search(&query).map_err(|e| e.to_string())?;
+                    let list = history
+                        .search_summaries(&query)
+                        .map_err(|e| e.to_string())?;
                     let filters = if fetch_filters {
                         let projects = history.projects().unwrap_or_default();
                         let models = history.models().unwrap_or_default();
@@ -2006,7 +2602,12 @@ impl AppState {
                         .history_selected
                         .is_none_or(|id| !state.history.iter().any(|e| e.id == id))
                     {
-                        state.history_selected = state.history.first().map(|e| e.id);
+                        let next = state.history.first().map(|e| e.id);
+                        state.select_history(next, cx);
+                    } else if let Some(id) = state.history_selected
+                        && state.history_detail.as_ref().is_none_or(|e| e.id != id)
+                    {
+                        state.select_history(Some(id), cx);
                     }
                 }
                 cx.notify();
@@ -2021,19 +2622,13 @@ impl AppState {
         }
         let generation = self.history_gen;
         self.history_loading_more = true;
-        let query = Query {
-            text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
-            project: self.history_project.clone(),
-            model: self.history_model.clone(),
-            limit: Self::HISTORY_PAGE_SIZE + 1,
-            offset: self.history.len(),
-        };
+        let query = self.next_history_page_query();
         cx.notify();
         self.run_bg(
             cx,
             move |b| {
                 let history = b.storage.history().map_err(|e| e.to_string())?;
-                history.search(&query).map_err(|e| e.to_string())
+                history.search_summaries(&query).map_err(|e| e.to_string())
             },
             move |state, result, cx| {
                 if state.history_gen != generation {
@@ -2057,8 +2652,13 @@ impl AppState {
             .position(|e| e.id == id)
             .map(|idx| (idx, self.history.remove(idx)));
         let prev_selected = self.history_selected;
+        let prev_detail = self.history_detail.clone();
         if self.history_selected == Some(id) {
-            self.history_selected = self.history.first().map(|e| e.id);
+            let next = self.history.first().map(|e| e.id);
+            self.select_history(next, cx);
+        } else if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
+            self.history_detail = None;
+            self.history_detail_gen += 1;
         }
         let Some(backend) = self.backend.clone() else {
             cx.notify();
@@ -2091,6 +2691,13 @@ impl AppState {
                             state.history.insert(pos, entry);
                         }
                         state.history_selected = prev_selected;
+                        state.history_detail = prev_detail;
+                        state.history_detail_gen += 1;
+                        if let Some(sel) = state.history_selected
+                            && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
+                        {
+                            state.select_history(Some(sel), cx);
+                        }
                         state.report_save(Err(error), cx);
                     }
                 }
@@ -2111,6 +2718,8 @@ impl AppState {
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         let prev_history = std::mem::take(&mut self.history);
         let prev_selected = self.history_selected.take();
+        let prev_detail = self.history_detail.take();
+        self.history_detail_gen += 1;
         let prev_count = self.history_count;
         self.history_count = 0;
         self.history_has_more = false;
@@ -2133,6 +2742,8 @@ impl AppState {
                     Err(error) => {
                         state.history = prev_history;
                         state.history_selected = prev_selected;
+                        state.history_detail = prev_detail;
+                        state.history_detail_gen += 1;
                         state.history_count = prev_count;
                         state.sync_process_cache(cx);
                         state.report_save(Err(error), cx);
@@ -2577,39 +3188,74 @@ impl AppState {
         self.persist_profiles(profiles, cx);
     }
 
-    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+    fn sync_chain_user_emptied(&mut self, is_empty: bool) -> bool {
+        if is_empty == self.prefs.chain_user_emptied {
+            return false;
+        }
+        self.prefs.chain_user_emptied = is_empty;
+        true
+    }
+
+    fn set_profiles_and_sync_emptied(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
         // Esvaziar a cadeia é escolha do usuário: lembrar para não semeá-la de novo no próximo start.
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
+        if self.sync_chain_user_emptied(profiles.is_empty()) {
             self.save_prefs(cx);
         }
-        self.profiles = profiles.clone();
+        self.profiles = profiles;
         self.sync_process_cache(cx);
+    }
+
+    fn apply_key_sources(&mut self, generation: u64, sources: HashMap<String, KeySource>) -> bool {
+        if self.profiles_gen != generation {
+            return false;
+        }
+        self.key_sources = sources;
+        true
+    }
+
+    fn run_key_sources_refresh(
+        &mut self,
+        cx: &mut Context<Self>,
+        persist: impl FnOnce(&Backend, &[Profile]) -> Result<(), String> + Send + 'static,
+        on_applied: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         self.profiles_gen += 1;
         let generation = self.profiles_gen;
+        let profiles = self.profiles.clone();
         let allow_env = self.settings.allow_env_keys;
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
+                persist(&b, &profiles)?;
                 Ok::<_, String>(b.key_sources(&profiles, allow_env))
             },
             move |state, result, cx| {
                 match result {
-                    Ok(sources) if state.profiles_gen == generation => {
-                        state.key_sources = sources;
-                        state.sync_process_cache(cx);
+                    Ok(sources) => {
+                        if state.apply_key_sources(generation, sources) {
+                            state.sync_process_cache(cx);
+                            on_applied(state, cx);
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) => state.report_save(Err(error), cx),
                 }
                 cx.notify();
             },
         );
         cx.notify();
+    }
+
+    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+        self.set_profiles_and_sync_emptied(profiles, cx);
+        self.run_key_sources_refresh(
+            cx,
+            |b, profiles| {
+                b.storage
+                    .save_profiles(profiles.to_vec())
+                    .map_err(|e| e.to_string())
+            },
+            |_, _| {},
+        );
     }
 
     /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager antes de
@@ -2620,44 +3266,23 @@ impl AppState {
             Some(existing) => *existing = profile.clone(),
             None => profiles.push(profile.clone()),
         }
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
-            self.save_prefs(cx);
-        }
-        self.profiles = profiles.clone();
+        self.set_profiles_and_sync_emptied(profiles, cx);
         self.draft = None;
-        self.sync_process_cache(cx);
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
-        let allow_env = self.settings.allow_env_keys;
         let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let profile_id = profile.id;
-        self.run_bg(
+        self.run_key_sources_refresh(
             cx,
-            move |b| {
+            move |b, profiles| {
                 if let Some(secret) = secret {
                     let name = secret_key_name(&profile_id);
                     b.secrets.set(&name, &secret)?;
                 }
                 b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+                    .save_profiles(profiles.to_vec())
+                    .map_err(|e| e.to_string())
             },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => {
-                        state.key_sources = sources;
-                        state.sync_process_cache(cx);
-                    }
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
+            |_, _| {},
         );
-        cx.notify();
     }
 
     pub fn test_profile(
@@ -2726,32 +3351,16 @@ impl AppState {
 
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
-        self.sync_process_cache(cx);
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
         let settings = self.settings.clone();
-        let profiles = self.profiles.clone();
-        self.run_bg(
+        self.run_key_sources_refresh(
             cx,
-            move |b| {
+            move |b, _| {
                 b.storage
                     .save_settings(&settings)
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, on))
+                    .map_err(|e| e.to_string())
             },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => {
-                        state.key_sources = sources;
-                        state.sync_process_cache(cx);
-                    }
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
+            |_, _| {},
         );
-        cx.notify();
     }
 
     /// Ativa `allow_env_keys` mediante confirmação explícita do usuário e adiciona provedores
@@ -2766,43 +3375,24 @@ impl AppState {
                 profiles.push(Profile::from_preset(&new_id(), preset.id));
             }
         }
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
-            self.save_prefs(cx);
-        }
-        self.profiles = profiles.clone();
-        self.sync_process_cache(cx);
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
+        self.set_profiles_and_sync_emptied(profiles, cx);
         let settings = self.settings.clone();
         let lang = self.lang;
-        self.run_bg(
+        self.run_key_sources_refresh(
             cx,
-            move |b| {
+            move |b, profiles| {
                 b.storage
                     .save_settings(&settings)
                     .map_err(|e| e.to_string())?;
                 b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, true))
+                    .save_profiles(profiles.to_vec())
+                    .map_err(|e| e.to_string())
             },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => {
-                        state.key_sources = sources;
-                        state.sync_process_cache(cx);
-                        let text = tx(lang, "ui.env_keys_enabled").to_string();
-                        state.notify_user(text, cx);
-                    }
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
+            move |state, cx| {
+                let text = tx(lang, "ui.env_keys_enabled").to_string();
+                state.notify_user(text, cx);
             },
         );
-        cx.notify();
     }
 }
 
@@ -3063,6 +3653,7 @@ mod tests {
         let stale_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "stale result".into(),
+                truncated: false,
                 profile_id: Some("p1".into()),
                 model: Some("m1".into()),
                 ms: 42,
@@ -3075,6 +3666,7 @@ mod tests {
             redactions: Vec::new(),
             redacted_files: Vec::new(),
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -3097,6 +3689,7 @@ mod tests {
         let fresh_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "fresh result".into(),
+                truncated: false,
                 profile_id: Some("p2".into()),
                 model: Some("m2".into()),
                 ms: 120,
@@ -3109,6 +3702,7 @@ mod tests {
             redactions: Vec::new(),
             redacted_files: Vec::new(),
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         let out = state.apply_enhance_outcome(
             3,
@@ -3151,6 +3745,41 @@ mod tests {
         };
         assert!(!state.apply_live_vars(gen1, vars1));
         assert_eq!(state.live_vars, vars2);
+    }
+
+    #[test]
+    fn out_of_order_key_sources_are_dropped() {
+        let mut state = AppState::new();
+        state.profiles_gen = 1;
+        let gen1 = state.profiles_gen;
+        state.profiles_gen = 2;
+        let gen2 = state.profiles_gen;
+
+        let sources2 = HashMap::from([("p1".to_string(), KeySource::Secret)]);
+        assert!(state.apply_key_sources(gen2, sources2.clone()));
+        assert_eq!(state.key_sources, sources2);
+
+        let sources1 = HashMap::from([("p1".to_string(), KeySource::Env)]);
+        assert!(!state.apply_key_sources(gen1, sources1));
+        assert_eq!(state.key_sources, sources2);
+    }
+
+    #[test]
+    fn sync_chain_user_emptied_reports_only_transitions() {
+        let mut state = AppState::new();
+        assert!(!state.prefs.chain_user_emptied);
+
+        assert!(!state.sync_chain_user_emptied(false));
+        assert!(!state.prefs.chain_user_emptied);
+
+        assert!(state.sync_chain_user_emptied(true));
+        assert!(state.prefs.chain_user_emptied);
+
+        assert!(!state.sync_chain_user_emptied(true));
+        assert!(state.prefs.chain_user_emptied);
+
+        assert!(state.sync_chain_user_emptied(false));
+        assert!(!state.prefs.chain_user_emptied);
     }
 
     #[test]
@@ -3242,6 +3871,7 @@ mod tests {
             profile_id: None,
             ms: 250,
             bypassed: false,
+            truncated: false,
             quick: QuickSel::Auto,
             fell_back: None,
             secrets: 0,
@@ -3249,6 +3879,7 @@ mod tests {
             redactions: Vec::new(),
             notes: Vec::new(),
             redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
         }
     }
 
@@ -3362,30 +3993,200 @@ mod tests {
 
     #[test]
     fn history_pagination_truncates_and_sets_has_more() {
-        let mk = |id| Entry {
+        let mk = |id| EntrySummary {
             id,
             created_ms: id,
             project: None,
             model: "m".into(),
-            profile_id: "p".into(),
-            style: "balanced".into(),
-            original: "o".into(),
-            enhanced: "e".into(),
-            duration_ms: 10,
+            original_preview: "o".into(),
         };
-        let mut exact: Vec<Entry> = (0..100).map(mk).collect();
+        let mut exact: Vec<EntrySummary> = (0..100).map(mk).collect();
         assert!(!AppState::history_page_truncate(
             &mut exact,
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(exact.len(), 100);
 
-        let mut extra: Vec<Entry> = (0..101).map(mk).collect();
+        let mut extra: Vec<EntrySummary> = (0..101).map(mk).collect();
         assert!(AppState::history_page_truncate(
             &mut extra,
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(extra.len(), 100);
+    }
+
+    #[test]
+    fn next_history_page_query_uses_keyset_for_chronological_and_offset_for_fts() {
+        let mut state = AppState::new();
+        state.history = vec![
+            EntrySummary {
+                id: 10,
+                created_ms: 2000,
+                project: Some("c:/work/app".into()),
+                model: "gpt-4.1-mini".into(),
+                original_preview: "first".into(),
+            },
+            EntrySummary {
+                id: 9,
+                created_ms: 1500,
+                project: Some("c:/work/app".into()),
+                model: "gpt-4.1-mini".into(),
+                original_preview: "second".into(),
+            },
+        ];
+        state.history_project = Some("c:/work/app".into());
+        state.history_model = Some("gpt-4.1-mini".into());
+
+        let chronological = state.next_history_page_query();
+        assert_eq!(chronological.before, Some((1500, 9)));
+        assert_eq!(chronological.offset, 0);
+        assert_eq!(chronological.limit, AppState::HISTORY_PAGE_SIZE + 1);
+        assert_eq!(chronological.text, None);
+
+        state.history_query = "login".into();
+        let fts = state.next_history_page_query();
+        assert_eq!(fts.before, None);
+        assert_eq!(fts.offset, 2);
+        assert_eq!(fts.text.as_deref(), Some("login"));
+    }
+
+    #[test]
+    fn history_detail_gen_discards_stale_responses() {
+        let mut state = AppState::new();
+        state.history_selected = Some(2);
+        state.history_detail_gen = 5;
+
+        let stale = Entry {
+            id: 2,
+            created_ms: 100,
+            project: None,
+            model: "m".into(),
+            profile_id: "p".into(),
+            style: "balanced".into(),
+            original: "old".into(),
+            enhanced: "enh".into(),
+            duration_ms: 10,
+        };
+        assert!(!state.apply_history_detail_for_gen(4, stale.clone()));
+        assert!(state.history_detail.is_none());
+
+        let wrong_id = Entry {
+            id: 1,
+            ..stale.clone()
+        };
+        assert!(!state.apply_history_detail_for_gen(5, wrong_id));
+        assert!(state.history_detail.is_none());
+
+        assert!(state.apply_history_detail_for_gen(5, stale.clone()));
+        assert_eq!(state.history_detail, Some(stale));
+    }
+
+    #[test]
+    fn stream_batcher_coalesces_deltas_within_30ms_and_resets_immediately() {
+        let mut batcher = StreamBatcher::default();
+        let t0 = std::time::Instant::now();
+        // Primeiro delta libera imediatamente.
+        assert!(batcher.push(StreamEvent::Delta("A".into()), t0));
+        assert_eq!(batcher.take_batch(t0), vec![StreamEvent::Delta("A".into())]);
+
+        // Rajada dentro da janela de 30 ms é acumulada em um único delta.
+        let t1 = t0 + Duration::from_millis(5);
+        assert!(!batcher.push(StreamEvent::Delta("B".into()), t1));
+        assert!(!batcher.push(StreamEvent::Delta("C".into()), t1));
+        let t2 = t0 + Duration::from_millis(31);
+        assert!(batcher.push(StreamEvent::Delta("D".into()), t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("BCD".into())]
+        );
+
+        // Reset descarta delta pendente e sinaliza flush imediato.
+        assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
+        assert!(batcher.push(StreamEvent::Reset, t2));
+        assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+    }
+
+    #[test]
+    fn streaming_state_handles_deltas_fallback_reset_and_cancel_restoration() {
+        let mut state = AppState::new();
+        let previous = sample_enhanced("anterior", "orig");
+        state.undo.push(UndoEntry {
+            text: "novo".into(),
+            result: Some(previous.clone()),
+        });
+        state.enhance_gen = 7;
+        state.phase = Phase::Calling;
+
+        assert!(state.apply_stream_events(
+            7,
+            &[
+                StreamEvent::Started {
+                    profile_id: "p1".into(),
+                    model: "sonnet".into(),
+                },
+                StreamEvent::Delta("parcial".into()),
+            ]
+        ));
+        assert_eq!(state.stream.as_ref().unwrap().text, "parcial");
+
+        // Fallback reseta buffer e atualiza modelo.
+        assert!(state.apply_stream_events(
+            7,
+            &[
+                StreamEvent::Reset,
+                StreamEvent::Started {
+                    profile_id: "p2".into(),
+                    model: "gpt-4.1".into(),
+                },
+                StreamEvent::Delta("limpo".into()),
+            ]
+        ));
+        assert_eq!(state.stream.as_ref().unwrap().model, "gpt-4.1");
+        assert_eq!(state.stream.as_ref().unwrap().text, "limpo");
+
+        // Cancelar limpa o stream e restaura o resultado anterior do undo.
+        state.begin_cancel_enhance();
+        assert!(state.stream.is_none());
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert_eq!(state.result, Some(previous));
+    }
+
+    #[test]
+    fn truncated_outcome_preserves_visible_result_with_flag() {
+        let mut state = AppState::new();
+        state.enhance_gen = 3;
+        state.phase = Phase::Calling;
+        let outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Texto parcial salvo".into(),
+                truncated: true,
+                profile_id: Some("p1".into()),
+                model: Some("sonnet".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 420,
+            }),
+            labels: HashMap::from([("p1".into(), "Claude".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "orig".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
+            telemetry: None,
+        };
+        let out = state.apply_enhance_outcome(
+            3,
+            &outcome,
+            &ContextBlock::default(),
+            "orig".into(),
+            QuickSel::Auto,
+            Lang::PtBr,
+        );
+        assert!(out.is_some());
+        assert_eq!(state.phase, Phase::Done);
+        assert!(state.has_visible_result());
+        assert!(state.result.as_ref().unwrap().truncated);
+        assert_eq!(state.result.as_ref().unwrap().text, "Texto parcial salvo");
     }
 
     #[test]
@@ -3423,6 +4224,7 @@ mod tests {
         let stale_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "stale".into(),
+                truncated: false,
                 profile_id: None,
                 model: None,
                 ms: 10,
@@ -3435,6 +4237,7 @@ mod tests {
             redactions: Vec::new(),
             redacted_files: vec![stale_guard],
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -3459,6 +4262,7 @@ mod tests {
         let fresh_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "fresh".into(),
+                truncated: false,
                 profile_id: None,
                 model: None,
                 ms: 20,
@@ -3471,6 +4275,7 @@ mod tests {
             redactions: Vec::new(),
             redacted_files: vec![live_guard],
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state

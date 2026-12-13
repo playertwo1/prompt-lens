@@ -145,7 +145,7 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
 
 /// Resultado de `request_backend`: imediato (warm restore) ou assíncrono (cold start / em curso).
 pub enum BackendLoad {
-    Warm(Arc<Backend>, Snapshot),
+    Warm(Arc<Backend>, Box<Snapshot>),
     Pending(Receiver<Result<(Arc<Backend>, Snapshot), String>>),
 }
 
@@ -199,7 +199,7 @@ pub fn request_backend(cx: &mut App) -> BackendLoad {
         .0
         .begin_load(clear_snapshot_warnings)
     {
-        LoadStep::Warm(backend, snapshot) => BackendLoad::Warm(backend, snapshot),
+        LoadStep::Warm(backend, snapshot) => BackendLoad::Warm(backend, Box::new(snapshot)),
         LoadStep::Start(generation, rx) => {
             spawn_backend_open(cx, generation, false);
             BackendLoad::Pending(rx)
