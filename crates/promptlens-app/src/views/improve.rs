@@ -5,8 +5,9 @@ use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    composer_card, delivery_bar, failure_view, fallback_log, level_summary, progress_view,
-    quick_pills, result_badge, result_card, secrets_banner, setup_card, structure_label, style_key,
+    composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
+    level_summary, paste_recovery_banner, progress_view, quick_pills, result_badge, result_card,
+    secrets_banner, setup_card, structure_label, style_key,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -592,6 +593,7 @@ fn right_column(
             .flex_1()
             .min_h_0()
             .gap(px(8.))
+            .children(dropped_attachments_banner(this, ui, s, cx))
             .children(secrets_banner(this, ui, s, cx))
             .children(fallback_log(ui, s))
             .child(
@@ -713,6 +715,7 @@ fn right_column(
                         }),
                 ),
         )
+        .children(paste_recovery_banner(this, ui, s, cx))
         .child(body)
         .child(
             div()
