@@ -308,6 +308,8 @@ fn map_transport_error(e: reqwest::Error) -> LlmError {
     }
 }
 
+pub use reqwest::Client as HttpClient;
+
 /// Cliente `reqwest` com `rustls` (sem proxy do sistema por padrão do build; sem redirecionamentos
 /// para outros hosts, pois a chave iria junto no cabeçalho).
 pub fn build_client() -> Result<reqwest::Client, LlmError> {
