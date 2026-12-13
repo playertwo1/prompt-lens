@@ -74,6 +74,11 @@ fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
+        .on_hover(cx.listener(|this, &hovered, window, cx| {
+            if hovered {
+                this.mini_expand(window, cx);
+            }
+        }))
         .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
         .into_any_element()
 }
@@ -284,7 +289,6 @@ fn footer(
     let p = ui.p;
     let bar = div()
         .flex()
-        .flex_wrap()
         .items_center()
         .flex_none()
         .gap(px(6.))

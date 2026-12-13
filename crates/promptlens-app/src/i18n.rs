@@ -33,6 +33,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     // --- modo mini ---
     ("ui.mini_mode", "Modo Mini", "Mini mode"),
     ("ui.mini_button", "Mini", "Mini"),
+    (
+        "ui.mini_peek",
+        "Passe o mouse para abrir o PromptLens",
+        "Hover to open PromptLens",
+    ),
     ("ui.mini_auto_hide", "Auto-ocultar", "Auto-hide"),
     ("ui.mini_pin", "Fixar", "Pin"),
     (
@@ -43,11 +48,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.mini_enhance", "Melhorar", "Enhance"),
     ("ui.mini_paste", "Colar", "Paste"),
     ("ui.mini_working", "Melhorando…", "Enhancing…"),
-    (
-        "ui.mini_peek",
-        "Passe o mouse para abrir o PromptLens",
-        "Hover to open PromptLens",
-    ),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
     (
@@ -96,6 +96,40 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.warnings_summary",
         "{first} (+{more} avisos)",
         "{first} (+{more} more warnings)",
+    ),
+    // --- bandeja e avisos de inicialização ---
+    ("ui.tray_open", "Abrir PromptLens", "Open PromptLens"),
+    (
+        "ui.tray_toggle",
+        "Alternar Flutuante / Janela",
+        "Toggle Floating / Window",
+    ),
+    ("ui.tray_mini", "Modo Mini", "Mini mode"),
+    ("ui.tray_exit", "Sair", "Exit"),
+    (
+        "ui.warn_hotkey_invalid",
+        "Atalho configurado inválido ({error}). Usando {fallback}.",
+        "Invalid configured shortcut ({error}). Using {fallback}.",
+    ),
+    (
+        "ui.warn_hotkey_fallback",
+        "O atalho {requested} estava ocupado ({error}). Usando {active}.",
+        "Shortcut {requested} was in use ({error}). Using {active}.",
+    ),
+    (
+        "ui.warn_hotkey_failed",
+        "Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja.",
+        "No global shortcut could be registered ({error}). Use the tray icon.",
+    ),
+    (
+        "ui.hotkey_rebind_unavailable",
+        "o registro de atalhos globais não está disponível",
+        "global shortcut registration is unavailable",
+    ),
+    (
+        "ui.paste_win32_unavailable",
+        "janela do Windows indisponível",
+        "Windows window handle unavailable",
     ),
     // --- entrega ---
     ("ui.paste_back", "Colar de volta", "Paste back"),
@@ -197,6 +231,17 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.effort_high", "High", "High"),
     ("ui.model_custom", "Outro…", "Other…"),
     ("ui.subscription", "Assinatura", "Subscription"),
+    (
+        "ui.save_quick_prompt",
+        "Salvar como Quick Prompt",
+        "Save as Quick Prompt",
+    ),
+    (
+        "ui.ctx_budget_chars",
+        "~{used}k / {budget}k tokens ({chars} chars)",
+        "~{used}k / {budget}k tokens ({chars} chars)",
+    ),
+    ("ui.ctx_item_tokens", "~{tokens}t", "~{tokens}t"),
     // --- modos rápidos e skills ---
     ("ui.mode_auto", "Auto", "Auto"),
     ("ui.mode_bugfix", "Bug Fix", "Bug Fix"),
@@ -393,6 +438,19 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Run `{cmd}` in your terminal to sign in.",
     ),
     ("ui.cli_missing", "Não encontrado", "Not found"),
+    ("ui.move_up", "Subir", "Move up"),
+    ("ui.move_down", "Descer", "Move down"),
+    ("ui.custom_command", "Comando da CLI", "CLI command"),
+    (
+        "ui.rule_needs_project",
+        "Escolha um projeto para criar regras só dele.",
+        "Pick a project to create project-only rules.",
+    ),
+    (
+        "ui.history_pick",
+        "Selecione um item para ver o detalhe.",
+        "Select an item to see its details.",
+    ),
     (
         "ui.setup_title",
         "Configure um provedor para começar",
@@ -469,8 +527,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Adicionar provedor (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)",
         "Add provider (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, LM Studio...)",
     ),
-    ("ui.move_up", "Subir", "Move up"),
-    ("ui.move_down", "Descer", "Move down"),
     (
         "ui.key_ok",
         "Windows Credential Manager",
@@ -511,14 +567,9 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.save_provider", "Salvar provedor", "Save provider"),
     ("ui.remove", "Remover", "Remove"),
     ("ui.edit", "Editar", "Edit"),
-    ("ui.custom_command", "Comando da CLI", "CLI command"),
     // --- regras e estruturas ---
     ("ui.all_projects", "Todos os projetos", "All projects"),
-    (
-        "ui.rule_needs_project",
-        "Escolha um projeto para criar regras só dele.",
-        "Pick a project to create project-only rules.",
-    ),
+    ("ui.built_in", "Embutida", "Built-in"),
     ("ui.struct_name", "Nome da estrutura", "Structure name"),
     // --- histórico ---
     ("ui.search_history", "Buscar no histórico", "Search history"),
@@ -529,11 +580,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.history_empty",
         "Ainda não há nada aqui.",
         "Nothing here yet.",
-    ),
-    (
-        "ui.history_pick",
-        "Selecione um item para ver o detalhe.",
-        "Select an item to see its details.",
     ),
     ("ui.ago_now", "agora", "now"),
     ("ui.ago_min", "há {n} min", "{n} min ago"),
@@ -650,6 +696,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Shared sync file",
     ),
     (
+        "ui.sync_path_placeholder",
+        r"C:\Users\você\OneDrive\PromptLens\sync.json",
+        r"C:\Users\you\OneDrive\PromptLens\sync.json",
+    ),
+    (
         "ui.sync_note",
         "Regras e estruturas, por data de alteração. Chaves de API nunca são sincronizadas.",
         "Rules and structures, newest change wins. API keys are never synced.",
@@ -682,7 +733,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Capturar texto selecionado ao abrir",
         "Capture selected text on open",
     ),
-    ("ui.auto_enhance", "Modo Auto-enhance", "Auto-enhance mode"),
     (
         "ui.external_terminal",
         "Terminal externo",
@@ -968,10 +1018,11 @@ mod tests {
         );
     }
 
-    fn collect_ui_keys_in_sources() -> Vec<(String, String)> {
+    fn collect_used_ui_keys() -> (BTreeSet<String>, Vec<String>) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut stack = vec![dir];
-        let mut found = Vec::new();
+        let mut used = BTreeSet::new();
+        let mut missing = Vec::new();
         while let Some(path) = stack.pop() {
             for entry in std::fs::read_dir(path).unwrap().flatten() {
                 let p = entry.path();
@@ -993,35 +1044,31 @@ mod tests {
                     if key.chars().all(|c| {
                         c.is_ascii_lowercase() || c == '_' || c == '.' || c.is_ascii_digit()
                     }) {
-                        found.push((p.display().to_string(), key.to_string()));
+                        used.insert(key.to_string());
+                        if find(key).is_none() {
+                            missing.push(format!("{}: {key}", p.display()));
+                        }
                     }
                     rest = &after[end..];
                 }
             }
         }
-        found
+        (used, missing)
     }
 
     #[test]
     fn every_ui_key_used_in_the_sources_exists() {
-        let missing: Vec<String> = collect_ui_keys_in_sources()
-            .into_iter()
-            .filter(|(_, key)| find(key).is_none())
-            .map(|(file, key)| format!("{file}: {key}"))
-            .collect();
+        let (_, missing) = collect_used_ui_keys();
         assert!(missing.is_empty(), "chaves sem tradução: {missing:?}");
     }
 
     #[test]
-    fn every_table_ui_key_is_used_in_the_sources() {
-        let used: BTreeSet<String> = collect_ui_keys_in_sources()
-            .into_iter()
-            .map(|(_, key)| key)
-            .collect();
+    fn every_ui_key_in_table_is_used_in_sources() {
+        let (used, _) = collect_used_ui_keys();
         let unused: Vec<&str> = TABLE
             .iter()
-            .map(|(key, _, _)| *key)
-            .filter(|key| !used.contains(*key))
+            .map(|(k, _, _)| *k)
+            .filter(|k| !used.contains(*k))
             .collect();
         assert!(unused.is_empty(), "chaves sem uso em TABLE: {unused:?}");
     }

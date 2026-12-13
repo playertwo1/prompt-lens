@@ -75,6 +75,7 @@ Superfícies neutras **carbono/grafite** sem tom azulado, separadas por hairline
 | `card` | `#17171C` | `#FFFFFF` | Cards, composer, caixa de resultado |
 | `hover` | `#202027` | `#E4E4E7` | Hover em linhas, pills e itens de lista |
 | `border` | `#27272F` | `#E4E4E7` | Bordas `1px` e divisórias hairline |
+| `border-control` | `#63636E` | `#76767F` | Contornos interativos `>= 3:1` (inputs, checkboxes, toggles, keycaps, botões secundários) |
 | `on-surface` / `on-card` / `on-sidebar` | `#F4F4F5` | `#18181B` | Texto principal e títulos |
 | `text-secondary` | `#A1A1AA` | `#52525B` | Labels, metadados, atalhos |
 | `text-muted` | `#8E8E99` | `#63636D` | Metadados discretos, placeholders e texto desabilitado |
