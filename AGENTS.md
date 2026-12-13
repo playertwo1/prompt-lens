@@ -26,8 +26,9 @@ pre-commit run --all-files
 
 - `cargo-fmt` runs `cargo fmt --all -- --check` when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `rustfmt.toml`, or `rust-toolchain.toml`.
 - `cargo-clippy` runs via `scripts/precommit_clippy.py` (`language: python`), so it works in native Windows PowerShell without requiring `sh` or `uname`. On Windows (`win32`, `msys`, `cygwin`) it checks `--workspace`; on Linux, macOS, and WSL Linux shells it checks `-p promptlens-core -p promptlens-platform`. It triggers when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `Cargo.lock`, or `rust-toolchain.toml`.
+- `no-crate-wide-allow` blocks crate-wide `#![allow(...)]` and `#![cfg_attr(..., allow(...))]` attributes in `.rs` files.
 
-Both hooks run in strict mode (`cargo-fmt` and `cargo-clippy`) and fail with a non-zero exit code on any formatting or lint violation. Do not bypass hooks with `--no-verify`.
+All three hooks run in strict mode (`cargo-fmt`, `cargo-clippy`, and `no-crate-wide-allow`) and fail with a non-zero exit code on any formatting, lint, or crate-wide `#![allow(...)]` violation. Do not bypass hooks with `--no-verify`.
 
 ## Local Verification Commands (CI Parity)
 
@@ -88,10 +89,16 @@ Tagging `vX.Y.Z` runs `.github/workflows/release.yml`; the tag must match `[work
 ## Lint Hygiene Rules
 
 - Workspace lints are configured centrally in `[workspace.lints]` in `Cargo.toml` and inherited via `[lints] workspace = true` in every crate manifest.
-- Do not add crate-wide `#![allow(...)]` suppressions. If an intentional stub requires suppression, use a narrow item-level `#[expect(..., reason = "...")]` attribute.
+- Do not add crate-wide `#![allow(...)]` or `#![cfg_attr(..., allow(...))]` suppressions. If an intentional stub requires suppression, use a narrow item-level `#[expect(..., reason = "...")]` attribute. To run the same check locally across all tracked Rust files:
+
+  ```bash
+  git grep -En '^[[:space:]]*#[[:space:]]*![[:space:]]*\[[[:space:]]*(allow|cfg_attr[[:space:]]*\(.*,[[:space:]]*allow)[[:space:]]*\(' -- '*.rs'
+  ```
+
+  (Expected output: no matches, exit code `1`.)
 - Keep `Cargo.lock` unchanged unless dependencies are intentionally added or updated.
 
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries or files over 500 KB) run alongside it.
+- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it.

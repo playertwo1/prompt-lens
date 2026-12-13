@@ -14,3 +14,9 @@ repos:
         language: python
         files: '(^|/)Cargo\.toml$|^Cargo\.lock$|^rust-toolchain\.toml$|\.rs$'
         pass_filenames: false
+
+      - id: no-crate-wide-allow
+        name: forbid crate-wide #![allow(...)]
+        entry: '^[ \t]*#[ \t]*![ \t]*\[[ \t]*(allow|cfg_attr[ \t]*\(.*,[ \t]*allow)[ \t]*\('
+        language: pygrep
+        types: [rust]
