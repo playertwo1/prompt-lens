@@ -449,6 +449,8 @@ pub enum StateEvent {
     Appearance,
     /// Configurações lidas do disco (preencher os campos de texto da aba Configurações).
     Loaded,
+    /// Uma melhoria começou: a view raiz reconcilia o foco quando o composer é desmontado.
+    EnhanceStarted,
     /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
     EnhanceFinished,
 }
@@ -1792,6 +1794,7 @@ impl AppState {
             self.clis.clone(),
             self.attachments.clone(),
         );
+        cx.emit(StateEvent::EnhanceStarted);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let gathered = match preview {
