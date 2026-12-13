@@ -394,12 +394,16 @@ mod tests {
         };
         let snap = backend.snapshot();
         assert!(
-            snap.warnings.iter().any(|w| w.starts_with("rules:")),
+            snap.warnings.iter().any(|w| {
+                w.domain == StorageDomain::Rules && w.kind == StorageWarningKind::Json
+            }),
             "{:?}",
             snap.warnings
         );
         assert!(
-            snap.warnings.iter().any(|w| w.starts_with("quick:")),
+            snap.warnings.iter().any(|w| {
+                w.domain == StorageDomain::Quick && w.kind == StorageWarningKind::Json
+            }),
             "{:?}",
             snap.warnings
         );

@@ -1939,8 +1939,11 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>("{RAW_OS_ERR_SENTINEL").unwrap_err(),
             )
         };
-        let sql_err =
-            || promptlens_core::storage::history::History::open(&std::env::temp_dir()).unwrap_err();
+        let sql_err = || {
+            promptlens_core::storage::history::History::open(&std::env::temp_dir())
+                .err()
+                .expect("opening a directory as SQLite history should fail")
+        };
         let variants: Vec<StorageError> = vec![
             io_err(),
             json_err(),
