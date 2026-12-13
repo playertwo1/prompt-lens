@@ -485,6 +485,7 @@ mod tests {
             branch: Some("feat/x".into()),
             workspace: Some("prompt-lens".into()),
             clipboard: Some("diff".into()),
+            ..Default::default()
         };
         let started = Instant::now();
         let run = run_quick(&p, &vars);

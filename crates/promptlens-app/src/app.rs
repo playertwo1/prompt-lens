@@ -1455,6 +1455,7 @@ impl PromptLens {
         self.st.update(cx, |s, _| {
             s.result = None;
             s.phase = Phase::Idle;
+            s.captured_selection = (!text.is_empty()).then(|| text.to_string());
         });
         self.set_composer(text, window, cx);
     }

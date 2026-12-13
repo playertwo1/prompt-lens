@@ -811,8 +811,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_title", "Quick Prompts", "Quick Prompts"),
     (
         "ui.quick_sub",
-        "Snippets prontos disparados na hora, sem LLM e sem rede. Variáveis: {{branch}}, {{workspace}}, {{clipboard}}.",
-        "Ready-made snippets fired instantly, no LLM and no network. Variables: {{branch}}, {{workspace}}, {{clipboard}}.",
+        "Snippets prontos disparados na hora, sem LLM e sem rede. Variáveis: {{branch}}, {{workspace}}, {{clipboard}}, {{date}}, {{time}}, {{datetime}}, {{selection}}, {{cursor}}.",
+        "Ready-made snippets fired instantly, no LLM and no network. Variables: {{branch}}, {{workspace}}, {{clipboard}}, {{date}}, {{time}}, {{datetime}}, {{selection}}, {{cursor}}.",
     ),
     ("ui.quick_new", "Novo snippet", "New snippet"),
     ("ui.quick_new_folder", "Nova pasta", "New folder"),
@@ -835,6 +835,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_folder_label", "Pasta", "Folder"),
     ("ui.quick_folder_name", "Nome da pasta", "Folder name"),
     ("ui.quick_title_label", "Título", "Title"),
+    (
+        "ui.quick_insert_placeholder",
+        "Inserir marcador",
+        "Insert placeholder",
+    ),
     ("ui.quick_text_label", "Texto do snippet", "Snippet text"),
     (
         "ui.quick_slot_label",
