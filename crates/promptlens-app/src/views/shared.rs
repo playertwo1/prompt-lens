@@ -755,7 +755,7 @@ pub fn paste_recovery_banner(
                             ui.l.t("ui.copy"),
                             this.focus.get("copy-paste-recovery", cx),
                         )
-                        .on_activate(cx, |this, _window, cx| this.copy_delivery(cx)),
+                        .on_activate(cx, |this, window, cx| this.copy_delivery(window, cx)),
                     ),
             )
             .into_any_element(),
@@ -1704,7 +1704,7 @@ pub fn delivery_bar(
             )
             .flex_none()
             .when(enabled, |d| {
-                d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))
+                d.on_activate(cx, |this, window, cx| this.copy_delivery(window, cx))
             }),
         )
         .child(
