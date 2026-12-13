@@ -636,6 +636,7 @@ pub fn model_indicator(
     };
     div()
         .id("model-indicator")
+        .flex_1()
         .min_w_0()
         .max_w_full()
         .tooltip(move |window, cx| {
@@ -650,9 +651,9 @@ pub fn model_indicator(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(this.focus.get("model-indicator", cx), p)
-        .child(div().size(px(6.)).rounded(px(9999.)).bg(dot))
+        .child(div().size(px(6.)).flex_none().rounded(px(9999.)).bg(dot))
         .child(ui.micro(text).min_w_0().truncate())
-        .child(ui.micro("⚙").text_color(p.muted()))
+        .child(ui.micro("⚙").flex_none().text_color(p.muted()))
         .on_activate(cx, |this, window, cx| {
             this.open_workbench_at(Tab::Models, window, cx)
         })
