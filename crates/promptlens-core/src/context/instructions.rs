@@ -138,6 +138,18 @@ fn is_unconditional(fm: &Frontmatter) -> bool {
             .any(|g| g == "*" || g == "**" || g == "**/*")
 }
 
+fn compile_scoped_globs(globs: &[String]) -> globset::GlobSet {
+    let mut builder = globset::GlobSetBuilder::new();
+    for g in globs {
+        if let Ok(glob) = globset::Glob::new(g) {
+            builder.add(glob);
+        }
+    }
+    builder
+        .build()
+        .unwrap_or_else(|_| globset::GlobSet::empty())
+}
+
 #[derive(Debug, Clone)]
 pub struct ScopedRule {
     pub path: String,
@@ -145,20 +157,14 @@ pub struct ScopedRule {
     pub content: String,
     pub secrets_masked: usize,
     pub masked_secrets: Vec<RedactionEntry>,
+    matcher: globset::GlobSet,
 }
 
 /// Regras com `globs` que casam com algum dos caminhos (máx. 4).
 pub fn match_scoped_rules<'a>(scoped: &'a [ScopedRule], paths: &[String]) -> Vec<&'a ScopedRule> {
-    use globset::Glob;
     let mut out = Vec::new();
     for rule in scoped {
-        let matched = rule.globs.iter().any(|g| {
-            Glob::new(g).is_ok_and(|glob| {
-                let m = glob.compile_matcher();
-                paths.iter().any(|p| m.is_match(p))
-            })
-        });
-        if matched {
+        if !rule.matcher.is_empty() && paths.iter().any(|p| rule.matcher.is_match(p)) {
             out.push(rule);
             if out.len() >= MAX_SCOPED_MATCHES {
                 break;
@@ -406,12 +412,14 @@ pub(super) fn read_project_rules_with_mask(
                     .with_redactions(n, entries),
             );
         } else {
+            let matcher = compile_scoped_globs(&fm.globs);
             out.scoped.push(ScopedRule {
                 path: rel.clone(),
                 globs: fm.globs,
                 content: cap(&fm.body, MAX_MODULAR_CHARS),
                 secrets_masked: n,
                 masked_secrets: entries,
+                matcher,
             });
         }
     }

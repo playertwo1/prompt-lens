@@ -536,12 +536,20 @@ fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
         })
         .collect()
 }
+struct PersonalCapabilities {
+    capabilities: Vec<Capability>,
+    masked: usize,
+}
+
+type PersonalCacheKey = (PathBuf, bool);
+type PersonalCache = HashMap<PersonalCacheKey, (Instant, Arc<PersonalCapabilities>)>;
 type TrigramCache = HashMap<PathBuf, (Instant, Arc<Mutex<TrigramIndex>>)>;
 
-/// Mantém o cache das partes estáticas e o índice incremental de trigramas entre coletas.
+/// Mantém o cache das partes estáticas, habilidades pessoais e o índice incremental de trigramas entre coletas.
 #[derive(Default)]
 pub struct ContextEngine {
     cache: Mutex<HashMap<CacheKey, (Instant, Arc<Static>)>>,
+    personal_cache: Mutex<PersonalCache>,
     trigrams: Mutex<TrigramCache>,
 }
 
@@ -573,6 +581,10 @@ impl ContextEngine {
     /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.trigrams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -645,6 +657,49 @@ impl ContextEngine {
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, (Instant::now(), Arc::clone(&st)));
         Ok(st)
+    }
+
+    fn personal_capabilities(
+        &self,
+        home: &Path,
+        mask_secrets: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<PersonalCapabilities>, Cancelled> {
+        self.personal_capabilities_at(home, mask_secrets, Instant::now(), cancel)
+    }
+
+    fn personal_capabilities_at(
+        &self,
+        home: &Path,
+        mask_secrets: bool,
+        now: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<PersonalCapabilities>, Cancelled> {
+        let key: PersonalCacheKey = (home.to_path_buf(), mask_secrets);
+        {
+            let mut cache = self
+                .personal_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            cache.retain(|_, (at, _)| now.saturating_duration_since(*at) < STATIC_KEEP);
+            if let Some((at, entry)) = cache.get(&key)
+                && now.saturating_duration_since(*at) < STATIC_TTL
+            {
+                return Ok(Arc::clone(entry));
+            }
+        }
+        let files = ecosystem::personal_files(home, cancel)?;
+        let (capabilities, masked) =
+            ecosystem::discover_capabilities_with_mask(home, &files, true, mask_secrets, cancel)?;
+        let entry = Arc::new(PersonalCapabilities {
+            capabilities,
+            masked,
+        });
+        self.personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (now, Arc::clone(&entry)));
+        Ok(entry)
     }
 
     fn trigram_index(&self, root: &Path) -> Arc<Mutex<TrigramIndex>> {
@@ -737,16 +792,9 @@ impl ContextEngine {
         let personal_caps = if opts.allow_personal_skills {
             match ecosystem::home_dir() {
                 Some(home) => {
-                    let files = ecosystem::personal_files(&home, cancel)?;
-                    let (caps, m) = ecosystem::discover_capabilities_with_mask(
-                        &home,
-                        &files,
-                        true,
-                        opts.mask_secrets,
-                        cancel,
-                    )?;
-                    masked += m;
-                    Some((home, caps))
+                    let cached = self.personal_capabilities(&home, opts.mask_secrets, cancel)?;
+                    masked += cached.masked;
+                    Some((home, cached))
                 }
                 None => None,
             }
@@ -757,13 +805,15 @@ impl ContextEngine {
         if let Some(st) = &st {
             capabilities = st.capabilities.clone();
         }
-        if let Some((_, caps)) = &personal_caps {
+        if let Some((_, cached)) = &personal_caps {
             let known: HashSet<String> = capabilities
                 .iter()
                 .map(|c| format!("{}:{}", c.kind.as_str(), c.name.to_lowercase()))
                 .collect();
             capabilities.extend(
-                caps.iter()
+                cached
+                    .capabilities
+                    .iter()
                     .filter(|c| {
                         !known.contains(&format!("{}:{}", c.kind.as_str(), c.name.to_lowercase()))
                     })
