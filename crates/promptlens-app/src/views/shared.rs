@@ -1298,13 +1298,167 @@ pub fn result_card(
         .into_any_element()
 }
 
+/// Selo do topo enquanto transmite ao vivo: `● Claude Code · Sonnet · 1.8s`.
+pub fn streaming_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    if !s.phase.busy() {
+        return None;
+    }
+    let st = s.stream.as_ref()?;
+    let p = ui.p;
+    let secs = format!("{:.1}s", st.started_at.elapsed().as_secs_f64());
+    let label = format!("{} · {secs}", st.model);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .child(div().size(px(6.)).rounded(px(9999.)).bg(p.primary()))
+            .child(ui.mono(label, TEXT_MICRO).text_color(p.text2()))
+            .into_any_element(),
+    )
+}
+
+/// Banner âmbar exibido quando a resposta parou no limite de tokens e o texto foi preservado.
+pub fn truncation_banner(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    let result = s.result.as_ref()?;
+    if !result.truncated {
+        return None;
+    }
+    let p = ui.p;
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(3.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .child(
+                ui.micro(ui.l.t("ui.truncated_title"))
+                    .text_color(p.warning())
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                ui.body_sm(ui.l.t("ui.truncated_desc"))
+                    .text_color(p.text2()),
+            )
+            .into_any_element(),
+    )
+}
+
 pub fn progress_view(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    show_cancel: bool,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
+    if s.phase == Phase::Calling
+        && let Some(stream) = &s.stream
+    {
+        let status_text = if stream.text.is_empty() {
+            ui.l.f("ui.calling", &[("model", &stream.model)])
+        } else {
+            ui.l.t("ui.streaming").to_string()
+        };
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.primary())
+                            .bg(p.primary_tint())
+                            .child(
+                                ui.micro(ui.l.t(s.quick.label_key()))
+                                    .text_color(p.primary()),
+                            ),
+                    )
+                    .child(ui.body_sm(status_text).text_color(p.text2())),
+            )
+            .when(show_cancel, |d| {
+                d.child(
+                    ui.btn_secondary(
+                        "cancel-enhance",
+                        ui.l.t("improve.cancel"),
+                        this.focus.get("cancel-enhance", cx),
+                    )
+                    .child(ui.kbd("Esc"))
+                    .on_activate(cx, |this, _window, cx| {
+                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                    }),
+                )
+            });
+
+        let content: AnyElement = if stream.text.is_empty() {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap(px(8.))
+                .py(px(12.))
+                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .child(
+                    ui.body_sm(ui.l.f("ui.calling", &[("model", &stream.model)]))
+                        .text_color(p.text2()),
+                )
+                .into_any_element()
+        } else {
+            let parsed = this.cached_markdown(&stream.text);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(markdown::render_parsed(p, &ui.fonts, &parsed))
+                .child(div().w(px(2.)).h(px(15.)).bg(p.primary()))
+                .into_any_element()
+        };
+
+        return div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(10.))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .p(px(14.))
+            .child(head)
+            .child(
+                div()
+                    .id("stream-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .into_any_element();
+    }
+
     let text = match &s.phase {
         Phase::Gathering => ui.l.t("ui.gathering").to_string(),
         _ => {
@@ -1331,17 +1485,19 @@ pub fn progress_view(
                 .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
                 .child(ui.text(text)),
         )
-        .child(
-            ui.btn_secondary(
-                "cancel-enhance",
-                ui.l.t("improve.cancel"),
-                this.focus.get("cancel-enhance", cx),
+        .when(show_cancel, |d| {
+            d.child(
+                ui.btn_secondary(
+                    "cancel-enhance",
+                    ui.l.t("improve.cancel"),
+                    this.focus.get("cancel-enhance", cx),
+                )
+                .child(ui.kbd("Esc"))
+                .on_activate(cx, |this, _window, cx| {
+                    this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                }),
             )
-            .child(ui.kbd("Esc"))
-            .on_activate(cx, |this, _window, cx| {
-                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-            }),
-        )
+        })
         .into_any_element()
 }
 

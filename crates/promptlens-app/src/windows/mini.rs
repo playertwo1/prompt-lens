@@ -8,7 +8,8 @@ use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     drag_region, dropped_attachments_banner, fallback_log_compact, model_indicator,
-    paste_recovery_banner, secrets_banner_compact, setup_card_compact, window_close,
+    paste_recovery_banner, secrets_banner_compact, setup_card_compact, truncation_banner,
+    window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -247,11 +248,27 @@ fn body(
         .bordered(false);
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     let status: Option<AnyElement> = if busy {
-        Some(
-            ui.micro(ui.l.t("ui.mini_working"))
-                .text_color(p.primary())
-                .into_any_element(),
-        )
+        if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
+            Some(
+                div()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.card())
+                    .px(px(10.))
+                    .py(px(8.))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(p.text())
+                    .child(st.text.clone())
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                ui.micro(ui.l.t("ui.mini_working"))
+                    .text_color(p.primary())
+                    .into_any_element(),
+            )
+        }
     } else if let Phase::Failed(message) = &s.phase {
         let full_error = message.clone();
         Some(
@@ -334,7 +351,8 @@ fn body(
         }))
         .children(paste_recovery_banner(this, ui, s, cx))
         .when(has_result, |d| {
-            d.children(dropped_attachments_banner(this, ui, s, cx))
+            d.children(truncation_banner(ui, s))
+                .children(dropped_attachments_banner(this, ui, s, cx))
                 .children(secrets_banner_compact(this, ui, s, cx))
                 .children(fallback_log_compact(ui, s))
         })

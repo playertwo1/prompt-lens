@@ -2634,6 +2634,7 @@ mod tests {
             redactions: Vec::new(),
             notes: Vec::new(),
             redacted_files: Vec::new(),
+            truncated: false,
             dropped_attachments: Vec::new(),
         });
         state.phase = Phase::Failed("HTTP 429".into());
@@ -2743,6 +2744,7 @@ mod tests {
                 profile_id: None,
                 ms: 100,
                 bypassed: false,
+                truncated: false,
                 quick: QuickSel::Auto,
                 fell_back: None,
                 secrets: 0,
