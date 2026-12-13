@@ -5,12 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: hygiene-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -20,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check tracked file sizes and disallowed binary extensions
+      - name: Check tracked file sizes, disallowed binaries, and crate-wide allow attributes
         shell: bash
         run: |
           set -euo pipefail
@@ -55,9 +56,12 @@ jobs:
             fi
           done < <(git ls-files -z)
 
-          if grep -Eq '^[[:space:]]*#!\[allow\(dead_code\)\]' crates/promptlens-app/src/main.rs; then
-            echo "::error file=crates/promptlens-app/src/main.rs::Crate-wide #![allow(dead_code)] is disallowed."
-            failed=1
-          fi
+          disallowed_allow_pattern='^[[:space:]]*#[[:space:]]*![[:space:]]*\[[[:space:]]*(allow|cfg_attr[[:space:]]*\(.*,[[:space:]]*allow)[[:space:]]*\('
+          while IFS= read -r -d '' file; do
+            while IFS=: read -r line_no matched_line; do
+              echo "::error file=${file},line=${line_no}::Crate-wide inner allow attribute is disallowed: ${matched_line}. Use a narrow item-level #[expect(..., reason = \"...\")] instead."
+              failed=1
+            done < <(grep -En "$disallowed_allow_pattern" "$file" || true)
+          done < <(git ls-files -z -- '*.rs')
 
           exit "$failed"
