@@ -99,7 +99,10 @@ fn preceding_var_name(text: &str, start: usize) -> Option<&str> {
     if candidate.len() >= 3
         && candidate.chars().any(|c| c.is_ascii_alphabetic())
         && !DASHED_KEY.is_match(candidate)
-        && !SECRET_PATTERNS_SET.is_match(candidate)
+        && !SECRET_PATTERNS_SET
+            .matches(candidate)
+            .into_iter()
+            .any(|idx| SECRET_PATTERNS[idx].is_match(candidate))
     {
         Some(candidate)
     } else {
@@ -264,9 +267,29 @@ const SECRET_PATTERN_SPECS: &[(&str, &str, bool)] = &[
 static SECRET_PATTERNS: LazyLock<Vec<Regex>> =
     LazyLock::new(|| SECRET_PATTERN_SPECS.iter().map(|(p, _, _)| re(p)).collect());
 
+/// Prefiltro literal ASCII (1:1 com `SECRET_PATTERN_SPECS`) que roda em SIMD
+/// antes de acionar cada regex individual em `SECRET_PATTERNS`.
 static SECRET_PATTERNS_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new(SECRET_PATTERN_SPECS.iter().map(|(p, _, _)| *p))
-        .unwrap_or_else(|e| panic!("RegexSet inválido em SECRET_PATTERNS: {e}"))
+    RegexSet::new([
+        r"(?-u:(?:sk|pk|rk)_(?:live|test)_)",
+        r"(?-u:gh[pousr]_)",
+        r"(?-u:github_pat_)",
+        r"(?-u:glpat-)",
+        r"(?-u:npm_)",
+        r"(?-u:AIza)",
+        r"(?-u:(?:AKIA|ASIA))",
+        r"(?-u:(?:xox[abprs]|xapp)-)",
+        r"(?-u:eyJ)",
+        r"(?-u:hf_)",
+        r"(?-u:xai-)",
+        r"(?-u:gsk_)",
+        r"(?-u:SG\.)",
+        r"(?-u:whsec_)",
+        r"(?-u:do[por]_v1_)",
+        r"(?-u::AA)",
+        r"(?-u:hooks\.slack\.com/services/)",
+    ])
+    .unwrap_or_else(|e| panic!("RegexSet inválido em SECRET_PATTERNS: {e}"))
 });
 
 const SECRET_WORD: &str = r"(?:(?:api|private|access|auth|encryption|signing)[_-]?key|token|secret|passw(?:or)?d|credential)";
@@ -292,7 +315,7 @@ static SECRET_QUOTED_SUFFIX: LazyLock<Regex> =
 static SECRET_ASSIGNMENT_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\A(["']?\s*[:=]\s*["']?)([^\s"',;]{6,})"#));
 
-const GIVEN: &str = r#"(?:["']?\]?\s*(?::\s*[A-Za-z_][A-Za-z0-9_.<>\[\]|? ]{0,40}?\s*=|:=|=>|[:=])|["']\s*,|["']?[\])]{0,2}\s*(?:\?\?|\|\||\bor\b))\s*"#;
+const GIVEN: &str = r#"(?:["']?\]?\s*(?::\s*[A-Za-z_][A-Za-z0-9_.<>\[\]|? ]{0,40}?\s*=|:=|=>|[:=])|["']\s*,|["']?[\])]{0,2}\s*(?:\?\?|\|\||\b(?i-u:or)\b))\s*"#;
 
 static SECRET_LITERAL_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     re_i(&format!(
