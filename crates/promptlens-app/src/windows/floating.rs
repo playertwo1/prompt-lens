@@ -17,6 +17,8 @@ use crate::views::shared::{
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
+const FLOATING_BANNERS_MAX_H: f32 = 180.0;
+
 pub fn render(
     this: &PromptLens,
     ui: &Ui,
@@ -177,17 +179,35 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 }
 
 fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let banners: Vec<AnyElement> = [
+        paste_recovery_banner(this, ui, s, cx),
+        truncation_banner(ui, s),
+        dropped_attachments_banner(this, ui, s, cx),
+        secrets_banner(this, ui, s, cx),
+        fallback_log(ui, s),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .gap(px(8.))
-        .children(paste_recovery_banner(this, ui, s, cx))
-        .children(truncation_banner(ui, s))
-        .children(dropped_attachments_banner(this, ui, s, cx))
-        .children(secrets_banner(this, ui, s, cx))
-        .children(fallback_log(ui, s))
+        .when(!banners.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("floating-result-banners")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(8.))
+                    .max_h(px(FLOATING_BANNERS_MAX_H))
+                    .overflow_y_scroll()
+                    .children(banners),
+            )
+        })
         .child(result_card(this, ui, s, cx))
         .into_any_element()
 }
@@ -285,4 +305,24 @@ fn footer_result(
                         .text_color(ui.p.muted()),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FLOATING_BANNERS_MAX_H;
+    use crate::theme::{FLOATING_MAX_HEIGHT, TITLEBAR_HEIGHT};
+
+    #[test]
+    fn floating_result_card_retains_at_least_200px_with_capped_banners() {
+        let header = TITLEBAR_HEIGHT + 4.0 + 1.0;
+        let body_py = 24.0;
+        let footer = 64.0;
+        let gap = 8.0;
+        let remaining =
+            FLOATING_MAX_HEIGHT - header - body_py - footer - gap - FLOATING_BANNERS_MAX_H;
+        assert!(
+            remaining >= 200.0,
+            "result_card remaining height {remaining}px < 200px floor"
+        );
+    }
 }

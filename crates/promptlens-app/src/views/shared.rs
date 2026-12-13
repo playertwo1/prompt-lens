@@ -692,6 +692,8 @@ fn format_redaction_entry(entry: &promptlens_core::context::secrets::RedactionEn
     }
 }
 
+const BANNER_DETAIL_MAX_H: f32 = 96.0;
+
 pub fn paste_recovery_banner(
     this: &PromptLens,
     ui: &Ui,
@@ -705,6 +707,7 @@ pub fn paste_recovery_banner(
         div()
             .flex()
             .flex_wrap()
+            .flex_none()
             .items_center()
             .justify_between()
             .gap(px(8.))
@@ -792,6 +795,9 @@ pub fn dropped_attachments_banner(
     let detail: Option<AnyElement> = if this.inspect_dropped {
         Some(
             div()
+                .id("dropped-attachments-detail")
+                .max_h(px(BANNER_DETAIL_MAX_H))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -805,7 +811,12 @@ pub fn dropped_attachments_banner(
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .child(ui.mono(item.path.clone(), TEXT_MICRO).text_color(p.text2()))
+                        .child(
+                            ui.mono(item.path.clone(), TEXT_MICRO)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.text2()),
+                        )
                         .child(
                             ui.mono(reason, TEXT_MICRO)
                                 .flex_none()
@@ -821,6 +832,7 @@ pub fn dropped_attachments_banner(
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap(px(4.))
             .px(px(12.))
             .py(px(8.))
@@ -917,6 +929,9 @@ pub fn secrets_banner(
             let lang = ui.l.lang();
             Some(
                 div()
+                    .id("secrets-banner-detail")
+                    .max_h(px(BANNER_DETAIL_MAX_H))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -947,8 +962,14 @@ pub fn secrets_banner(
                 result.masked_labels.join(", ")
             };
             Some(
-                ui.mono(names, TEXT_MICRO)
-                    .text_color(p.text2())
+                div()
+                    .id("secrets-banner-detail")
+                    .max_h(px(BANNER_DETAIL_MAX_H))
+                    .overflow_y_scroll()
+                    .pt(px(4.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .child(ui.mono(names, TEXT_MICRO).text_color(p.text2()))
                     .into_any_element(),
             )
         }
@@ -959,6 +980,7 @@ pub fn secrets_banner(
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap(px(4.))
             .px(px(12.))
             .py(px(8.))
@@ -1120,6 +1142,7 @@ pub fn fallback_log(ui: &Ui, s: &AppState) -> Option<AnyElement> {
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap(px(4.))
             .px(px(12.))
             .py(px(8.))
@@ -1132,16 +1155,25 @@ pub fn fallback_log(ui: &Ui, s: &AppState) -> Option<AnyElement> {
                     .text_color(p.warning())
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .children(failed.iter().map(|line| {
-                ui.mono(
-                    ui.l.f(
-                        "ui.fallback_line",
-                        &[("from", &line.from), ("reason", &line.reason), ("to", to)],
-                    ),
-                    TEXT_SMALL,
-                )
-                .text_color(p.text2())
-            }))
+            .child(
+                div()
+                    .id("fallback-log-detail")
+                    .max_h(px(BANNER_DETAIL_MAX_H))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(failed.iter().map(|line| {
+                        ui.mono(
+                            ui.l.f(
+                                "ui.fallback_line",
+                                &[("from", &line.from), ("reason", &line.reason), ("to", to)],
+                            ),
+                            TEXT_SMALL,
+                        )
+                        .text_color(p.text2())
+                    })),
+            )
             .into_any_element(),
     )
 }
