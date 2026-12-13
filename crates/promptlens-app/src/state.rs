@@ -1337,6 +1337,7 @@ impl AppState {
             let Ok(mut block) = gathered else {
                 let _ = this.update(cx, |state, cx| {
                     if state.finish_cancelled_for_gen(generation) {
+                        cx.emit(StateEvent::EnhanceFinished);
                         cx.notify();
                     }
                 });

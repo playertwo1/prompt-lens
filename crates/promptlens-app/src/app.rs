@@ -1215,7 +1215,9 @@ impl PromptLens {
                 if let (Some(hwnd), Some((cx_px, cy_px))) = (hwnd_of(window), cursor_pos())
                     && window_rect(hwnd).is_some_and(|rect| point_in_rect(cx_px, cy_px, rect))
                 {
-                    this.mini_collapse_task = None;
+                    // Sair direto da `drag_region()` para fora não gera novo evento de hover,
+                    // então reagenda em vez de desistir.
+                    this.schedule_mini_collapse(window, cx);
                     return;
                 }
                 this.mini_collapse(window, cx);
@@ -1687,7 +1689,9 @@ impl PromptLens {
             multiple: false,
             prompt: None,
         });
-        self.pop = None;
+        if self.pop.take().is_some() {
+            self.reconcile_mini_collapse(window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(path) = paths.into_iter().next()
