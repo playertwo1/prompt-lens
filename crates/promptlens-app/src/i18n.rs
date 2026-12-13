@@ -360,6 +360,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "{count} segredos mascarados antes do envio.",
         "{count} secrets masked before sending.",
     ),
+    (
+        "ui.secrets_banner_compact",
+        "{count} segredos mascarados",
+        "{count} secrets masked",
+    ),
+    ("ui.fallback_compact", "Fallback → {to}", "Fallback → {to}"),
+    ("ui.redact_src_prompt", "Prompt", "Prompt"),
+    ("ui.redact_src_rules", "Regras", "Rules"),
+    ("ui.redact_src_structure", "Estrutura", "Structure"),
+    (
+        "ui.redact_src_instructions",
+        "Instruções personalizadas",
+        "Custom instructions",
+    ),
+    ("ui.redact_src_attachments", "Anexo", "Attachment"),
     ("ui.inspect", "Inspecionar", "Inspect"),
     (
         "ui.inspect_none",

@@ -1,18 +1,33 @@
 //! Cancelamento cooperativo da coleta de contexto.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use tokio::sync::Notify;
 
+type CancelSignal = Arc<(Mutex<bool>, Condvar)>;
+
 #[derive(Debug, Default)]
-struct CancelInner {
+struct CancelState {
     cancelled: AtomicBool,
     notify: Notify,
+    waiters: Mutex<Vec<CancelSignal>>,
 }
 
 /// Token compartilhável; clonar não duplica o estado.
 #[derive(Clone, Debug, Default)]
-pub struct CancellationToken(Arc<CancelInner>);
+pub struct CancellationToken(Arc<CancelState>);
+
+pub(crate) struct CancelGuard {
+    state: Arc<CancelState>,
+    signal: CancelSignal,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        let mut waiters = self.state.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        waiters.retain(|w| !Arc::ptr_eq(w, &self.signal));
+    }
+}
 
 impl CancellationToken {
     pub fn new() -> Self {
@@ -23,6 +38,12 @@ impl CancellationToken {
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
         self.0.notify.notify_waiters();
+        let waiters = self.0.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        for w in waiters.iter() {
+            let mut done = w.0.lock().unwrap_or_else(|e| e.into_inner());
+            *done = true;
+            w.1.notify_all();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -54,6 +75,24 @@ impl CancellationToken {
             Err(Cancelled)
         } else {
             Ok(())
+        }
+    }
+
+    /// Registra uma variável de condição para acordar imediatamente ao cancelar.
+    pub(crate) fn subscribe(&self, signal: Arc<(Mutex<bool>, Condvar)>) -> CancelGuard {
+        {
+            let mut waiters = self.0.waiters.lock().unwrap_or_else(|e| e.into_inner());
+            if self.is_cancelled() {
+                let mut done = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+                *done = true;
+                signal.1.notify_all();
+            } else {
+                waiters.push(Arc::clone(&signal));
+            }
+        }
+        CancelGuard {
+            state: Arc::clone(&self.0),
+            signal,
         }
     }
 }

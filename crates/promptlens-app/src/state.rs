@@ -7,13 +7,16 @@
 
 use crate::app::set_capture_selection;
 use crate::backend::{Backend, Snapshot, SyncedDomains, level_from_str};
-use crate::engine::{RunJob, RunOutcome, run_job, test_connection};
+use crate::engine::{
+    RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job, test_connection,
+};
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
 use gpui::{Context, EventEmitter};
 use promptlens_core::attachments::{AttachmentStore, SavedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
+use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
 use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
@@ -148,6 +151,8 @@ pub struct CtxEntry {
     pub note: Option<String>,
     pub chars: usize,
     pub masked: bool,
+    pub secrets_masked: usize,
+    pub masked_secrets: Vec<RedactionEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +174,7 @@ pub struct Enhanced {
     pub fell_back: Option<(Vec<FallbackLine>, String)>,
     pub secrets: usize,
     pub masked_labels: Vec<String>,
+    pub redactions: Vec<RedactionGroup>,
     pub notes: Vec<String>,
 }
 
@@ -1023,8 +1029,19 @@ impl AppState {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         req.agent = self.settings.agent.clone();
+        req.options.mask_secrets = self.prefs.mask_secrets;
 
         req
+    }
+
+    pub fn set_mask_secrets(&mut self, on: bool, prompt: String, cx: &mut Context<Self>) {
+        self.prefs.mask_secrets = on;
+        self.save_prefs(cx);
+        if let Some(backend) = &self.backend {
+            backend.engine.clear_cache();
+        }
+        self.refresh_context(prompt, cx);
+        cx.notify();
     }
 
     /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
@@ -1094,9 +1111,10 @@ impl AppState {
                     i.note.clone()
                 },
                 chars: i.chars,
-                masked: i
-                    .content
-                    .contains(promptlens_core::context::secrets::REDACTED),
+                masked: i.secrets_masked > 0
+                    || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
+                secrets_masked: i.secrets_masked,
+                masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
         self.context_secrets = block.secrets_masked;
@@ -1519,6 +1537,15 @@ impl AppState {
             .filter(|c| c.masked && !self.excluded.contains(&c.id))
             .map(|c| c.label.clone())
             .collect();
+        let mut redactions = outcome.redactions.clone();
+        for item in &block.items {
+            if !item.masked_secrets.is_empty() {
+                redactions.push(RedactionGroup {
+                    source: RedactionSource::Context(item.label.clone()),
+                    entries: item.masked_secrets.clone(),
+                });
+            }
+        }
         Enhanced {
             text: out.text.clone(),
             original,
@@ -1530,6 +1557,7 @@ impl AppState {
             fell_back,
             secrets: block.secrets_masked + outcome.prompt_secrets,
             masked_labels,
+            redactions,
             notes: block.notes.clone(),
         }
     }
@@ -1594,6 +1622,14 @@ impl AppState {
         }
     }
 
+    pub fn active_context_secrets(&self) -> usize {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .map(|c| c.secrets_masked)
+            .sum()
+    }
+
     /// Substitui o texto do resultado empilhando o estado atual em `undo` (usado por reversões do diff).
     pub fn replace_result_text_undoable(&mut self, text: String, cx: &mut Context<Self>) {
         if self.push_result_undo_and_replace(text) {
@@ -1621,7 +1657,7 @@ impl AppState {
     pub fn secrets_total(&self) -> usize {
         self.result
             .as_ref()
-            .map_or(self.context_secrets, |r| r.secrets)
+            .map_or_else(|| self.active_context_secrets(), |r| r.secrets)
     }
 
     // ------------------------------------------------------------------------------------
@@ -2589,6 +2625,7 @@ mod tests {
             labels: HashMap::new(),
             prompt_secrets: 0,
             sent_prompt: "first".into(),
+            redactions: Vec::new(),
         };
         assert!(
             state
@@ -2620,6 +2657,7 @@ mod tests {
             labels: HashMap::new(),
             prompt_secrets: 0,
             sent_prompt: "second".into(),
+            redactions: Vec::new(),
         };
         let out = state.apply_enhance_outcome(
             3,
@@ -2749,6 +2787,7 @@ mod tests {
             fell_back: None,
             secrets: 0,
             masked_labels: Vec::new(),
+            redactions: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -2826,6 +2865,7 @@ mod tests {
 
 fn filter_preview(block: &mut ContextBlock, excluded: &HashSet<String>) {
     block.items.retain(|item| !excluded.contains(&item.id));
+    block.secrets_masked = block.items.iter().map(|item| item.secrets_masked).sum();
 }
 
 #[test]
@@ -2838,16 +2878,21 @@ fn preview_matches_selected_payload_after_exclusion() {
                 "git",
                 "Diff",
                 "x".repeat(4000) + "…(diff truncated)",
-            ),
+            )
+            .with_redactions(2, Vec::new()),
             Item::new("file:a", "file", "a", "ação".into()),
         ],
+        secrets_masked: 2,
         ..Default::default()
     };
     let mut state = AppState::new();
     state.apply_block(&block);
     assert_eq!(state.context[0].note.as_deref(), Some("trimmed"));
+    assert_eq!(state.active_context_secrets(), 2);
     state.excluded.insert("git:diff".into());
+    assert_eq!(state.active_context_secrets(), 0);
     filter_preview(&mut block, &state.excluded);
+    assert_eq!(block.secrets_masked, 0);
     assert_eq!(state.context_chars(), 4);
     assert_eq!(
         state.context_chars(),

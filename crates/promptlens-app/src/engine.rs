@@ -1,8 +1,11 @@
 //! Coleta de contexto + "Melhorar" + teste de conexão, prontos para rodar fora da thread de UI.
 
 use crate::backend::{Backend, profiles_from_clis};
-use promptlens_core::attachments::{ImageSupport, SavedAttachment, image_support};
+use promptlens_core::attachments::{
+    ImageSupport, RedactedAttachment, SavedAttachment, image_support,
+};
 use promptlens_core::cli_runner::{CliKind, DetectedCli, probe_cli_auth, resolve_executable_async};
+use promptlens_core::context::secrets::{RedactionEntry, redact_secrets_detailed};
 use promptlens_core::context::{AttachedImage, CancellationToken, ContextBlock};
 use promptlens_core::error::{ErrorCode, LlmError};
 use promptlens_core::fallback::{
@@ -42,19 +45,199 @@ pub struct RunJob {
     pub allow_env: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedactionSource {
+    Prompt,
+    Rules,
+    Structure,
+    CustomInstructions,
+    Attachment(String),
+    Context(String),
+}
+
+impl RedactionSource {
+    pub fn label(&self, lang: crate::i18n::Lang) -> String {
+        match self {
+            Self::Prompt => crate::i18n::tx(lang, "ui.redact_src_prompt").to_string(),
+            Self::Rules => crate::i18n::tx(lang, "ui.redact_src_rules").to_string(),
+            Self::Structure => crate::i18n::tx(lang, "ui.redact_src_structure").to_string(),
+            Self::CustomInstructions => {
+                crate::i18n::tx(lang, "ui.redact_src_instructions").to_string()
+            }
+            Self::Attachment(name) => format!(
+                "{}: {name}",
+                crate::i18n::tx(lang, "ui.redact_src_attachments")
+            ),
+            Self::Context(label) => label.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactionGroup {
+    pub source: RedactionSource,
+    pub entries: Vec<RedactionEntry>,
+}
+
 pub struct RunOutcome {
     pub result: Result<EnhanceOutput, EnhanceError>,
     /// `id do perfil -> rótulo` para montar o log de fallback.
     pub labels: HashMap<String, String>,
     pub prompt_secrets: usize,
     pub sent_prompt: String,
+    pub redactions: Vec<RedactionGroup>,
 }
 
-fn cancelled_outcome(
-    labels: HashMap<String, String>,
-    prompt_secrets: usize,
-    sent_prompt: String,
-) -> RunOutcome {
+fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>) {
+    for entry in incoming {
+        if let Some(existing) = target
+            .iter_mut()
+            .find(|e| e.placeholder == entry.placeholder && e.label == entry.label)
+        {
+            existing.count += entry.count;
+        } else {
+            target.push(entry);
+        }
+    }
+}
+
+struct PreparedInputs {
+    prompt: String,
+    rules: Vec<String>,
+    structure: Option<Structure>,
+    custom_instructions: String,
+    other_files: Vec<String>,
+    /// Mantém cópias temporárias mascaradas vivas até o fim de `run_enhance`.
+    _redacted_files: Vec<RedactedAttachment>,
+    redactions: Vec<RedactionGroup>,
+    total_secrets: usize,
+}
+
+fn prepare_inputs(
+    prompt: &str,
+    rules: &[String],
+    structure: Option<&Structure>,
+    custom_instructions: &str,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+) -> PreparedInputs {
+    if !mask_secrets {
+        let other_files = attachments
+            .iter()
+            .filter(|a| !a.is_image())
+            .map(|a| a.path.to_string_lossy().into_owned())
+            .collect();
+        return PreparedInputs {
+            prompt: prompt.to_string(),
+            rules: rules.to_vec(),
+            structure: structure.cloned(),
+            custom_instructions: custom_instructions.to_string(),
+            other_files,
+            _redacted_files: Vec::new(),
+            redactions: Vec::new(),
+            total_secrets: 0,
+        };
+    }
+
+    let mut redactions = Vec::new();
+    let mut total_secrets = 0usize;
+
+    let prompt_rep = redact_secrets_detailed(prompt);
+    if prompt_rep.count > 0 {
+        total_secrets += prompt_rep.count;
+        redactions.push(RedactionGroup {
+            source: RedactionSource::Prompt,
+            entries: prompt_rep.entries,
+        });
+    }
+
+    let mut sent_rules = Vec::with_capacity(rules.len());
+    let mut rule_entries = Vec::new();
+    for rule in rules {
+        let rep = redact_secrets_detailed(rule);
+        total_secrets += rep.count;
+        merge_entries(&mut rule_entries, rep.entries);
+        sent_rules.push(rep.text);
+    }
+    if !rule_entries.is_empty() {
+        redactions.push(RedactionGroup {
+            source: RedactionSource::Rules,
+            entries: rule_entries,
+        });
+    }
+
+    let sent_structure = structure.map(|st| {
+        let mut struct_entries = Vec::new();
+        let label_rep = redact_secrets_detailed(&st.label);
+        total_secrets += label_rep.count;
+        merge_entries(&mut struct_entries, label_rep.entries);
+        let mut sections = Vec::with_capacity(st.sections.len());
+        for sec in &st.sections {
+            let sec_rep = redact_secrets_detailed(sec);
+            total_secrets += sec_rep.count;
+            merge_entries(&mut struct_entries, sec_rep.entries);
+            sections.push(sec_rep.text);
+        }
+        if !struct_entries.is_empty() {
+            redactions.push(RedactionGroup {
+                source: RedactionSource::Structure,
+                entries: struct_entries,
+            });
+        }
+        Structure {
+            label: label_rep.text,
+            sections,
+            ..st.clone()
+        }
+    });
+
+    let instr_rep = redact_secrets_detailed(custom_instructions);
+    if instr_rep.count > 0 {
+        total_secrets += instr_rep.count;
+        redactions.push(RedactionGroup {
+            source: RedactionSource::CustomInstructions,
+            entries: instr_rep.entries,
+        });
+    }
+
+    let mut other_files = Vec::new();
+    let mut redacted_files = Vec::new();
+    for a in attachments.iter().filter(|a| !a.is_image()) {
+        match RedactedAttachment::prepare(a) {
+            Ok(prepared) => {
+                if prepared.report.count > 0 {
+                    total_secrets += prepared.report.count;
+                    redactions.push(RedactionGroup {
+                        source: RedactionSource::Attachment(a.name.clone()),
+                        entries: prepared.report.entries.clone(),
+                    });
+                }
+                other_files.push(prepared.path.to_string_lossy().into_owned());
+                redacted_files.push(prepared);
+            }
+            Err(_) => other_files.push(a.path.to_string_lossy().into_owned()),
+        }
+    }
+
+    PreparedInputs {
+        prompt: prompt_rep.text,
+        rules: sent_rules,
+        structure: sent_structure,
+        custom_instructions: instr_rep.text,
+        other_files,
+        _redacted_files: redacted_files,
+        redactions,
+        total_secrets,
+    }
+}
+
+fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) -> RunOutcome {
+    let PreparedInputs {
+        prompt: sent_prompt,
+        redactions,
+        total_secrets: prompt_secrets,
+        ..
+    } = prepared;
     RunOutcome {
         result: Err(EnhanceError {
             error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
@@ -63,17 +246,21 @@ fn cancelled_outcome(
         labels,
         prompt_secrets,
         sent_prompt,
+        redactions,
     }
 }
 
 /// Monta o pedido, resolve a cadeia (chaves no Credential Manager) e chama os modelos.
 pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
     let env = EnvKeyFallback::new(job.allow_env);
-    let (sent_prompt, prompt_secrets) = if job.mask_secrets {
-        promptlens_core::context::secrets::redact_secrets_counted(&job.prompt)
-    } else {
-        (job.prompt.clone(), 0)
-    };
+    let prepared = prepare_inputs(
+        &job.prompt,
+        &job.rules,
+        job.structure.as_ref(),
+        &job.custom_instructions,
+        &job.attachments,
+        job.mask_secrets,
+    );
 
     let mut profiles = job.profiles.clone();
     if profiles.is_empty() {
@@ -87,7 +274,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+        return cancelled_outcome(labels, prepared);
     }
 
     let selected = candidates(&profiles, job.preferred.as_deref(), job.fallback);
@@ -114,7 +301,7 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         .unwrap_or_default();
 
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+        return cancelled_outcome(labels, prepared);
     }
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
@@ -126,10 +313,9 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
         .any(|c| image_support(&c.profile) == ImageSupport::File);
     let mut attached = Attachments::default();
     let mut images = Vec::new();
-    let mut other_files = Vec::new();
     for a in &job.attachments {
         if cancel.is_cancelled() {
-            return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+            return cancelled_outcome(labels, prepared);
         }
         if a.is_image() {
             images.push(AttachedImage {
@@ -145,24 +331,22 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
                     .image_paths
                     .push(a.path.to_string_lossy().into_owned());
             }
-        } else {
-            other_files.push(a.path.to_string_lossy().into_owned());
         }
     }
 
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prompt_secrets, sent_prompt);
+        return cancelled_outcome(labels, prepared);
     }
 
-    let mut params = EnhanceParams::new(&sent_prompt, &job.context);
+    let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
     params.style = job.style;
-    params.structure = job.structure.clone();
+    params.structure = prepared.structure.clone();
     params.agent = job.agent.as_deref();
     params.output_language = &job.output_language;
-    params.custom_instructions = &job.custom_instructions;
-    params.rules = job.rules.clone();
+    params.custom_instructions = &prepared.custom_instructions;
+    params.rules = prepared.rules.clone();
     params.images = &images;
-    params.other_files = &other_files;
+    params.other_files = &prepared.other_files;
     let input = build_enhance_input(&params);
 
     let result = match DefaultCompleter::new() {
@@ -202,11 +386,18 @@ pub async fn run_job(job: RunJob, cancel: CancellationToken) -> RunOutcome {
             attempts: Vec::new(),
         }),
     };
+    let PreparedInputs {
+        prompt: sent_prompt,
+        redactions,
+        total_secrets: prompt_secrets,
+        ..
+    } = prepared;
     RunOutcome {
         result,
         labels,
         prompt_secrets,
         sent_prompt,
+        redactions,
     }
 }
 
@@ -262,4 +453,71 @@ pub async fn test_connection(
     let client = build_client()?;
     let models = fetch_models(&client, &cfg, Duration::from_secs(15)).await?;
     Ok((started.elapsed().as_millis() as u64, models))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use promptlens_core::attachments::{AttachmentKind, SavedAttachment};
+
+    #[test]
+    fn prepare_inputs_masks_all_channels_when_enabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-test-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("creds.txt");
+        let file_secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        std::fs::write(&file_path, file_secret).unwrap();
+
+        let prompt = "Check sk-proj-11223344556677889900aabbccdd";
+        let rules = vec!["Use ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8".to_string()];
+        let structure = Structure {
+            id: "custom".into(),
+            label: "Spec sk-proj-99887766554433221100ffeeddcc".into(),
+            sections: vec!["Auth: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9".into()],
+        };
+        let custom = "Header: sk-ant-api03-abcdef1234567890abcdef12";
+        let attachments = vec![SavedAttachment {
+            path: file_path.clone(),
+            name: "creds.txt".into(),
+            bytes: file_secret.len() as u64,
+            kind: AttachmentKind::Text,
+        }];
+
+        let prepared = prepare_inputs(prompt, &rules, Some(&structure), custom, &attachments, true);
+        assert!(prepared.prompt.contains("[REDACTED_"));
+        assert!(!prepared.prompt.contains("11223344556677889900"));
+        assert!(prepared.rules[0].contains("[REDACTED_GITHUB_TOKEN"));
+        assert!(!prepared.rules[0].contains("a1b2c3d4e5f6g7h8"));
+        let st = prepared.structure.as_ref().unwrap();
+        assert!(st.label.contains("[REDACTED_"));
+        assert!(st.sections[0].contains("[REDACTED_BEARER_TOKEN"));
+        assert!(prepared.custom_instructions.contains("[REDACTED_"));
+        assert_eq!(prepared.other_files.len(), 1);
+        assert_ne!(prepared.other_files[0], file_path.to_string_lossy());
+        let redacted_disk = std::fs::read_to_string(&prepared.other_files[0]).unwrap();
+        assert!(redacted_disk.contains("[REDACTED_OPENAI_API_KEY]"));
+        assert!(!redacted_disk.contains("abcdef1234567890"));
+        assert_eq!(prepared.total_secrets, 6);
+        assert_eq!(prepared.redactions.len(), 5);
+
+        // When mask_secrets is false, inputs pass through unmodified
+        let unmasked = prepare_inputs(
+            prompt,
+            &rules,
+            Some(&structure),
+            custom,
+            &attachments,
+            false,
+        );
+        assert_eq!(unmasked.prompt, prompt);
+        assert_eq!(unmasked.rules, rules);
+        assert_eq!(unmasked.custom_instructions, custom);
+        assert_eq!(unmasked.total_secrets, 0);
+        assert!(unmasked.redactions.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

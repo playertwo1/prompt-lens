@@ -129,7 +129,7 @@ fn context_checklist(
 ) -> impl IntoElement {
     let p = ui.p;
     let used = s.context_chars();
-    let secrets = s.context_secrets;
+    let secrets = s.active_context_secrets();
     div()
         .flex()
         .flex_col()

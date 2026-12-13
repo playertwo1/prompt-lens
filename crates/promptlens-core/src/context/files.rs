@@ -5,10 +5,11 @@
 
 use super::cancel::{CancellationToken, Cancelled};
 use fancy_regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const WALK_SKIP: &[&str] = &[
     ".git",
@@ -100,6 +101,12 @@ const SENSITIVE_SUFFIXES: &[&str] = &[
     ".tfvars.json",
     ".tfstate",
 ];
+const SENSITIVE_COMPOUND_GLOBS: &[&str] = &[
+    "*.tfstate.*",
+    "*service*account*.json",
+    "password*.txt",
+    "password*.csv",
+];
 const SENSITIVE_WORDS: &[&str] = &["secret", "secrets", "credential", "credentials"];
 
 fn is_sep(c: Option<u8>) -> bool {
@@ -115,16 +122,9 @@ fn is_sensitive_name(name: &str) -> bool {
     if SENSITIVE_EXACT.contains(&n.as_str())
         || SENSITIVE_PREFIXES.iter().any(|p| n.starts_with(p))
         || SENSITIVE_SUFFIXES.iter().any(|x| n.ends_with(x))
-        || n.contains(".tfstate.")
-    {
-        return true;
-    }
-    if n.starts_with("password") && (n.ends_with(".txt") || n.ends_with(".csv")) {
-        return true;
-    }
-    if n.ends_with(".json")
-        && let Some(i) = n.find("service")
-        && n[i + 7..].contains("account")
+        || SENSITIVE_COMPOUND_GLOBS
+            .iter()
+            .any(|g| wildcard_match(g.as_bytes(), b))
     {
         return true;
     }
@@ -151,6 +151,37 @@ fn is_sensitive_name(name: &str) -> bool {
 }
 
 const SENSITIVE_FOLDERS: &[&str] = &["secrets", ".ssh"];
+
+/// Gera os pathspecs `:(exclude,glob,icase)` do Git a partir das tabelas únicas de `files.rs`.
+pub(super) fn sensitive_pathspecs() -> Vec<String> {
+    let mut specs = Vec::new();
+    for prefix in SENSITIVE_PREFIXES {
+        specs.push(format!(":(exclude,glob,icase)**/{prefix}*"));
+    }
+    for suffix in SENSITIVE_SUFFIXES {
+        specs.push(format!(":(exclude,glob,icase)**/*{suffix}"));
+    }
+    for exact in SENSITIVE_EXACT {
+        specs.push(format!(":(exclude,glob,icase)**/{exact}"));
+    }
+    for glob in SENSITIVE_COMPOUND_GLOBS {
+        specs.push(format!(":(exclude,glob,icase)**/{glob}"));
+    }
+    for word in SENSITIVE_WORDS {
+        for pat in [
+            (*word).to_string(),
+            format!("{word}[._-]*"),
+            format!("*[._-]{word}"),
+            format!("*[._-]{word}[._-]*"),
+        ] {
+            specs.push(format!(":(exclude,glob,icase)**/{pat}"));
+        }
+    }
+    for folder in SENSITIVE_FOLDERS {
+        specs.push(format!(":(exclude,glob,icase)**/{folder}/**"));
+    }
+    specs
+}
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "tgz", "7z", "rar",
     "jar", "exe", "dll", "so", "dylib", "wasm", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov",
@@ -381,27 +412,59 @@ fn refused_name(rel: &str) -> bool {
     is_sensitive(rel) || is_agent_config(rel) || is_personal_notes(rel) || is_binary_path(rel)
 }
 
-/// Leitor confinado a uma raiz. Canonicaliza a raiz uma única vez, o que
-/// importa quando milhares de arquivos são lidos na mesma coleta.
+/// Leitor confinado a uma raiz. Canonicaliza a raiz uma única vez e guarda em
+/// cache os diretórios-pai já canonicalizados para evitar syscalls repetidas.
 pub struct Reader {
-    root: std::path::PathBuf,
-    real_root: Option<std::path::PathBuf>,
+    root: PathBuf,
+    real_root: Option<PathBuf>,
+    parent_cache: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
 impl Reader {
     pub fn new(root: &Path) -> Self {
+        Self::with_real_root(root, std::fs::canonicalize(root).ok())
+    }
+
+    pub(super) fn with_real_root(root: &Path, real_root: Option<PathBuf>) -> Self {
+        let mut cache = HashMap::new();
+        if let Some(ref rr) = real_root {
+            cache.insert(root.to_path_buf(), Some(rr.clone()));
+        }
         Self {
             root: root.to_path_buf(),
-            real_root: std::fs::canonicalize(root).ok(),
+            real_root,
+            parent_cache: Mutex::new(cache),
         }
     }
 
-    fn confined(&self, rel: &str) -> Option<std::path::PathBuf> {
+    fn canonical_parent(&self, parent: &Path) -> Option<PathBuf> {
+        {
+            let cache = self.parent_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = cache.get(parent) {
+                return cached.clone();
+            }
+        }
+        let resolved = std::fs::canonicalize(parent).ok();
+        let mut cache = self.parent_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.insert(parent.to_path_buf(), resolved.clone());
+        resolved
+    }
+
+    pub(super) fn confined(&self, rel: &str) -> Option<PathBuf> {
         if rel.contains("..") {
             return None;
         }
         let real_root = self.real_root.as_ref()?;
-        let real = std::fs::canonicalize(self.root.join(rel)).ok()?;
+        let full = self.root.join(rel);
+        let meta = std::fs::symlink_metadata(&full).ok()?;
+        let real = if !meta.file_type().is_symlink() {
+            let parent = full.parent()?;
+            let file_name = full.file_name()?;
+            let real_parent = self.canonical_parent(parent)?;
+            real_parent.join(file_name)
+        } else {
+            std::fs::canonicalize(&full).ok()?
+        };
         let inside = real.strip_prefix(real_root).ok()?;
         // Um link `README.md -> .env` aponta para um nome recusado.
         let target_rel = inside.to_string_lossy().replace('\\', "/");
@@ -431,7 +494,10 @@ fn read_limited(path: &Path, max_bytes: usize) -> Option<String> {
     if buf.contains(&0) {
         return None;
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    match String::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(e) => Some(String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    }
 }
 
 /// Atalho de [`Reader::read_text`] para leituras avulsas.
@@ -670,6 +736,30 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// Formata um conjunto ordenado de linhas `(indice_0_based, conteudo)` já mascaradas,
+/// preservando numeração 1-based, recorte de 240 chars por linha, separadores `…` e `max_chars`.
+pub(super) fn snippet_from_lines(lines: &[(usize, &str)], max_chars: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut size = 0;
+    let mut prev: Option<usize> = None;
+    for &(i, raw) in lines {
+        let line = format!("{}: {}", i + 1, clip(raw, 240));
+        if let Some(p) = prev
+            && i != p + 1
+        {
+            out.push("…".to_string());
+        }
+        if size + line.chars().count() > max_chars {
+            out.push("…".to_string());
+            break;
+        }
+        size += line.chars().count();
+        out.push(line);
+        prev = Some(i);
+    }
+    out.join("\n")
+}
+
 /// Trecho de um arquivo: 40 primeiras linhas sem acertos; senão, até 6 acertos
 /// (1-based) com 4 linhas acima e 2 abaixo, numerados e separados por `…`.
 pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
@@ -689,23 +779,6 @@ pub fn snippet(text: &str, hits: &[usize], max_chars: usize) -> String {
         }
         keep.sort_unstable();
     }
-    let mut out: Vec<String> = Vec::new();
-    let mut size = 0;
-    let mut prev: Option<usize> = None;
-    for i in keep {
-        let line = format!("{}: {}", i + 1, clip(lines[i], 240));
-        if let Some(p) = prev
-            && i != p + 1
-        {
-            out.push("…".to_string());
-        }
-        if size + line.chars().count() > max_chars {
-            out.push("…".to_string());
-            break;
-        }
-        size += line.chars().count();
-        out.push(line);
-        prev = Some(i);
-    }
-    out.join("\n")
+    let selected: Vec<(usize, &str)> = keep.into_iter().map(|i| (i, lines[i])).collect();
+    snippet_from_lines(&selected, max_chars)
 }
