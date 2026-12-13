@@ -21,7 +21,7 @@ use gpui::{
     Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
-use promptlens_core::attachments::SavedAttachment;
+use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::context::Level;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
@@ -38,6 +38,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Registro persistente de `FocusHandle`s indexados por chave estável entre re-renders.
@@ -312,6 +313,21 @@ pub fn take_session_snapshot() -> Option<SessionSnapshot> {
 pub fn clear_session_snapshot() {
     if let Ok(mut slot) = SESSION_SNAPSHOT.lock() {
         *slot = None;
+    }
+}
+
+static DELIVERED_REDACTED_FILES: std::sync::Mutex<Vec<Arc<RedactedFileGuard>>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub fn retain_delivered_redacted_files(guards: Vec<Arc<RedactedFileGuard>>) {
+    if let Ok(mut slot) = DELIVERED_REDACTED_FILES.lock() {
+        *slot = guards;
+    }
+}
+
+pub fn clear_delivered_redacted_files() {
+    if let Ok(mut slot) = DELIVERED_REDACTED_FILES.lock() {
+        slot.clear();
     }
 }
 
@@ -1656,7 +1672,15 @@ impl PromptLens {
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
             Ok((false, backup)) => {
-                close_window(window, cx, self.previous, PasteKind::Paste { mode, backup })
+                let guards = self
+                    .st
+                    .read(cx)
+                    .result
+                    .as_ref()
+                    .map(|r| r.redacted_files.clone())
+                    .unwrap_or_default();
+                retain_delivered_redacted_files(guards);
+                close_window(window, cx, self.previous, PasteKind::Paste { mode, backup });
             }
             Err(error) => {
                 let msg = trx(
@@ -2379,5 +2403,53 @@ mod tests {
         );
         assert_eq!(clipboard_restore_text(Some(&backup), 18), None);
         assert_eq!(clipboard_restore_text(None, 17), None);
+    }
+
+    #[test]
+    fn delivered_redacted_files_replace_previous_and_clear_on_exit() {
+        use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-app-guard-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_guard = |name: &str| {
+            let path = dir.join(name);
+            let secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+            std::fs::write(&path, secret).unwrap();
+            let saved = SavedAttachment {
+                path,
+                name: name.into(),
+                bytes: secret.len() as u64,
+                kind: AttachmentKind::Text,
+            };
+            let prepared = RedactedAttachment::prepare(&saved).unwrap();
+            let temp_path = prepared.path.clone();
+            let guard = Arc::new(prepared.into_guard().unwrap());
+            (temp_path, guard)
+        };
+
+        clear_delivered_redacted_files();
+        let (first_path, first_guard) = make_guard("first.env");
+        retain_delivered_redacted_files(vec![first_guard]);
+        assert!(first_path.exists());
+
+        let (second_path, second_guard) = make_guard("second.env");
+        retain_delivered_redacted_files(vec![second_guard]);
+        assert!(
+            !first_path.exists(),
+            "replacing delivered slot should delete previous delivered temp file"
+        );
+        assert!(second_path.exists());
+
+        clear_delivered_redacted_files();
+        assert!(
+            !second_path.exists(),
+            "clearing delivered slot should delete current delivered temp file"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
