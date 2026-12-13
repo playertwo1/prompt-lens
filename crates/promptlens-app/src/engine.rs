@@ -17,7 +17,7 @@ use promptlens_core::presets::{
     EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
 };
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
-use promptlens_core::providers::{ApiConfig, ModelInfo, build_client, fetch_models};
+use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, build_client, fetch_models};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
@@ -171,6 +171,7 @@ fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>
     }
 }
 
+#[derive(Default)]
 struct PreparedInputs {
     prompt: String,
     rules: Vec<String>,
@@ -184,6 +185,10 @@ struct PreparedInputs {
     total_secrets: usize,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "kept as synchronous helper for unit tests")
+)]
 fn prepare_inputs(
     prompt: &str,
     rules: &[String],
@@ -192,10 +197,33 @@ fn prepare_inputs(
     attachments: &[SavedAttachment],
     mask_secrets: bool,
 ) -> PreparedInputs {
+    prepare_inputs_with_cancel(
+        prompt,
+        rules,
+        structure,
+        custom_instructions,
+        attachments,
+        mask_secrets,
+        &CancellationToken::new(),
+    )
+}
+
+fn prepare_inputs_with_cancel(
+    prompt: &str,
+    rules: &[String],
+    structure: Option<&Structure>,
+    custom_instructions: &str,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+    cancel: &CancellationToken,
+) -> PreparedInputs {
     if !mask_secrets {
         let mut other_files = Vec::new();
         let mut dropped_attachments = Vec::new();
         for a in attachments.iter().filter(|a| !a.is_image()) {
+            if cancel.is_cancelled() {
+                break;
+            }
             match std::fs::metadata(&a.path) {
                 Ok(_) => other_files.push(a.path.to_string_lossy().into_owned()),
                 Err(err) => {
@@ -282,6 +310,9 @@ fn prepare_inputs(
     let mut redacted_files = Vec::new();
     let mut dropped_attachments = Vec::new();
     for a in attachments.iter().filter(|a| !a.is_image()) {
+        if cancel.is_cancelled() {
+            break;
+        }
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
         match RedactedAttachment::prepare(a) {
             Ok(prepared) => {
@@ -314,68 +345,149 @@ fn prepare_inputs(
     }
 }
 
+enum ImageLoadResult {
+    Data(Result<ImageData, AttachmentError>),
+    Exists(Result<(), AttachmentError>),
+}
+
 async fn prepare_images(
     attachments: &[SavedAttachment],
     wants_data: bool,
     wants_files: bool,
     cancel: &CancellationToken,
 ) -> Option<(Attachments, Vec<AttachedImage>, Vec<DroppedAttachment>)> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+
+    let runtime = promptlens_core::runtime::shared();
+    let mut handles = Vec::new();
+    for a in attachments.iter().filter(|a| a.is_image()) {
+        let attachment = a.clone();
+        let cancel_clone = cancel.clone();
+        let handle = if wants_data {
+            let task_attachment = attachment.clone();
+            runtime.spawn(async move {
+                if cancel_clone.is_cancelled() {
+                    return None;
+                }
+                Some(ImageLoadResult::Data(
+                    task_attachment.image_data_async().await,
+                ))
+            })
+        } else {
+            let path = attachment.path.clone();
+            runtime.spawn_blocking(move || {
+                if cancel_clone.is_cancelled() {
+                    return None;
+                }
+                Some(ImageLoadResult::Exists(
+                    std::fs::metadata(&path)
+                        .map(|_| ())
+                        .map_err(AttachmentError::Io),
+                ))
+            })
+        };
+        handles.push((attachment, handle));
+    }
+
     let mut attached = Attachments::default();
     let mut images = Vec::new();
     let mut dropped = Vec::new();
-    for a in attachments {
+    let mut iter = handles.into_iter();
+    while let Some((a, handle)) = iter.next() {
         if cancel.is_cancelled() {
+            handle.abort();
+            for (_, rest) in iter {
+                rest.abort();
+            }
             return None;
         }
-        if !a.is_image() {
-            continue;
-        }
-        if wants_data {
-            match a.image_data_async().await {
-                Ok(data) => {
-                    attached.images.push(data);
-                    if wants_files {
-                        attached
-                            .image_paths
-                            .push(a.path.to_string_lossy().into_owned());
-                    }
-                    images.push(AttachedImage {
-                        path: a.path.to_string_lossy().into_owned(),
-                        name: a.name.clone(),
-                        bytes: a.bytes,
-                    });
+        let res = match handle.await {
+            Ok(Some(res)) => res,
+            Ok(None) => {
+                for (_, rest) in iter {
+                    rest.abort();
                 }
-                Err(err) => {
-                    dropped.push(DroppedAttachment::from_attachment(a, &err));
-                }
+                return None;
             }
-        } else {
-            let path = a.path.clone();
-            let exists = promptlens_core::runtime::shared()
-                .spawn_blocking(move || std::fs::metadata(&path).map(|_| ()))
-                .await
-                .map_err(|e| AttachmentError::Io(std::io::Error::other(e.to_string())))
-                .and_then(|res| res.map_err(AttachmentError::Io));
-            match exists {
-                Ok(()) => {
-                    if wants_files {
-                        attached
-                            .image_paths
-                            .push(a.path.to_string_lossy().into_owned());
-                    }
-                    images.push(AttachedImage {
-                        path: a.path.to_string_lossy().into_owned(),
-                        name: a.name.clone(),
-                        bytes: a.bytes,
-                    });
+            Err(e) => {
+                let err = AttachmentError::Io(std::io::Error::other(e.to_string()));
+                dropped.push(DroppedAttachment::from_attachment(&a, &err));
+                continue;
+            }
+        };
+        if cancel.is_cancelled() {
+            for (_, rest) in iter {
+                rest.abort();
+            }
+            return None;
+        }
+        match res {
+            ImageLoadResult::Data(Ok(data)) => {
+                attached.images.push(data);
+                if wants_files {
+                    attached
+                        .image_paths
+                        .push(a.path.to_string_lossy().into_owned());
                 }
-                Err(err) => {
-                    dropped.push(DroppedAttachment::from_attachment(a, &err));
+                images.push(AttachedImage {
+                    path: a.path.to_string_lossy().into_owned(),
+                    name: a.name.clone(),
+                    bytes: a.bytes,
+                });
+            }
+            ImageLoadResult::Data(Err(err)) => {
+                dropped.push(DroppedAttachment::from_attachment(&a, &err));
+            }
+            ImageLoadResult::Exists(Ok(())) => {
+                if wants_files {
+                    attached
+                        .image_paths
+                        .push(a.path.to_string_lossy().into_owned());
                 }
+                images.push(AttachedImage {
+                    path: a.path.to_string_lossy().into_owned(),
+                    name: a.name.clone(),
+                    bytes: a.bytes,
+                });
+            }
+            ImageLoadResult::Exists(Err(err)) => {
+                dropped.push(DroppedAttachment::from_attachment(&a, &err));
             }
         }
     }
     Some((attached, images, dropped))
+}
+
+async fn drop_redacted_files_async(files: Vec<RedactedAttachment>) {
+    if files.is_empty() {
+        return;
+    }
+    let _ = promptlens_core::runtime::shared()
+        .spawn_blocking(move || drop(files))
+        .await;
+}
+
+async fn cancelled_outcome_async(
+    labels: HashMap<String, String>,
+    mut prepared: PreparedInputs,
+) -> RunOutcome {
+    let redacted_files = std::mem::take(&mut prepared.redacted_files);
+    drop_redacted_files_async(redacted_files).await;
+    cancelled_outcome(labels, prepared)
+}
+
+async fn finish_outcome_async(
+    result: Result<EnhanceOutput, EnhanceError>,
+    labels: HashMap<String, String>,
+    mut prepared: PreparedInputs,
+) -> RunOutcome {
+    if result.is_err() {
+        let redacted_files = std::mem::take(&mut prepared.redacted_files);
+        drop_redacted_files_async(redacted_files).await;
+    }
+    finish_outcome(result, labels, prepared)
 }
 
 fn cancelled_outcome(labels: HashMap<String, String>, prepared: PreparedInputs) -> RunOutcome {
@@ -440,17 +552,9 @@ pub async fn run_job(
     cancel: CancellationToken,
     stream: Option<StreamSender>,
 ) -> RunOutcome {
+    let runtime = promptlens_core::runtime::shared();
     let env = EnvKeyFallback::new(job.allow_env);
-    let mut prepared = prepare_inputs(
-        &job.prompt,
-        &job.rules,
-        job.structure.as_ref(),
-        &job.custom_instructions,
-        &job.attachments,
-        job.mask_secrets,
-    );
-
-    let mut profiles = job.profiles.clone();
+    let mut profiles = job.profiles;
     if profiles.is_empty() {
         profiles = profiles_from_clis(&job.clis);
     }
@@ -461,35 +565,63 @@ pub async fn run_job(
         .iter()
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
-    if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared);
-    }
 
-    let selected = candidates(&profiles, job.preferred.as_deref(), job.fallback);
+    let prompt_for_inputs = job.prompt;
+    let rules_for_inputs = job.rules;
+    let structure_for_inputs = job.structure;
+    let custom_instructions_for_inputs = job.custom_instructions;
+    let attachments_for_inputs = job.attachments.clone();
+    let mask_secrets = job.mask_secrets;
+    let cancel_for_inputs = cancel.clone();
+    let prepared_task = runtime.spawn_blocking(move || {
+        prepare_inputs_with_cancel(
+            &prompt_for_inputs,
+            &rules_for_inputs,
+            structure_for_inputs.as_ref(),
+            &custom_instructions_for_inputs,
+            &attachments_for_inputs,
+            mask_secrets,
+            &cancel_for_inputs,
+        )
+    });
+
+    let preferred = job.preferred;
+    let fallback = job.fallback;
     let backend_for_keys = job.backend.clone();
     let allow_env = job.allow_env;
-    let chain: Vec<ChainProfile> = promptlens_core::runtime::shared()
-        .spawn_blocking(move || {
-            let env = EnvKeyFallback::new(allow_env);
-            selected
-                .into_iter()
-                .map(|profile| {
-                    let key = resolve_key(
-                        &profile,
-                        |k| backend_for_keys.secrets.get(k).ok().flatten(),
-                        |v| env.get(v),
-                        allow_env,
-                    )
-                    .key;
-                    ChainProfile { profile, key }
-                })
-                .collect()
-        })
-        .await
-        .unwrap_or_default();
+    let cancel_for_keys = cancel.clone();
+    let keys_task = runtime.spawn_blocking(move || {
+        let selected = candidates(&profiles, preferred.as_deref(), fallback);
+        let env = EnvKeyFallback::new(allow_env);
+        let mut chain = Vec::with_capacity(selected.len());
+        for profile in selected {
+            if cancel_for_keys.is_cancelled() {
+                break;
+            }
+            let key = resolve_key(
+                &profile,
+                |k| backend_for_keys.secrets.get(k).ok().flatten(),
+                |v| env.get(v),
+                allow_env,
+            )
+            .key;
+            chain.push(ChainProfile { profile, key });
+        }
+        chain
+    });
 
+    let backend_for_telemetry = job.backend.clone();
+    let telemetry_task = runtime.spawn_blocking(move || {
+        backend_for_telemetry
+            .storage
+            .telemetry()
+            .unwrap_or_default()
+    });
+
+    let chain: Vec<ChainProfile> = keys_task.await.unwrap_or_default();
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared);
+        let prepared = prepared_task.await.unwrap_or_default();
+        return cancelled_outcome_async(labels, prepared).await;
     }
 
     // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
@@ -502,12 +634,15 @@ pub async fn run_job(
     let Some((attached, images, dropped_images)) =
         prepare_images(&job.attachments, wants_data, wants_files, &cancel).await
     else {
-        return cancelled_outcome(labels, prepared);
+        let prepared = prepared_task.await.unwrap_or_default();
+        return cancelled_outcome_async(labels, prepared).await;
     };
+
+    let mut prepared = prepared_task.await.unwrap_or_default();
     prepared.dropped_attachments.extend(dropped_images);
 
     if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared);
+        return cancelled_outcome_async(labels, prepared).await;
     }
 
     let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
@@ -523,11 +658,7 @@ pub async fn run_job(
 
     let result = match DefaultCompleter::new() {
         Ok(completer) => {
-            let backend_read = job.backend.clone();
-            let initial_telemetry = promptlens_core::runtime::shared()
-                .spawn_blocking(move || backend_read.storage.telemetry().unwrap_or_default())
-                .await
-                .unwrap_or_default();
+            let initial_telemetry = telemetry_task.await.unwrap_or_default();
             let telemetry = Mutex::new(initial_telemetry);
             let opts = ChainOptions {
                 timeout: Duration::from_secs(job.timeout_s.max(5)),
@@ -547,7 +678,7 @@ pub async fn run_job(
             .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
             let backend_save = job.backend.clone();
-            let _ = promptlens_core::runtime::shared()
+            let _ = runtime
                 .spawn_blocking(move || {
                     let _ = backend_save.storage.save_telemetry(&snapshot);
                 })
@@ -559,7 +690,7 @@ pub async fn run_job(
             attempts: Vec::new(),
         }),
     };
-    finish_outcome(result, labels, prepared)
+    finish_outcome_async(result, labels, prepared).await
 }
 
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
@@ -855,6 +986,332 @@ mod tests {
         let outcome_cancel = cancelled_outcome(HashMap::new(), prepared_cancel);
         assert!(outcome_cancel.redacted_files.is_empty());
         assert!(!cancel_temp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_inputs_with_cancel_stops_early_when_cancelled() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-cancel-prep-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = concat!("sk-proj-", "abcdef1234567890abcdef123456");
+        let file_path = dir.join("creds.env");
+        std::fs::write(&file_path, format!("OPENAI_API_KEY={secret}\n")).unwrap();
+        let attachments = vec![SavedAttachment {
+            path: file_path,
+            name: "creds.env".into(),
+            bytes: 64,
+            kind: AttachmentKind::Text,
+        }];
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        let prompt = format!("Check {secret}");
+        let masked =
+            prepare_inputs_with_cancel(&prompt, &[], None, "", &attachments, true, &cancel);
+        assert!(!masked.prompt.contains(secret));
+        assert!(masked.other_files.is_empty());
+        assert!(masked.redacted_files.is_empty());
+        assert!(masked.dropped_attachments.is_empty());
+
+        let unmasked =
+            prepare_inputs_with_cancel(&prompt, &[], None, "", &attachments, false, &cancel);
+        assert_eq!(unmasked.prompt, prompt);
+        assert!(unmasked.other_files.is_empty());
+        assert!(unmasked.dropped_attachments.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_images_loads_in_parallel_and_preserves_order() {
+        use promptlens_core::attachments::ImageType;
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-img-order-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_a: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x01];
+        let png_b: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x02];
+        let path_a = dir.join("img_a.png");
+        let path_b = dir.join("img_b.png");
+        let note_path = dir.join("note.txt");
+        std::fs::write(&path_a, png_a).unwrap();
+        std::fs::write(&path_b, png_b).unwrap();
+        std::fs::write(&note_path, b"hello").unwrap();
+
+        let attachments = vec![
+            SavedAttachment {
+                path: path_a.clone(),
+                name: "img_a.png".into(),
+                bytes: png_a.len() as u64,
+                kind: AttachmentKind::Image(ImageType::Png),
+            },
+            SavedAttachment {
+                path: dir.join("missing_1.png"),
+                name: "missing_1.png".into(),
+                bytes: 10,
+                kind: AttachmentKind::Image(ImageType::Png),
+            },
+            SavedAttachment {
+                path: note_path,
+                name: "note.txt".into(),
+                bytes: 5,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: path_b.clone(),
+                name: "img_b.png".into(),
+                bytes: png_b.len() as u64,
+                kind: AttachmentKind::Image(ImageType::Png),
+            },
+            SavedAttachment {
+                path: dir.join("missing_2.png"),
+                name: "missing_2.png".into(),
+                bytes: 20,
+                kind: AttachmentKind::Image(ImageType::Png),
+            },
+        ];
+
+        let runtime = promptlens_core::runtime::shared();
+        let cancel = CancellationToken::new();
+
+        let (attached, images, dropped) = runtime
+            .block_on(prepare_images(&attachments, true, true, &cancel))
+            .expect("not cancelled");
+        assert_eq!(attached.images.len(), 2);
+        assert_ne!(attached.images[0].base64, attached.images[1].base64);
+        assert_eq!(
+            attached.image_paths,
+            vec![
+                path_a.to_string_lossy().into_owned(),
+                path_b.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            images.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            vec!["img_a.png", "img_b.png"]
+        );
+        assert_eq!(
+            dropped.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            vec!["missing_1.png", "missing_2.png"]
+        );
+
+        let (attached_meta, images_meta, dropped_meta) = runtime
+            .block_on(prepare_images(&attachments, false, true, &cancel))
+            .expect("not cancelled");
+        assert!(attached_meta.images.is_empty());
+        assert_eq!(attached_meta.image_paths, attached.image_paths);
+        assert_eq!(
+            images_meta
+                .iter()
+                .map(|i| i.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["img_a.png", "img_b.png"]
+        );
+        assert_eq!(
+            dropped_meta
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["missing_1.png", "missing_2.png"]
+        );
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(
+            runtime
+                .block_on(prepare_images(&attachments, true, true, &cancelled))
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_outcomes_offload_redacted_file_cleanup_before_returning() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-async-guard-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("creds.env");
+        let secret = concat!("sk-proj-", "abcdef1234567890abcdef123456");
+        let content = format!("OPENAI_API_KEY={secret}\n");
+        std::fs::write(&file_path, &content).unwrap();
+        let attachments = vec![SavedAttachment {
+            path: file_path,
+            name: "creds.env".into(),
+            bytes: content.len() as u64,
+            kind: AttachmentKind::Text,
+        }];
+
+        let runtime = promptlens_core::runtime::shared();
+
+        let prepared_ok = prepare_inputs("p", &[], None, "", &attachments, true);
+        let ok_temp = std::path::PathBuf::from(&prepared_ok.other_files[0]);
+        let outcome_ok = runtime.block_on(finish_outcome_async(
+            Ok(EnhanceOutput {
+                text: "enhanced".into(),
+                truncated: false,
+                profile_id: None,
+                model: None,
+                ms: 10,
+                bypassed: false,
+                attempts: Vec::new(),
+            }),
+            HashMap::new(),
+            prepared_ok,
+        ));
+        assert_eq!(outcome_ok.redacted_files.len(), 1);
+        assert!(ok_temp.exists());
+        drop(outcome_ok);
+        assert!(!ok_temp.exists());
+
+        let prepared_err = prepare_inputs("p", &[], None, "", &attachments, true);
+        let err_temp = std::path::PathBuf::from(&prepared_err.other_files[0]);
+        let outcome_err = runtime.block_on(finish_outcome_async(
+            Err(EnhanceError {
+                error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+                attempts: Vec::new(),
+            }),
+            HashMap::new(),
+            prepared_err,
+        ));
+        assert!(outcome_err.redacted_files.is_empty());
+        assert!(!err_temp.exists());
+
+        let prepared_cancel = prepare_inputs("p", &[], None, "", &attachments, true);
+        let cancel_temp = std::path::PathBuf::from(&prepared_cancel.other_files[0]);
+        let outcome_cancel =
+            runtime.block_on(cancelled_outcome_async(HashMap::new(), prepared_cancel));
+        assert!(outcome_cancel.redacted_files.is_empty());
+        assert!(!cancel_temp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_job_does_not_block_shared_runtime_workers() {
+        use promptlens_core::context::ContextEngine;
+        use promptlens_core::storage::Storage;
+        use promptlens_platform::secrets::WindowsSecretStore;
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-nonblock-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let storage = Storage::open(dir.join("storage")).unwrap();
+        let backend = Arc::new(Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+        });
+
+        let secret = concat!("sk-proj-", "11223344556677889900aabbccdd");
+        let mut large_text = String::with_capacity(2 * 1024 * 1024);
+        for i in 0..20_000 {
+            large_text.push_str("line ");
+            large_text.push_str(&i.to_string());
+            large_text.push_str(" payload without secrets padding text\n");
+        }
+        large_text.push_str("OPENAI_API_KEY=");
+        large_text.push_str(secret);
+        large_text.push('\n');
+
+        let large_path = dir.join("large.log");
+        std::fs::write(&large_path, &large_text).unwrap();
+        let attachments = vec![SavedAttachment {
+            path: large_path,
+            name: "large.log".into(),
+            bytes: large_text.len() as u64,
+            kind: AttachmentKind::Text,
+        }];
+
+        let make_job = |backend: Arc<Backend>, attachments: Vec<SavedAttachment>| RunJob {
+            backend,
+            prompt: format!("Improve {secret}"),
+            context: ContextBlock::default(),
+            style: Style::Balanced,
+            structure: None,
+            agent: None,
+            output_language: "en".into(),
+            custom_instructions: String::new(),
+            rules: Vec::new(),
+            attachments,
+            mask_secrets: true,
+            profiles: Vec::new(),
+            clis: Vec::new(),
+            preferred: None,
+            fallback: false,
+            fallback_on: FallbackOn::default(),
+            timeout_s: 5,
+            allow_env: false,
+        };
+
+        let runtime = promptlens_core::runtime::shared();
+        let (probe_latency, outcome1, outcome2, cancelled_outcome) = runtime.block_on(async {
+            let j1 = runtime.spawn(run_job(
+                make_job(backend.clone(), attachments.clone()),
+                CancellationToken::new(),
+                None,
+            ));
+            let j2 = runtime.spawn(run_job(
+                make_job(backend.clone(), attachments.clone()),
+                CancellationToken::new(),
+                None,
+            ));
+
+            let started = Instant::now();
+            let (tx, rx) = async_channel::bounded::<Instant>(1);
+            let probe = runtime.spawn(async move {
+                let _ = tx.send(Instant::now()).await;
+            });
+            let probed_at = rx.recv().await.unwrap();
+            let _ = probe.await;
+            let probe_latency = probed_at.saturating_duration_since(started);
+
+            let o1 = j1.await.unwrap();
+            let o2 = j2.await.unwrap();
+
+            let pre_cancel = CancellationToken::new();
+            pre_cancel.cancel();
+            let o_cancel = run_job(
+                make_job(backend.clone(), attachments.clone()),
+                pre_cancel,
+                None,
+            )
+            .await;
+
+            (probe_latency, o1, o2, o_cancel)
+        });
+
+        // Probe must run on the 2-worker runtime without waiting for blocking input preparation.
+        assert!(
+            probe_latency < Duration::from_millis(250),
+            "shared runtime async probe stalled for {probe_latency:?}"
+        );
+        assert!(outcome1.result.is_err());
+        assert!(outcome1.redacted_files.is_empty());
+        assert!(outcome2.result.is_err());
+        assert!(outcome2.redacted_files.is_empty());
+
+        let cancel_err = cancelled_outcome.result.unwrap_err();
+        assert_eq!(cancel_err.error.code, ErrorCode::Cancelled);
+        assert_eq!(cancel_err.error.message, "error.cancelled");
+        assert!(!cancelled_outcome.sent_prompt.contains(secret));
+        assert!(cancelled_outcome.redacted_files.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
