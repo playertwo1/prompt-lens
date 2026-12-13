@@ -373,7 +373,6 @@ pub struct AppState {
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
     pub context_busy: bool,
-    pub context_secrets: usize,
     preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
     ctx_cancel: Option<CancellationToken>,
@@ -532,7 +531,6 @@ impl AppState {
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
             context_busy: false,
-            context_secrets: 0,
             preview: None,
             ctx_gen: 0,
             ctx_cancel: None,
@@ -1524,7 +1522,6 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
-        self.context_secrets = block.secrets_masked;
         self.capabilities = block.capabilities.clone();
         self.ignore_files = block.ignore_files.clone();
         if !block.files.is_empty() || self.project.is_none() {
