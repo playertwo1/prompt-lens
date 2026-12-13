@@ -2507,3 +2507,332 @@ fn escaping_symlink_promptlensignore_is_refused() {
     assert!(block.ignore_files.files.is_empty());
     assert_eq!(block.ignore_files.rule_count, 0);
 }
+
+#[test]
+fn concurrent_warm_refreshes_do_not_block_on_trigram_read_lock() {
+    let d = TempDir::new("concurrent_warm_rwlock");
+    for i in 0..80 {
+        let extra = if i % 10 == 0 {
+            "concurrent_target_symbol"
+        } else {
+            "background_worker"
+        };
+        d.write(
+            &format!("src/mod_{i:02}.rs"),
+            &format!("pub fn fn_{i}() {{ let _ = \"{extra}\"; }}\n"),
+        );
+    }
+
+    let engine = Arc::new(ContextEngine::new());
+    let mut req = request(&d.0, "fix concurrent_target_symbol", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        cold.items.iter().any(|i| i.id.starts_with("file:src/mod_")),
+        "cold gather must find matching files"
+    );
+
+    let tc_arc = engine.text_cache(&d.0);
+    let hits_before = tc_arc.lock().unwrap().hits;
+
+    // Hold a shared read lock on TrigramIndex while two concurrent clean warm refreshes run.
+    // Holding a Mutex or taking an exclusive write lock across symlink_metadata would deadlock.
+    let index_arc = engine.trigram_index(&d.0);
+    let _read_guard = index_arc.read().unwrap();
+
+    let (b1, b2) = std::thread::scope(|s| {
+        let e1 = Arc::clone(&engine);
+        let e2 = Arc::clone(&engine);
+        let r1 = req.clone();
+        let r2 = req.clone();
+        let h1 = s.spawn(move || e1.gather(&r1, &CancellationToken::new()).unwrap());
+        let h2 = s.spawn(move || e2.gather(&r2, &CancellationToken::new()).unwrap());
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+
+    drop(_read_guard);
+
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    let b1_ids: Vec<&str> = b1.items.iter().map(|i| i.id.as_str()).collect();
+    let b2_ids: Vec<&str> = b2.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(b1_ids, cold_ids);
+    assert_eq!(b2_ids, cold_ids);
+
+    // Reverting to a fresh empty cache per refresh would leave hits unchanged (0).
+    let hits_after = tc_arc.lock().unwrap().hits;
+    assert!(
+        hits_after > hits_before,
+        "warm refreshes must serve unchanged candidates from TextCache (before={hits_before}, after={hits_after})"
+    );
+}
+
+#[test]
+fn text_cache_lru_eviction_enforces_byte_cap_and_rejects_symlinks() {
+    let stamp1 = FileStamp {
+        modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(10)),
+        len: 20,
+        is_symlink: false,
+    };
+    let stamp2 = FileStamp {
+        modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(20)),
+        len: 20,
+        is_symlink: false,
+    };
+    let sym_stamp = FileStamp {
+        modified: Some(std::time::UNIX_EPOCH + Duration::from_secs(10)),
+        len: 20,
+        is_symlink: true,
+    };
+
+    // Each entry ("a" + 20 bytes = 21 bytes). Cap of 45 bytes holds 2 entries, not 3.
+    let mut cache = TextCache::new(45);
+    let body = Arc::<str>::from("01234567890123456789");
+    cache.insert("a", stamp1, Arc::clone(&body));
+    cache.insert("b", stamp1, Arc::clone(&body));
+    assert!(cache.total_bytes <= 45);
+    assert_eq!(cache.entries.len(), 2);
+
+    // Touch "a" so "b" becomes LRU.
+    assert!(cache.get("a", stamp1).is_some());
+
+    // Inserting "c" must evict "b" (LRU) and keep "a" (MRU).
+    cache.insert("c", stamp1, Arc::clone(&body));
+    assert!(cache.total_bytes <= 45);
+    assert!(cache.get("a", stamp1).is_some());
+    assert!(cache.get("c", stamp1).is_some());
+    assert!(cache.get("b", stamp1).is_none());
+
+    // Stale stamp lookup returns None and evicts the stale entry.
+    assert!(cache.get("a", stamp2).is_none());
+    assert!(!cache.entries.contains_key("a"));
+
+    // Symlink entries are never cached and evict any prior regular entry for that path.
+    cache.insert("c", sym_stamp, Arc::clone(&body));
+    assert!(!cache.entries.contains_key("c"));
+    assert!(cache.get("c", sym_stamp).is_none());
+}
+
+#[test]
+fn warm_refresh_invalidates_text_cache_on_mtime_and_len_edits() {
+    let d = TempDir::new("text_cache_invalidation");
+    d.write("src/target.rs", "pub fn alpha_v1_marker() {}\n");
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "inspect `src/target.rs` alpha_v1_marker", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let b1 = engine.gather(&req, &cancel).unwrap();
+    let body1 = &b1
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/target.rs")
+        .unwrap()
+        .content;
+    assert!(body1.contains("alpha_v1_marker"));
+
+    // Warm hit serves from TextCache.
+    let hits_before = engine.text_cache(&d.0).lock().unwrap().hits;
+    let _ = engine.gather(&req, &cancel).unwrap();
+    assert!(engine.text_cache(&d.0).lock().unwrap().hits > hits_before);
+
+    // 1. Same-length edit with updated mtime must invalidate cache.
+    std::thread::sleep(Duration::from_millis(25));
+    d.write("src/target.rs", "pub fn alpha_v2_marker() {}\n");
+    let mut req2 = request(&d.0, "inspect `src/target.rs` alpha_v2_marker", Level::Deep);
+    req2.options = req.options.clone();
+    let b2 = engine.gather(&req2, &cancel).unwrap();
+    let body2 = &b2
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/target.rs")
+        .unwrap()
+        .content;
+    assert!(body2.contains("alpha_v2_marker"), "got: {body2}");
+    assert!(!body2.contains("alpha_v1_marker"));
+
+    // 2. Different-length edit must invalidate cache even without waiting for mtime tick.
+    d.write(
+        "src/target.rs",
+        "pub fn alpha_v3_longer_marker() { let _ = 12345; }\n",
+    );
+    let mut req3 = request(
+        &d.0,
+        "inspect `src/target.rs` alpha_v3_longer_marker",
+        Level::Deep,
+    );
+    req3.options = req.options.clone();
+    let b3 = engine.gather(&req3, &cancel).unwrap();
+    let body3 = &b3
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/target.rs")
+        .unwrap()
+        .content;
+    assert!(body3.contains("alpha_v3_longer_marker"), "got: {body3}");
+    assert!(!body3.contains("alpha_v2_marker"));
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_refresh_rejects_cached_file_replaced_with_refused_or_escaping_symlink() {
+    let d = TempDir::new("symlink_swap_warm");
+    d.write("src/alpha.rs", "pub fn secret_swap_marker() {}\n");
+    d.write(
+        ".env",
+        &format!("API_KEY={FAKE_OPENAI}\nsecret_swap_marker\n"),
+    );
+
+    let outside = TempDir::new("symlink_swap_outside");
+    outside.write("leak.txt", "OUTSIDE_LEAK_PAYLOAD secret_swap_marker\n");
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix secret_swap_marker in `src/alpha.rs`",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    // Warm up caches with the regular file.
+    let b1 = engine.gather(&req, &cancel).unwrap();
+    assert!(b1.items.iter().any(|i| i.id == "file:src/alpha.rs"));
+    assert!(
+        engine
+            .text_cache(&d.0)
+            .lock()
+            .unwrap()
+            .entries
+            .contains_key("src/alpha.rs")
+    );
+
+    // Swap cached regular file with a symlink pointing to .env (WITHOUT clear_cache).
+    fs::remove_file(d.0.join("src/alpha.rs")).unwrap();
+    std::os::unix::fs::symlink(d.0.join(".env"), d.0.join("src/alpha.rs")).unwrap();
+
+    let b2 = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        !b2.items.iter().any(|i| i.id == "file:src/alpha.rs"),
+        "symlink to .env must be rejected on warm refresh"
+    );
+    assert!(!b2.to_xml().contains("sk-proj-abcdef"));
+    assert!(
+        !engine
+            .text_cache(&d.0)
+            .lock()
+            .unwrap()
+            .entries
+            .contains_key("src/alpha.rs"),
+        "symlink must evict previous regular file from TextCache"
+    );
+
+    // Swap with a symlink escaping real_root (WITHOUT clear_cache).
+    fs::remove_file(d.0.join("src/alpha.rs")).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("leak.txt"), d.0.join("src/alpha.rs")).unwrap();
+
+    let b3 = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        !b3.items.iter().any(|i| i.id == "file:src/alpha.rs"),
+        "escaping symlink must be rejected on warm refresh"
+    );
+    assert!(!b3.to_xml().contains("OUTSIDE_LEAK_PAYLOAD"));
+}
+
+#[test]
+fn clear_cache_clears_trigrams_text_cache_and_readers() {
+    let d = TempDir::new("clear_all_caches");
+    d.write("src/lib.rs", "pub fn clear_cache_probe() {}\n");
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix clear_cache_probe", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let _ = engine.gather(&req, &cancel).unwrap();
+    assert!(!engine.cache.lock().unwrap().is_empty());
+    assert!(!engine.trigrams.lock().unwrap().is_empty());
+    assert!(!engine.text_cache.lock().unwrap().is_empty());
+    assert!(!engine.readers.lock().unwrap().is_empty());
+
+    engine.clear_cache();
+    assert!(engine.cache.lock().unwrap().is_empty());
+    assert!(engine.trigrams.lock().unwrap().is_empty());
+    assert!(engine.text_cache.lock().unwrap().is_empty());
+    assert!(engine.readers.lock().unwrap().is_empty());
+}
+
+#[test]
+fn cancellation_stops_warm_metadata_and_read_phases() {
+    let d = TempDir::new("cancel_warm_phases");
+    for i in 0..80 {
+        d.write(
+            &format!("src/file_{i:02}.rs"),
+            &format!("pub fn cancel_probe_{i}() {{ let _ = \"cancel_probe_common\"; }}\n"),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "fix cancel_probe_common", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let ok_cancel = CancellationToken::new();
+    let st = engine.static_parts(&d.0, &req.options, &ok_cancel).unwrap();
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        text: engine.text_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+    };
+
+    // Cold dirty path cancels immediately during metadata/read.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(
+        relevant_files(
+            &d.0,
+            &st,
+            &caches,
+            &req,
+            Level::Deep,
+            &HashSet::new(),
+            &cancelled
+        )
+        .is_err()
+    );
+
+    // Warm up, then verify cancelled token stops warm metadata scan.
+    let _ = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &ok_cancel,
+    )
+    .unwrap();
+    assert!(
+        relevant_files(
+            &d.0,
+            &st,
+            &caches,
+            &req,
+            Level::Deep,
+            &HashSet::new(),
+            &cancelled
+        )
+        .is_err()
+    );
+}

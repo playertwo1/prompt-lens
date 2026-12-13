@@ -35,11 +35,11 @@ use files::Excludes;
 use instructions::ScopedRule;
 use regex::{Regex, RegexBuilder};
 use secrets::{redact_file_with_entries, redact_secrets_with_entries};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,6 +52,8 @@ pub const RULES_BUDGET: usize = 9000;
 pub const DEFAULT_EXCLUDES: &str = "dist/\nbuild/\nout/\ncoverage/\n*.lock\npackage-lock.json\npnpm-lock.yaml\n*.min.js\n*.map\n*.snap";
 /// Limite de memória aproximado para o índice incremental de trigramas (32 MB).
 const MAX_TRIGRAM_INDEX_BYTES: usize = 32 * 1024 * 1024;
+/// Limite de memória para o cache LRU de texto validado por raiz (32 MB).
+const MAX_TEXT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Níveis
@@ -498,6 +500,106 @@ impl TrigramIndex {
 }
 
 // ---------------------------------------------------------------------------
+// Cache LRU de texto validado (32 MB por raiz, nunca guarda symlinks)
+// ---------------------------------------------------------------------------
+
+struct TextCacheEntry {
+    stamp: FileStamp,
+    text: Arc<str>,
+    bytes: usize,
+    last_used: u64,
+}
+
+struct TextCache {
+    max_bytes: usize,
+    total_bytes: usize,
+    tick: u64,
+    entries: HashMap<Arc<str>, TextCacheEntry>,
+    order: BTreeMap<u64, Arc<str>>,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl TextCache {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            total_bytes: 0,
+            tick: 0,
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+            #[cfg(test)]
+            hits: 0,
+        }
+    }
+
+    fn get(&mut self, path: &str, stamp: FileStamp) -> Option<Arc<str>> {
+        if stamp.is_symlink {
+            return None;
+        }
+        let stale = self.entries.get(path)?.stamp != stamp;
+        if stale {
+            self.remove(path);
+            return None;
+        }
+        let entry = self.entries.get_mut(path)?;
+        let old_tick = entry.last_used;
+        self.tick = self.tick.wrapping_add(1);
+        let new_tick = self.tick;
+        entry.last_used = new_tick;
+        let text = Arc::clone(&entry.text);
+        if let Some(key) = self.order.remove(&old_tick) {
+            self.order.insert(new_tick, key);
+        }
+        #[cfg(test)]
+        {
+            self.hits += 1;
+        }
+        Some(text)
+    }
+
+    fn insert(&mut self, path: &str, stamp: FileStamp, text: Arc<str>) {
+        if stamp.is_symlink {
+            self.remove(path);
+            return;
+        }
+        let bytes = path.len() + text.len();
+        self.remove(path);
+        if bytes > self.max_bytes {
+            return;
+        }
+        while self.total_bytes + bytes > self.max_bytes {
+            let Some((_, oldest_key)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let key: Arc<str> = Arc::from(path);
+        self.order.insert(self.tick, Arc::clone(&key));
+        self.entries.insert(
+            key,
+            TextCacheEntry {
+                stamp,
+                text,
+                bytes,
+                last_used: self.tick,
+            },
+        );
+        self.total_bytes += bytes;
+    }
+
+    fn remove(&mut self, path: &str) {
+        if let Some(old) = self.entries.remove(path) {
+            self.order.remove(&old.last_used);
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Motor
 // ---------------------------------------------------------------------------
 
@@ -536,13 +638,24 @@ fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
         })
         .collect()
 }
-type TrigramCache = HashMap<PathBuf, (Instant, Arc<Mutex<TrigramIndex>>)>;
+type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>)>;
+type TextCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<TextCache>>)>;
+type ReaderCacheMap = HashMap<(PathBuf, Option<PathBuf>), (Instant, Arc<files::Reader>)>;
 
-/// Mantém o cache das partes estáticas e o índice incremental de trigramas entre coletas.
+struct RelevantCaches {
+    index: Arc<RwLock<TrigramIndex>>,
+    text: Arc<Mutex<TextCache>>,
+    reader: Arc<files::Reader>,
+}
+
+/// Mantém o cache das partes estáticas, o índice incremental de trigramas,
+/// o cache limitado de texto validado e os leitores confinados por raiz.
 #[derive(Default)]
 pub struct ContextEngine {
     cache: Mutex<HashMap<CacheKey, (Instant, Arc<Static>)>>,
     trigrams: Mutex<TrigramCache>,
+    text_cache: Mutex<TextCacheMap>,
+    readers: Mutex<ReaderCacheMap>,
 }
 
 fn split_lines(s: &str, n: usize) -> String {
@@ -574,6 +687,14 @@ impl ContextEngine {
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.trigrams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.text_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.readers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -647,13 +768,40 @@ impl ContextEngine {
         Ok(st)
     }
 
-    fn trigram_index(&self, root: &Path) -> Arc<Mutex<TrigramIndex>> {
+    fn trigram_index(&self, root: &Path) -> Arc<RwLock<TrigramIndex>> {
         let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
         let entry = map.entry(root.to_path_buf()).or_insert_with(|| {
             (
                 Instant::now(),
-                Arc::new(Mutex::new(TrigramIndex::default())),
+                Arc::new(RwLock::new(TrigramIndex::default())),
+            )
+        });
+        entry.0 = Instant::now();
+        Arc::clone(&entry.1)
+    }
+
+    fn text_cache(&self, root: &Path) -> Arc<Mutex<TextCache>> {
+        let mut map = self.text_cache.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        let entry = map.entry(root.to_path_buf()).or_insert_with(|| {
+            (
+                Instant::now(),
+                Arc::new(Mutex::new(TextCache::new(MAX_TEXT_CACHE_BYTES))),
+            )
+        });
+        entry.0 = Instant::now();
+        Arc::clone(&entry.1)
+    }
+
+    fn reader_for(&self, root: &Path, real_root: &Option<PathBuf>) -> Arc<files::Reader> {
+        let mut map = self.readers.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        let key = (root.to_path_buf(), real_root.clone());
+        let entry = map.entry(key).or_insert_with(|| {
+            (
+                Instant::now(),
+                Arc::new(files::Reader::with_real_root(root, real_root.clone())),
             )
         });
         entry.0 = Instant::now();
@@ -921,8 +1069,12 @@ impl ContextEngine {
                     );
                 }
 
-                let index = self.trigram_index(root);
-                let (picked, m) = relevant_files(root, st, &index, req, level, &changed, cancel)?;
+                let caches = RelevantCaches {
+                    index: self.trigram_index(root),
+                    text: self.text_cache(root),
+                    reader: self.reader_for(root, &st.real_root),
+                };
+                let (picked, m) = relevant_files(root, st, &caches, req, level, &changed, cancel)?;
                 masked += m;
                 let picked_paths: Vec<String> = picked
                     .iter()
@@ -1203,11 +1355,11 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
 }
 
 /// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
-/// trigramas e trecho já mascarado.
+/// trigramas, checagem de metadados sem lock exclusivo e cache limitado de texto.
 fn relevant_files(
     root: &Path,
     st: &Static,
-    index_arc: &Arc<Mutex<TrigramIndex>>,
+    caches: &RelevantCaches,
     req: &Request,
     level: Level,
     changed: &HashSet<String>,
@@ -1234,74 +1386,130 @@ fn relevant_files(
         .cloned()
         .collect();
 
-    let reader = files::Reader::with_real_root(root, st.real_root.clone());
     let targets = relevance::grep_targets(&keywords);
     let mut per_word: Vec<(relevance::Weighted, HashMap<String, usize>)> = targets
         .iter()
         .map(|t| (t.clone(), HashMap::new()))
         .collect();
 
-    // Textos já lidos nesta coleta (evita releitura na extração de snippets).
-    let mut read_cache: HashMap<String, String> = HashMap::new();
+    // Textos já resolvidos nesta coleta (evita releitura na extração de snippets).
+    let mut read_cache: HashMap<String, Arc<str>> = HashMap::new();
+    let pool_pos: HashMap<&str, usize> = pool
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), i))
+        .collect();
+    let mut pool_meta: Vec<Option<(FileStamp, std::fs::Metadata)>> = Vec::new();
 
     if !targets.is_empty() {
         let mut overflow_paths: Vec<String> = Vec::new();
         let mut candidate_set: HashSet<String> = HashSet::new();
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .min(8);
 
-        // 1. Verifica `symlink_metadata` e descobre apenas arquivos novos, alterados ou symlinks.
-        let mut dirty: Vec<(String, FileStamp)> = Vec::new();
-        let mut missing: Vec<String> = Vec::new();
-        {
-            let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
-            let pool_set: HashSet<&str> = pool.iter().map(String::as_str).collect();
-            let stale: Vec<String> = idx
+        // 1. Snapshot rápido dos FileStamps conhecidos sob read lock, liberado antes de qualquer I/O.
+        let (stale, known_stamps): (Vec<String>, Vec<Option<FileStamp>>) = {
+            let idx = caches.index.read().unwrap_or_else(|e| e.into_inner());
+            let stale = idx
                 .path_to_id
                 .keys()
-                .filter(|p| !pool_set.contains(p.as_str()))
+                .filter(|p| !pool_pos.contains_key(p.as_str()))
                 .cloned()
                 .collect();
-            for p in stale {
-                idx.remove_path(&p);
-            }
-
-            for path in &pool {
-                cancel.check()?;
-                let full = root.join(path);
-                let Ok(meta) = std::fs::symlink_metadata(&full) else {
-                    missing.push(path.clone());
-                    continue;
-                };
-                let stamp = FileStamp {
-                    modified: meta.modified().ok(),
-                    len: meta.len(),
-                    is_symlink: meta.file_type().is_symlink(),
-                };
-                let unchanged = !stamp.is_symlink
-                    && idx
-                        .path_to_id
+            let known = pool
+                .iter()
+                .map(|path| {
+                    idx.path_to_id
                         .get(path)
                         .and_then(|id| idx.docs.get(id))
-                        .is_some_and(|d| d.stamp == stamp);
-                if !unchanged {
-                    dirty.push((path.clone(), stamp));
+                        .map(|d| d.stamp)
+                })
+                .collect();
+            (stale, known)
+        };
+
+        // 2. Verifica `symlink_metadata` fora de qualquer lock (em paralelo quando pool >= 64).
+        type MetaBatch = (
+            Vec<Option<(FileStamp, std::fs::Metadata)>>,
+            Vec<String>,
+            Vec<(String, FileStamp, std::fs::Metadata)>,
+        );
+        let stat_chunk =
+            |paths: &[String], known: &[Option<FileStamp>]| -> Result<MetaBatch, Cancelled> {
+                let mut metas = Vec::with_capacity(paths.len());
+                let mut missing = Vec::new();
+                let mut dirty = Vec::new();
+                for (path, &known_stamp) in paths.iter().zip(known.iter()) {
+                    cancel.check()?;
+                    let full = root.join(path);
+                    let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                        metas.push(None);
+                        if known_stamp.is_some() {
+                            missing.push(path.clone());
+                        }
+                        continue;
+                    };
+                    let stamp = FileStamp {
+                        modified: meta.modified().ok(),
+                        len: meta.len(),
+                        is_symlink: meta.file_type().is_symlink(),
+                    };
+                    let unchanged = !stamp.is_symlink && known_stamp == Some(stamp);
+                    if !unchanged {
+                        dirty.push((path.clone(), stamp, meta));
+                        metas.push(None);
+                    } else {
+                        metas.push(Some((stamp, meta)));
+                    }
                 }
-            }
-            for p in missing {
-                idx.remove_path(&p);
-            }
+                Ok((metas, missing, dirty))
+            };
+
+        let meta_batches = if pool.len() < 64 || threads < 2 {
+            vec![stat_chunk(&pool, &known_stamps)]
+        } else {
+            let chunk_size = pool.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pool
+                    .chunks(chunk_size)
+                    .zip(known_stamps.chunks(chunk_size))
+                    .map(|(p_part, k_part)| scope.spawn(|| stat_chunk(p_part, k_part)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                    .collect()
+            })
+        };
+
+        let mut missing: Vec<String> = Vec::new();
+        let mut dirty: Vec<(String, FileStamp, std::fs::Metadata)> = Vec::new();
+        pool_meta.reserve(pool.len());
+        for batch in meta_batches {
+            let (metas, m, d) = batch?;
+            pool_meta.extend(metas);
+            missing.extend(m);
+            dirty.extend(d);
         }
 
-        // 2. Lê e extrai trigramas dos arquivos alterados em paralelo fora do lock.
-        if !dirty.is_empty() {
-            type IndexedChunk = Vec<(String, FileStamp, Option<(String, Vec<u64>)>)>;
-            let process_chunk = |chunk: &[(String, FileStamp)]| -> Result<IndexedChunk, Cancelled> {
+        // 3. Lê e extrai trigramas dos arquivos alterados em paralelo fora do lock.
+        type IndexedChunk = Vec<(String, FileStamp, Option<(Arc<str>, Vec<u64>)>)>;
+        let dirty_batches: Vec<Result<IndexedChunk, Cancelled>> = if dirty.is_empty() {
+            Vec::new()
+        } else {
+            let process_chunk = |chunk: &[(String, FileStamp, std::fs::Metadata)]| -> Result<IndexedChunk, Cancelled> {
                 let mut out = Vec::with_capacity(chunk.len());
-                for (path, stamp) in chunk {
+                for (path, stamp, meta) in chunk {
                     cancel.check()?;
-                    match reader.read_text(path, 200_000) {
+                    match caches.reader.read_text_with_meta(path, meta, 200_000) {
                         Some(text) => {
                             let tris = extract_trigrams(&text);
-                            out.push((path.clone(), *stamp, Some((text, tris))));
+                            out.push((
+                                path.clone(),
+                                *stamp,
+                                Some((Arc::<str>::from(text), tris)),
+                            ));
                         }
                         None => out.push((path.clone(), *stamp, None)),
                     }
@@ -1309,10 +1517,7 @@ fn relevant_files(
                 Ok(out)
             };
 
-            let threads = std::thread::available_parallelism()
-                .map_or(2, |n| n.get())
-                .min(8);
-            let batches: Vec<Result<Vec<_>, Cancelled>> = if dirty.len() < 32 || threads < 2 {
+            if dirty.len() < 32 || threads < 2 {
                 vec![process_chunk(&dirty)]
             } else {
                 let chunk_size = dirty.len().div_ceil(threads);
@@ -1326,26 +1531,66 @@ fn relevant_files(
                         .map(|h| h.join().unwrap_or(Err(Cancelled)))
                         .collect()
                 })
-            };
+            }
+        };
 
-            let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
-            for batch in batches {
-                for (path, stamp, loaded) in batch? {
+        // 4. Só adquire write lock em TrigramIndex se houver remoção ou atualização.
+        if !stale.is_empty() || !missing.is_empty() || !dirty.is_empty() {
+            let mut decoded: IndexedChunk = Vec::new();
+            for batch in dirty_batches {
+                decoded.extend(batch?);
+            }
+            let mut text_updates: Vec<(String, FileStamp, Option<Arc<str>>)> =
+                Vec::with_capacity(decoded.len());
+            {
+                let mut idx = caches.index.write().unwrap_or_else(|e| e.into_inner());
+                for p in &stale {
+                    idx.remove_path(p);
+                }
+                for p in &missing {
+                    idx.remove_path(p);
+                }
+                for (path, stamp, loaded) in decoded {
                     match loaded {
                         Some((text, tris)) => {
                             if !idx.upsert_trigrams(path.clone(), stamp, tris) {
                                 overflow_paths.push(path.clone());
                             }
+                            text_updates.push((path, stamp, Some(text)));
+                        }
+                        None => {
+                            idx.remove_path(&path);
+                            text_updates.push((path, stamp, None));
+                        }
+                    }
+                }
+            }
+            {
+                let mut tc = caches.text.lock().unwrap_or_else(|e| e.into_inner());
+                for p in &stale {
+                    tc.remove(p);
+                }
+                for p in &missing {
+                    tc.remove(p);
+                }
+                for (path, stamp, loaded) in text_updates {
+                    match loaded {
+                        Some(text) => {
+                            if !stamp.is_symlink {
+                                tc.insert(&path, stamp, Arc::clone(&text));
+                            } else {
+                                tc.remove(&path);
+                            }
                             read_cache.insert(path, text);
                         }
-                        None => idx.remove_path(&path),
+                        None => tc.remove(&path),
                     }
                 }
             }
         }
 
         {
-            let idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let idx = caches.index.read().unwrap_or_else(|e| e.into_inner());
             for t in &targets {
                 for cand in idx.query_candidates(&t.word) {
                     candidate_set.insert(cand);
@@ -1391,26 +1636,49 @@ fn relevant_files(
             let mut candidates: Vec<String> = candidate_set.into_iter().collect();
             candidates.sort();
 
-            // Lê quaisquer candidatos que não estavam no `read_cache` (warm refresh).
-            let missing_reads: Vec<String> = candidates
-                .iter()
-                .filter(|p| !read_cache.contains_key(*p))
-                .cloned()
-                .collect();
-            if !missing_reads.is_empty() {
-                let threads = std::thread::available_parallelism()
-                    .map_or(2, |n| n.get())
-                    .min(8);
-                let load_chunk = |part: &[String]| -> Result<Vec<(String, String)>, Cancelled> {
-                    let mut loaded = Vec::new();
-                    for path in part {
-                        cancel.check()?;
-                        if let Some(text) = reader.read_text(path, 200_000) {
-                            loaded.push((path.clone(), text));
-                        }
+            // Serve candidatos inalterados (não-symlink) do cache de texto antes de ler do disco.
+            let mut missing_reads: Vec<(String, Option<usize>)> = Vec::new();
+            {
+                let mut tc = caches.text.lock().unwrap_or_else(|e| e.into_inner());
+                for path in &candidates {
+                    if read_cache.contains_key(path) {
+                        continue;
                     }
-                    Ok(loaded)
-                };
+                    let idx_opt = pool_pos.get(path.as_str()).copied();
+                    if let Some(i) = idx_opt
+                        && let Some((stamp, _)) = pool_meta.get(i).and_then(Option::as_ref)
+                        && !stamp.is_symlink
+                        && let Some(cached) = tc.get(path, *stamp)
+                    {
+                        read_cache.insert(path.clone(), cached);
+                        continue;
+                    }
+                    missing_reads.push((path.clone(), idx_opt));
+                }
+            }
+
+            if !missing_reads.is_empty() {
+                type LoadedChunk = Vec<(String, Option<FileStamp>, Arc<str>)>;
+                let load_chunk =
+                    |part: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
+                        let mut loaded = Vec::new();
+                        for (path, idx_opt) in part {
+                            cancel.check()?;
+                            let meta_entry =
+                                idx_opt.and_then(|i| pool_meta.get(i).and_then(Option::as_ref));
+                            let (stamp_opt, text_opt) = match meta_entry {
+                                Some((stamp, meta)) => (
+                                    Some(*stamp),
+                                    caches.reader.read_text_with_meta(path, meta, 200_000),
+                                ),
+                                None => (None, caches.reader.read_text(path, 200_000)),
+                            };
+                            if let Some(text) = text_opt {
+                                loaded.push((path.clone(), stamp_opt, Arc::<str>::from(text)));
+                            }
+                        }
+                        Ok(loaded)
+                    };
                 let batches = if missing_reads.len() < 32 || threads < 2 {
                     vec![load_chunk(&missing_reads)]
                 } else {
@@ -1426,8 +1694,14 @@ fn relevant_files(
                             .collect()
                     })
                 };
+                let mut tc = caches.text.lock().unwrap_or_else(|e| e.into_inner());
                 for b in batches {
-                    for (p, t) in b? {
+                    for (p, stamp_opt, t) in b? {
+                        if let Some(stamp) = stamp_opt
+                            && !stamp.is_symlink
+                        {
+                            tc.insert(&p, stamp, Arc::clone(&t));
+                        }
                         read_cache.insert(p, t);
                     }
                 }
@@ -1456,9 +1730,6 @@ fn relevant_files(
                 Ok(out)
             };
 
-            let threads = std::thread::available_parallelism()
-                .map_or(2, |n| n.get())
-                .min(8);
             let results = if candidates.len() < 64 || threads < 2 {
                 vec![count_chunk(&candidates)]
             } else {
@@ -1513,12 +1784,89 @@ fn relevant_files(
 
     for s in scored.into_iter().take(cap_n) {
         cancel.check()?;
-        let raw = match read_cache.remove(&s.path) {
+        let raw: Arc<str> = match read_cache.remove(&s.path) {
             Some(cached) => cached,
-            None => match reader.read_text(&s.path, 200_000) {
-                Some(t) => t,
-                None => continue,
-            },
+            None => {
+                let meta_entry = pool_pos
+                    .get(s.path.as_str())
+                    .and_then(|&i| pool_meta.get(i).and_then(Option::as_ref));
+                let loaded = match meta_entry {
+                    Some((stamp, meta)) => {
+                        let hit = if !stamp.is_symlink {
+                            caches
+                                .text
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(&s.path, *stamp)
+                        } else {
+                            None
+                        };
+                        match hit {
+                            Some(t) => Some(t),
+                            None => {
+                                let t = caches
+                                    .reader
+                                    .read_text_with_meta(&s.path, meta, 200_000)
+                                    .map(Arc::<str>::from);
+                                if let Some(ref text) = t
+                                    && !stamp.is_symlink
+                                {
+                                    caches
+                                        .text
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(&s.path, *stamp, Arc::clone(text));
+                                }
+                                t
+                            }
+                        }
+                    }
+                    None => {
+                        let full = root.join(&s.path);
+                        if let Ok(meta) = std::fs::symlink_metadata(&full) {
+                            let stamp = FileStamp {
+                                modified: meta.modified().ok(),
+                                len: meta.len(),
+                                is_symlink: meta.file_type().is_symlink(),
+                            };
+                            let hit = if !stamp.is_symlink {
+                                caches
+                                    .text
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .get(&s.path, stamp)
+                            } else {
+                                None
+                            };
+                            match hit {
+                                Some(t) => Some(t),
+                                None => {
+                                    let t = caches
+                                        .reader
+                                        .read_text_with_meta(&s.path, &meta, 200_000)
+                                        .map(Arc::<str>::from);
+                                    if let Some(ref text) = t
+                                        && !stamp.is_symlink
+                                    {
+                                        caches
+                                            .text
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .insert(&s.path, stamp, Arc::clone(text));
+                                    }
+                                    t
+                                }
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                };
+                match loaded {
+                    Some(t) => t,
+                    None => continue,
+                }
+            }
         };
         let (body, m, entries) = redacted_snippet(
             &s.path,
