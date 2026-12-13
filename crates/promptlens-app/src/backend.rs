@@ -26,6 +26,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+static REDACTED_TEMP_PRUNED: std::sync::Once = std::sync::Once::new();
+
+fn prune_redacted_once_with(guard: &std::sync::Once, prune: impl FnOnce()) {
+    guard.call_once(prune);
+}
 
 pub struct Backend {
     pub storage: Storage,
@@ -71,7 +76,9 @@ pub fn backfill_project_keys(projects: &mut [Project]) {
 
 impl Backend {
     pub fn open() -> Result<(Arc<Backend>, Snapshot), String> {
-        let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
+        prune_redacted_once_with(&REDACTED_TEMP_PRUNED, || {
+            let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
+        });
         let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
         let backend = Arc::new(Backend {
             storage,
@@ -356,5 +363,15 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_redacted_once_runs_only_once() {
+        let once = std::sync::Once::new();
+        let mut calls = 0usize;
+        for _ in 0..5 {
+            prune_redacted_once_with(&once, || calls += 1);
+        }
+        assert_eq!(calls, 1);
     }
 }
