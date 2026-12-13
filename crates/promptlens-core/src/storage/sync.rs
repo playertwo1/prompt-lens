@@ -698,11 +698,13 @@ mod tests {
             std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
         #[cfg(windows)]
-        {
-            let mut perms = std::fs::metadata(&remote_file).unwrap().permissions();
-            perms.set_readonly(true);
-            std::fs::set_permissions(&remote_file, perms).unwrap();
-        }
+        let orig_perms = {
+            let orig = std::fs::metadata(&remote_file).unwrap().permissions();
+            let mut ro = orig.clone();
+            ro.set_readonly(true);
+            std::fs::set_permissions(&remote_file, ro).unwrap();
+            orig
+        };
 
         let err = a.sync_with_file_at(&remote_file, 6_000);
 
@@ -714,9 +716,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let mut perms = std::fs::metadata(&remote_file).unwrap().permissions();
-            perms.set_readonly(false);
-            std::fs::set_permissions(&remote_file, perms).unwrap();
+            std::fs::set_permissions(&remote_file, orig_perms).unwrap();
         }
 
         assert!(err.is_err(), "remote write should fail");
