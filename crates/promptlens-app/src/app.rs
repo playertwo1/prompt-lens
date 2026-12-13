@@ -25,6 +25,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::context::Level;
+use promptlens_core::quick::QuickScopeFilter;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{CliAgent, LaunchRequest};
@@ -112,6 +113,7 @@ actions!(
         PasteToPrevious,
         ToggleSkills,
         ToggleProjects,
+        ToggleQuickPrompts,
         ToggleLevel,
         ToggleStyles,
         AddFolder,
@@ -122,10 +124,27 @@ actions!(
     ]
 );
 
-// Slots fixos 1–8 do Quick Prompts (`Ctrl+1..8`).
+// Slots fixos 1–8 do Quick Prompts (`Ctrl+1..8` e `Ctrl+Shift+1..8` para Append).
 actions!(
     promptlens_quick,
-    [Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7, Slot8]
+    [
+        Slot1,
+        Slot2,
+        Slot3,
+        Slot4,
+        Slot5,
+        Slot6,
+        Slot7,
+        Slot8,
+        SlotAppend1,
+        SlotAppend2,
+        SlotAppend3,
+        SlotAppend4,
+        SlotAppend5,
+        SlotAppend6,
+        SlotAppend7,
+        SlotAppend8
+    ]
 );
 
 // Abas do Workbench (`Alt+1..6`), sem conflito com `Ctrl+1..8`.
@@ -201,6 +220,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-o", AddFolder, Some(ctx)),
             KeyBinding::new("ctrl-t", OpenTerminal, Some(ctx)),
             KeyBinding::new("ctrl-p", ToggleProjects, Some(ctx)),
+            KeyBinding::new("ctrl-k", ToggleQuickPrompts, Some(ctx)),
             KeyBinding::new("ctrl-shift-s", ToggleStyles, Some(ctx)),
             KeyBinding::new("ctrl-l", ToggleLevel, Some(ctx)),
             KeyBinding::new("ctrl-shift-e", ToggleMode, Some(ctx)),
@@ -214,6 +234,14 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-6", Slot6, Some(ctx)),
             KeyBinding::new("ctrl-7", Slot7, Some(ctx)),
             KeyBinding::new("ctrl-8", Slot8, Some(ctx)),
+            KeyBinding::new("ctrl-shift-1", SlotAppend1, Some(ctx)),
+            KeyBinding::new("ctrl-shift-2", SlotAppend2, Some(ctx)),
+            KeyBinding::new("ctrl-shift-3", SlotAppend3, Some(ctx)),
+            KeyBinding::new("ctrl-shift-4", SlotAppend4, Some(ctx)),
+            KeyBinding::new("ctrl-shift-5", SlotAppend5, Some(ctx)),
+            KeyBinding::new("ctrl-shift-6", SlotAppend6, Some(ctx)),
+            KeyBinding::new("ctrl-shift-7", SlotAppend7, Some(ctx)),
+            KeyBinding::new("ctrl-shift-8", SlotAppend8, Some(ctx)),
             KeyBinding::new("alt-1", Tab1, Some(ctx)),
             KeyBinding::new("alt-2", Tab2, Some(ctx)),
             KeyBinding::new("alt-3", Tab3, Some(ctx)),
@@ -356,6 +384,7 @@ pub fn clear_delivered_redacted_files() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pop {
     Projects,
+    QuickPrompts,
     Level,
     Skills,
     Cli,
@@ -410,6 +439,8 @@ pub struct Inputs {
     pub composer: Entity<TextareaState>,
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
+    pub quick_search: Entity<InputState>,
+    pub quick_library_search: Entity<InputState>,
     pub history_search: Entity<InputState>,
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
@@ -645,6 +676,7 @@ pub struct PromptLens {
     pub pop: Option<Pop>,
     pub pop_anchor: Option<Point<Pixels>>,
     pub style_query: String,
+    pub quick_pop_scope: QuickScopeFilter,
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub compare_previous: bool,
     pub comparing: bool,
@@ -727,6 +759,8 @@ impl PromptLens {
             composer,
             draft: textarea(window, cx, "", (8, 16)),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
+            quick_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
+            quick_library_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
             rule_body: textarea(window, cx, &lang.t("rules.placeholder"), (6, 12)),
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
@@ -806,6 +840,25 @@ impl PromptLens {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &inp.quick_search,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.quick_library_search,
+            window,
+            |_this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         // Digitar em um campo apaga o erro inline dele.
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
@@ -851,6 +904,7 @@ impl PromptLens {
             pop: None,
             pop_anchor: None,
             style_query: String::new(),
+            quick_pop_scope: QuickScopeFilter::All,
             quick_form: None,
             compare_previous: false,
             comparing: false,
@@ -936,6 +990,12 @@ impl PromptLens {
         });
         self.inp.project_filter.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_search"), window, cx)
+        });
+        self.inp.quick_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
+        });
+        self.inp.quick_library_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
         });
         self.inp.history_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.search_history"), window, cx)
@@ -1358,10 +1418,17 @@ impl PromptLens {
         }
     }
 
-    /// `Ctrl+1..8` só dispara na tela principal (nunca durante uma edição ou melhoria).
-    pub fn run_slot_shortcut(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// `Ctrl+1..8` (`append = false`) e `Ctrl+Shift+1..8` (`append = true`) só disparam na tela
+    /// principal (nunca durante uma edição ou melhoria).
+    pub fn run_slot_shortcut(
+        &mut self,
+        n: usize,
+        append: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.focus_scope(cx) == FocusScope::Main {
-            self.run_slot(n, false, window, cx);
+            self.run_slot(n, append, window, cx);
         }
     }
 
@@ -1420,6 +1487,11 @@ impl PromptLens {
             self.inp
                 .project_filter
                 .update(cx, |input, cx| input.focus(window, cx));
+        } else if pop == Pop::QuickPrompts {
+            self.inp.quick_search.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+                input.focus(window, cx);
+            });
         } else {
             self.overlay_focus.focus(window, cx);
         }
@@ -1941,7 +2013,14 @@ impl PromptLens {
             "enter" if no_mods => {
                 cx.stop_propagation();
                 if count > 0 {
-                    crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx);
+                    crate::views::shared::pop_apply_with_shift(
+                        self,
+                        pop,
+                        self.pop_sel,
+                        event.keystroke.modifiers.shift,
+                        window,
+                        cx,
+                    );
                 }
             }
             "1" | "2" | "3" | "4" | "5" if pop == Pop::Level && no_mods => {
@@ -2054,6 +2133,17 @@ impl Render for PromptLens {
                     this.open_pop(Pop::Projects, window, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &ToggleQuickPrompts, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    if this.st.read(cx).mini_collapsed {
+                        this.mini_expand(window, cx);
+                    }
+                    this.open_pop(Pop::QuickPrompts, window, cx);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| {
                 if !matches!(
                     this.focus_scope(cx),
@@ -2118,30 +2208,54 @@ impl Render for PromptLens {
                     this.open_pop(Pop::Model, window, cx);
                 }
             }))
-            .capture_action(
-                cx.listener(|this, _: &Slot1, window, cx| this.run_slot_shortcut(1, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot2, window, cx| this.run_slot_shortcut(2, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot3, window, cx| this.run_slot_shortcut(3, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot4, window, cx| this.run_slot_shortcut(4, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot5, window, cx| this.run_slot_shortcut(5, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot6, window, cx| this.run_slot_shortcut(6, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot7, window, cx| this.run_slot_shortcut(7, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot8, window, cx| this.run_slot_shortcut(8, window, cx)),
-            )
+            .capture_action(cx.listener(|this, _: &Slot1, window, cx| {
+                this.run_slot_shortcut(1, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot2, window, cx| {
+                this.run_slot_shortcut(2, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot3, window, cx| {
+                this.run_slot_shortcut(3, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot4, window, cx| {
+                this.run_slot_shortcut(4, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot5, window, cx| {
+                this.run_slot_shortcut(5, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot6, window, cx| {
+                this.run_slot_shortcut(6, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot7, window, cx| {
+                this.run_slot_shortcut(7, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot8, window, cx| {
+                this.run_slot_shortcut(8, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend1, window, cx| {
+                this.run_slot_shortcut(1, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend2, window, cx| {
+                this.run_slot_shortcut(2, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend3, window, cx| {
+                this.run_slot_shortcut(3, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend4, window, cx| {
+                this.run_slot_shortcut(4, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend5, window, cx| {
+                this.run_slot_shortcut(5, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend6, window, cx| {
+                this.run_slot_shortcut(6, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend7, window, cx| {
+                this.run_slot_shortcut(7, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend8, window, cx| {
+                this.run_slot_shortcut(8, true, window, cx)
+            }))
             .capture_action(cx.listener(|this, _: &Tab1, window, cx| {
                 this.switch_workbench_tab(Tab::Improve, window, cx)
             }))
@@ -2390,6 +2504,9 @@ mod tests {
     use super::*;
     use promptlens_core::quick::{QuickPrompt, QuickScope};
 
+    // `SESSION_SNAPSHOT` é global. Estes testes correm no mesmo processo.
+    static SNAPSHOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn floating_height_scales_with_content_and_clamps_to_max() {
         let mut s = AppState::new();
@@ -2581,6 +2698,9 @@ mod tests {
 
     #[test]
     fn session_snapshot_roundtrip_and_clear() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         clear_session_snapshot();
         assert!(take_session_snapshot().is_none());
         save_session_snapshot(SessionSnapshot {
@@ -2606,6 +2726,9 @@ mod tests {
 
     #[test]
     fn paste_failure_preserves_snapshot_and_requests_reopen_while_success_clears() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let rx = install_paste_reopen_channel();
         let sample_snapshot = || SessionSnapshot {
             composer: "draft idea".into(),

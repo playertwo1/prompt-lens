@@ -2,7 +2,7 @@
 //! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
 //! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
 
-use crate::app::PromptLens;
+use crate::app::{Pop, PromptLens};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -163,6 +163,50 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 }),
         )
         .child(drag_region())
+        .child({
+            let open = this.pop == Some(Pop::QuickPrompts);
+            let tip = ui.l.t("ui.quick_open_picker");
+            div()
+                .id("mini-quick-prompts")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(TEXT_MICRO))
+                .when(open, |d| {
+                    d.border_color(p.primary())
+                        .bg(p.primary_tint())
+                        .text_color(p.primary())
+                })
+                .when(!open, |d| {
+                    d.border_color(p.border())
+                        .bg(p.card())
+                        .text_color(p.text2())
+                        .hover(|h| {
+                            h.bg(p.primary_tint())
+                                .border_color(p.primary())
+                                .text_color(p.primary())
+                        })
+                })
+                .focusable_ring(this.focus.get("mini-quick-prompts", cx), p)
+                .child("✦")
+                .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
+                    p.primary()
+                } else {
+                    p.text2()
+                }))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_activate(cx, |this, window, cx| {
+                    this.open_pop(Pop::QuickPrompts, window, cx)
+                })
+        })
         .child(
             div()
                 .id("mini-to-floating")
