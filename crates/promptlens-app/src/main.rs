@@ -12,9 +12,10 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, StartupWarning, bind_keys, capture_selection_enabled, close_window,
-    focus_editor, install_rebind_channel, install_tray_label_channel, mode_size,
-    push_startup_warning, set_active_hotkey, set_capture_selection, tray_labels, trim_when_idle,
+    PasteKind, PromptLens, StartupWarning, bind_keys, capture_selection_enabled,
+    clear_delivered_redacted_files, clear_session_snapshot, close_window, focus_editor,
+    install_rebind_channel, install_tray_label_channel, mode_size, push_startup_warning,
+    set_active_hotkey, set_capture_selection, tray_labels, trim_when_idle,
 };
 use async_channel::Sender;
 use gpui::{
@@ -256,6 +257,8 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             Err(error) => eprintln!("PromptLens: {error}"),
         }
     }
+    clear_session_snapshot();
+    clear_delivered_redacted_files();
     drop(tray_label_task);
     drop(rebind_task);
     drop(hotkey);
