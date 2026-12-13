@@ -1029,6 +1029,7 @@ mod tests {
             branch: Some("main".into()),
             workspace: Some("prompt-lens".into()),
             clipboard: Some("panic at line 12".into()),
+            ..Default::default()
         };
         let started = Instant::now();
         for prompt in &en.prompts {
