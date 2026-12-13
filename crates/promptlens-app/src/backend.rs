@@ -4,10 +4,13 @@
 //! plano (`background_executor` ou runtime do núcleo), nunca na thread de UI do GPUI.
 
 use crate::prefs::Prefs;
+use promptlens_core::attachments::RedactedAttachment;
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
 use promptlens_core::fallback::Telemetry;
-use promptlens_core::presets::{EnvKeyFallback, KeySource, Profile, resolve_key};
+use promptlens_core::presets::{
+    EnvKeyFallback, KeySource, Profile, detect_present_env_vars, resolve_key,
+};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
@@ -20,6 +23,9 @@ use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
+
+const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct Backend {
     pub storage: Storage,
@@ -41,6 +47,7 @@ pub struct Snapshot {
     pub clis: Vec<DetectedCli>,
     pub telemetry: Telemetry,
     pub key_sources: HashMap<String, KeySource>,
+    pub detected_env_vars: Vec<&'static str>,
     pub history_count: i64,
     pub warnings: Vec<String>,
 }
@@ -65,6 +72,7 @@ pub fn backfill_project_keys(projects: &mut [Project]) {
 
 impl Backend {
     pub fn open() -> Result<(Arc<Backend>, Snapshot), String> {
+        let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
         let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
         let backend = Arc::new(Backend {
             storage,
@@ -219,6 +227,7 @@ impl Backend {
             settings,
             profiles,
             key_sources,
+            detected_env_vars: detect_present_env_vars(),
             warnings,
         }
     }

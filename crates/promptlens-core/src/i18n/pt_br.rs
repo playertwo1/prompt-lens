@@ -208,6 +208,34 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "O modelo devolveu uma resposta vazia.",
     ),
     ("error.http", "O provedor devolveu um erro."),
+    ("error.http_auth", "Chave de API inválida ou expirada."),
+    (
+        "error.http_not_found",
+        "Modelo ou endpoint não encontrado. Confira o ID do modelo e o endereço.",
+    ),
+    (
+        "error.http_rate_limited",
+        "Limite de requisições atingido. Aguarde um momento ou troque de modelo.",
+    ),
+    (
+        "error.http_rate_limited_wait",
+        "Limite de requisições atingido. Aguarde {secs}s ou troque de modelo.",
+    ),
+    (
+        "error.http_server",
+        "O servidor do provedor está temporariamente indisponível. Tente novamente ou troque de modelo.",
+    ),
+    (
+        "error.connection_refused",
+        "Conexão recusada. Verifique se o servidor local está em execução e acessível.",
+    ),
+    ("error.wait_secs", "aguarde {secs}s"),
+    ("error.class_timeout", "Tempo esgotado"),
+    ("error.class_rate_limited", "Limite de requisições"),
+    ("error.class_server", "Erro no servidor do provedor"),
+    ("error.class_auth", "Erro de autenticação"),
+    ("error.class_cancelled", "Cancelado"),
+    ("error.class_other", "Erro do provedor"),
     ("error.network", "Não foi possível falar com o provedor."),
     (
         "error.bad_response",

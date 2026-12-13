@@ -206,6 +206,75 @@ pub struct Settings {
     pub sync_file_path: Option<String>,
 }
 
+/// Maps an OS locale tag (e.g. `pt-BR`, `pt_PT.UTF-8`, `en-US`) to a PromptLens UI language.
+/// Portuguese locales map to `"pt-BR"`; all other or missing locales map to `"en"`.
+pub fn ui_language_for_locale(locale: Option<&str>) -> &'static str {
+    let Some(raw) = locale else {
+        return "en";
+    };
+    let tag = raw.trim().to_ascii_lowercase();
+    if tag == "pt"
+        || tag
+            .strip_prefix("pt")
+            .is_some_and(|rest| rest.starts_with(['-', '_', '.', '@']))
+    {
+        "pt-BR"
+    } else {
+        "en"
+    }
+}
+
+/// Queries the OS user locale (Win32 `GetUserDefaultLocaleName` on Windows; `LC_ALL`/`LANG` elsewhere).
+/// Call only on a background thread so UI threads never block.
+#[cfg(windows)]
+pub fn detect_os_locale() -> Option<String> {
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+    }
+    let mut buf = [0u16; LOCALE_NAME_MAX_LENGTH];
+    // SAFETY: `buf` is a valid writable UTF-16 buffer of length `LOCALE_NAME_MAX_LENGTH`.
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 1 {
+        return None;
+    }
+    let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)])
+        .trim()
+        .to_string();
+    (!tag.is_empty()).then_some(tag)
+}
+
+/// Queries the OS user locale on non-Windows platforms via standard POSIX locale variables.
+#[cfg(not(windows))]
+pub fn detect_os_locale() -> Option<String> {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Default UI language for a fresh installation based on the current OS locale.
+pub fn detect_default_ui_language() -> &'static str {
+    ui_language_for_locale(detect_os_locale().as_deref())
+}
+
+impl Settings {
+    /// First-run defaults used when `settings.json` does not exist yet: detects OS locale
+    /// (`pt-BR` for Portuguese locales, `en` otherwise) while keeping `allow_env_keys = false`.
+    pub fn first_run() -> Self {
+        Self {
+            ui_language: detect_default_ui_language().into(),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -410,7 +479,7 @@ impl Storage {
     // --- configurações ---------------------------------------------------------------------
 
     pub fn settings(&self) -> Result<Settings> {
-        self.load_json("settings.json")
+        Ok(read_json_optional(&self.path("settings.json"))?.unwrap_or_else(Settings::first_run))
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
@@ -773,7 +842,7 @@ mod tests {
     fn settings_roundtrip_and_defaults() {
         let (_d, s) = store();
         let defaults = s.settings().unwrap();
-        assert_eq!(defaults.ui_language, "pt-BR");
+        assert_eq!(defaults.ui_language, detect_default_ui_language());
         assert!(!defaults.allow_env_keys, "fallback de ambiente é opt-in");
         assert!(defaults.fallback_enabled);
         let changed = Settings {
@@ -791,6 +860,34 @@ mod tests {
             (partial.style.as_str(), partial.ui_language.as_str()),
             ("bugfix", "pt-BR")
         );
+    }
+
+    #[test]
+    fn ui_language_for_locale_maps_portuguese_to_pt_br_and_others_to_en() {
+        for pt in [
+            "pt",
+            "pt-BR",
+            "pt-PT",
+            "PT_br.UTF-8",
+            "pt_BR@euro",
+            " pt-br ",
+        ] {
+            assert_eq!(ui_language_for_locale(Some(pt)), "pt-BR", "locale={pt}");
+        }
+        for en in [
+            "en",
+            "en-US",
+            "en_GB.UTF-8",
+            "fr-FR",
+            "es-ES",
+            "C",
+            "POSIX",
+            "",
+        ] {
+            assert_eq!(ui_language_for_locale(Some(en)), "en", "locale={en}");
+        }
+        assert_eq!(ui_language_for_locale(None), "en");
+        assert!(!Settings::first_run().allow_env_keys);
     }
 
     #[test]
