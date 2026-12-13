@@ -4,7 +4,7 @@
 
 use super::{Result, StorageError, now_ms};
 use crate::context::secrets::redact_secrets;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Row, params, params_from_iter, types::Value};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE INDEX IF NOT EXISTS history_created ON history(created_ms DESC);
 CREATE INDEX IF NOT EXISTS history_project ON history(project);
 CREATE INDEX IF NOT EXISTS history_model ON history(model);
+CREATE INDEX IF NOT EXISTS history_created_id ON history(created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_project_created ON history(project, created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_model_created ON history(model, created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_project_model_created ON history(project, model, created_ms DESC, id DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
     original, enhanced,
     content='history', content_rowid='id',
@@ -66,12 +70,23 @@ pub struct Entry {
     pub duration_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrySummary {
+    pub id: i64,
+    pub created_ms: i64,
+    pub project: Option<String>,
+    pub model: String,
+    pub original_preview: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Query {
     /// Texto livre: busca full-text (prefixo, sem acentos, todas as palavras).
     pub text: Option<String>,
     pub project: Option<String>,
     pub model: Option<String>,
+    /// Cursor keyset `(created_ms, id)` para paginação cronológica sem `OFFSET` (ignorado em buscas FTS).
+    pub before: Option<(i64, i64)>,
     /// 0 = padrão (50).
     pub limit: usize,
     pub offset: usize,
@@ -95,7 +110,80 @@ fn row_to_entry(r: &Row<'_>) -> rusqlite::Result<Entry> {
     })
 }
 
+fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<EntrySummary> {
+    Ok(EntrySummary {
+        id: r.get(0)?,
+        created_ms: r.get(1)?,
+        project: r.get(2)?,
+        model: r.get(3)?,
+        original_preview: r.get(4)?,
+    })
+}
+
 const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms";
+const SUMMARY_COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, substr(h.original, 1, 240)";
+
+fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
+    let limit = i64::try_from(if q.limit == 0 { 50 } else { q.limit }).unwrap_or(50);
+    let offset = i64::try_from(q.offset).unwrap_or(0);
+    let fts = q.text.as_deref().and_then(fts_query);
+    if let Some(fts) = fts {
+        let mut clauses = vec!["history_fts MATCH ?"];
+        let mut values = vec![Value::Text(fts)];
+        if let Some(project) = &q.project {
+            clauses.push("h.project = ?");
+            values.push(Value::Text(project.clone()));
+        }
+        if let Some(model) = &q.model {
+            clauses.push("h.model = ?");
+            values.push(Value::Text(model.clone()));
+        }
+        values.push(Value::Integer(limit));
+        values.push(Value::Integer(offset));
+        let sql = format!(
+            "SELECT {columns} FROM history_fts f JOIN history h ON h.id = f.rowid \
+             WHERE {} ORDER BY f.rank, h.created_ms DESC LIMIT ? OFFSET ?",
+            clauses.join(" AND ")
+        );
+        Some((sql, values))
+    } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+        // texto sem nenhuma palavra pesquisável (só pontuação): nada casa
+        None
+    } else {
+        let mut clauses: Vec<&'static str> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        if let Some(project) = &q.project {
+            clauses.push("h.project = ?");
+            values.push(Value::Text(project.clone()));
+        }
+        if let Some(model) = &q.model {
+            clauses.push("h.model = ?");
+            values.push(Value::Text(model.clone()));
+        }
+        if let Some((created_ms, id)) = q.before {
+            clauses.push("(h.created_ms, h.id) < (?, ?)");
+            values.push(Value::Integer(created_ms));
+            values.push(Value::Integer(id));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        values.push(Value::Integer(limit));
+        let pagination = if offset > 0 {
+            values.push(Value::Integer(offset));
+            "LIMIT ? OFFSET ?"
+        } else {
+            "LIMIT ?"
+        };
+        let sql = format!(
+            "SELECT {columns} FROM history h{where_sql} \
+             ORDER BY h.created_ms DESC, h.id DESC {pagination}"
+        );
+        Some((sql, values))
+    }
+}
 
 /// Palavras da busca viram `"palavra"*` (todas obrigatórias, prefixo). Sem palavras = `None`.
 pub fn fts_query(text: &str) -> Option<String> {
@@ -165,36 +253,31 @@ impl History {
         })
     }
 
+    fn query_rows<T>(
+        &self,
+        columns: &str,
+        q: &Query,
+        map: fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
+        let Some((sql, values)) = build_search_sql(columns, q) else {
+            return Ok(Vec::new());
+        };
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(values), map)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Busca com filtros opcionais. Com texto: ordenado por relevância (BM25); sem texto: mais recentes primeiro.
     pub fn search(&self, q: &Query) -> Result<Vec<Entry>> {
-        let conn = self.conn.lock().unwrap();
-        let limit = i64::try_from(if q.limit == 0 { 50 } else { q.limit }).unwrap_or(50);
-        let offset = i64::try_from(q.offset).unwrap_or(0);
-        let fts = q.text.as_deref().and_then(fts_query);
-        let rows = if let Some(fts) = fts {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM history_fts f JOIN history h ON h.id = f.rowid
-                 WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)
-                 ORDER BY f.rank, h.created_ms DESC LIMIT ?4 OFFSET ?5"
-            ))?;
-            stmt.query_map(
-                params![fts, q.project, q.model, limit, offset],
-                row_to_entry,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            // texto sem nenhuma palavra pesquisável (só pontuação): nada casa
-            Vec::new()
-        } else {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM history h
-                 WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2)
-                 ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3 OFFSET ?4"
-            ))?;
-            stmt.query_map(params![q.project, q.model, limit, offset], row_to_entry)?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        Ok(rows)
+        self.query_rows(COLUMNS, q, row_to_entry)
+    }
+
+    /// Busca leve para listagem: projeta apenas metadados e prefixo de `original` (240 chars).
+    pub fn search_summaries(&self, q: &Query) -> Result<Vec<EntrySummary>> {
+        self.query_rows(SUMMARY_COLUMNS, q, row_to_summary)
     }
 
     /// Exclui um item (e a entrada correspondente no índice). `false` se não existia.
@@ -717,5 +800,394 @@ mod tests {
         w.join().unwrap();
         r.join().unwrap();
         assert_eq!(writer.count().unwrap(), 40);
+    }
+
+    fn explain_plan(h: &History, columns: &str, q: &Query) -> Vec<String> {
+        let (sql, values) = build_search_sql(columns, q).expect("query should produce SQL");
+        let conn = h.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map(params_from_iter(values), |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn query_plans_use_composite_indexes_without_temp_btree() {
+        let h = seeded();
+        let cases: &[(&str, Query, &str, bool)] = &[
+            (
+                "unfiltered",
+                Query {
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_created_id",
+                false,
+            ),
+            (
+                "unfiltered keyset",
+                Query {
+                    before: Some((300, 3)),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_created_id",
+                true,
+            ),
+            (
+                "project filter",
+                Query {
+                    project: Some("c:/work/app".into()),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_project_created",
+                true,
+            ),
+            (
+                "project keyset",
+                Query {
+                    project: Some("c:/work/app".into()),
+                    before: Some((200, 2)),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_project_created",
+                true,
+            ),
+            (
+                "model filter",
+                Query {
+                    model: Some("gpt-4.1-mini".into()),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_model_created",
+                true,
+            ),
+            (
+                "model keyset",
+                Query {
+                    model: Some("gpt-4.1-mini".into()),
+                    before: Some((300, 3)),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_model_created",
+                true,
+            ),
+            (
+                "project+model filter",
+                Query {
+                    project: Some("c:/work/app".into()),
+                    model: Some("gpt-4.1-mini".into()),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_project_model_created",
+                true,
+            ),
+            (
+                "project+model keyset",
+                Query {
+                    project: Some("c:/work/app".into()),
+                    model: Some("gpt-4.1-mini".into()),
+                    before: Some((200, 2)),
+                    limit: 101,
+                    ..Default::default()
+                },
+                "history_project_model_created",
+                true,
+            ),
+        ];
+
+        for (label, q, expected_index, expect_search) in cases {
+            let plan = explain_plan(&h, SUMMARY_COLUMNS, q);
+            assert!(
+                !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+                "{label}: unexpected temp B-tree in plan: {plan:?}"
+            );
+            assert!(
+                plan.iter().any(|line| line.contains(expected_index)),
+                "{label}: expected index {expected_index}, got: {plan:?}"
+            );
+            if *expect_search {
+                assert!(
+                    plan.iter()
+                        .any(|line| line.contains("SEARCH") && line.contains(expected_index)),
+                    "{label}: expected SEARCH using {expected_index}, got: {plan:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_summaries_truncates_preview_to_240_chars() {
+        let h = History::open_in_memory().unwrap();
+        let long_original = format!("{}{}", "   ".repeat(40), "a".repeat(300));
+        let long_enhanced = "e".repeat(4000);
+        let id = h
+            .add_at(
+                &entry(
+                    Some("c:/work/app"),
+                    "gpt-4.1-mini",
+                    &long_original,
+                    &long_enhanced,
+                ),
+                1000,
+            )
+            .unwrap();
+
+        let summaries = h
+            .search_summaries(&Query {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, id);
+        assert_eq!(summaries[0].original_preview.chars().count(), 240);
+        assert_eq!(
+            summaries[0].original_preview,
+            long_original.chars().take(240).collect::<String>()
+        );
+
+        let full = h.get(id).unwrap();
+        assert_eq!(full.original, long_original);
+        assert_eq!(full.enhanced, long_enhanced);
+    }
+
+    #[test]
+    fn keyset_pagination_breaks_ties_on_equal_created_ms() {
+        let h = History::open_in_memory().unwrap();
+        let id1 = h
+            .add_at(&entry(Some("p"), "m", "first", "e1"), 500)
+            .unwrap();
+        let id2 = h
+            .add_at(&entry(Some("p"), "m", "second", "e2"), 500)
+            .unwrap();
+        let id3 = h
+            .add_at(&entry(Some("p"), "m", "third", "e3"), 500)
+            .unwrap();
+        let id4 = h
+            .add_at(&entry(Some("p"), "m", "fourth", "e4"), 600)
+            .unwrap();
+
+        let page1 = h
+            .search_summaries(&Query {
+                project: Some("p".into()),
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            page1.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![id4, id3]
+        );
+
+        let last1 = page1.last().unwrap();
+        let page2 = h
+            .search_summaries(&Query {
+                project: Some("p".into()),
+                before: Some((last1.created_ms, last1.id)),
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            page2.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![id2, id1]
+        );
+
+        let last2 = page2.last().unwrap();
+        let page3 = h
+            .search_summaries(&Query {
+                project: Some("p".into()),
+                before: Some((last2.created_ms, last2.id)),
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(page3.is_empty());
+    }
+
+    #[test]
+    fn legacy_database_upgrade_adds_composite_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_indexes.sqlite");
+        let legacy_schema = "
+        CREATE TABLE IF NOT EXISTS history (
+            id          INTEGER PRIMARY KEY,
+            created_ms  INTEGER NOT NULL,
+            project     TEXT,
+            model       TEXT NOT NULL DEFAULT '',
+            profile_id  TEXT NOT NULL DEFAULT '',
+            style       TEXT NOT NULL DEFAULT '',
+            original    TEXT NOT NULL,
+            enhanced    TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS history_created ON history(created_ms DESC);
+        CREATE INDEX IF NOT EXISTS history_project ON history(project);
+        CREATE INDEX IF NOT EXISTS history_model ON history(model);
+        ";
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(legacy_schema).unwrap();
+        conn.execute(
+            "INSERT INTO history (created_ms, project, model, original, enhanced) \
+             VALUES (10, 'c:/work/app', 'gpt-4.1-mini', 'old prompt', 'old enhanced')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let h = History::open(&path).unwrap();
+        let plan = explain_plan(
+            &h,
+            SUMMARY_COLUMNS,
+            &Query {
+                project: Some("c:/work/app".into()),
+                model: Some("gpt-4.1-mini".into()),
+                before: Some((20, 99)),
+                limit: 10,
+                ..Default::default()
+            },
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH")
+                    && line.contains("history_project_model_created")),
+            "expected upgraded composite index in plan, got: {plan:?}"
+        );
+        let rows = h
+            .search_summaries(&Query {
+                project: Some("c:/work/app".into()),
+                model: Some("gpt-4.1-mini".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].original_preview, "old prompt");
+    }
+
+    #[test]
+    fn ten_thousand_row_benchmark_compares_legacy_vs_optimized() {
+        let h = History::open_in_memory().unwrap();
+        let orig = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(45);
+        let enh = "Enhanced structured prompt body with context and steps. ".repeat(60);
+        {
+            let conn = h.conn.lock().unwrap();
+            conn.execute_batch("BEGIN").unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO history (created_ms, project, model, profile_id, style, original, enhanced, duration_ms) \
+                     VALUES (?1, ?2, ?3, 'p1', 'balanced', ?4, ?5, 120)",
+                )
+                .unwrap();
+            for i in 0..10_000i64 {
+                let project = format!("c:/work/proj-{}", i % 20);
+                let model = format!("model-{}", i % 5);
+                stmt.execute(params![
+                    1_700_000_000_000i64 + i * 1000,
+                    project,
+                    model,
+                    orig,
+                    enh
+                ])
+                .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+
+        // Legacy query: static OR filter with zero matches + full columns
+        let t0 = std::time::Instant::now();
+        let legacy_zero: Vec<Entry> = {
+            let conn = h.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {COLUMNS} FROM history h \
+                     WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2) \
+                     ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3 OFFSET ?4"
+                ))
+                .unwrap();
+            stmt.query_map(
+                params![
+                    Some("c:/work/missing"),
+                    Option::<String>::None,
+                    101i64,
+                    0i64
+                ],
+                row_to_entry,
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let legacy_zero_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(legacy_zero.is_empty());
+
+        // Optimized query: dynamic WHERE + composite index + summary projection
+        let t1 = std::time::Instant::now();
+        let opt_zero = h
+            .search_summaries(&Query {
+                project: Some("c:/work/missing".into()),
+                limit: 101,
+                ..Default::default()
+            })
+            .unwrap();
+        let opt_zero_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert!(opt_zero.is_empty());
+
+        // Legacy deep page: OFFSET 5000 + full columns
+        let t2 = std::time::Instant::now();
+        let legacy_page: Vec<Entry> = {
+            let conn = h.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {COLUMNS} FROM history h \
+                     WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2) \
+                     ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3 OFFSET ?4"
+                ))
+                .unwrap();
+            stmt.query_map(
+                params![
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    101i64,
+                    5000i64
+                ],
+                row_to_entry,
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let legacy_offset_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(legacy_page.len(), 101);
+        let legacy_bytes: usize = legacy_page
+            .iter()
+            .map(|e| e.original.len() + e.enhanced.len())
+            .sum();
+
+        // Optimized deep page: keyset cursor at row 5000 + summary projection
+        let cursor_row = h.get(5001).unwrap();
+        let t3 = std::time::Instant::now();
+        let opt_page = h
+            .search_summaries(&Query {
+                before: Some((cursor_row.created_ms, cursor_row.id)),
+                limit: 101,
+                ..Default::default()
+            })
+            .unwrap();
+        let opt_keyset_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(opt_page.len(), 101);
+        assert_eq!(opt_page[0].id, legacy_page[0].id);
+        let opt_bytes: usize = opt_page.iter().map(|s| s.original_preview.len()).sum();
+
+        eprintln!(
+            "10k benchmark: zero-match {legacy_zero_ms:.2}ms -> {opt_zero_ms:.2}ms | deep-page {legacy_offset_ms:.2}ms ({legacy_bytes} B) -> {opt_keyset_ms:.2}ms ({opt_bytes} B)"
+        );
+        assert!(opt_bytes * 10 < legacy_bytes);
     }
 }
