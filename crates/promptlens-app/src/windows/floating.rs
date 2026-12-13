@@ -37,6 +37,9 @@ pub fn render(
         .child(
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
                 .items_center()
                 .gap(px(12.))
                 .child(brand(ui))
@@ -46,12 +49,13 @@ pub fn render(
                         .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
                 } else {
                     level_pill(this, ui, s, cx).into_any_element()
-                }),
+                })
+                .child(drag_region()),
         )
-        .child(drag_region())
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(8.))
                 .child(settings_button(this, ui, cx))
