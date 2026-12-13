@@ -773,6 +773,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Ainda não há nada aqui.",
         "Nothing here yet.",
     ),
+    (
+        "ui.history_empty_filtered",
+        "Nenhum item corresponde aos filtros atuais.",
+        "No entries match the active filters.",
+    ),
+    (
+        "ui.history_empty_disabled",
+        "O salvamento de histórico está desativado nas Configurações.",
+        "History saving is disabled in Settings.",
+    ),
+    ("ui.open_settings", "Abrir Configurações", "Open Settings"),
+    (
+        "ui.history_error_title",
+        "Não foi possível carregar o histórico.",
+        "Could not load history.",
+    ),
+    (
+        "ui.history_load_more_error",
+        "Não foi possível carregar mais itens do histórico.",
+        "Could not load more history entries.",
+    ),
+    ("ui.retry", "Tentar novamente", "Retry"),
     ("ui.ago_now", "agora", "now"),
     ("ui.ago_min", "há {n} min", "{n} min ago"),
     ("ui.ago_hour", "há {n} h", "{n} h ago"),
@@ -782,6 +804,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.history_title", "Histórico", "History"),
     ("ui.history_count", "{n} itens", "{n} items"),
     ("ui.clear_history", "Limpar histórico", "Clear history"),
+    ("ui.clear_filtered", "Limpar filtrados", "Clear filtered"),
+    (
+        "ui.confirm_clear_all",
+        "Confirmar: apagar tudo ({n})",
+        "Confirm: clear all ({n})",
+    ),
+    (
+        "ui.confirm_clear_scoped",
+        "Confirmar: apagar {scope} ({n})",
+        "Confirm: clear {scope} ({n})",
+    ),
+    ("ui.history_scope_filtered", "filtrados", "filtered"),
+    (
+        "ui.history_cleared_all",
+        "{n} itens removidos do histórico.",
+        "Cleared {n} items from history.",
+    ),
+    (
+        "ui.history_cleared_filtered",
+        "{n} itens filtrados removidos do histórico.",
+        "Cleared {n} filtered items from history.",
+    ),
     // --- configurações ---
     (
         "ui.settings_title",

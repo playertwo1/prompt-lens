@@ -66,7 +66,7 @@ pub struct Entry {
     pub duration_ms: i64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     /// Texto livre: busca full-text (prefixo, sem acentos, todas as palavras).
     pub text: Option<String>,
@@ -75,6 +75,15 @@ pub struct Query {
     /// 0 = padrão (50).
     pub limit: usize,
     pub offset: usize,
+}
+
+impl Query {
+    /// `true` quando há texto pesquisável/não vazio ou filtro por projeto/modelo ativo.
+    pub fn has_filters(&self) -> bool {
+        self.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            || self.project.is_some()
+            || self.model.is_some()
+    }
 }
 
 pub struct History {
@@ -201,6 +210,69 @@ impl History {
     pub fn delete(&self, id: i64) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         Ok(conn.execute("DELETE FROM history WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Conta itens que casam com os filtros de `q` (ignora `limit` e `offset`).
+    pub fn count_matching(&self, q: &Query) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        let fts = q.text.as_deref().and_then(fts_query);
+        let count = if let Some(fts) = fts {
+            conn.query_row(
+                "SELECT COUNT(*) FROM history_fts f JOIN history h ON h.id = f.rowid
+                 WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
+                params![fts, q.project, q.model],
+                |r| r.get(0),
+            )?
+        } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            0
+        } else {
+            conn.query_row(
+                "SELECT COUNT(*) FROM history h
+                 WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2)",
+                params![q.project, q.model],
+                |r| r.get(0),
+            )?
+        };
+        Ok(count)
+    }
+
+    /// Apaga apenas os itens que casam com `q`; sem filtros ativos, delega para [`Self::clear`].
+    pub fn clear_matching(&self, q: &Query) -> Result<usize> {
+        if !q.has_filters() {
+            return self.clear();
+        }
+        let fts = q.text.as_deref().and_then(fts_query);
+        if let Some(fts) = fts {
+            let conn = self.conn.lock().unwrap();
+            let tx = conn.unchecked_transaction()?;
+            let ids: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT h.id FROM history_fts f JOIN history h ON h.id = f.rowid
+                     WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
+                )?;
+                stmt.query_map(params![fts, q.project, q.model], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut deleted = 0usize;
+            {
+                let mut del = tx.prepare("DELETE FROM history WHERE id = ?1")?;
+                for id in ids {
+                    deleted += del.execute([id])?;
+                }
+            }
+            tx.commit()?;
+            Ok(deleted)
+        } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            Ok(0)
+        } else {
+            let conn = self.conn.lock().unwrap();
+            let n = conn.execute(
+                "DELETE FROM history
+                 WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR model = ?2)",
+                params![q.project, q.model],
+            )?;
+            Ok(n)
+        }
     }
 
     /// Apaga tudo (ação "limpar histórico").
@@ -535,6 +607,152 @@ mod tests {
                 .unwrap()),
             [id]
         );
+    }
+
+    #[test]
+    fn count_matching_respects_all_filter_combinations() {
+        let h = seeded();
+        assert_eq!(h.count_matching(&Query::default()).unwrap(), 4);
+        assert_eq!(
+            h.count_matching(&Query {
+                project: Some("c:/work/app".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            h.count_matching(&Query {
+                model: Some("gpt-4.1-mini".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            h.count_matching(&Query {
+                project: Some("c:/work/app".into()),
+                model: Some("gpt-4.1-mini".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            h.count_matching(&Query {
+                text: Some("autent".into()),
+                project: Some("c:/work/api".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            h.count_matching(&Query {
+                text: Some("***".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            h.count_matching(&Query {
+                text: Some("nonexistent".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn clear_matching_deletes_only_scoped_entries_and_preserves_fts_integrity() {
+        // Project-only scoped delete
+        let h = seeded();
+        let q = Query {
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.count_matching(&q).unwrap(), 2);
+        assert_eq!(h.clear_matching(&q).unwrap(), 2);
+        assert_eq!(h.count().unwrap(), 2);
+        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 3]);
+        assert!(
+            h.search(&Query {
+                text: Some("login".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("autent".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [3]
+        );
+        assert!(h.integrity_ok().unwrap());
+
+        // Model-only scoped delete
+        let h = seeded();
+        let q = Query {
+            model: Some("gpt-4.1-mini".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching(&q).unwrap(), 2);
+        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 2]);
+        assert!(h.integrity_ok().unwrap());
+
+        // Text + project scoped delete (FTS5)
+        let h = seeded();
+        let q = Query {
+            text: Some("the".into()),
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.count_matching(&q).unwrap(), 2);
+        assert_eq!(h.clear_matching(&q).unwrap(), 2);
+        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 3]);
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("the".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [4]
+        );
+        assert!(h.integrity_ok().unwrap());
+
+        // Punctuation-only query deletes nothing
+        let h = seeded();
+        let q = Query {
+            text: Some("!!!".into()),
+            ..Default::default()
+        };
+        assert!(q.has_filters());
+        assert_eq!(h.clear_matching(&q).unwrap(), 0);
+        assert_eq!(h.count().unwrap(), 4);
+        assert!(h.integrity_ok().unwrap());
+
+        // Unfiltered query clears all and keeps FTS usable for new inserts
+        assert_eq!(h.clear_matching(&Query::default()).unwrap(), 4);
+        assert_eq!(h.count().unwrap(), 0);
+        assert!(h.integrity_ok().unwrap());
+        let id = h.add(&entry(None, "m", "after clear", "Works.")).unwrap();
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("after".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [id]
+        );
+        assert!(h.integrity_ok().unwrap());
     }
 
     #[test]

@@ -84,11 +84,11 @@ fn open_window(
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 if let Some(view) = editor.upgrade() {
-                    let previous = {
-                        let v = view.read(cx);
+                    let previous = view.update(cx, |v, cx| {
+                        v.flush_pending_history_clear(cx);
                         v.save_session(cx);
                         v.previous
-                    };
+                    });
                     close_window(window, cx, previous, PasteKind::None);
                 }
                 false
@@ -256,7 +256,16 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     DesktopEvent::Open(target) => (target, false, false),
                     DesktopEvent::ToggleMode(target) => (target, true, false),
                     DesktopEvent::Mini(target) => (target, false, true),
-                    DesktopEvent::Exit => break,
+                    DesktopEvent::Exit => {
+                        if let Some(open) = handle {
+                            let _ = open.update(cx, |root, _window, cx| {
+                                if let Ok(view) = root.view().clone().downcast::<PromptLens>() {
+                                    view.update(cx, |v, cx| v.flush_pending_history_clear(cx));
+                                }
+                            });
+                        }
+                        break;
+                    }
                 };
                 // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
                 // Precisa rodar antes de o PromptLens tomar o foco.

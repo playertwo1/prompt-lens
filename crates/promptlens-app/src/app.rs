@@ -1165,6 +1165,14 @@ impl PromptLens {
         save_session_snapshot(self.capture_session_snapshot(cx));
     }
 
+    pub fn flush_pending_history_clear(&self, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| {
+            if let Err(error) = s.flush_pending_history_clear() {
+                eprintln!("PromptLens: failed to flush pending history clear: {error}");
+            }
+        });
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.inp
             .composer
@@ -1628,6 +1636,7 @@ impl PromptLens {
                 self.refocus(window, cx);
             }
             EscapeAction::CloseWindow => {
+                self.flush_pending_history_clear(cx);
                 self.save_session(cx);
                 close_window(window, cx, self.previous, PasteKind::None)
             }
@@ -1899,6 +1908,7 @@ impl PromptLens {
                         .unwrap_or_default();
                     (s.mode, guards)
                 });
+                self.flush_pending_history_clear(cx);
                 self.save_session(cx);
                 retain_delivered_redacted_files(guards);
                 close_window(
