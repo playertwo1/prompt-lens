@@ -2253,6 +2253,111 @@ fn truncated_diff_still_masks_a_headerless_key_tail() {
     assert!(!diff.text.contains("MIIEvQIBADAN"), "{}", diff.text);
 }
 
+#[test]
+fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
+    let ghp = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8";
+    let cases = [
+        (
+            "portuguese_cedilla_tilde",
+            format!("chave_produção: {FAKE_OPENAI}"),
+            FAKE_OPENAI,
+            "[REDACTED_API_KEY_1]",
+        ),
+        (
+            "portuguese_acute",
+            format!("código={FAKE_OPENAI}"),
+            FAKE_OPENAI,
+            "[REDACTED_DIGO]",
+        ),
+        (
+            "curly_quotes_around_label",
+            format!("“chave”: {ghp}"),
+            ghp,
+            "[REDACTED_GITHUB_TOKEN_1]",
+        ),
+        (
+            "curly_quote_before_ascii_label",
+            format!("“API_KEY={FAKE_OPENAI}"),
+            FAKE_OPENAI,
+            "[REDACTED_API_KEY]",
+        ),
+        (
+            "em_dash_before_colon",
+            format!("segredo—: {ghp}"),
+            ghp,
+            "[REDACTED_GITHUB_TOKEN_1]",
+        ),
+        (
+            "em_dash_before_ascii_label",
+            format!("nota—TOKEN_PROD={ghp}"),
+            ghp,
+            "[REDACTED_TOKEN_PROD]",
+        ),
+        (
+            "emoji_before_ascii_label",
+            format!("🔑API_KEY={FAKE_OPENAI}"),
+            FAKE_OPENAI,
+            "[REDACTED_API_KEY]",
+        ),
+        (
+            "emoji_before_colon",
+            format!("🔑: {FAKE_OPENAI}"),
+            FAKE_OPENAI,
+            "[REDACTED_API_KEY_1]",
+        ),
+    ];
+
+    for (name, input, secret, expected_placeholder) in &cases {
+        let redacted = secrets::redact_secrets(input);
+        assert!(
+            !redacted.contains(secret),
+            "{name}: redact_secrets vazou em {redacted:?}"
+        );
+        assert!(
+            redacted.contains(secrets::REDACTED),
+            "{name}: redact_secrets não mascarou em {redacted:?}"
+        );
+
+        let detailed = secrets::redact_secrets_detailed(input);
+        assert_eq!(detailed.count, 1, "{name}: {detailed:?}");
+        assert!(
+            !detailed.text.contains(secret),
+            "{name}: redact_secrets_detailed vazou em {:?}",
+            detailed.text
+        );
+        assert!(
+            detailed.text.contains(expected_placeholder),
+            "{name}: esperado {expected_placeholder} em {:?}",
+            detailed.text
+        );
+
+        let code = secrets::redact_code(input);
+        assert!(
+            !code.contains(secret),
+            "{name}: redact_code vazou em {code:?}"
+        );
+        assert!(
+            code.contains(secrets::REDACTED),
+            "{name}: redact_code não mascarou em {code:?}"
+        );
+
+        for attachment_name in ["notas.txt", "config.env", "snippet.rs"] {
+            let att = secrets::redact_attachment_detailed(attachment_name, input);
+            assert_eq!(att.count, 1, "{name} ({attachment_name}): {att:?}");
+            assert!(
+                !att.text.contains(secret),
+                "{name} ({attachment_name}): redact_attachment_detailed vazou em {:?}",
+                att.text
+            );
+            assert!(
+                att.text.contains(expected_placeholder),
+                "{name} ({attachment_name}): esperado {expected_placeholder} em {:?}",
+                att.text
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Per-project filters: always_include globs, .promptlensignore/.ignore & cache
 // ---------------------------------------------------------------------------
