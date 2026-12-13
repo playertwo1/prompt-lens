@@ -479,9 +479,13 @@ fn map_transport_error(e: reqwest::Error) -> LlmError {
     }
 }
 
+/// Tipo público do cliente HTTP compartilhado, evitando dependência direta de `reqwest` nos
+/// chamadores.
+pub type HttpClient = reqwest::Client;
+
 /// Cliente `reqwest` com `rustls` (sem proxy do sistema por padrão do build; sem redirecionamentos
 /// para outros hosts, pois a chave iria junto no cabeçalho).
-pub fn build_client() -> Result<reqwest::Client, LlmError> {
+pub fn build_client() -> Result<HttpClient, LlmError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("PromptLens")

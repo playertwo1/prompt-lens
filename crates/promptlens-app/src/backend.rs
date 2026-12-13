@@ -7,10 +7,12 @@ use crate::prefs::Prefs;
 use promptlens_core::attachments::RedactedAttachment;
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
+use promptlens_core::error::LlmError;
 use promptlens_core::fallback::Telemetry;
 use promptlens_core::presets::{
     EnvKeyFallback, KeySource, Profile, detect_present_env_vars, resolve_key,
 };
+use promptlens_core::providers::{HttpClient, build_client};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
@@ -22,7 +24,7 @@ use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -31,6 +33,7 @@ pub struct Backend {
     pub storage: Storage,
     pub secrets: WindowsSecretStore,
     pub engine: Arc<ContextEngine>,
+    http_client: Mutex<Option<HttpClient>>,
 }
 
 /// Fotografia de tudo o que a UI mostra, lida do disco de uma vez.
@@ -78,9 +81,24 @@ impl Backend {
             storage,
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
         });
         let snapshot = backend.snapshot();
         Ok((backend, snapshot))
+    }
+
+    /// Retorna o cliente HTTP compartilhado, construindo-o sob demanda na primeira chamada.
+    pub fn http_client(&self) -> Result<HttpClient, LlmError> {
+        let mut slot = self
+            .http_client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(client) = slot.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = build_client()?;
+        *slot = Some(client.clone());
+        Ok(client)
     }
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
@@ -345,6 +363,7 @@ mod tests {
             storage,
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
         };
         let snap = backend.snapshot();
         assert!(
@@ -363,6 +382,66 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
             .collect();
         assert_eq!(backups.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_client_is_initialized_lazily_and_reused_across_calls() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-backend-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        };
+
+        assert!(backend.http_client.lock().unwrap().is_none());
+
+        let first = backend.http_client().unwrap();
+        assert!(backend.http_client.lock().unwrap().is_some());
+        let _completer = promptlens_core::fallback::DefaultCompleter::with_client(first);
+
+        let second = backend.http_client().unwrap();
+        let _second_completer = promptlens_core::fallback::DefaultCompleter::with_client(second);
+        assert!(backend.http_client.lock().unwrap().is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_client_recovers_from_poisoned_mutex() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-http-poison-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        };
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = backend.http_client.lock().unwrap();
+            panic!("poison http_client mutex");
+        }));
+        assert!(backend.http_client.lock().is_err());
+
+        let client = backend.http_client().unwrap();
+        let _completer = promptlens_core::fallback::DefaultCompleter::with_client(client);
+        assert!(
+            backend
+                .http_client
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

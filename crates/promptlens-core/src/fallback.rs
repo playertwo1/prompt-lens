@@ -7,7 +7,7 @@ use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable_async, run_cli
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::presets::{Profile, ProviderKind, needs_key};
-use crate::providers::{ApiConfig, ImageData, build_client, complete_cancellable};
+use crate::providers::{ApiConfig, HttpClient, ImageData, build_client, complete_cancellable};
 pub use crate::stream::{CompletionOutput, StreamEvent, StreamSender};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -51,14 +51,16 @@ pub trait Completer: Send + Sync {
 
 /// HTTP para perfis de API e processo para perfis de CLI.
 pub struct DefaultCompleter {
-    client: reqwest::Client,
+    client: HttpClient,
 }
 
 impl DefaultCompleter {
     pub fn new() -> Result<Self, LlmError> {
-        Ok(Self {
-            client: build_client()?,
-        })
+        build_client().map(Self::with_client)
+    }
+
+    pub fn with_client(client: HttpClient) -> Self {
+        Self { client }
     }
 }
 
@@ -1187,6 +1189,38 @@ mod tests {
         assert_eq!(a.status, Some(429));
         assert_eq!(a.retry_after_secs, Some(15));
         assert_eq!(a.class, Some(ErrorClass::RateLimited));
+    }
+
+    #[test]
+    fn default_completer_with_client_reuses_injected_http_client() {
+        let server = serve(vec![Canned::ok(OK_BODY), Canned::ok(OK_BODY)]);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let shared_client = build_client().unwrap();
+        let req = CompletionRequest {
+            system: "SYS".into(),
+            user: "USR".into(),
+            ..Default::default()
+        };
+        let list = vec![api_profile("one", "custom", &server.base, "m1")];
+
+        for _ in 0..2 {
+            let completer = DefaultCompleter::with_client(shared_client.clone());
+            let out = rt.block_on(run_chain(
+                &list,
+                &completer,
+                &req,
+                &opts(5000),
+                &CancellationToken::new(),
+                None,
+                None,
+            ));
+            assert_eq!(out.result.unwrap().text, "Final prompt.");
+        }
+
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
     }
 
     #[allow(dead_code)]
