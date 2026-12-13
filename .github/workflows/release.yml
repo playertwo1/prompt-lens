@@ -31,19 +31,7 @@ jobs:
             Write-Error "Release tag '$tag' does not match strict semver format '^v[0-9]+\.[0-9]+\.[0-9]+$'."
             exit 1
           }
-          $inWorkspacePackage = $false
-          $cargoVersion = $null
-          foreach ($line in Get-Content -LiteralPath 'Cargo.toml') {
-            $trimmed = $line.Trim()
-            if ($trimmed -match '^\[(.+)\]$') {
-              $inWorkspacePackage = ($Matches[1].Trim() -eq 'workspace.package')
-              continue
-            }
-            if ($inWorkspacePackage -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
-              $cargoVersion = $Matches[1].Trim()
-              break
-            }
-          }
+          $cargoVersion = & ./scripts/get-workspace-version.ps1 -ManifestPath 'Cargo.toml'
           if (-not $cargoVersion) {
             Write-Error 'Could not find [workspace.package] version in Cargo.toml.'
             exit 1
