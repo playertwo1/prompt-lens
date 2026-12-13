@@ -534,11 +534,11 @@ mod tests {
                 ..Default::default()
             };
             let cancel = CancellationToken::new();
-            let text = completer
-                .complete(&profile, None, &req, Duration::from_secs(5), &cancel)
+            let out = completer
+                .complete(&profile, None, &req, Duration::from_secs(5), &cancel, None)
                 .await
                 .unwrap();
-            assert_eq!(text, "ok");
+            assert_eq!(out.text, "ok");
 
             let cfg = ApiConfig::from_profile(&profile, None);
             let client = backend.http_client().unwrap();

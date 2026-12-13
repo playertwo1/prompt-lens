@@ -1369,17 +1369,17 @@ mod tests {
         let completer_c = completer_b.clone();
 
         for completer in [&completer_a, &completer_b, &completer_c] {
-            let text = completer
-                .complete(&profile, None, &req, Duration::from_secs(5), &cancel)
+            let out = completer
+                .complete(&profile, None, &req, Duration::from_secs(5), &cancel, None)
                 .await
                 .unwrap();
-            assert_eq!(text, "Final prompt.");
+            assert_eq!(out.text, "Final prompt.");
         }
         assert_eq!(server.connections.load(Ordering::SeqCst), 1);
 
         // Redirects must not be followed (Policy::none()) and still reuse the same connection.
         let redirect_err = completer_a
-            .complete(&profile, None, &req, Duration::from_secs(5), &cancel)
+            .complete(&profile, None, &req, Duration::from_secs(5), &cancel, None)
             .await
             .unwrap_err();
         assert_eq!(redirect_err.status, Some(302));
@@ -1397,7 +1397,14 @@ mod tests {
 
         // Per-request timeout remains enforced.
         let timeout_err = completer_a
-            .complete(&profile, None, &req, Duration::from_millis(150), &cancel)
+            .complete(
+                &profile,
+                None,
+                &req,
+                Duration::from_millis(150),
+                &cancel,
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(timeout_err.code, ErrorCode::Timeout);
@@ -1422,11 +1429,18 @@ mod tests {
         let fresh_started = Instant::now();
         for _ in 0..ROUNDS {
             let completer = DefaultCompleter::new().unwrap();
-            let text = completer
-                .complete(&fresh_profile, None, &req, Duration::from_secs(5), &cancel)
+            let out = completer
+                .complete(
+                    &fresh_profile,
+                    None,
+                    &req,
+                    Duration::from_secs(5),
+                    &cancel,
+                    None,
+                )
                 .await
                 .unwrap();
-            assert_eq!(text, "Final prompt.");
+            assert_eq!(out.text, "Final prompt.");
         }
         let fresh_elapsed = fresh_started.elapsed();
         let fresh_conns = fresh_server.connections.load(Ordering::SeqCst);
@@ -1438,11 +1452,18 @@ mod tests {
         let shared_started = Instant::now();
         for _ in 0..ROUNDS {
             let completer = DefaultCompleter::with_client(shared_client.clone());
-            let text = completer
-                .complete(&shared_profile, None, &req, Duration::from_secs(5), &cancel)
+            let out = completer
+                .complete(
+                    &shared_profile,
+                    None,
+                    &req,
+                    Duration::from_secs(5),
+                    &cancel,
+                    None,
+                )
                 .await
                 .unwrap();
-            assert_eq!(text, "Final prompt.");
+            assert_eq!(out.text, "Final prompt.");
         }
         let shared_elapsed = shared_started.elapsed();
         let shared_conns = shared_server.connections.load(Ordering::SeqCst);
