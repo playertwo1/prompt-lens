@@ -3,8 +3,8 @@ use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
-    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteBack, PasteMode, SystemTray,
-    TerminalLauncher, register_with_fallback, swap_registration, uipi_blocks,
+    FileOpener, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher, register_with_fallback,
+    swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -53,10 +53,9 @@ use windows::{
                 CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
                 GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
                 HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, MINMAXINFO, SPI_GETWORKAREA,
-                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
-                SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
-                WM_NCDESTROY,
+                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SetForegroundWindow,
+                SetWindowPos, ShowWindowAsync, SystemParametersInfoW, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WM_GETMINMAXINFO, WM_NCDESTROY,
             },
         },
     },
@@ -170,12 +169,6 @@ impl WindowsHotkey {
     }
 }
 
-impl GlobalHotkey for WindowsHotkey {
-    fn register_prompt_lens(&self) -> Result<(), String> {
-        self.register(&HotkeySpec::default_hotkey()).map(|_| ())
-    }
-}
-
 /// Localized labels for the Windows system tray context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayLabels {
@@ -276,12 +269,6 @@ impl WindowsTray {
                 _ => {}
             }
         }));
-    }
-}
-
-impl SystemTray for WindowsTray {
-    fn create(&self) -> Result<(), String> {
-        Ok(())
     }
 }
 
@@ -479,15 +466,6 @@ pub fn is_window_elevated(hwnd: HWND) -> bool {
             }
             Err(_) => true,
         }
-    }
-}
-
-impl PasteBack for WindowsPasteBack {
-    fn paste_text(&self, text: &str) -> Result<(), String> {
-        self.validate_target()?;
-        copy_to_clipboard(unsafe { GetForegroundWindow().0 as isize }, text)?;
-        self.restore_focus()?;
-        self.paste_clipboard()
     }
 }
 
@@ -764,26 +742,6 @@ pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), S
             SWP_NOACTIVATE,
         )
         .map_err(|e| format!("não foi possível centralizar a janela: {e}"))
-    }
-}
-
-/// Liga/desliga "sempre por cima" sem mover nem redimensionar (volta ao Flutuante/Workbench).
-pub fn set_window_topmost(hwnd: isize, topmost: bool) -> Result<(), String> {
-    unsafe {
-        SetWindowPos(
-            HWND(hwnd as *mut _),
-            Some(if topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            }),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        .map_err(|e| format!("não foi possível alterar o z-order: {e}"))
     }
 }
 
@@ -1140,7 +1098,8 @@ mod tests {
     #[test]
     fn min_size_floor_follows_the_latest_call_and_can_be_removed() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, SWP_NOZORDER, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            CreateWindowExW, DestroyWindow, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE,
+            WS_OVERLAPPEDWINDOW,
         };
 
         let window = unsafe {
@@ -1303,14 +1262,14 @@ mod tests {
 
     #[test]
     fn rejects_null_window_handle_before_touching_clipboard() {
-        let err = WindowsPasteBack::default().paste_text("test").unwrap_err();
+        let err = WindowsPasteBack::default().validate_target().unwrap_err();
         assert!(err.contains("nenhuma janela"));
     }
 
     #[test]
     fn rejects_invalid_window_handle_before_touching_clipboard() {
         let err = WindowsPasteBack::from_hwnd(HWND(std::ptr::dangling_mut()))
-            .paste_text("test")
+            .validate_target()
             .unwrap_err();
         assert!(err.contains("inválida"));
     }
