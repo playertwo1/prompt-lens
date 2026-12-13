@@ -230,6 +230,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.improve", "Melhorar", "Enhance"),
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
+    (
+        "ui.streaming",
+        "Transmitindo resposta…",
+        "Streaming response…",
+    ),
+    (
+        "ui.truncated_title",
+        "Limite de tokens atingido",
+        "Token limit reached",
+    ),
+    (
+        "ui.truncated_desc",
+        "A resposta parou no limite de tokens. Todo o texto gerado foi preservado e pode ser copiado ou colado.",
+        "The response stopped at the token limit. All generated text was preserved and can still be copied or pasted.",
+    ),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (
@@ -452,7 +467,57 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Os segredos foram mascarados no pedido ou em itens de contexto.",
         "Secrets were masked in the request or in context items.",
     ),
-    ("ui.n_items", "{count} itens", "{count} items"),
+    ("ui.n_items", "+{count} itens", "+{count} items"),
+    ("ui.show_less", "Mostrar menos", "Show less"),
+    ("ui.pin_file", "+ Fixar arquivo", "+ Pin file"),
+    (
+        "ui.pin_file_title",
+        "Fixar arquivo ou glob",
+        "Pin file or glob",
+    ),
+    (
+        "ui.pin_file_placeholder",
+        "Buscar arquivo ou glob (ex: src/auth/*.rs)…",
+        "Search file or glob (e.g. src/auth/*.rs)…",
+    ),
+    (
+        "ui.pin_pattern_action",
+        "Fixar padrão: {pattern}",
+        "Pin pattern: {pattern}",
+    ),
+    ("ui.pinned_badge", "Fixado", "Pinned"),
+    ("ui.unpin_file", "Desafixar", "Unpin"),
+    (
+        "ui.pin_files_empty",
+        "Nenhum arquivo encontrado.",
+        "No files found.",
+    ),
+    (
+        "ui.pin_file_blocked",
+        "Arquivo sensível ou binário não pode ser fixado.",
+        "Sensitive or binary files cannot be pinned.",
+    ),
+    ("ui.filters", "Filtros", "Filters"),
+    (
+        "ui.exclude_glob_placeholder",
+        "Adicionar glob de exclusão (ex: *.snap)…",
+        "Add exclude glob (e.g. *.snap)…",
+    ),
+    (
+        "ui.restore_defaults",
+        "Restaurar padrões",
+        "Restore defaults",
+    ),
+    (
+        "ui.ignore_file_detected",
+        "{files} detectado ({count} regras ativas)",
+        "{files} detected ({count} active rules)",
+    ),
+    (
+        "ui.ignore_file_detected_one",
+        "{files} detectado (1 regra ativa)",
+        "{files} detected (1 active rule)",
+    ),
     // --- workbench ---
     ("ui.nav_improve", "Melhorar", "Enhance"),
     ("ui.nav_models", "Modelos", "Models"),

@@ -512,7 +512,15 @@ pub fn context_strip(
 ) -> impl IntoElement {
     let p = ui.p;
     let secrets = s.secrets_total();
-    let shown = s.context.iter().take(limit);
+    let expanded = this.context_strip_expanded;
+    let pinned_count = s.context.iter().filter(|c| c.pinned).count();
+    let visible_cap = if expanded {
+        s.context.len()
+    } else {
+        limit.max(pinned_count)
+    };
+    let hidden_count = s.context.len().saturating_sub(visible_cap);
+    let shown = s.context.iter().take(visible_cap);
     div().flex().flex_col().gap(px(8.)).child(
         div()
             .flex()
@@ -522,12 +530,14 @@ pub fn context_strip(
             .children(shown.enumerate().map(|(i, c)| {
                 let id = c.id.clone();
                 let checked = !s.excluded.contains(&c.id);
+                let pinned = c.pinned;
                 ui.check_chip(
                     ("ctx", i),
                     c.label.clone(),
                     checked,
                     this.focus.get(format!("ctx:{}", c.id), cx),
                 )
+                .when(pinned && checked, |d| d.border_color(p.primary()))
                 .on_activate(cx, move |this, _window, cx| {
                     let id = id.clone();
                     this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
@@ -541,12 +551,34 @@ pub fn context_strip(
                 };
                 d.child(ui.micro(text).text_color(p.muted()))
             })
-            .when(s.context.len() > limit, |d| {
-                d.child(
-                    ui.micro(ui.l.f("ui.n_items", &[("count", &s.context.len().to_string())]))
-                        .text_color(p.muted()),
-                )
-            })
+            .when(
+                hidden_count > 0 || (expanded && s.context.len() > limit.max(pinned_count)),
+                |d| {
+                    let label = if expanded {
+                        ui.l.t("ui.show_less").to_string()
+                    } else {
+                        ui.l.f("ui.n_items", &[("count", &hidden_count.to_string())])
+                    };
+                    d.child(
+                        div()
+                            .id("ctx-strip-toggle")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.border_control())
+                            .bg(p.card())
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.hover()))
+                            .focusable_ring(this.focus.get("ctx-strip-toggle", cx), p)
+                            .child(ui.micro(label).text_color(p.primary()))
+                            .on_activate(cx, |this, _window, cx| {
+                                this.context_strip_expanded = !this.context_strip_expanded;
+                                cx.notify();
+                            }),
+                    )
+                },
+            )
             .child(
                 div()
                     .px(px(8.))
@@ -1298,13 +1330,167 @@ pub fn result_card(
         .into_any_element()
 }
 
+/// Selo do topo enquanto transmite ao vivo: `● Claude Code · Sonnet · 1.8s`.
+pub fn streaming_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    if !s.phase.busy() {
+        return None;
+    }
+    let st = s.stream.as_ref()?;
+    let p = ui.p;
+    let secs = format!("{:.1}s", st.started_at.elapsed().as_secs_f64());
+    let label = format!("{} · {secs}", st.model);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .child(div().size(px(6.)).rounded(px(9999.)).bg(p.primary()))
+            .child(ui.mono(label, TEXT_MICRO).text_color(p.text2()))
+            .into_any_element(),
+    )
+}
+
+/// Banner âmbar exibido quando a resposta parou no limite de tokens e o texto foi preservado.
+pub fn truncation_banner(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    let result = s.result.as_ref()?;
+    if !result.truncated {
+        return None;
+    }
+    let p = ui.p;
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(3.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .child(
+                ui.micro(ui.l.t("ui.truncated_title"))
+                    .text_color(p.warning())
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                ui.body_sm(ui.l.t("ui.truncated_desc"))
+                    .text_color(p.text2()),
+            )
+            .into_any_element(),
+    )
+}
+
 pub fn progress_view(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    show_cancel: bool,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
+    if s.phase == Phase::Calling
+        && let Some(stream) = &s.stream
+    {
+        let status_text = if stream.text.is_empty() {
+            ui.l.f("ui.calling", &[("model", &stream.model)])
+        } else {
+            ui.l.t("ui.streaming").to_string()
+        };
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.primary())
+                            .bg(p.primary_tint())
+                            .child(
+                                ui.micro(ui.l.t(s.quick.label_key()))
+                                    .text_color(p.primary()),
+                            ),
+                    )
+                    .child(ui.body_sm(status_text).text_color(p.text2())),
+            )
+            .when(show_cancel, |d| {
+                d.child(
+                    ui.btn_secondary(
+                        "cancel-enhance",
+                        ui.l.t("improve.cancel"),
+                        this.focus.get("cancel-enhance", cx),
+                    )
+                    .child(ui.kbd("Esc"))
+                    .on_activate(cx, |this, _window, cx| {
+                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                    }),
+                )
+            });
+
+        let content: AnyElement = if stream.text.is_empty() {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap(px(8.))
+                .py(px(12.))
+                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .child(
+                    ui.body_sm(ui.l.f("ui.calling", &[("model", &stream.model)]))
+                        .text_color(p.text2()),
+                )
+                .into_any_element()
+        } else {
+            let parsed = this.cached_markdown(&stream.text);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(markdown::render_parsed(p, &ui.fonts, &parsed))
+                .child(div().w(px(2.)).h(px(15.)).bg(p.primary()))
+                .into_any_element()
+        };
+
+        return div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(10.))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .p(px(14.))
+            .child(head)
+            .child(
+                div()
+                    .id("stream-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .into_any_element();
+    }
+
     let text = match &s.phase {
         Phase::Gathering => ui.l.t("ui.gathering").to_string(),
         _ => {
@@ -1331,17 +1517,19 @@ pub fn progress_view(
                 .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
                 .child(ui.text(text)),
         )
-        .child(
-            ui.btn_secondary(
-                "cancel-enhance",
-                ui.l.t("improve.cancel"),
-                this.focus.get("cancel-enhance", cx),
+        .when(show_cancel, |d| {
+            d.child(
+                ui.btn_secondary(
+                    "cancel-enhance",
+                    ui.l.t("improve.cancel"),
+                    this.focus.get("cancel-enhance", cx),
+                )
+                .child(ui.kbd("Esc"))
+                .on_activate(cx, |this, _window, cx| {
+                    this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                }),
             )
-            .child(ui.kbd("Esc"))
-            .on_activate(cx, |this, _window, cx| {
-                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-            }),
-        )
+        })
         .into_any_element()
 }
 
@@ -1791,6 +1979,24 @@ fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<Style> {
         .collect()
 }
 
+/// Entradas navegáveis do seletor `+ Fixar arquivo`: padrão digitado (se houver) + arquivos filtrados.
+pub fn pin_file_entries(s: &AppState, query: &str) -> Vec<String> {
+    let trimmed = query.trim().replace('\\', "/");
+    let needle = trimmed.to_lowercase();
+    let mut out = Vec::new();
+    let files: Vec<&String> = s
+        .project_files
+        .iter()
+        .filter(|f| needle.is_empty() || f.to_lowercase().contains(&needle))
+        .take(50)
+        .collect();
+    if !trimmed.is_empty() && !files.iter().any(|f| f.as_str() == trimmed) {
+        out.push(trimmed);
+    }
+    out.extend(files.into_iter().cloned());
+    out
+}
+
 pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
     let s = this.st.read(cx);
     let ui = Ui {
@@ -1801,6 +2007,9 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
     match pop {
         Pop::Projects => {
             project_entries(s, this.inp.project_filter.read(cx).value().as_ref()).len() + 2
+        }
+        Pop::PinFile => {
+            pin_file_entries(s, this.inp.pin_file_query.read(cx).value().as_ref()).len()
         }
         Pop::QuickPrompts => {
             let query = this.inp.quick_search.read(cx).value();
@@ -1998,6 +2207,17 @@ pub fn pop_apply_with_shift(
                 s.history_model = model;
                 s.search_history(cx);
             });
+        }
+        Pop::PinFile => {
+            let entry = {
+                let s = this.st.read(cx);
+                let q = this.inp.pin_file_query.read(cx).value().to_string();
+                pin_file_entries(s, &q).get(index).cloned()
+            };
+            if let Some(pat) = entry {
+                this.st
+                    .update(cx, |s, cx| s.pin_context_pattern(pat, prompt, cx));
+            }
         }
     }
     this.close_pop(window, cx);
@@ -3005,6 +3225,141 @@ fn popover_focus_items(
     }
 }
 
+pub fn pin_file_popover(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    max_height: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let query = this.inp.pin_file_query.read(cx).value().to_string();
+    let trimmed = query.trim().replace('\\', "/");
+    let entries = pin_file_entries(s, &query);
+    let pinned_patterns = s.active_project_filters().always_include;
+    ui.popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            ui.l.t("ui.pin_file_title"),
+            Some(ui.kbd("Esc").into_any_element()),
+        ))
+        .child(
+            div().flex_none().px(px(10.)).py(px(8.)).child(
+                ui.field_frame()
+                    .border_color(p.primary())
+                    .shadow(focus_ring(p))
+                    .child(
+                        gpui_component::input::Input::new(&this.inp.pin_file_query)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+            ),
+        )
+        .when(!pinned_patterns.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(pinned_patterns.iter().enumerate().map(|(i, pat)| {
+                        let pat_rm = pat.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.primary())
+                            .bg(p.primary_tint())
+                            .child(ui.mono(pat.clone(), TEXT_MICRO).text_color(p.primary()))
+                            .child(
+                                div()
+                                    .id(("pop-unpin", i))
+                                    .px(px(2.))
+                                    .cursor_pointer()
+                                    .text_size(px(TEXT_MICRO))
+                                    .text_color(p.primary())
+                                    .focusable_ring(this.focus.get(format!("pop-unpin:{i}"), cx), p)
+                                    .child("×")
+                                    .on_activate(cx, move |this, _w, cx| {
+                                        let prompt = this.composer_text(cx);
+                                        let pat = pat_rm.clone();
+                                        this.st.update(cx, |s, cx| {
+                                            s.unpin_context_item(&pat, prompt, cx)
+                                        });
+                                    }),
+                            )
+                    })),
+            )
+        })
+        .child(
+            div()
+                .id("pin-file-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(6.))
+                .pb(px(6.))
+                .flex()
+                .flex_col()
+                .when(entries.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(10.))
+                            .py(px(10.))
+                            .child(ui.micro(ui.l.t("ui.pin_files_empty")).text_color(p.muted())),
+                    )
+                })
+                .children(entries.into_iter().enumerate().map(|(i, path)| {
+                    let is_custom =
+                        i == 0 && !trimmed.is_empty() && !s.project_files.contains(&path);
+                    let already_pinned = pinned_patterns.contains(&path);
+                    let active = this.pop_sel == i;
+                    let label = if is_custom {
+                        ui.l.f("ui.pin_pattern_action", &[("pattern", &path)])
+                    } else {
+                        path.clone()
+                    };
+                    ui.menu_row(
+                        ("pin-file-row", i),
+                        active,
+                        this.focus.get(format!("pop-pin-file:{i}"), cx),
+                    )
+                    .justify_between()
+                    .when(active, |d| d.border_l_2().border_color(p.primary()))
+                    .child(
+                        ui.mono(label, TEXT_SMALL)
+                            .text_color(if is_custom || already_pinned {
+                                p.primary()
+                            } else {
+                                p.text()
+                            })
+                            .truncate(),
+                    )
+                    .when(already_pinned, |d| {
+                        d.child(ui.micro(ui.l.t("ui.pinned_badge")).text_color(p.primary()))
+                    })
+                    .on_activate(cx, move |this, window, cx| {
+                        pop_apply(this, Pop::PinFile, i, window, cx)
+                    })
+                })),
+        )
+        .into_any_element()
+}
+
 /// Camada de popover: captura o foco/teclado enquanto está aberta e fecha ao clicar fora.
 fn profile_is_ready(s: &AppState, profile: &promptlens_core::presets::Profile) -> bool {
     if !profile.enabled {
@@ -3143,6 +3498,7 @@ pub fn overlay(
     let viewport = window.viewport_size();
     let (pref_w, pref_max_h) = match pop {
         Pop::Projects => (380.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
+        Pop::PinFile => (420.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::QuickPrompts => (500.0, if mode == Mode::Mini { 268.0 } else { 400.0 }),
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
@@ -3216,6 +3572,7 @@ pub fn overlay(
             window,
             cx,
         ),
+        Pop::PinFile => pin_file_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::QuickPrompts => quick_prompts_popover(
             this,
             ui,

@@ -18,8 +18,10 @@ use gpui::{Context, EventEmitter};
 use promptlens_core::attachments::{AttachmentStore, RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
-use promptlens_core::context::{CancellationToken, Capability, ContextBlock, Level, Request};
-use promptlens_core::fallback::{Attempt, FallbackOn, Telemetry};
+use promptlens_core::context::{
+    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, Request,
+};
+use promptlens_core::fallback::{Attempt, FallbackOn, StreamEvent, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{KeySource, PRESETS, Profile, secret_key_name};
 use promptlens_core::prompts::Style;
@@ -31,7 +33,11 @@ use promptlens_core::quick::{
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, NewEntry, Query};
-use promptlens_core::storage::{Project, Settings, new_id, normalize_project_key, now_ms};
+use promptlens_core::storage::{
+    Project, ProjectFilters, Settings, new_id, normalize_project_key, now_ms,
+    sanitize_project_filters,
+};
+use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::set_autostart;
 use promptlens_platform::opener::OpenRequest;
@@ -152,6 +158,7 @@ pub struct CtxEntry {
     pub label: String,
     pub note: Option<String>,
     pub chars: usize,
+    pub pinned: bool,
     pub masked: bool,
     pub secrets_masked: usize,
     pub masked_secrets: Vec<RedactionEntry>,
@@ -161,6 +168,68 @@ pub struct CtxEntry {
 pub struct FallbackLine {
     pub from: String,
     pub reason: String,
+}
+
+/// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
+pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
+
+/// Estado efêmero da resposta em transmissão ao vivo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamingState {
+    pub profile_id: String,
+    pub model: String,
+    pub text: String,
+    pub started_at: std::time::Instant,
+    pub truncated: bool,
+}
+
+/// Agrupa deltas em rajadas de 30 ms, liberando imediatamente `Started`, `Reset` e `Truncated`.
+#[derive(Debug, Default)]
+pub struct StreamBatcher {
+    events: Vec<StreamEvent>,
+    pending_delta: String,
+    last_flush: Option<std::time::Instant>,
+}
+
+impl StreamBatcher {
+    pub fn push(&mut self, event: StreamEvent, now: std::time::Instant) -> bool {
+        match event {
+            StreamEvent::Delta(chunk) => {
+                self.pending_delta.push_str(&chunk);
+                self.last_flush
+                    .is_none_or(|t| now.saturating_duration_since(t) >= STREAM_BATCH_CADENCE)
+            }
+            StreamEvent::Reset => {
+                self.pending_delta.clear();
+                self.events.push(StreamEvent::Reset);
+                true
+            }
+            other @ (StreamEvent::Started { .. } | StreamEvent::Truncated) => {
+                self.flush_pending_delta();
+                self.events.push(other);
+                true
+            }
+        }
+    }
+
+    fn flush_pending_delta(&mut self) {
+        if !self.pending_delta.is_empty() {
+            let text = std::mem::take(&mut self.pending_delta);
+            self.events.push(StreamEvent::Delta(text));
+        }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.events.is_empty() || !self.pending_delta.is_empty()
+    }
+
+    pub fn take_batch(&mut self, now: std::time::Instant) -> Vec<StreamEvent> {
+        self.flush_pending_delta();
+        if !self.events.is_empty() {
+            self.last_flush = Some(now);
+        }
+        std::mem::take(&mut self.events)
+    }
 }
 
 /// Motivo de falha pós-fechamento no fluxo de colar de volta.
@@ -195,6 +264,8 @@ pub struct Enhanced {
     pub profile_id: Option<String>,
     pub ms: u64,
     pub bypassed: bool,
+    /// `true` quando o provedor parou por limite de tokens e o texto parcial foi preservado.
+    pub truncated: bool,
     pub quick: QuickSel,
     /// `Some` quando outro modelo da cadeia respondeu depois de falhas.
     pub fell_back: Option<(Vec<FallbackLine>, String)>,
@@ -245,6 +316,7 @@ pub struct AppState {
     pub prefs: Prefs,
     pub projects: Vec<Project>,
     pub project: Option<Project>,
+    pub project_filters: HashMap<String, ProjectFilters>,
     pub profiles: Vec<Profile>,
     pub key_sources: HashMap<String, KeySource>,
     pub detected_env_vars: Vec<&'static str>,
@@ -268,6 +340,8 @@ pub struct AppState {
     pub context: Vec<CtxEntry>,
     pub excluded: HashSet<String>,
     pub capabilities: Vec<Capability>,
+    pub ignore_files: IgnoreFilesInfo,
+    pub project_files: Vec<String>,
     pub context_busy: bool,
     pub context_secrets: usize,
     preview: Option<(String, ContextBlock)>,
@@ -275,6 +349,7 @@ pub struct AppState {
     ctx_cancel: Option<CancellationToken>,
 
     pub phase: Phase,
+    pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
     enhance_gen: u64,
@@ -403,6 +478,7 @@ impl AppState {
             prefs: Prefs::default(),
             projects: Vec::new(),
             project: None,
+            project_filters: HashMap::new(),
             profiles: Vec::new(),
             key_sources: HashMap::new(),
             detected_env_vars: Vec::new(),
@@ -421,12 +497,15 @@ impl AppState {
             context: Vec::new(),
             excluded: HashSet::new(),
             capabilities: Vec::new(),
+            ignore_files: IgnoreFilesInfo::default(),
+            project_files: Vec::new(),
             context_busy: false,
             context_secrets: 0,
             preview: None,
             ctx_gen: 0,
             ctx_cancel: None,
             phase: Phase::Idle,
+            stream: None,
             result: None,
             undo: Vec::new(),
             enhance_gen: 0,
@@ -673,6 +752,7 @@ impl AppState {
         self.settings = snap.settings;
         self.prefs = snap.prefs;
         self.projects = snap.projects;
+        self.project_filters = snap.project_filters.into_iter().collect();
         self.profiles = snap.profiles;
         self.key_sources = snap.key_sources;
         self.detected_env_vars = snap.detected_env_vars;
@@ -948,6 +1028,8 @@ impl AppState {
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project.clone();
         self.excluded.clear();
+        self.project_files.clear();
+        self.ignore_files = IgnoreFilesInfo::default();
         self.save_prefs(cx);
         if let Some(p) = project {
             self.projects_gen += 1;
@@ -1089,6 +1171,207 @@ impl AppState {
     // Contexto (preview com checkboxes)
     // ------------------------------------------------------------------------------------
 
+    pub fn active_project_filters(&self) -> ProjectFilters {
+        self.project_key()
+            .and_then(|k| self.project_filters.get(&k))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn effective_exclude_patterns(&self) -> Vec<String> {
+        let filters = self.active_project_filters();
+        let mut out = Vec::new();
+        if filters.use_default_excludes {
+            for pat in DEFAULT_EXCLUDES.lines() {
+                let s = pat.to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        for pat in filters.exclude_patterns {
+            if !out.contains(&pat) {
+                out.push(pat);
+            }
+        }
+        out
+    }
+
+    fn save_active_project_filters(
+        &mut self,
+        filters: ProjectFilters,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.project_key() else {
+            return;
+        };
+        let clean = sanitize_project_filters(filters);
+        if clean.is_default() {
+            self.project_filters.remove(&key);
+        } else {
+            self.project_filters.insert(key.clone(), clean.clone());
+        }
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage
+                    .save_project_filters_by_key(&key, clean)
+                    .map_err(|e| e.to_string())
+            },
+            |state, result, cx| state.report_save(result, cx),
+        );
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn pin_context_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = pattern.trim().replace('\\', "/");
+        let trimmed = trimmed.trim_start_matches("./").trim_start_matches('/');
+        if trimmed.is_empty() || self.project.is_none() {
+            return;
+        }
+        if trimmed.contains("..")
+            || promptlens_core::context::files::is_sensitive(trimmed)
+            || promptlens_core::context::files::is_agent_config(trimmed)
+            || promptlens_core::context::files::is_personal_notes(trimmed)
+            || promptlens_core::context::files::is_binary_path(trimmed)
+        {
+            let msg = self.l().t("ui.pin_file_blocked").to_string();
+            self.notify_user(msg, cx);
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if !filters.always_include.iter().any(|p| p == trimmed) {
+            filters.always_include.push(trimmed.to_string());
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn unpin_context_item(
+        &mut self,
+        path_or_pattern: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        let before = filters.always_include.len();
+        filters.always_include.retain(|p| p != path_or_pattern);
+        if filters.always_include.len() == before {
+            // Se o item veio de um glob, remove os globs que casam com esse caminho.
+            filters.always_include.retain(|pat| {
+                !promptlens_core::context::instructions::matches_extra_pattern(pat, path_or_pattern)
+            });
+        }
+        if filters.always_include.len() != before {
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn add_exclude_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if filters.use_default_excludes && DEFAULT_EXCLUDES.lines().any(|d| d == trimmed) {
+            return;
+        }
+        if !filters.exclude_patterns.iter().any(|p| p == trimmed) {
+            filters.exclude_patterns.push(trimmed.to_string());
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn remove_exclude_pattern(
+        &mut self,
+        pattern: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if filters.use_default_excludes && DEFAULT_EXCLUDES.lines().any(|d| d == pattern) {
+            let mut next: Vec<String> = DEFAULT_EXCLUDES
+                .lines()
+                .filter(|d| *d != pattern)
+                .map(str::to_string)
+                .collect();
+            for custom in filters.exclude_patterns {
+                if custom != pattern && !next.contains(&custom) {
+                    next.push(custom);
+                }
+            }
+            filters.use_default_excludes = false;
+            filters.exclude_patterns = next;
+            self.save_active_project_filters(filters, prompt, cx);
+            return;
+        }
+        let before = filters.exclude_patterns.len();
+        filters.exclude_patterns.retain(|p| p != pattern);
+        if filters.exclude_patterns.len() != before {
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn restore_default_excludes(&mut self, prompt: String, cx: &mut Context<Self>) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if !filters.use_default_excludes || !filters.exclude_patterns.is_empty() {
+            filters.use_default_excludes = true;
+            filters.exclude_patterns.clear();
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.project_files.is_empty() {
+            return;
+        }
+        let Some(root) = self.project_path() else {
+            return;
+        };
+        let expected_key = self.project_key();
+        let excludes = self.effective_exclude_patterns();
+        self.run_bg(
+            cx,
+            move |_b| {
+                let cancel = CancellationToken::new();
+                let compiled = promptlens_core::context::files::Excludes::compile(&excludes);
+                let listed = promptlens_core::context::files::walk_files(
+                    &root,
+                    promptlens_core::context::files::MAX_WALK_FILES,
+                    promptlens_core::context::files::MAX_WALK_DEPTH,
+                    &cancel,
+                )
+                .unwrap_or_default();
+                listed
+                    .into_iter()
+                    .filter(|f| {
+                        !promptlens_core::context::files::is_sensitive(f)
+                            && !promptlens_core::context::files::is_agent_config(f)
+                            && !promptlens_core::context::files::is_personal_notes(f)
+                            && !promptlens_core::context::files::is_binary_path(f)
+                            && compiled.allows(f)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |state, files, cx| {
+                if state.project_key() == expected_key && state.project_files.is_empty() {
+                    state.project_files = files;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     fn context_request(&self, prompt: &str) -> Request {
         let mut req = Request::new(prompt, self.level);
         req.root = self.project_path();
@@ -1099,6 +1382,9 @@ impl AppState {
             .unwrap_or_default();
         req.agent = self.settings.agent.clone();
         req.options.mask_secrets = self.prefs.mask_secrets;
+        let filters = self.active_project_filters();
+        req.options.always_include = filters.always_include;
+        req.options.exclude_patterns = self.effective_exclude_patterns();
 
         req
     }
@@ -1165,7 +1451,7 @@ impl AppState {
     }
 
     fn apply_block(&mut self, block: &ContextBlock) {
-        self.context = block
+        let mut entries: Vec<CtxEntry> = block
             .items
             .iter()
             .map(|i| CtxEntry {
@@ -1180,14 +1466,22 @@ impl AppState {
                     i.note.clone()
                 },
                 chars: i.chars,
+                pinned: i.id.starts_with("extra:"),
                 masked: i.secrets_masked > 0
                     || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
                 secrets_masked: i.secrets_masked,
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
+        // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
+        entries.sort_by_key(|e| !e.pinned);
+        self.context = entries;
         self.context_secrets = block.secrets_masked;
         self.capabilities = block.capabilities.clone();
+        self.ignore_files = block.ignore_files.clone();
+        if !block.files.is_empty() || self.project.is_none() {
+            self.project_files = block.files.clone();
+        }
     }
 
     pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1300,6 +1594,7 @@ impl AppState {
         if let Some(token) = self.cancel.take() {
             token.cancel();
         }
+        self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -1313,6 +1608,7 @@ impl AppState {
             return false;
         }
         self.cancel = None;
+        self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -1331,11 +1627,89 @@ impl AppState {
         true
     }
 
+    /// Aplica um lote de eventos de streaming pertencentes a `generation`.
+    pub fn apply_stream_events(&mut self, generation: u64, events: &[StreamEvent]) -> bool {
+        if self.enhance_gen != generation || self.phase != Phase::Calling || events.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for ev in events {
+            match ev {
+                StreamEvent::Started { profile_id, model } => {
+                    let display = self.streaming_model_label(profile_id, model);
+                    self.stream = Some(StreamingState {
+                        profile_id: profile_id.clone(),
+                        model: display,
+                        text: String::new(),
+                        started_at: std::time::Instant::now(),
+                        truncated: false,
+                    });
+                    changed = true;
+                }
+                StreamEvent::Delta(chunk) => {
+                    if !chunk.is_empty() {
+                        if self.stream.is_none() {
+                            let model = self
+                                .chain_labels()
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "…".into());
+                            self.stream = Some(StreamingState {
+                                profile_id: String::new(),
+                                model,
+                                text: String::new(),
+                                started_at: std::time::Instant::now(),
+                                truncated: false,
+                            });
+                        }
+                        if let Some(st) = &mut self.stream {
+                            st.text.push_str(chunk);
+                        }
+                        changed = true;
+                    }
+                }
+                StreamEvent::Reset => {
+                    if let Some(st) = &mut self.stream {
+                        st.text.clear();
+                        st.truncated = false;
+                        changed = true;
+                    }
+                }
+                StreamEvent::Truncated => {
+                    if let Some(st) = &mut self.stream {
+                        st.truncated = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn streaming_model_label(&self, profile_id: &str, model: &str) -> String {
+        let profile_label = self
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .map(|p| p.label.trim())
+            .filter(|l| !l.is_empty());
+        let model_trimmed = model.trim();
+        match (profile_label, model_trimmed.is_empty()) {
+            (Some(label), false) if !label.eq_ignore_ascii_case(model_trimmed) => {
+                format!("{label} · {model_trimmed}")
+            }
+            (Some(label), _) => label.to_string(),
+            (None, false) => model_trimmed.to_string(),
+            (None, true) => profile_id.to_string(),
+        }
+    }
+
     fn apply_join_error_for_gen(&mut self, generation: u64, error: String) -> bool {
         if self.enhance_gen != generation {
             return false;
         }
         self.cancel = None;
+        self.stream = None;
         self.phase = Phase::Failed(error);
         if let Some(entry) = self.undo.pop() {
             self.result = entry.result;
@@ -1384,6 +1758,7 @@ impl AppState {
             text: prompt.clone(),
             result: self.result.take(),
         });
+        self.stream = None;
         self.paste_recovery = None;
         self.paste_manual_retry_only = false;
         self.phase = Phase::Gathering;
@@ -1511,7 +1886,83 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let handle = promptlens_core::runtime::shared().spawn(run_job(job, cancel.clone()));
+            let (stream_tx, mut stream_rx) = stream_channel();
+            let handle = promptlens_core::runtime::shared().spawn(run_job(
+                job,
+                cancel.clone(),
+                Some(stream_tx),
+            ));
+            let stream_this = this.clone();
+            let stream_cancel = cancel.clone();
+            cx.spawn(async move |cx| {
+                let mut batcher = StreamBatcher::default();
+                let mut idle_ticks: u8 = 0;
+                loop {
+                    let mut disconnected = false;
+                    let now = std::time::Instant::now();
+                    let mut flush_now = false;
+                    loop {
+                        match stream_rx.try_recv() {
+                            Ok(ev) => {
+                                if batcher.push(ev, now) {
+                                    flush_now = true;
+                                }
+                            }
+                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
+                    {
+                        let batch = batcher.take_batch(now);
+                        if !batch.is_empty() {
+                            idle_ticks = 0;
+                            let alive = stream_this
+                                .update(cx, |state, cx| {
+                                    if state.enhance_gen != generation {
+                                        return false;
+                                    }
+                                    if state.apply_stream_events(generation, &batch) {
+                                        cx.notify();
+                                    }
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !alive {
+                                break;
+                            }
+                        }
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
+                        if idle_ticks >= 4 {
+                            idle_ticks = 0;
+                            let alive = stream_this
+                                .update(cx, |state, cx| {
+                                    if state.enhance_gen != generation
+                                        || state.phase != Phase::Calling
+                                    {
+                                        return false;
+                                    }
+                                    cx.notify();
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !alive {
+                                break;
+                            }
+                        }
+                    }
+                    if disconnected || stream_cancel.is_cancelled() {
+                        break;
+                    }
+                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
+                }
+            })
+            .detach();
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| match outcome {
                 Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
@@ -1539,6 +1990,7 @@ impl AppState {
             return None;
         }
         self.cancel = None;
+        self.stream = None;
         match &outcome.result {
             Ok(out) => {
                 if let Some(pid) = &out.profile_id {
@@ -1650,6 +2102,7 @@ impl AppState {
             profile_id: out.profile_id.clone(),
             ms: out.ms,
             bypassed: out.bypassed,
+            truncated: out.truncated,
             quick,
             fell_back,
             secrets: block.secrets_masked + outcome.prompt_secrets,
@@ -2874,6 +3327,7 @@ mod tests {
         let stale_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "stale result".into(),
+                truncated: false,
                 profile_id: Some("p1".into()),
                 model: Some("m1".into()),
                 ms: 42,
@@ -2908,6 +3362,7 @@ mod tests {
         let fresh_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "fresh result".into(),
+                truncated: false,
                 profile_id: Some("p2".into()),
                 model: Some("m2".into()),
                 ms: 120,
@@ -3053,6 +3508,7 @@ mod tests {
             profile_id: None,
             ms: 250,
             bypassed: false,
+            truncated: false,
             quick: QuickSel::Auto,
             fell_back: None,
             secrets: 0,
@@ -3201,6 +3657,113 @@ mod tests {
     }
 
     #[test]
+    fn stream_batcher_coalesces_deltas_within_30ms_and_resets_immediately() {
+        let mut batcher = StreamBatcher::default();
+        let t0 = std::time::Instant::now();
+        // Primeiro delta libera imediatamente.
+        assert!(batcher.push(StreamEvent::Delta("A".into()), t0));
+        assert_eq!(batcher.take_batch(t0), vec![StreamEvent::Delta("A".into())]);
+
+        // Rajada dentro da janela de 30 ms é acumulada em um único delta.
+        let t1 = t0 + Duration::from_millis(5);
+        assert!(!batcher.push(StreamEvent::Delta("B".into()), t1));
+        assert!(!batcher.push(StreamEvent::Delta("C".into()), t1));
+        let t2 = t0 + Duration::from_millis(31);
+        assert!(batcher.push(StreamEvent::Delta("D".into()), t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("BCD".into())]
+        );
+
+        // Reset descarta delta pendente e sinaliza flush imediato.
+        assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
+        assert!(batcher.push(StreamEvent::Reset, t2));
+        assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+    }
+
+    #[test]
+    fn streaming_state_handles_deltas_fallback_reset_and_cancel_restoration() {
+        let mut state = AppState::new();
+        let previous = sample_enhanced("anterior", "orig");
+        state.undo.push(UndoEntry {
+            text: "novo".into(),
+            result: Some(previous.clone()),
+        });
+        state.enhance_gen = 7;
+        state.phase = Phase::Calling;
+
+        assert!(state.apply_stream_events(
+            7,
+            &[
+                StreamEvent::Started {
+                    profile_id: "p1".into(),
+                    model: "sonnet".into(),
+                },
+                StreamEvent::Delta("parcial".into()),
+            ]
+        ));
+        assert_eq!(state.stream.as_ref().unwrap().text, "parcial");
+
+        // Fallback reseta buffer e atualiza modelo.
+        assert!(state.apply_stream_events(
+            7,
+            &[
+                StreamEvent::Reset,
+                StreamEvent::Started {
+                    profile_id: "p2".into(),
+                    model: "gpt-4.1".into(),
+                },
+                StreamEvent::Delta("limpo".into()),
+            ]
+        ));
+        assert_eq!(state.stream.as_ref().unwrap().model, "gpt-4.1");
+        assert_eq!(state.stream.as_ref().unwrap().text, "limpo");
+
+        // Cancelar limpa o stream e restaura o resultado anterior do undo.
+        state.begin_cancel_enhance();
+        assert!(state.stream.is_none());
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert_eq!(state.result, Some(previous));
+    }
+
+    #[test]
+    fn truncated_outcome_preserves_visible_result_with_flag() {
+        let mut state = AppState::new();
+        state.enhance_gen = 3;
+        state.phase = Phase::Calling;
+        let outcome = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Texto parcial salvo".into(),
+                truncated: true,
+                profile_id: Some("p1".into()),
+                model: Some("sonnet".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 420,
+            }),
+            labels: HashMap::from([("p1".into(), "Claude".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "orig".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
+        };
+        let out = state.apply_enhance_outcome(
+            3,
+            &outcome,
+            &ContextBlock::default(),
+            "orig".into(),
+            QuickSel::Auto,
+            Lang::PtBr,
+        );
+        assert!(out.is_some());
+        assert_eq!(state.phase, Phase::Done);
+        assert!(state.has_visible_result());
+        assert!(state.result.as_ref().unwrap().truncated);
+        assert_eq!(state.result.as_ref().unwrap().text, "Texto parcial salvo");
+    }
+
+    #[test]
     fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
         use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
 
@@ -3235,6 +3798,7 @@ mod tests {
         let stale_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "stale".into(),
+                truncated: false,
                 profile_id: None,
                 model: None,
                 ms: 10,
@@ -3271,6 +3835,7 @@ mod tests {
         let fresh_outcome = RunOutcome {
             result: Ok(EnhanceOutput {
                 text: "fresh".into(),
+                truncated: false,
                 profile_id: None,
                 model: None,
                 ms: 20,

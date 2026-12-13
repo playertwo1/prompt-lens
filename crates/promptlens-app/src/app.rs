@@ -393,6 +393,7 @@ pub enum Pop {
     Structure,
     HistoryProject,
     HistoryModel,
+    PinFile,
     Model,
 }
 
@@ -439,6 +440,8 @@ pub struct Inputs {
     pub composer: Entity<TextareaState>,
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
+    pub pin_file_query: Entity<InputState>,
+    pub exclude_glob: Entity<InputState>,
     pub quick_search: Entity<InputState>,
     pub quick_library_search: Entity<InputState>,
     pub history_search: Entity<InputState>,
@@ -680,6 +683,8 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub compare_previous: bool,
     pub comparing: bool,
+    pub filters_open: bool,
+    pub context_strip_expanded: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
@@ -759,6 +764,8 @@ impl PromptLens {
             composer,
             draft: textarea(window, cx, "", (8, 16)),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
+            pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
+            exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
             quick_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             quick_library_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
@@ -841,12 +848,43 @@ impl PromptLens {
             },
         ));
         subs.push(cx.subscribe_in(
+            &inp.pin_file_query,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
             &inp.quick_search,
             window,
             |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.pop_sel = 0;
                     cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.exclude_glob,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    }
+                ) {
+                    let pattern = state.read(cx).value().to_string();
+                    if !pattern.trim().is_empty() {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.add_exclude_pattern(pattern, prompt, cx));
+                        state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    }
                 }
             },
         ));
@@ -908,6 +946,8 @@ impl PromptLens {
             quick_form: None,
             compare_previous: false,
             comparing: false,
+            filters_open: false,
+            context_strip_expanded: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
@@ -990,6 +1030,12 @@ impl PromptLens {
         });
         self.inp.project_filter.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_search"), window, cx)
+        });
+        self.inp.pin_file_query.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.pin_file_placeholder"), window, cx)
+        });
+        self.inp.exclude_glob.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.exclude_glob_placeholder"), window, cx)
         });
         self.inp.quick_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
@@ -1505,6 +1551,13 @@ impl PromptLens {
                     .project_filter
                     .update(cx, |input, cx| input.focus(window, cx));
             }
+        } else if pop == Pop::PinFile {
+            self.st
+                .update(cx, |s, cx| s.load_project_files_if_needed(cx));
+            self.inp.pin_file_query.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+                input.focus(window, cx);
+            });
         } else if pop == Pop::QuickPrompts {
             if !self
                 .inp
@@ -2687,6 +2740,7 @@ mod tests {
             redactions: Vec::new(),
             notes: Vec::new(),
             redacted_files: Vec::new(),
+            truncated: false,
             dropped_attachments: Vec::new(),
         });
         state.phase = Phase::Failed("HTTP 429".into());
@@ -2866,6 +2920,7 @@ mod tests {
                 profile_id: None,
                 ms: 100,
                 bypassed: false,
+                truncated: false,
                 quick: QuickSel::Auto,
                 fell_back: None,
                 secrets: 0,

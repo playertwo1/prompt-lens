@@ -263,7 +263,8 @@ impl Completer for MockModel {
         req: &'a CompletionRequest,
         _limit: Duration,
         _cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<String, LlmError>> {
+        _stream: Option<&'a crate::stream::StreamSender>,
+    ) -> BoxFuture<'a, Result<crate::stream::CompletionOutput, LlmError>> {
         Box::pin(async move {
             self.seen
                 .lock()
@@ -275,6 +276,7 @@ impl Completer for MockModel {
                 .unwrap()
                 .pop_front()
                 .unwrap_or_else(|| Err(LlmError::new(ErrorCode::ActionFailed, "error.unscripted")))
+                .map(crate::stream::CompletionOutput::complete)
         })
     }
 }
@@ -298,6 +300,7 @@ fn run_pipeline(input: &EnhanceInput, model: &MockModel) -> crate::pipeline::Enh
         &Attachments::default(),
         &ChainOptions::default(),
         &CancellationToken::new(),
+        None,
         None,
     ))
     .unwrap_or_else(|e| panic!("pipeline falhou: {}", e.error))
@@ -720,6 +723,7 @@ fn run_http(
         &opts,
         &CancellationToken::new(),
         None,
+        None,
     ))
 }
 
@@ -896,6 +900,7 @@ fn no_api_key_ever_lands_in_json_or_sqlite() {
             &Attachments::default(),
             &ChainOptions::default(),
             &CancellationToken::new(),
+            None,
             None,
         ))
         .unwrap();

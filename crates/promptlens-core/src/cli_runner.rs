@@ -8,6 +8,7 @@
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::prompts::strip_think;
+use crate::stream::{StreamEvent, StreamSender, ThinkFilter, Utf8Decoder};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -774,12 +775,66 @@ async fn read_all<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> Vec<u8> {
     buf
 }
 
+async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
+    mut r: R,
+    stream: Option<&StreamSender>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut decoder = Utf8Decoder::new();
+    let mut think = ThinkFilter::new();
+    loop {
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+                if let Some(tx) = stream {
+                    let decoded = decoder.push(&chunk[..n]);
+                    if !decoded.is_empty() {
+                        let visible = think.push(&decoded);
+                        if !visible.is_empty() {
+                            let _ = tx.send(StreamEvent::Delta(visible));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(tx) = stream {
+        let rest = decoder.finish();
+        if !rest.is_empty() {
+            let visible = think.push(&rest);
+            if !visible.is_empty() {
+                let _ = tx.send(StreamEvent::Delta(visible));
+            }
+        }
+        let tail = think.finish();
+        if !tail.is_empty() {
+            let _ = tx.send(StreamEvent::Delta(tail));
+        }
+    }
+    out
+}
+
 /// Executa o CLI uma vez e devolve o prompt melhorado.
 pub async fn run_cli(
     cfg: &CliRunConfig,
     system: &str,
     user: &str,
     cancel: &CancellationToken,
+) -> Result<String, LlmError> {
+    run_cli_streaming(cfg, system, user, cancel, None).await
+}
+
+/// Igual a [`run_cli`], mas emite chunks incrementais de `stdout` via `stream` sem esperar EOF.
+/// Para o Codex, os chunks de `stdout` são emitidos ao vivo enquanto o resultado final é
+/// reconciliado com `-o last-message.txt` na saída do processo.
+pub async fn run_cli_streaming(
+    cfg: &CliRunConfig,
+    system: &str,
+    user: &str,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
 ) -> Result<String, LlmError> {
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
@@ -838,7 +893,11 @@ pub async fn run_cli(
                 let _ = s.shutdown().await;
             }
         };
-        let (_, out, err) = tokio::join!(write, read_all(stdout), read_all(stderr));
+        let (_, out, err) = tokio::join!(
+            write,
+            read_stdout_streaming(stdout, stream),
+            read_all(stderr)
+        );
         let status = child.wait().await;
         (status, out, err)
     };
@@ -1771,6 +1830,67 @@ mod tests {
                 .await
                 .is_ok()
             );
+        }
+
+        #[tokio::test]
+        async fn run_cli_streaming_emits_stdout_chunks_before_eof_and_strips_think() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = script(
+                dir.path(),
+                "cli-stream",
+                "cat >/dev/null\nprintf '<think>hidden</think>First '\nsleep 0.25\nprintf 'Second'\n",
+            );
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let c = cfg(CliKind::ClaudeCode, exe);
+            let cancel = CancellationToken::new();
+            let started = std::time::Instant::now();
+            let handle =
+                tokio::spawn(
+                    async move { run_cli_streaming(&c, "S", "U", &cancel, Some(&tx)).await },
+                );
+
+            let first = tokio::time::timeout(Duration::from_millis(200), rx.recv())
+                .await
+                .expect("first chunk should arrive before child exits")
+                .expect("stream should emit first delta");
+            let first_elapsed = started.elapsed();
+            assert_eq!(first, StreamEvent::Delta("First ".into()));
+
+            let mut rest = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                rest.push(ev);
+            }
+            let final_text = handle.await.unwrap().unwrap();
+            assert_eq!(final_text, "First Second");
+            assert_eq!(rest, vec![StreamEvent::Delta("Second".into())]);
+            assert!(
+                first_elapsed < Duration::from_millis(200),
+                "first chunk arrived too late: {first_elapsed:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn run_cli_streaming_codex_streams_stdout_and_reconciles_last_message() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = script(
+                dir.path(),
+                "codex-stream",
+                "cat >/dev/null\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; else shift; fi\ndone\nprintf 'streaming progress...'\nprintf 'Reconciled final prompt' > \"$out\"\n",
+            );
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let c = cfg(CliKind::Codex, exe);
+            let final_text = run_cli_streaming(&c, "S", "U", &CancellationToken::new(), Some(&tx))
+                .await
+                .unwrap();
+            drop(tx);
+            let mut deltas = String::new();
+            while let Some(ev) = rx.recv().await {
+                if let StreamEvent::Delta(d) = ev {
+                    deltas.push_str(&d);
+                }
+            }
+            assert_eq!(deltas, "streaming progress...");
+            assert_eq!(final_text, "Reconciled final prompt");
         }
     }
 }
