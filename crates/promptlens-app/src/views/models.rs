@@ -18,7 +18,7 @@ use promptlens_core::presets::{
 use promptlens_core::storage::new_id;
 
 /// Provedores oferecidos no modal (ordem do Stitch + os que o núcleo já suporta).
-pub const MODAL_PRESETS: [&str; 10] = [
+pub const MODAL_PRESETS: [&str; 11] = [
     "anthropic",
     "openai",
     "gemini",
@@ -29,6 +29,7 @@ pub const MODAL_PRESETS: [&str; 10] = [
     "ollama",
     "lmstudio",
     "custom",
+    "custom-cli",
 ];
 
 fn cli_rows() -> [(CliKind, &'static str, &'static str); 3] {
@@ -627,7 +628,9 @@ fn chain_section(
                                                         let profile = test_profile.clone();
                                                         let _ = &id_test;
                                                         this.st.update(cx, |s, cx| {
-                                                            s.test_profile(profile, None, false, cx)
+                                                            s.test_profile(
+                                                                profile, None, false, true, cx,
+                                                            )
                                                         });
                                                     })
                                                 },
@@ -750,6 +753,78 @@ fn show_api_key(preset_id: &str, kind: ProviderKind) -> bool {
     kind != ProviderKind::Cli && !matches!(preset_id, "ollama" | "lmstudio")
 }
 
+fn is_subscription_cli(preset_id: &str) -> bool {
+    matches!(preset_id, "claude-code" | "codex" | "agy-cli")
+}
+
+fn show_preset_chips(editing: Option<&str>, preset_id: &str) -> bool {
+    editing.is_none() || !is_subscription_cli(preset_id)
+}
+
+fn resolved_profile_label(input: &str, preset_id: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        preset_or_custom(preset_id).label.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn label_for_preset_switch(
+    current_label: &str,
+    previous_preset: &str,
+    next_preset: &str,
+) -> Option<String> {
+    let trimmed = current_label.trim();
+    let prev_default = preset_or_custom(previous_preset).label;
+    if trimmed.is_empty() || trimmed == prev_default {
+        Some(preset_or_custom(next_preset).label.to_string())
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PresetSwitchReset {
+    label: Option<String>,
+    model: String,
+    url: String,
+    key: String,
+    key_masked: bool,
+    command: String,
+    custom_args: String,
+}
+
+fn preset_switch_reset(
+    previous_preset: &str,
+    next_preset: &str,
+    current_label: &str,
+) -> Option<PresetSwitchReset> {
+    if previous_preset == next_preset {
+        return None;
+    }
+    let preset = preset_or_custom(next_preset);
+    // Servidores locais já vêm com a URL padrão visível e editável.
+    let url = if matches!(next_preset, "ollama" | "lmstudio") {
+        preset.base_url.to_string()
+    } else {
+        String::new()
+    };
+    Some(PresetSwitchReset {
+        label: label_for_preset_switch(current_label, previous_preset, next_preset),
+        model: preset.model.to_string(),
+        url,
+        key: String::new(),
+        key_masked: true,
+        command: String::new(),
+        custom_args: String::new(),
+    })
+}
+
+fn draft_uses_saved_secret(draft: &ProviderDraft, source: Option<KeySource>) -> bool {
+    draft.keeps_original_preset() && source == Some(KeySource::Secret)
+}
+
 /// Campos obrigatórios vazios como chaves i18n: `(URL base, chave de API, modelo, comando)`.
 #[expect(
     clippy::too_many_arguments,
@@ -791,9 +866,10 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (preset, model, url, cmd, custom_args, effort) = match &editing {
+        let (preset, label, model, url, cmd, custom_args, effort) = match &editing {
             Some(p) => (
                 p.preset.clone(),
+                p.label.clone(),
                 p.model.clone(),
                 p.base_url.clone(),
                 p.command.clone(),
@@ -804,6 +880,7 @@ impl PromptLens {
                 let preset = preset_or_custom("anthropic");
                 (
                     "anthropic".to_string(),
+                    preset.label.to_string(),
                     preset.model.to_string(),
                     String::new(),
                     String::new(),
@@ -817,6 +894,7 @@ impl PromptLens {
         self.st.update(cx, |s, cx| {
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
+                original_preset: editing.as_ref().map(|p| p.preset.clone()),
                 preset,
                 effort,
                 conn: None,
@@ -828,6 +906,9 @@ impl PromptLens {
             });
             cx.notify();
         });
+        self.inp
+            .prov_label
+            .update(cx, |i, cx| i.set_value(label, window, cx));
         self.inp.prov_key.update(cx, |i, cx| {
             i.set_value(String::new(), window, cx);
             i.set_masked(true, window, cx);
@@ -871,7 +952,14 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let preset = preset_or_custom(preset_id);
+        let Some(previous_preset) = self.st.read(cx).draft.as_ref().map(|d| d.preset.clone())
+        else {
+            return;
+        };
+        let current_label = self.inp.prov_label.read(cx).value().to_string();
+        let Some(reset) = preset_switch_reset(&previous_preset, preset_id, &current_label) else {
+            return;
+        };
         let id = preset_id.to_string();
         self.st.update(cx, |s, cx| {
             if let Some(d) = &mut s.draft {
@@ -886,19 +974,27 @@ impl PromptLens {
             }
             cx.notify();
         });
-        let model = preset.model.to_string();
-        // Servidores locais já vêm com a URL padrão visível e editável.
-        let url = if matches!(preset_id, "ollama" | "lmstudio") {
-            preset.base_url.to_string()
-        } else {
-            String::new()
-        };
+        if let Some(label) = reset.label {
+            self.inp
+                .prov_label
+                .update(cx, |i, cx| i.set_value(label, window, cx));
+        }
+        self.inp.prov_key.update(cx, |i, cx| {
+            i.set_value(reset.key, window, cx);
+            i.set_masked(reset.key_masked, window, cx);
+        });
+        self.inp
+            .prov_cmd
+            .update(cx, |i, cx| i.set_value(reset.command, window, cx));
+        self.inp
+            .prov_args
+            .update(cx, |i, cx| i.set_value(reset.custom_args, window, cx));
         self.inp
             .prov_model
-            .update(cx, |i, cx| i.set_value(model, window, cx));
+            .update(cx, |i, cx| i.set_value(reset.model, window, cx));
         self.inp
             .prov_url
-            .update(cx, |i, cx| i.set_value(url, window, cx));
+            .update(cx, |i, cx| i.set_value(reset.url, window, cx));
     }
 
     /// Perfil descrito pelo modal (mantém o id ao editar).
@@ -914,7 +1010,8 @@ impl PromptLens {
             .unwrap_or_else(|| Profile::from_preset(&id, &draft.preset));
         profile.preset = draft.preset.clone();
         profile.provider = preset_or_custom(&draft.preset).provider;
-        profile.label = preset_or_custom(&draft.preset).label.to_string();
+        profile.label =
+            resolved_profile_label(&self.inp.prov_label.read(cx).value(), &draft.preset);
         profile.model = self.inp.prov_model.read(cx).value().trim().to_string();
         profile.base_url = self.inp.prov_url.read(cx).value().trim().to_string();
         profile.command = self.inp.prov_cmd.read(cx).value().trim().to_string();
@@ -927,18 +1024,23 @@ impl PromptLens {
             return;
         };
         let api_key = self.inp.prov_key.read(cx).value().to_string();
-        let (has_saved_secret, has_active_env_key) = {
+        let (has_saved_secret, has_active_env_key, clear_saved_secret) = {
             let s = self.st.read(cx);
-            let editing_id = s.draft.as_ref().and_then(|d| d.editing.as_ref());
-            let saved =
+            let draft = s.draft.as_ref();
+            let editing_id = draft.and_then(|d| d.editing.as_ref());
+            let same_preset = draft.is_some_and(ProviderDraft::keeps_original_preset);
+            let had_saved_secret =
                 editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Secret));
+            let saved = draft.is_some_and(|d| {
+                draft_uses_saved_secret(d, editing_id.and_then(|id| s.key_sources.get(id).copied()))
+            });
             let env_var = preset_or_custom(&profile.preset).env;
-            let editing_env =
-                editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Env));
+            let editing_env = same_preset
+                && editing_id.is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Env));
             let active_env = s.settings.allow_env_keys
                 && !env_var.is_empty()
                 && (s.detected_env_vars.contains(&env_var) || editing_env);
-            (saved, active_env)
+            (saved, active_env, !same_preset && had_saved_secret)
         };
         let (url_error, key_error, model_error, command_error) = validate_provider_fields(
             &profile.preset,
@@ -979,8 +1081,9 @@ impl PromptLens {
         }
         // Campo de chave oculto não pode salvar o que foi digitado para outro provedor.
         let key = show_api_key(&profile.preset, profile.provider).then_some(api_key);
-        self.st
-            .update(cx, |s, cx| s.save_provider(profile, key, cx));
+        self.st.update(cx, |s, cx| {
+            s.save_provider(profile, key, clear_saved_secret, cx)
+        });
         self.refocus(window, cx);
     }
 }
@@ -996,13 +1099,17 @@ pub fn provider_modal(
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
     let is_cli = preset.provider == ProviderKind::Cli;
+    let show_chips = show_preset_chips(draft.editing.as_deref(), preset.id);
     let show_url = show_base_url(preset.provider);
     let has_api_key = show_api_key(preset.id, preset.provider);
-    let editing_key = draft
-        .editing
-        .as_ref()
-        .is_some_and(|id| s.key_sources.get(id) == Some(&KeySource::Secret));
-    let title = if is_cli {
+    let editing_key = draft_uses_saved_secret(
+        draft,
+        draft
+            .editing
+            .as_ref()
+            .and_then(|id| s.key_sources.get(id).copied()),
+    );
+    let title = if is_subscription_cli(preset.id) {
         ui.l.f("ui.modal_title_cli", &[("name", preset.label)])
     } else if draft.editing.is_some() {
         ui.l.t("ui.modal_title_edit").to_string()
@@ -1026,7 +1133,8 @@ pub fn provider_modal(
                 let label = preset_or_custom(id)
                     .label
                     .replace(" (local)", "")
-                    .replace(" (OpenAI-compatible)", " API");
+                    .replace(" (OpenAI-compatible)", " API")
+                    .replace(" (prompt on stdin)", "");
                 ui.pill(
                     ("preset", i),
                     label,
@@ -1059,6 +1167,7 @@ pub fn provider_modal(
     let cancel_focus = this.focus.get("modal-cancel", cx);
     let save_focus = this.focus.get("modal-save", cx);
 
+    let label_focus = this.inp.prov_label.read(cx).focus_handle(cx);
     let url_focus = this.inp.prov_url.read(cx).focus_handle(cx);
     let key_focus = this.inp.prov_key.read(cx).focus_handle(cx);
     let cmd_focus = this.inp.prov_cmd.read(cx).focus_handle(cx);
@@ -1072,8 +1181,12 @@ pub fn provider_modal(
     let mut input_handles = Vec::new();
     let mut tab_order = Vec::new();
     tab_order.push(close_focus.clone());
-    if !is_cli {
+    if show_chips {
         tab_order.extend(preset_handles.iter().cloned());
+    }
+    input_handles.push(label_focus.clone());
+    tab_order.push(label_focus);
+    if !is_cli {
         if show_url {
             input_handles.push(url_focus.clone());
             tab_order.push(url_focus);
@@ -1181,7 +1294,7 @@ pub fn provider_modal(
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .when(!is_cli, |d| {
+                .when(show_chips, |d| {
                     d.child(
                         div()
                             .flex()
@@ -1189,7 +1302,16 @@ pub fn provider_modal(
                             .child(ui.field_label(ui.l.t("ui.provider")))
                             .child(chips),
                     )
-                    .when(show_url, |d| {
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(ui.field_label(ui.l.t("ui.display_name")))
+                        .child(framed_input(ui, &this.inp.prov_label)),
+                )
+                .when(!is_cli, |d| {
+                    d.when(show_url, |d| {
                         d.child(
                             div()
                                 .flex()
@@ -1331,10 +1453,17 @@ pub fn provider_modal(
                                     let Some(profile) = this.draft_profile(cx) else {
                                         return;
                                     };
+                                    let allow_saved_secret = this
+                                        .st
+                                        .read(cx)
+                                        .draft
+                                        .as_ref()
+                                        .is_some_and(ProviderDraft::keeps_original_preset);
                                     let key = show_api_key(&profile.preset, profile.provider)
                                         .then(|| this.inp.prov_key.read(cx).value().to_string());
-                                    this.st
-                                        .update(cx, |s, cx| s.test_profile(profile, key, true, cx));
+                                    this.st.update(cx, |s, cx| {
+                                        s.test_profile(profile, key, true, allow_saved_secret, cx)
+                                    });
                                 })
                             }),
                         )
@@ -1568,5 +1697,106 @@ mod tests {
         let rows = cli_rows();
         assert_eq!(rows[2].0, CliKind::AgyCli);
         assert_eq!(rows[2].1, "Agy CLI");
+    }
+
+    #[test]
+    fn modal_presets_include_custom_cli() {
+        assert!(MODAL_PRESETS.contains(&"custom-cli"));
+        assert!(show_preset_chips(None, "custom-cli"));
+        assert!(show_preset_chips(Some("prof-1"), "custom-cli"));
+        assert!(show_preset_chips(Some("prof-1"), "openai"));
+        assert!(!show_preset_chips(Some("prof-1"), "claude-code"));
+        assert!(!show_preset_chips(Some("prof-1"), "codex"));
+        assert!(!show_preset_chips(Some("prof-1"), "agy-cli"));
+    }
+
+    #[test]
+    fn label_fallback_and_preset_switch_rules() {
+        assert_eq!(
+            resolved_profile_label("  Work OpenAI  ", "openai"),
+            "Work OpenAI"
+        );
+        assert_eq!(resolved_profile_label("   ", "openai"), "OpenAI");
+        assert_eq!(
+            resolved_profile_label("", "custom-cli"),
+            "Custom CLI (prompt on stdin)"
+        );
+
+        // Untouched default or empty label updates to the newly selected preset default.
+        assert_eq!(
+            label_for_preset_switch("Anthropic", "anthropic", "openai").as_deref(),
+            Some("OpenAI")
+        );
+        assert_eq!(
+            label_for_preset_switch("   ", "anthropic", "custom-cli").as_deref(),
+            Some("Custom CLI (prompt on stdin)")
+        );
+        // Custom label is preserved when switching presets.
+        assert_eq!(
+            label_for_preset_switch("My Fast Profile", "anthropic", "openai"),
+            None
+        );
+    }
+
+    #[test]
+    fn preset_switch_resets_credentials_and_cli_inputs() {
+        assert_eq!(preset_switch_reset("openai", "openai", "OpenAI"), None);
+
+        let to_openai = preset_switch_reset("anthropic", "openai", "Anthropic").unwrap();
+        assert_eq!(to_openai.label.as_deref(), Some("OpenAI"));
+        assert_eq!(to_openai.key, "");
+        assert!(to_openai.key_masked);
+        assert_eq!(to_openai.command, "");
+        assert_eq!(to_openai.custom_args, "");
+        assert_eq!(to_openai.url, "");
+        assert_eq!(to_openai.model, preset_or_custom("openai").model);
+
+        let to_ollama = preset_switch_reset("openai", "ollama", "Custom Name").unwrap();
+        assert_eq!(to_ollama.label, None);
+        assert_eq!(to_ollama.key, "");
+        assert!(to_ollama.key_masked);
+        assert_eq!(to_ollama.url, preset_or_custom("ollama").base_url);
+
+        let to_custom_cli = preset_switch_reset("openai", "custom-cli", "OpenAI").unwrap();
+        assert_eq!(
+            to_custom_cli.label.as_deref(),
+            Some("Custom CLI (prompt on stdin)")
+        );
+        assert_eq!(to_custom_cli.command, "");
+        assert_eq!(to_custom_cli.custom_args, "");
+        assert_eq!(to_custom_cli.key, "");
+        assert!(to_custom_cli.key_masked);
+    }
+
+    #[test]
+    fn saved_secret_only_valid_for_original_preset() {
+        let mut draft = ProviderDraft {
+            editing: Some("prof-1".to_string()),
+            original_preset: Some("anthropic".to_string()),
+            preset: "anthropic".to_string(),
+            effort: None,
+            conn: None,
+            models: Vec::new(),
+            url_error: None,
+            key_error: None,
+            model_error: None,
+            command_error: None,
+        };
+        assert!(draft_uses_saved_secret(&draft, Some(KeySource::Secret)));
+        assert!(!draft_uses_saved_secret(&draft, Some(KeySource::Env)));
+        assert!(!draft_uses_saved_secret(&draft, None));
+
+        // Switching to another preset invalidates the previous saved secret.
+        draft.preset = "openai".to_string();
+        assert!(!draft_uses_saved_secret(&draft, Some(KeySource::Secret)));
+
+        // Switching back restores recognition of the original profile's saved secret.
+        draft.preset = "anthropic".to_string();
+        assert!(draft_uses_saved_secret(&draft, Some(KeySource::Secret)));
+
+        // New profiles never have a saved secret.
+        draft.editing = None;
+        draft.original_preset = None;
+        assert!(!draft_uses_saved_secret(&draft, Some(KeySource::Secret)));
     }
 }

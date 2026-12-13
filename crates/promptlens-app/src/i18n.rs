@@ -738,6 +738,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Edit AI Provider",
     ),
     ("ui.provider", "Provedor", "Provider"),
+    ("ui.display_name", "Nome de exibição", "Display name"),
+    (
+        "ui.display_name_placeholder",
+        "Opcional — usa o nome do provedor",
+        "Optional — uses provider name",
+    ),
     ("ui.api_key_for", "API Key ({name})", "API Key ({name})"),
     (
         "ui.cred_note",

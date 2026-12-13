@@ -569,6 +569,7 @@ pub async fn test_connection(
     profile: Profile,
     key_override: Option<String>,
     allow_env: bool,
+    allow_saved_secret: bool,
 ) -> Result<(u64, Vec<ModelInfo>), LlmError> {
     let started = Instant::now();
     if profile.provider == ProviderKind::Cli {
@@ -597,7 +598,13 @@ pub async fn test_connection(
                     let env = EnvKeyFallback::new(allow_env);
                     resolve_key(
                         &profile_for_key,
-                        |k| backend.secrets.get(k).ok().flatten(),
+                        |k| {
+                            if allow_saved_secret {
+                                backend.secrets.get(k).ok().flatten()
+                            } else {
+                                None
+                            }
+                        },
                         |v| env.get(v),
                         allow_env,
                     )
