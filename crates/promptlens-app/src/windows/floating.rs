@@ -8,10 +8,10 @@ use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Phase};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
-    brand, composer_card, context_strip, delivery_bar, drag_region, expand_button, failure_view,
-    fallback_log, level_pill, model_indicator, overlay, progress_view, project_pill, quick_pills,
-    result_badge, result_card, secrets_banner, settings_button, setup_card, shortcut_hint,
-    window_controls,
+    brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
+    expand_button, failure_view, fallback_log, level_pill, model_indicator, overlay,
+    paste_recovery_banner, progress_view, project_pill, quick_pills, result_badge, result_card,
+    secrets_banner, settings_button, setup_card, shortcut_hint, window_controls,
 };
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -130,6 +130,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .min_h_0()
                 .overflow_y_scroll()
                 .gap(px(10.))
+                .children(paste_recovery_banner(this, ui, s, cx))
                 .child(composer_card(this, ui, s, cx))
                 .child(quick_pills(this, ui, s, cx))
                 .children(crate::views::quick::slots_bar(this, ui, s, false, cx))
@@ -150,6 +151,8 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .flex_1()
         .min_h_0()
         .gap(px(8.))
+        .children(paste_recovery_banner(this, ui, s, cx))
+        .children(dropped_attachments_banner(this, ui, s, cx))
         .children(secrets_banner(this, ui, s, cx))
         .children(fallback_log(ui, s))
         .child(result_card(this, ui, s, cx))

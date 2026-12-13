@@ -6,7 +6,9 @@
 use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::ParsedMarkdown;
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Enhanced, Mode, Phase, QuickSel, StateEvent, Tab, UndoEntry};
+use crate::state::{
+    AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
+};
 use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
@@ -180,6 +182,9 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if !s.attachments.is_empty() {
         h += 30.0;
     }
+    if s.paste_recovery.is_some() {
+        h += 52.0;
+    }
     if s.context.len() > 3 {
         h += 28.0;
     }
@@ -288,7 +293,8 @@ pub fn has_unsaved_draft_edits(
     editing_draft && result_text != Some(draft_text)
 }
 
-/// Snapshot volátil em memória preservado ao fechar sem entrega (`PasteKind::None`).
+/// Snapshot volátil em memória preservado ao fechar sem entrega (`PasteKind::None`)
+/// ou durante o fechamento de `PasteKind::Paste` até a confirmação da colagem.
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub composer: String,
@@ -300,6 +306,8 @@ pub struct SessionSnapshot {
     pub result: Option<Enhanced>,
     pub phase: Phase,
     pub undo: Vec<UndoEntry>,
+    pub paste_recovery: Option<PasteFailureReason>,
+    pub manual_retry_only: bool,
 }
 
 static SESSION_SNAPSHOT: std::sync::Mutex<Option<SessionSnapshot>> = std::sync::Mutex::new(None);
@@ -307,6 +315,15 @@ static SESSION_SNAPSHOT: std::sync::Mutex<Option<SessionSnapshot>> = std::sync::
 pub fn save_session_snapshot(snapshot: SessionSnapshot) {
     if let Ok(mut slot) = SESSION_SNAPSHOT.lock() {
         *slot = Some(snapshot);
+    }
+}
+
+pub fn mark_session_snapshot_paste_failure(reason: PasteFailureReason) {
+    if let Ok(mut slot) = SESSION_SNAPSHOT.lock()
+        && let Some(snap) = slot.as_mut()
+    {
+        snap.paste_recovery = Some(reason);
+        snap.manual_retry_only = true;
     }
 }
 
@@ -422,6 +439,7 @@ pub enum PasteKind {
     None,
     Paste {
         mode: PasteMode,
+        window_mode: Mode,
         backup: Option<ClipboardBackup>,
     },
 }
@@ -431,6 +449,35 @@ const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
     let backup = backup?;
     (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
+}
+
+/// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
+#[derive(Clone)]
+pub struct PasteReopenRequest {
+    pub mode: Mode,
+    pub previous: WindowsPasteBack,
+    pub reason: PasteFailureReason,
+}
+
+static PASTE_REOPEN_TX: std::sync::Mutex<Option<async_channel::Sender<PasteReopenRequest>>> =
+    std::sync::Mutex::new(None);
+
+/// Abre o canal de reabertura por falha de colagem; chamado uma vez por `desktop()`.
+pub fn install_paste_reopen_channel() -> async_channel::Receiver<PasteReopenRequest> {
+    let (send, receive) = async_channel::unbounded();
+    if let Ok(mut slot) = PASTE_REOPEN_TX.lock() {
+        *slot = Some(send);
+    }
+    receive
+}
+
+/// Solicita ao loop principal a reabertura da janela com a sessão salva.
+pub fn request_paste_reopen(request: PasteReopenRequest) -> bool {
+    PASTE_REOPEN_TX
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().cloned())
+        .is_some_and(|sender| sender.try_send(request).is_ok())
 }
 
 /// Avisos que nascem fora da janela (antes do idioma salvo carregar) e são formatados após `Loaded`.
@@ -607,6 +654,7 @@ pub struct PromptLens {
     pub focus: FocusRegistry,
     pub editing_draft: bool,
     pub inspect: bool,
+    pub inspect_dropped: bool,
     pub rule_edit: Option<RuleEdit>,
     pub struct_edit: Option<StructEdit>,
     pub quick_edit: Option<QuickEdit>,
@@ -812,6 +860,7 @@ impl PromptLens {
             focus: FocusRegistry::new(),
             editing_draft: false,
             inspect: false,
+            inspect_dropped: false,
             rule_edit: None,
             struct_edit: None,
             quick_edit: None,
@@ -843,6 +892,8 @@ impl PromptLens {
                 s.result = snap.result;
                 s.phase = snap.phase;
                 s.undo = snap.undo;
+                s.paste_recovery = snap.paste_recovery;
+                s.paste_manual_retry_only = snap.manual_retry_only;
             });
         }
         st.update(cx, |s, cx| s.load(cx));
@@ -999,6 +1050,8 @@ impl PromptLens {
             result,
             phase,
             undo: s.undo.clone(),
+            paste_recovery: s.paste_recovery.clone(),
+            manual_retry_only: s.paste_manual_retry_only,
         }
     }
 
@@ -1723,15 +1776,28 @@ impl PromptLens {
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
             Ok((false, backup)) => {
-                let guards = self
-                    .st
-                    .read(cx)
-                    .result
-                    .as_ref()
-                    .map(|r| r.redacted_files.clone())
-                    .unwrap_or_default();
+                let (window_mode, guards) = self.st.update(cx, |s, _| {
+                    s.paste_recovery = None;
+                    s.paste_manual_retry_only = false;
+                    let guards = s
+                        .result
+                        .as_ref()
+                        .map(|r| r.redacted_files.clone())
+                        .unwrap_or_default();
+                    (s.mode, guards)
+                });
+                self.save_session(cx);
                 retain_delivered_redacted_files(guards);
-                close_window(window, cx, self.previous, PasteKind::Paste { mode, backup });
+                close_window(
+                    window,
+                    cx,
+                    self.previous,
+                    PasteKind::Paste {
+                        mode,
+                        window_mode,
+                        backup,
+                    },
+                );
             }
             Err(error) => {
                 let msg = trx(
@@ -2175,45 +2241,77 @@ pub fn focus_editor(window: &Window, cx: &mut App) {
     }
 }
 
+fn finalize_paste_outcome(
+    outcome: Result<(), PasteFailureReason>,
+    window_mode: Mode,
+    previous: WindowsPasteBack,
+) -> bool {
+    match outcome {
+        Ok(()) => {
+            clear_session_snapshot();
+            true
+        }
+        Err(reason) => {
+            eprintln!("PromptLens: {}", reason.message(Lang::PtBr));
+            mark_session_snapshot_paste_failure(reason.clone());
+            let _ = request_paste_reopen(PasteReopenRequest {
+                mode: window_mode,
+                previous,
+                reason,
+            });
+            false
+        }
+    }
+}
+
 pub fn close_window(
     window: &mut Window,
     cx: &mut App,
     previous: WindowsPasteBack,
     paste: PasteKind,
 ) {
-    if matches!(paste, PasteKind::Paste { .. }) {
-        clear_session_snapshot();
-    }
     window.remove_window();
     cx.spawn(async move |cx| {
         // Resume after GPUI has removed the native window.
-        if let Err(error) = previous.restore_focus() {
-            if !matches!(paste, PasteKind::None) {
-                eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
+        let mut reopened = false;
+        match paste {
+            PasteKind::None => {
+                let _ = previous.restore_focus();
             }
-        } else if let PasteKind::Paste { mode, backup } = paste {
-            // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !(previous.is_foreground() && paste_keys_released()) && Instant::now() < deadline
-            {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-            }
-            // An external GUI thread can receive WM_SETFOCUS after Win32 reports
-            // its top-level HWND as foreground. Let activation finish before pasting.
-            cx.background_executor()
-                .timer(Duration::from_millis(40))
-                .await;
-            let result = if !previous.is_foreground() {
-                Err("a janela anterior não recebeu foco a tempo".into())
-            } else if paste_keys_released() {
-                previous.paste_clipboard_with(mode)
-            } else {
-                Err("as teclas do atalho permaneceram pressionadas".into())
-            };
-            match result {
-                Ok(()) => {
+            PasteKind::Paste {
+                mode,
+                window_mode,
+                backup,
+            } => {
+                let outcome = match previous.restore_focus() {
+                    Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
+                    Ok(()) => {
+                        // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while !(previous.is_foreground() && paste_keys_released())
+                            && Instant::now() < deadline
+                        {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(10))
+                                .await;
+                        }
+                        // An external GUI thread can receive WM_SETFOCUS after Win32 reports
+                        // its top-level HWND as foreground. Let activation finish before pasting.
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                        if !previous.is_foreground() {
+                            Err(PasteFailureReason::FocusTimeout)
+                        } else if !paste_keys_released() {
+                            Err(PasteFailureReason::KeysStillPressed)
+                        } else {
+                            previous
+                                .paste_clipboard_with(mode)
+                                .map_err(PasteFailureReason::PasteCommand)
+                        }
+                    }
+                };
+                if finalize_paste_outcome(outcome, window_mode, previous) {
                     if let Some(backup) = backup {
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
@@ -2227,13 +2325,14 @@ pub fn close_window(
                             );
                         }
                     }
-                }
-                Err(error) => {
-                    eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
+                } else {
+                    reopened = true;
                 }
             }
         }
-        trim_when_idle(cx).await;
+        if !reopened {
+            trim_when_idle(cx).await;
+        }
     })
     .detach();
 }
@@ -2451,6 +2550,7 @@ mod tests {
             redactions: Vec::new(),
             notes: Vec::new(),
             redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
         });
         state.phase = Phase::Failed("HTTP 429".into());
         let visible = state.visible_result().map(|r| r.text.as_str());
@@ -2525,10 +2625,14 @@ mod tests {
             result: None,
             phase: Phase::Idle,
             undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
         });
         let taken = take_session_snapshot().expect("snapshot should be stored");
         assert_eq!(taken.composer, "draft idea");
         assert!(taken.excluded.contains("ctx-1"));
+        assert!(taken.paste_recovery.is_none());
+        assert!(!taken.manual_retry_only);
         assert!(take_session_snapshot().is_none());
     }
 
@@ -2544,6 +2648,70 @@ mod tests {
 
         assert!(should_capture_popover_enter(Pop::Cli, true, false));
         assert!(!should_capture_popover_enter(Pop::Cli, false, false));
+    }
+
+    #[test]
+    fn paste_failure_preserves_snapshot_and_requests_reopen_while_success_clears() {
+        let rx = install_paste_reopen_channel();
+        let sample_snapshot = || SessionSnapshot {
+            composer: "draft idea".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: Some(Enhanced {
+                text: "enhanced output".into(),
+                original: "draft idea".into(),
+                model: "Claude".into(),
+                profile_id: None,
+                ms: 100,
+                bypassed: false,
+                quick: QuickSel::Auto,
+                fell_back: None,
+                secrets: 0,
+                masked_labels: Vec::new(),
+                redactions: Vec::new(),
+                notes: Vec::new(),
+                redacted_files: Vec::new(),
+                dropped_attachments: Vec::new(),
+            }),
+            phase: Phase::Done,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        };
+
+        // Failure path: snapshot stays intact, marked manual_retry_only with reason, and emits reopen.
+        save_session_snapshot(sample_snapshot());
+        assert!(!finalize_paste_outcome(
+            Err(PasteFailureReason::FocusTimeout),
+            Mode::Floating,
+            WindowsPasteBack::capture(),
+        ));
+        let req = rx.try_recv().expect("reopen request should be queued");
+        assert_eq!(req.mode, Mode::Floating);
+        assert_eq!(req.reason, PasteFailureReason::FocusTimeout);
+        let restored = take_session_snapshot().expect("snapshot must remain intact after failure");
+        assert_eq!(
+            restored.paste_recovery,
+            Some(PasteFailureReason::FocusTimeout)
+        );
+        assert!(restored.manual_retry_only);
+        assert_eq!(
+            restored.result.as_ref().map(|r| r.text.as_str()),
+            Some("enhanced output")
+        );
+
+        // Success path: clears snapshot and emits no reopen request.
+        save_session_snapshot(sample_snapshot());
+        assert!(finalize_paste_outcome(
+            Ok(()),
+            Mode::Workbench,
+            WindowsPasteBack::capture(),
+        ));
+        assert!(take_session_snapshot().is_none());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
