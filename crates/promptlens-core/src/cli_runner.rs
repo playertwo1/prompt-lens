@@ -63,6 +63,15 @@ impl CliKind {
             CliKind::CustomCli => None,
         }
     }
+
+    /// Flag opcional passada antes do prompt ao abrir a CLI em modo interativo no terminal.
+    /// Para o Agy CLI, `-i` (`--prompt-interactive`) abre a sessão já com o prompt, sem modo one-shot.
+    pub fn interactive_prompt_flag(self) -> Option<&'static str> {
+        match self {
+            CliKind::AgyCli => Some("-i"),
+            CliKind::ClaudeCode | CliKind::Codex | CliKind::CustomCli => None,
+        }
+    }
 }
 
 /// `SAFE_TOKEN = /^[\w.:/=@+,-]{1,200}$/` (`\w` do JS é só ASCII).
@@ -1390,6 +1399,14 @@ mod tests {
         assert_eq!(CliKind::Codex.binary(), Some("codex"));
         assert_eq!(CliKind::CustomCli.binary(), None);
         assert_eq!(CliKind::ClaudeCode.preset_id(), "claude-code");
+    }
+
+    #[test]
+    fn interactive_prompt_flag_matches_each_cli_kind() {
+        assert_eq!(CliKind::ClaudeCode.interactive_prompt_flag(), None);
+        assert_eq!(CliKind::Codex.interactive_prompt_flag(), None);
+        assert_eq!(CliKind::AgyCli.interactive_prompt_flag(), Some("-i"));
+        assert_eq!(CliKind::CustomCli.interactive_prompt_flag(), None);
     }
 
     // --- execução real (scripts falsos; Windows usa .cmd via `cmd.exe /d /s /c`) -------------

@@ -1634,8 +1634,8 @@ pub fn pop_apply(
                 this.pop_sel = index;
                 return;
             }
-            let binary = this.st.read(cx).clis.get(index).map(|c| c.binary.clone());
-            this.launch_cli(binary, cx);
+            let kind = this.st.read(cx).clis.get(index).map(|c| c.kind);
+            this.launch_cli(kind, cx);
             this.close_pop(window, cx);
             return;
         }
