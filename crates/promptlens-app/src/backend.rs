@@ -4,6 +4,7 @@
 //! plano (`background_executor` ou runtime do núcleo), nunca na thread de UI do GPUI.
 
 use crate::prefs::Prefs;
+use promptlens_core::attachments::RedactedAttachment;
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
 use promptlens_core::fallback::Telemetry;
@@ -22,6 +23,9 @@ use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+
+const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct Backend {
     pub storage: Storage,
@@ -67,6 +71,7 @@ pub fn backfill_project_keys(projects: &mut [Project]) {
 
 impl Backend {
     pub fn open() -> Result<(Arc<Backend>, Snapshot), String> {
+        let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
         let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
         let backend = Arc::new(Backend {
             storage,

@@ -487,165 +487,209 @@ fn chain_section(
                         .map(|ms| ui.l.f("models.latency", &[("ms", &ms.to_string())]));
                     let can_up = i > 0;
                     let can_down = i + 1 < count;
-                    let testing = matches!(s.conn.get(&profile.id), Some(Conn::Testing));
+                    let conn = s.conn.get(&profile.id);
+                    let testing = matches!(conn, Some(Conn::Testing));
+                    let long_conn_error =
+                        matches!(conn, Some(Conn::Failed(_) | Conn::AuthRequired(_)));
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
+                        .flex_col()
+                        .gap(px(6.))
                         .px(px(14.))
                         .py(px(10.))
                         .when(i > 0, |d| d.border_t_1().border_color(p.border()))
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
+                                .justify_between()
                                 .gap(px(10.))
-                                .min_w_0()
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
+                                        .flex_1()
+                                        .min_w(px(180.))
+                                        .items_center()
+                                        .gap(px(10.))
                                         .child(
-                                            ui.icon_btn(
-                                                ("up", i),
-                                                "▲",
-                                                ui.l.t("ui.move_up"),
-                                                can_up,
-                                                this.focus.get(format!("prof-up:{id}"), cx),
-                                            )
-                                            .when(
-                                                can_up,
-                                                |d| {
-                                                    d.on_activate(cx, move |this, _window, cx| {
-                                                        this.st.update(cx, |s, cx| {
-                                                            s.move_profile(i, -1, cx)
-                                                        })
-                                                    })
-                                                },
-                                            ),
+                                            div()
+                                                .flex()
+                                                .flex_none()
+                                                .flex_col()
+                                                .gap(px(2.))
+                                                .child(
+                                                    ui.icon_btn(
+                                                        ("up", i),
+                                                        "▲",
+                                                        ui.l.t("ui.move_up"),
+                                                        can_up,
+                                                        this.focus.get(format!("prof-up:{id}"), cx),
+                                                    )
+                                                    .when(can_up, |d| {
+                                                        d.on_activate(
+                                                            cx,
+                                                            move |this, _window, cx| {
+                                                                this.st.update(cx, |s, cx| {
+                                                                    s.move_profile(i, -1, cx)
+                                                                })
+                                                            },
+                                                        )
+                                                    }),
+                                                )
+                                                .child(
+                                                    ui.icon_btn(
+                                                        ("down", i),
+                                                        "▼",
+                                                        ui.l.t("ui.move_down"),
+                                                        can_down,
+                                                        this.focus
+                                                            .get(format!("prof-down:{id}"), cx),
+                                                    )
+                                                    .when(can_down, |d| {
+                                                        d.on_activate(
+                                                            cx,
+                                                            move |this, _window, cx| {
+                                                                this.st.update(cx, |s, cx| {
+                                                                    s.move_profile(i, 1, cx)
+                                                                })
+                                                            },
+                                                        )
+                                                    }),
+                                                ),
                                         )
                                         .child(
-                                            ui.icon_btn(
-                                                ("down", i),
-                                                "▼",
-                                                ui.l.t("ui.move_down"),
-                                                can_down,
-                                                this.focus.get(format!("prof-down:{id}"), cx),
-                                            )
-                                            .when(
-                                                can_down,
-                                                |d| {
-                                                    d.on_activate(cx, move |this, _window, cx| {
-                                                        this.st.update(cx, |s, cx| {
-                                                            s.move_profile(i, 1, cx)
+                                            ui.mono(format!("#{}", i + 1), TEXT_SMALL)
+                                                .flex_none()
+                                                .text_color(p.primary()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    ui.title_md(profile.label.clone())
+                                                        .text_color(if profile.enabled {
+                                                            p.text()
+                                                        } else {
+                                                            p.muted()
                                                         })
-                                                    })
-                                                },
-                                            ),
+                                                        .min_w_0()
+                                                        .truncate(),
+                                                )
+                                                .child(
+                                                    ui.mono(detail, TEXT_MICRO)
+                                                        .text_color(p.muted())
+                                                        .min_w_0()
+                                                        .truncate(),
+                                                )
+                                                .children(
+                                                    latency
+                                                        .map(|t| ui.micro(t).text_color(p.muted())),
+                                                )
+                                                .when(
+                                                    profile.provider == ProviderKind::Cli
+                                                        && !suggested_models(&profile.preset)
+                                                            .is_empty(),
+                                                    |d| {
+                                                        d.child(model_controls(
+                                                            this, ui, i, profile, cx,
+                                                        ))
+                                                    },
+                                                ),
                                         ),
-                                )
-                                .child(
-                                    ui.mono(format!("#{}", i + 1), TEXT_SMALL)
-                                        .text_color(p.primary()),
                                 )
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .child(ui.title_md(profile.label.clone()).text_color(
-                                            if profile.enabled { p.text() } else { p.muted() },
-                                        ))
-                                        .child(
-                                            ui.mono(detail, TEXT_MICRO)
-                                                .text_color(p.muted())
-                                                .truncate(),
-                                        )
-                                        .children(
-                                            latency.map(|t| ui.micro(t).text_color(p.muted())),
-                                        )
-                                        .when(
-                                            profile.provider == ProviderKind::Cli
-                                                && !suggested_models(&profile.preset).is_empty(),
-                                            |d| d.child(model_controls(this, ui, i, profile, cx)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .children(conn_label(ui, s.conn.get(&profile.id)))
-                                .child(
-                                    ui.btn_secondary_state(
-                                        ("test", i),
-                                        ui.l.t("ui.test"),
-                                        !testing,
-                                        this.focus.get(format!("prof-test:{id}"), cx),
-                                    )
-                                    .when(!testing, |d| {
-                                        d.on_activate(cx, move |this, _window, cx| {
-                                            let profile = test_profile.clone();
-                                            let _ = &id_test;
-                                            this.st.update(cx, |s, cx| {
-                                                s.test_profile(profile, None, false, cx)
-                                            });
+                                        .flex_wrap()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(8.))
+                                        .when(!long_conn_error, |d| {
+                                            d.children(conn_label(("conn-status", i), ui, conn))
                                         })
-                                    }),
-                                )
-                                .child(
-                                    ui.btn_ghost(
-                                        ("edit", i),
-                                        ui.l.t("ui.edit"),
-                                        this.focus.get(format!("prof-edit:{id}"), cx),
-                                    )
-                                    .on_activate(
-                                        cx,
-                                        move |this, window, cx| {
-                                            this.open_provider_modal(
-                                                Some(edit_profile.clone()),
-                                                window,
-                                                cx,
+                                        .child(
+                                            ui.btn_secondary_state(
+                                                ("test", i),
+                                                ui.l.t("ui.test"),
+                                                !testing,
+                                                this.focus.get(format!("prof-test:{id}"), cx),
                                             )
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    ui.btn_confirm(
-                                        ("remove", i),
-                                        ui.l.t("ui.remove"),
-                                        this.is_armed(&format!("remove:{id_remove}")),
-                                        this.focus.get(format!("prof-remove:{id}"), cx),
-                                    )
-                                    .on_activate(
-                                        cx,
-                                        move |this, _window, cx| {
-                                            let id = id_remove.clone();
-                                            if this.confirm_click(&format!("remove:{id}"), cx) {
+                                            .flex_none()
+                                            .when(
+                                                !testing,
+                                                |d| {
+                                                    d.on_activate(cx, move |this, _window, cx| {
+                                                        let profile = test_profile.clone();
+                                                        let _ = &id_test;
+                                                        this.st.update(cx, |s, cx| {
+                                                            s.test_profile(profile, None, false, cx)
+                                                        });
+                                                    })
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            ui.btn_ghost(
+                                                ("edit", i),
+                                                ui.l.t("ui.edit"),
+                                                this.focus.get(format!("prof-edit:{id}"), cx),
+                                            )
+                                            .flex_none()
+                                            .on_activate(cx, move |this, window, cx| {
+                                                this.open_provider_modal(
+                                                    Some(edit_profile.clone()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                        )
+                                        .child(
+                                            ui.btn_confirm(
+                                                ("remove", i),
+                                                ui.l.t("ui.remove"),
+                                                this.is_armed(&format!("remove:{id_remove}")),
+                                                this.focus.get(format!("prof-remove:{id}"), cx),
+                                            )
+                                            .flex_none()
+                                            .on_activate(cx, move |this, _window, cx| {
+                                                let id = id_remove.clone();
+                                                if this.confirm_click(&format!("remove:{id}"), cx) {
+                                                    this.st.update(cx, |s, cx| {
+                                                        s.remove_profile(&id, cx)
+                                                    });
+                                                }
+                                            }),
+                                        )
+                                        .child(
+                                            ui.toggle(
+                                                ("enable", i),
+                                                profile.enabled,
+                                                this.focus.get(format!("prof-enable:{id}"), cx),
+                                            )
+                                            .flex_none()
+                                            .on_activate(cx, move |this, _window, cx| {
+                                                let id = id_toggle.clone();
                                                 this.st
-                                                    .update(cx, |s, cx| s.remove_profile(&id, cx));
-                                            }
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    ui.toggle(
-                                        ("enable", i),
-                                        profile.enabled,
-                                        this.focus.get(format!("prof-enable:{id}"), cx),
-                                    )
-                                    .on_activate(
-                                        cx,
-                                        move |this, _window, cx| {
-                                            let id = id_toggle.clone();
-                                            this.st.update(cx, |s, cx| s.toggle_profile(&id, cx));
-                                        },
-                                    ),
+                                                    .update(cx, |s, cx| s.toggle_profile(&id, cx));
+                                            }),
+                                        ),
                                 ),
                         )
+                        .when(long_conn_error, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .pl(px(34.))
+                                    .children(conn_label(("conn-status", i), ui, conn)),
+                            )
+                        })
                 }))
                 .child(
                     div()
@@ -1272,6 +1316,7 @@ pub fn provider_modal(
                     div()
                         .flex()
                         .items_center()
+                        .min_w_0()
                         .gap(px(12.))
                         .child(
                             ui.btn_secondary_state(
@@ -1280,6 +1325,7 @@ pub fn provider_modal(
                                 !testing,
                                 test_focus,
                             )
+                            .flex_none()
                             .when(!testing, |d| {
                                 d.on_activate(cx, |this, _window, cx| {
                                     let Some(profile) = this.draft_profile(cx) else {
@@ -1292,7 +1338,7 @@ pub fn provider_modal(
                                 })
                             }),
                         )
-                        .children(conn_label(ui, draft.conn.as_ref()))
+                        .children(conn_label("modal-conn-status", ui, draft.conn.as_ref()))
                 }),
         )
         .child(

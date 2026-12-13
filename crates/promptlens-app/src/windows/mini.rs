@@ -209,10 +209,14 @@ fn body(
                 .into_any_element(),
         )
     } else if let Phase::Failed(message) = &s.phase {
+        let full_error = message.clone();
         Some(
             div()
                 .id("mini-error")
-                .max_h(px(96.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .max_h(px(120.))
                 .overflow_y_scroll()
                 .rounded(px(RADIUS_SM))
                 .border_1()
@@ -220,6 +224,25 @@ fn body(
                 .bg(p.danger_tint())
                 .px(px(10.))
                 .py(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(ui.label(ui.l.t("ui.failed_title")).text_color(p.danger()))
+                        .child(
+                            ui.btn_ghost(
+                                "mini-copy-error",
+                                format!("⧉ {}", ui.l.t("ui.copy_error")),
+                                this.focus.get("mini-copy-error", cx),
+                            )
+                            .flex_none()
+                            .on_activate(cx, move |this, _window, cx| {
+                                this.copy_error(full_error.clone(), cx)
+                            }),
+                        ),
+                )
                 .child(ui.body_sm(message.clone()).text_color(p.text()))
                 .into_any_element(),
         )
@@ -299,6 +322,7 @@ fn footer(
     let p = ui.p;
     let bar = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .flex_none()
         .gap(px(6.))
@@ -321,7 +345,13 @@ fn footer(
         );
     }
     if matches!(s.phase, Phase::Failed(_)) {
+        let dismiss_label = if s.result.is_some() {
+            ui.l.t("ui.back_to_result")
+        } else {
+            ui.l.t("ui.dismiss_error")
+        };
         return bar
+            .flex_wrap()
             .child(
                 ui.btn_primary(
                     "mini-retry",
@@ -329,15 +359,37 @@ fn footer(
                     None,
                     this.focus.get("mini-retry", cx),
                 )
+                .px(px(10.))
                 .flex_none()
                 .on_activate(cx, |this, _window, cx| this.enhance(cx)),
             )
             .child(
                 ui.btn_secondary(
+                    "mini-switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    this.focus.get("mini-switch-model", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| {
+                    this.open_pop(crate::app::Pop::Model, window, cx)
+                }),
+            )
+            .child(
+                ui.btn_secondary(
+                    "mini-dismiss-error",
+                    dismiss_label,
+                    this.focus.get("mini-dismiss-error", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| this.dismiss_error(window, cx)),
+            )
+            .child(
+                ui.btn_ghost(
                     "mini-configure",
                     ui.l.t("ui.configure_models"),
                     this.focus.get("mini-configure", cx),
                 )
+                .px(px(10.))
                 .flex_none()
                 .on_activate(cx, |this, window, cx| {
                     this.open_workbench_at(Tab::Models, window, cx)
@@ -345,28 +397,52 @@ fn footer(
             );
     }
     let can_deliver = has_delivery_text;
-    let enhance_label = format!("{} (Enter)", ui.l.t("ui.mini_enhance"));
-    let paste_label = format!("{} (Ctrl+Enter)", ui.l.t("ui.mini_paste"));
+    let enhance_label = ui.l.t("ui.mini_enhance");
+    let paste_label = ui.l.t("ui.mini_paste");
+    let enhance_tip = format!("{enhance_label} (Enter)");
+    let paste_tip = format!("{paste_label} (Ctrl+Enter)");
     let enhance_focus = this.focus.get("mini-enhance", cx);
     let enhance = if has_result {
         ui.btn_secondary("mini-enhance", enhance_label, enhance_focus)
+            .child(ui.kbd("↵").px(px(4.)).flex_none())
     } else {
-        ui.btn_primary("mini-enhance", enhance_label, None, enhance_focus)
+        ui.btn_primary("mini-enhance", enhance_label, Some("↵"), enhance_focus)
     };
     let paste_focus = this.focus.get("mini-paste", cx);
     let paste = if has_result {
-        ui.btn_primary_state("mini-paste", paste_label, None, can_deliver, paste_focus)
+        ui.btn_primary_state(
+            "mini-paste",
+            paste_label,
+            Some("Ctrl+↵"),
+            can_deliver,
+            paste_focus,
+        )
     } else {
         ui.btn_secondary_state("mini-paste", paste_label, can_deliver, paste_focus)
+            .child(ui.kbd("Ctrl+↵").px(px(4.)).flex_none())
     };
     bar.child(
         enhance
+            .px(px(9.))
+            .gap(px(5.))
             .flex_none()
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(enhance_tip.clone()).build(window, cx)
+            })
             .on_activate(cx, |this, _window, cx| this.enhance(cx)),
     )
-    .child(paste.flex_none().when(can_deliver, |d| {
-        d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
-    }))
+    .child(
+        paste
+            .px(px(9.))
+            .gap(px(5.))
+            .flex_none()
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(paste_tip.clone()).build(window, cx)
+            })
+            .when(can_deliver, |d| {
+                d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
+            }),
+    )
     .child(
         ui.btn_ghost_state(
             "mini-copy",
@@ -374,6 +450,7 @@ fn footer(
             can_deliver,
             this.focus.get("mini-copy", cx),
         )
+        .px(px(8.))
         .flex_none()
         .when(can_deliver, |d| {
             d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))

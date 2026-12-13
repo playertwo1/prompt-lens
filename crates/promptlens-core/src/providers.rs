@@ -217,15 +217,32 @@ pub fn parse_response(
     status_text: &str,
     body: &str,
 ) -> Result<String, LlmError> {
+    parse_response_with_retry_after(provider, status, status_text, body, None)
+}
+
+/// Igual a [`parse_response`], anexando o `Retry-After` numérico (em segundos) quando disponível.
+pub fn parse_response_with_retry_after(
+    provider: ProviderKind,
+    status: u16,
+    status_text: &str,
+    body: &str,
+    retry_after_secs: Option<u64>,
+) -> Result<String, LlmError> {
     if !(200..300).contains(&status) {
-        let code = if status == 429 {
-            ErrorCode::RateLimited
-        } else {
-            ErrorCode::ActionFailed
+        let (code, key) = match status {
+            401 | 403 => (ErrorCode::ActionFailed, "error.http_auth"),
+            404 => (ErrorCode::ActionFailed, "error.http_not_found"),
+            429 => (ErrorCode::RateLimited, "error.http_rate_limited"),
+            500..=599 => (ErrorCode::ActionFailed, "error.http_server"),
+            _ => (ErrorCode::ActionFailed, "error.http"),
         };
-        return Err(LlmError::new(code, "error.http")
+        let mut err = LlmError::new(code, key)
             .with_status(status)
-            .with_detail(http_error_message(body, status_text)));
+            .with_detail(http_error_message(body, status_text));
+        if let Some(secs) = retry_after_secs {
+            err = err.with_retry_after_secs(secs);
+        }
+        return Err(err);
     }
     let v: Value = serde_json::from_str(body).map_err(|_| {
         LlmError::new(ErrorCode::Unavailable, "error.bad_response").with_status(status)
@@ -255,9 +272,36 @@ pub fn parse_response(
     Ok(text)
 }
 
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+}
+
+fn is_connection_refused_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(io_err) = e.downcast_ref::<std::io::Error>()
+            && io_err.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return true;
+        }
+        cur = e.source();
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    lower.contains("connection refused")
+        || lower.contains("os error 10061")
+        || lower.contains("os error 111")
+}
+
 fn map_transport_error(e: reqwest::Error) -> LlmError {
     if e.is_timeout() {
         LlmError::new(ErrorCode::Timeout, "error.model_timeout")
+    } else if is_connection_refused_error(&e) {
+        LlmError::new(ErrorCode::Unavailable, "error.connection_refused")
+            .with_detail(e.without_url().to_string())
     } else {
         LlmError::new(ErrorCode::Unavailable, "error.network")
             .with_detail(e.without_url().to_string())
@@ -282,7 +326,7 @@ async fn send(
     req: &HttpRequest,
     timeout: Duration,
     body: bool,
-) -> Result<(u16, String, String), LlmError> {
+) -> Result<(u16, String, Option<u64>, String), LlmError> {
     let mut rb = client.request(method, &req.url).timeout(timeout);
     for (k, v) in &req.headers {
         rb = rb.header(k, v);
@@ -293,8 +337,9 @@ async fn send(
     let resp = rb.send().await.map_err(map_transport_error)?;
     let status = resp.status();
     let reason = status.canonical_reason().unwrap_or("").to_string();
+    let retry_after = parse_retry_after_secs(resp.headers());
     let text = resp.text().await.map_err(map_transport_error)?;
-    Ok((status.as_u16(), reason, text))
+    Ok((status.as_u16(), reason, retry_after, text))
 }
 
 /// Completa um prompt em um provedor de API.
@@ -307,8 +352,9 @@ pub async fn complete(
     timeout: Duration,
 ) -> Result<String, LlmError> {
     let req = build_request(cfg, system, user, images)?;
-    let (status, reason, body) = send(client, reqwest::Method::POST, &req, timeout, true).await?;
-    parse_response(cfg.provider, status, &reason, &body)
+    let (status, reason, retry_after, body) =
+        send(client, reqwest::Method::POST, &req, timeout, true).await?;
+    parse_response_with_retry_after(cfg.provider, status, &reason, &body, retry_after)
 }
 
 /// Igual a [`complete`], mas aborta imediatamente a requisição HTTP quando `cancel` é disparado.
@@ -325,7 +371,7 @@ pub async fn complete_cancellable(
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
     let req = build_request(cfg, system, user, images)?;
-    let (status, reason, body) = tokio::select! {
+    let (status, reason, retry_after, body) = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled")),
         res = send(client, reqwest::Method::POST, &req, timeout, true) => res?,
@@ -333,7 +379,7 @@ pub async fn complete_cancellable(
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
-    parse_response(cfg.provider, status, &reason, &body)
+    parse_response_with_retry_after(cfg.provider, status, &reason, &body, retry_after)
 }
 
 // ---------------------------------------------------------------------------
@@ -414,9 +460,17 @@ pub async fn fetch_models(
         headers,
         body: Value::Null,
     };
-    let (status, reason, body) = send(client, reqwest::Method::GET, &req, timeout, false).await?;
+    let (status, reason, retry_after, body) =
+        send(client, reqwest::Method::GET, &req, timeout, false).await?;
     if !(200..300).contains(&status) {
-        return Err(parse_response(cfg.provider, status, &reason, &body).unwrap_err());
+        return Err(parse_response_with_retry_after(
+            cfg.provider,
+            status,
+            &reason,
+            &body,
+            retry_after,
+        )
+        .unwrap_err());
     }
     parse_models(&body)
 }
@@ -441,6 +495,7 @@ pub(crate) mod testing {
         pub body: String,
         /// Espera antes de responder (simula um modelo lento).
         pub delay: Duration,
+        pub retry_after: Option<String>,
     }
 
     impl Canned {
@@ -449,6 +504,7 @@ pub(crate) mod testing {
                 status: 200,
                 body: body.to_string(),
                 delay: Duration::ZERO,
+                retry_after: None,
             }
         }
         pub fn status(status: u16, body: &str) -> Self {
@@ -456,13 +512,19 @@ pub(crate) mod testing {
                 status,
                 body: body.to_string(),
                 delay: Duration::ZERO,
+                retry_after: None,
             }
+        }
+        pub fn with_retry_after(mut self, value: &str) -> Self {
+            self.retry_after = Some(value.to_string());
+            self
         }
         pub fn slow(delay: Duration) -> Self {
             Self {
                 status: 200,
                 body: "{}".to_string(),
                 delay,
+                retry_after: None,
             }
         }
     }
@@ -509,10 +571,16 @@ pub(crate) mod testing {
         }
         thread::sleep(canned.delay);
         let reason = if canned.status == 200 { "OK" } else { "Error" };
+        let retry_header = canned
+            .retry_after
+            .as_deref()
+            .map(|v| format!("retry-after: {v}\r\n"))
+            .unwrap_or_default();
         let resp = format!(
-            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\n{}content-length: {}\r\nconnection: close\r\n\r\n{}",
             canned.status,
             reason,
+            retry_header,
             canned.body.len(),
             canned.body
         );
@@ -798,6 +866,82 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code, ErrorCode::Unavailable);
         assert!(e.is_transient());
+    }
+
+    #[test]
+    fn parse_response_maps_status_specific_i18n_keys() {
+        let auth =
+            parse_response(ProviderKind::OpenAi, 401, "Unauthorized", "bad key").unwrap_err();
+        assert_eq!(auth.message, "error.http_auth");
+        assert_eq!(auth.status, Some(401));
+        assert!(!auth.is_transient());
+
+        let forbidden =
+            parse_response(ProviderKind::OpenAi, 403, "Forbidden", "denied").unwrap_err();
+        assert_eq!(forbidden.message, "error.http_auth");
+        assert_eq!(forbidden.status, Some(403));
+
+        let not_found =
+            parse_response(ProviderKind::OpenAi, 404, "Not Found", "unknown model").unwrap_err();
+        assert_eq!(not_found.message, "error.http_not_found");
+        assert_eq!(not_found.status, Some(404));
+
+        let rate = parse_response_with_retry_after(
+            ProviderKind::OpenAi,
+            429,
+            "Too Many Requests",
+            r#"{"error":{"message":"slow down"}}"#,
+            Some(15),
+        )
+        .unwrap_err();
+        assert_eq!(rate.message, "error.http_rate_limited");
+        assert_eq!(rate.code, ErrorCode::RateLimited);
+        assert_eq!(rate.retry_after_secs, Some(15));
+        assert!(rate.is_transient());
+
+        let server =
+            parse_response(ProviderKind::OpenAi, 503, "Service Unavailable", "").unwrap_err();
+        assert_eq!(server.message, "error.http_server");
+        assert_eq!(server.status, Some(503));
+        assert!(server.is_transient());
+    }
+
+    #[tokio::test]
+    async fn send_parses_numeric_retry_after_and_ignores_non_numeric() {
+        let client = build_client().unwrap();
+        let server = testing::serve(vec![
+            testing::Canned::status(429, r#"{"error":{"message":"quota"}}"#).with_retry_after("15"),
+            testing::Canned::status(429, r#"{"error":{"message":"quota"}}"#)
+                .with_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"),
+        ]);
+        let cfg = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: server.base.clone(),
+            model: "gpt-4.1-mini".into(),
+            api_key: None,
+            max_tokens: 64,
+        };
+        let err_num = complete(&client, &cfg, "sys", "hi", &[], Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err_num.message, "error.http_rate_limited");
+        assert_eq!(err_num.status, Some(429));
+        assert_eq!(err_num.retry_after_secs, Some(15));
+
+        let err_date = complete(&client, &cfg, "sys", "hi", &[], Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err_date.message, "error.http_rate_limited");
+        assert_eq!(err_date.status, Some(429));
+        assert_eq!(err_date.retry_after_secs, None);
+    }
+
+    #[test]
+    fn connection_refused_detection_recognizes_io_error() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert!(is_connection_refused_error(&io_err));
+        let other_err = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe");
+        assert!(!is_connection_refused_error(&other_err));
     }
 
     #[test]
