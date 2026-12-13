@@ -2366,3 +2366,153 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Per-project filters: always_include globs, .promptlensignore/.ignore & cache
+// ---------------------------------------------------------------------------
+
+#[test]
+fn always_include_supports_exact_paths_globs_and_blocks_sensitive_or_escaping() {
+    let d = TempDir::new("always_include_globs");
+    d.write("src/auth/login.rs", "pub fn login() {}\n");
+    d.write("src/auth/token.rs", "pub fn verify_token() {}\n");
+    d.write("src/ui/view.rs", "pub fn render() {}\n");
+    d.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    d.write(".env", &format!("OPENAI_API_KEY={FAKE_OPENAI}\n"));
+
+    let outside = TempDir::new("outside_pin");
+    outside.write("secret.txt", "outside-secret\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.0.join("secret.txt"), d.0.join("escape.txt")).unwrap();
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "review auth", Level::Standard);
+    req.options.always_include = vec![
+        "src/auth/*.rs".into(),
+        "Cargo.toml".into(),
+        "src/auth/login.rs".into(), // duplicate of glob match
+        ".env".into(),
+        "escape.txt".into(),
+        "../outside.txt".into(),
+    ];
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let extra_ids: Vec<&str> = block
+        .items
+        .iter()
+        .filter(|i| i.id.starts_with("extra:"))
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(
+        extra_ids,
+        vec![
+            "extra:src/auth/login.rs",
+            "extra:src/auth/token.rs",
+            "extra:Cargo.toml",
+        ]
+    );
+    let xml = block.to_xml();
+    assert!(!xml.contains("OPENAI_API_KEY"));
+    assert!(!xml.contains("outside-secret"));
+}
+
+#[test]
+fn ignore_files_exclude_paths_in_non_git_and_git_repos_and_invalidate_cache() {
+    let d = TempDir::new("ignore_files_non_git");
+    d.write("src/main.rs", "fn main() {}\n");
+    d.write("src/app.generated.ts", "export const generatedNoise = 1;\n");
+    d.write("fixtures/sample.json", "{\"fixture\": true}\n");
+    d.write("notes/scratch.txt", "scratch content\n");
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "generatedNoise fixture scratch", Level::Deep);
+
+    // Before adding ignore files, all files are discovered.
+    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(before.files.contains(&"src/app.generated.ts".to_string()));
+    assert!(before.files.contains(&"fixtures/sample.json".to_string()));
+    assert!(before.files.contains(&"notes/scratch.txt".to_string()));
+    assert_eq!(before.ignore_files.rule_count, 0);
+
+    // Add .promptlensignore and .ignore — cache must invalidate automatically!
+    d.write(
+        ".promptlensignore",
+        "# ignore generated\n*.generated.ts\nfixtures/\n",
+    );
+    d.write(".ignore", "notes/\n");
+
+    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(!after.files.contains(&"src/app.generated.ts".to_string()));
+    assert!(!after.files.contains(&"fixtures/sample.json".to_string()));
+    assert!(!after.files.contains(&"notes/scratch.txt".to_string()));
+    assert!(after.files.contains(&"src/main.rs".to_string()));
+    assert_eq!(
+        after.ignore_files.files,
+        vec![".promptlensignore".to_string(), ".ignore".to_string()]
+    );
+    assert_eq!(after.ignore_files.rule_count, 3);
+
+    // Edit .promptlensignore to stop ignoring fixtures/ — cache must invalidate again.
+    d.write(".promptlensignore", "*.generated.ts\n");
+    let updated = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(!updated.files.contains(&"src/app.generated.ts".to_string()));
+    assert!(updated.files.contains(&"fixtures/sample.json".to_string()));
+    assert_eq!(updated.ignore_files.rule_count, 2);
+}
+
+#[test]
+fn ignore_files_work_in_git_repo_and_respect_custom_excludes() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = TempDir::new("ignore_files_git");
+    d.write("src/lib.rs", "pub fn keep_me() {}\n");
+    d.write("src/gen.generated.ts", "export const gen = 1;\n");
+    d.write("fixtures/data.txt", "fixture payload\n");
+    d.write("custom/drop.txt", "custom drop\n");
+    d.write(".promptlensignore", "*.generated.ts\n");
+    d.write(".ignore", "fixtures/\n");
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+
+    // Modify ignored and kept files so git diff is exercised too.
+    d.write("src/lib.rs", "pub fn keep_me() { let _ = 1; }\n");
+    d.write("src/gen.generated.ts", "export const gen = 2;\n");
+    d.write("custom/drop.txt", "custom drop updated\n");
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "keep_me gen fixture custom", Level::Deep);
+    req.options.exclude_patterns.push("custom/".into());
+
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(block.files.contains(&"src/lib.rs".to_string()));
+    assert!(!block.files.contains(&"src/gen.generated.ts".to_string()));
+    assert!(!block.files.contains(&"fixtures/data.txt".to_string()));
+    assert!(!block.files.contains(&"custom/drop.txt".to_string()));
+    let diff = block
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .expect("diff");
+    assert!(diff.content.contains("src/lib.rs"));
+    assert!(!diff.content.contains("src/gen.generated.ts"));
+    assert!(!diff.content.contains("custom/drop.txt"));
+}
+
+#[cfg(unix)]
+#[test]
+fn escaping_symlink_promptlensignore_is_refused() {
+    let d = TempDir::new("symlink_ignore");
+    d.write("src/main.rs", "fn main() {}\n");
+    let outside = TempDir::new("outside_ignore");
+    outside.write("evil.ignore", "*.rs\n");
+    std::os::unix::fs::symlink(outside.0.join("evil.ignore"), d.0.join(".promptlensignore"))
+        .unwrap();
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "main", Level::Standard);
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(block.ignore_files.files.is_empty());
+    assert_eq!(block.ignore_files.rule_count, 0);
+}

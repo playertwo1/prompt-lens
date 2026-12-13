@@ -2,12 +2,13 @@
 //! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
 //! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
 
-use crate::app::PromptLens;
+use crate::app::{Pop, PromptLens};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, fallback_log_compact, model_indicator, secrets_banner_compact, setup_card_compact,
+    drag_region, dropped_attachments_banner, fallback_log_compact, model_indicator,
+    paste_recovery_banner, secrets_banner_compact, setup_card_compact, truncation_banner,
     window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
@@ -162,6 +163,50 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 }),
         )
         .child(drag_region())
+        .child({
+            let open = this.pop == Some(Pop::QuickPrompts);
+            let tip = ui.l.t("ui.quick_open_picker");
+            div()
+                .id("mini-quick-prompts")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(TEXT_MICRO))
+                .when(open, |d| {
+                    d.border_color(p.primary())
+                        .bg(p.primary_tint())
+                        .text_color(p.primary())
+                })
+                .when(!open, |d| {
+                    d.border_color(p.border())
+                        .bg(p.card())
+                        .text_color(p.text2())
+                        .hover(|h| {
+                            h.bg(p.primary_tint())
+                                .border_color(p.primary())
+                                .text_color(p.primary())
+                        })
+                })
+                .focusable_ring(this.focus.get("mini-quick-prompts", cx), p)
+                .child("✦")
+                .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
+                    p.primary()
+                } else {
+                    p.text2()
+                }))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_activate(cx, |this, window, cx| {
+                    this.open_pop(Pop::QuickPrompts, window, cx)
+                })
+        })
         .child(
             div()
                 .id("mini-to-floating")
@@ -203,11 +248,27 @@ fn body(
         .bordered(false);
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     let status: Option<AnyElement> = if busy {
-        Some(
-            ui.micro(ui.l.t("ui.mini_working"))
-                .text_color(p.primary())
-                .into_any_element(),
-        )
+        if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
+            Some(
+                div()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.card())
+                    .px(px(10.))
+                    .py(px(8.))
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(p.text())
+                    .child(st.text.clone())
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                ui.micro(ui.l.t("ui.mini_working"))
+                    .text_color(p.primary())
+                    .into_any_element(),
+            )
+        }
     } else if let Phase::Failed(message) = &s.phase {
         let full_error = message.clone();
         Some(
@@ -288,8 +349,11 @@ fn body(
                 .overflow_y_scroll()
                 .child(el)
         }))
+        .children(paste_recovery_banner(this, ui, s, cx))
         .when(has_result, |d| {
-            d.children(secrets_banner_compact(this, ui, s, cx))
+            d.children(truncation_banner(ui, s))
+                .children(dropped_attachments_banner(this, ui, s, cx))
+                .children(secrets_banner_compact(this, ui, s, cx))
                 .children(fallback_log_compact(ui, s))
         })
         .children(s.result.as_ref().filter(|_| has_result).map(|result| {
