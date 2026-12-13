@@ -79,6 +79,7 @@ fn short_name(path: &str) -> String {
 pub fn brand(ui: &Ui) -> impl IntoElement {
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(8.))
         .child(
@@ -97,10 +98,14 @@ pub fn project_pill(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let name = s.project_name();
+    let tip = name.clone();
     div()
         .id("project-pill")
         .flex()
         .items_center()
+        .min_w_0()
+        .max_w(px(180.))
         .gap(px(6.))
         .px(px(10.))
         .py(px(4.))
@@ -111,15 +116,20 @@ pub fn project_pill(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(this.focus.get("project-pill", cx), p)
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .child(
             div()
+                .flex_none()
                 .text_size(px(TEXT_SMALL))
                 .text_color(p.text2())
                 .child("▣"),
         )
-        .child(ui.label(s.project_name()).text_color(p.text()))
+        .child(ui.label(name).text_color(p.text()).min_w_0().truncate())
         .child(
             div()
+                .flex_none()
                 .text_size(px(TEXT_MICRO))
                 .text_color(p.muted())
                 .child("▾"),
@@ -139,6 +149,7 @@ pub fn level_pill(
     div()
         .id("level-pill")
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(6.))
         .px(px(10.))
@@ -180,6 +191,7 @@ pub fn expand_button(
         format!("{glyph}  {}", ui.l.t(key)),
         this.focus.get("toggle-mode", cx),
     )
+    .flex_none()
     .on_activate(cx, |this, window, cx| this.toggle_mode(window, cx))
 }
 
@@ -206,6 +218,7 @@ pub fn settings_button(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> 
         format!("⚙  {}", ui.l.t("ui.nav_settings")),
         this.focus.get("open-settings", cx),
     )
+    .flex_none()
     .on_activate(cx, |this, window, cx| {
         this.open_workbench_at(Tab::Settings, window, cx)
     })
@@ -948,14 +961,14 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     let r = s.result.as_ref()?;
     let p = ui.p;
     let secs = format!("{:.1}", r.ms as f64 / 1000.0);
-    let badge = if r.bypassed {
-        ui.status_badge(
+    let (color, tint, text) = if r.bypassed {
+        (
             p.text2(),
             p.hover(),
             ui.l.f("ui.kept_as_is", &[("model", &ui.l.t("note.command_only"))]),
         )
     } else if r.fell_back.is_some() {
-        ui.status_badge(
+        (
             p.warning(),
             p.warning_tint(),
             ui.l.f(
@@ -964,13 +977,23 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
             ),
         )
     } else {
-        ui.status_badge(
+        (
             p.success(),
             p.success_tint(),
             ui.l.f("ui.improved_in", &[("secs", &secs), ("model", &r.model)]),
         )
     };
-    Some(badge.into_any_element())
+    let tip = text.clone();
+    Some(
+        ui.status_badge(color, tint, text)
+            .id("result-badge")
+            .min_w_0()
+            .max_w(px(210.))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .into_any_element(),
+    )
 }
 
 /// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
@@ -1310,6 +1333,105 @@ pub fn delivery_bar(
                 d.on_activate(cx, |this, window, cx| this.paste_back(window, cx))
             }),
         )
+}
+
+/// Cartão inline de configuração inicial quando nenhum provedor de IA está ativo.
+/// Compartilhado entre Modo Flutuante, aba Melhorar e aba Quick Prompts.
+pub fn setup_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id_prefix: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    setup_card_inner(this, ui, s, id_prefix, false, cx)
+}
+
+/// Variante compacta do cartão de configuração inicial para o Modo Mini.
+pub fn setup_card_compact(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id_prefix: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    setup_card_inner(this, ui, s, id_prefix, true, cx)
+}
+
+fn setup_card_inner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id_prefix: &'static str,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let has_clis = !s.clis.is_empty();
+    let has_env_keys = !s.detected_env_vars.is_empty();
+    let pad_x = if compact { 10. } else { 12. };
+    let pad_y = if compact { 8. } else { 10. };
+    let gap = if compact { 6. } else { 8. };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.primary_tint())
+        .child(ui.title_md(ui.l.t("ui.setup_title")))
+        .child(ui.body_sm(ui.l.t("ui.setup_desc")).text_color(p.text2()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(gap))
+                .child(
+                    ui.btn_primary(
+                        (id_prefix, 0usize),
+                        ui.l.t("ui.setup_configure"),
+                        None,
+                        this.focus.get(format!("{id_prefix}-setup-configure"), cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.open_workbench_at(Tab::Models, window, cx)
+                    }),
+                )
+                .when(has_clis, |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            (id_prefix, 1usize),
+                            ui.l.t("ui.cli_add_all"),
+                            this.focus.get(format!("{id_prefix}-setup-add-clis"), cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.add_detected_clis(None, cx);
+                            });
+                        }),
+                    )
+                })
+                .when(has_env_keys, |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            (id_prefix, 2usize),
+                            ui.l.t("ui.setup_use_env_keys"),
+                            this.focus.get(format!("{id_prefix}-setup-env-keys"), cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.enable_env_keys_and_seed_profiles(cx);
+                            });
+                        }),
+                    )
+                }),
+        )
+        .into_any_element()
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2825,22 +2947,48 @@ pub fn overlay(
 }
 
 /// `Testar` / estado da conexão como texto curto colorido.
-pub fn conn_label(ui: &Ui, conn: Option<&Conn>) -> Option<AnyElement> {
+pub fn conn_label(
+    id: impl Into<gpui::ElementId>,
+    ui: &Ui,
+    conn: Option<&Conn>,
+) -> Option<AnyElement> {
     let p = ui.p;
     Some(match conn? {
-        Conn::Testing => ui.micro(ui.l.t("ui.testing")).into_any_element(),
+        Conn::Testing => ui
+            .micro(ui.l.t("ui.testing"))
+            .flex_none()
+            .into_any_element(),
         Conn::Ok(ms) => ui
             .micro(ui.l.f("ui.conn_ok", &[("ms", &ms.to_string())]))
             .text_color(p.success())
+            .flex_none()
             .into_any_element(),
-        Conn::AuthRequired(error) => ui
-            .micro(error.clone())
-            .text_color(p.warning())
-            .into_any_element(),
-        Conn::Failed(error) => ui
-            .micro(ui.l.f("ui.conn_fail", &[("error", error)]))
-            .text_color(p.danger())
-            .into_any_element(),
+        Conn::AuthRequired(error) => {
+            let text = error.clone();
+            let tip = text.clone();
+            div()
+                .id(id)
+                .min_w_0()
+                .max_w(px(360.))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(ui.micro(text).text_color(p.warning()).min_w_0().truncate())
+                .into_any_element()
+        }
+        Conn::Failed(error) => {
+            let text = ui.l.f("ui.conn_fail", &[("error", error)]);
+            let tip = text.clone();
+            div()
+                .id(id)
+                .min_w_0()
+                .max_w(px(360.))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(ui.micro(text).text_color(p.danger()).min_w_0().truncate())
+                .into_any_element()
+        }
     })
 }
 

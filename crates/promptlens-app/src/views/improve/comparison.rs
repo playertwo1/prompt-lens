@@ -79,16 +79,25 @@ pub(crate) fn changes(a: &str, b: &str) -> DiffResult {
     }
 }
 
+/// Largura mínima do painel direito para manter os cartões lado a lado.
+pub(crate) const STACK_BREAKPOINT_PX: f32 = 520.0;
+
+pub(crate) fn should_stack_sides(pane_w: f32) -> bool {
+    pane_w < STACK_BREAKPOINT_PX
+}
+
 pub(super) fn panel(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    pane_w: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let Some(r) = &s.result else {
         return div().into_any_element();
     };
     let p = ui.p;
+    let stack_sides = should_stack_sides(pane_w);
     let previous = s
         .undo
         .iter()
@@ -117,7 +126,8 @@ pub(super) fn panel(
             })
             .collect();
         ui.card()
-            .flex_1()
+            .when(!stack_sides, |d| d.flex_1())
+            .when(stack_sides, |d| d.w_full())
             .min_w_0()
             .flex()
             .flex_col()
@@ -304,6 +314,7 @@ pub(super) fn panel(
         .child(
             div()
                 .flex()
+                .when(stack_sides, |d| d.flex_col())
                 .gap(px(10.))
                 .child(side(false, base))
                 .child(side(true, &r.text)),
@@ -338,4 +349,14 @@ fn large_diff_sets_truncated_large_flag() {
     let diff = changes(&a, &b);
     assert!(diff.truncated_large);
     assert_eq!(diff.edits.len(), 1);
+}
+
+#[test]
+fn stacks_diff_sides_below_520px_pane_width() {
+    assert!(should_stack_sides(380.0));
+    assert!(should_stack_sides(440.0));
+    assert!(should_stack_sides(519.5));
+    assert!(!should_stack_sides(520.0));
+    assert!(!should_stack_sides(540.0));
+    assert!(!should_stack_sides(640.0));
 }
