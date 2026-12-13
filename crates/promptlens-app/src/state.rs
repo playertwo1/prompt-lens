@@ -2139,12 +2139,17 @@ impl AppState {
     }
 
     pub fn toggle_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {
-        let mut lib = self.quick_lib.clone();
-        if let Some(f) = lib.folders.iter_mut().find(|f| f.id == id) {
-            f.collapsed = !f.collapsed;
-            f.updated_at = now_ms();
-        }
-        self.persist_quick(lib, cx);
+        let Some(folder) = self.quick_lib.folders.iter_mut().find(|f| f.id == id) else {
+            return;
+        };
+        folder.collapsed = !folder.collapsed;
+        let lib = self.quick_lib.clone();
+        self.run_bg(
+            cx,
+            move |b| b.storage.save_quick(lib).map_err(|e| e.to_string()),
+            |state, result, cx| state.report_save(result, cx),
+        );
+        cx.notify();
     }
 
     /// Reordena uma pasta (`delta` = -1 sobe, +1 desce) entre as pastas.
