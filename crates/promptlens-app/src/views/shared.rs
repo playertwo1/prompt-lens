@@ -1534,11 +1534,11 @@ pub fn projects_popover(
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(ui.label(project.name.clone()).text_color(if current {
-                    p.primary()
-                } else {
-                    p.text()
-                }))
+                .child(
+                    ui.label(project.name.clone())
+                        .text_color(if current { p.primary() } else { p.text() })
+                        .truncate(),
+                )
                 .child(
                     ui.mono(project.path.clone(), TEXT_MICRO)
                         .text_color(p.muted())
@@ -1808,8 +1808,10 @@ pub fn level_popover(
                     .px(px(14.))
                     .py(px(8.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
                     .child(
                         ui.micro(if s.prefs.mask_secrets {
@@ -1871,14 +1873,18 @@ pub fn skills_popover(
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .child(ui.label(e.title).text_color(if selected {
-                                p.primary()
-                            } else {
-                                p.text()
-                            }))
-                            .child(ui.micro(e.desc).text_color(p.muted())),
+                            .child(
+                                ui.label(e.title)
+                                    .text_color(if selected { p.primary() } else { p.text() })
+                                    .truncate(),
+                            )
+                            .child(ui.micro(e.desc).text_color(p.muted()).truncate()),
                     )
-                    .child(ui.mono(e.trigger, TEXT_MICRO).text_color(p.text2()))
+                    .child(
+                        ui.mono(e.trigger, TEXT_MICRO)
+                            .text_color(p.text2())
+                            .flex_none(),
+                    )
                     .on_activate(cx, move |this, window, cx| {
                         pop_apply(this, Pop::Skills, i, window, cx)
                     })
@@ -1950,11 +1956,12 @@ pub fn cli_popover(
                         div()
                             .flex()
                             .flex_col()
-                            .child(ui.label(name).text_color(if armed {
-                                p.danger()
-                            } else {
-                                p.text()
-                            }))
+                            .min_w_0()
+                            .child(
+                                ui.label(name)
+                                    .text_color(if armed { p.danger() } else { p.text() })
+                                    .truncate(),
+                            )
                             .child(
                                 ui.mono(
                                     if armed {
@@ -1964,14 +1971,11 @@ pub fn cli_popover(
                                     },
                                     TEXT_MICRO,
                                 )
-                                .text_color(if armed {
-                                    p.danger()
-                                } else {
-                                    p.muted()
-                                }),
+                                .text_color(if armed { p.danger() } else { p.muted() })
+                                .truncate(),
                             ),
                     )
-                    .child(ui.kbd((i + 1).to_string()))
+                    .child(ui.kbd((i + 1).to_string()).flex_none())
                     .on_activate(cx, move |this, window, cx| {
                         pop_apply(this, Pop::Cli, i, window, cx)
                     })

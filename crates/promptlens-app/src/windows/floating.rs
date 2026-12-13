@@ -164,7 +164,8 @@ fn setup_card(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 }
 
 fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
-    let at_cap = crate::app::floating_height(s) >= crate::theme::FLOATING_MAX_HEIGHT;
+    let at_cap = crate::app::floating_height(s, this.composer_lines(cx))
+        >= crate::theme::FLOATING_MAX_HEIGHT;
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .flex()

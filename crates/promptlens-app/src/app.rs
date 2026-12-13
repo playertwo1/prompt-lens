@@ -154,12 +154,18 @@ fn apply_min_size(mode: Mode, window: &Window) {
     }
 }
 
-/// Altura alvo do Modo Flutuante (460–560 px) conforme os blocos visíveis no momento.
-pub fn floating_height(s: &AppState) -> f32 {
+/// Altura alvo do Modo Flutuante (460–560 px) conforme os blocos visíveis no momento e as
+/// linhas do composer (que cresce sozinho de 3 a 6).
+pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.result.is_some() || s.phase.busy() || matches!(s.phase, Phase::Failed(_)) {
         return FLOATING_MAX_HEIGHT;
     }
     let mut h = FLOATING_SIZE.1;
+    h += composer_lines.saturating_sub(3).min(3) as f32 * 20.0;
+    // Cartão de configuração no lugar dos chips de contexto.
+    if s.loaded && s.primary_model_line(s.lang).is_none() {
+        h += 68.0;
+    }
     let has_slots =
         promptlens_core::quick::resolve_slots(&s.quick_lib.prompts, s.project_key().as_deref())
             .iter()
@@ -1013,11 +1019,11 @@ impl PromptLens {
             self.mini_collapse_task = None;
             self.mini_hovered = false;
             if mode == Mode::Floating {
-                self.last_floating_height = floating_height(self.st.read(cx));
+                self.last_floating_height = self.current_floating_height(cx);
             }
             self.apply_mode_geometry(mode, window, cx);
         } else if mode == Mode::Floating {
-            let h = floating_height(self.st.read(cx));
+            let h = self.current_floating_height(cx);
             self.last_floating_height = h;
             window.resize(size(px(FLOATING_SIZE.0), px(h)));
         } else {
@@ -1055,6 +1061,7 @@ impl PromptLens {
 
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
         let state = self.st.clone();
+        let composer_lines = self.composer_lines(cx);
         window
             .spawn(cx, async move |cx| {
                 let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
@@ -1065,7 +1072,10 @@ impl PromptLens {
                     let size = if mode == Mode::Mini && state.mini_collapsed {
                         size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
                     } else if mode == Mode::Floating {
-                        size(px(FLOATING_SIZE.0), px(floating_height(state)))
+                        size(
+                            px(FLOATING_SIZE.0),
+                            px(floating_height(state, composer_lines)),
+                        )
                     } else {
                         mode_size(mode)
                     };
@@ -1411,6 +1421,14 @@ impl PromptLens {
 
     pub fn composer_text(&self, cx: &App) -> String {
         self.inp.composer.read(cx).value().to_string()
+    }
+
+    pub fn composer_lines(&self, cx: &App) -> usize {
+        self.inp.composer.read(cx).value().split('\n').count()
+    }
+
+    fn current_floating_height(&self, cx: &App) -> f32 {
+        floating_height(self.st.read(cx), self.composer_lines(cx))
     }
 
     pub fn set_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1796,7 +1814,7 @@ impl Render for PromptLens {
             (
                 s.mode,
                 s.notice.clone(),
-                (s.mode == Mode::Floating).then(|| floating_height(s)),
+                (s.mode == Mode::Floating).then(|| floating_height(s, self.composer_lines(cx))),
             )
         };
         if let Some(h) = target_floating_h
@@ -2129,18 +2147,26 @@ mod tests {
     #[test]
     fn floating_height_scales_with_content_and_clamps_to_max() {
         let mut s = AppState::new();
-        assert_eq!(floating_height(&s), FLOATING_SIZE.1);
+        assert_eq!(floating_height(&s, 1), FLOATING_SIZE.1);
+        assert_eq!(floating_height(&s, 3), FLOATING_SIZE.1);
+        assert_eq!(floating_height(&s, 5), FLOATING_SIZE.1 + 40.0);
+        assert_eq!(floating_height(&s, 40), FLOATING_SIZE.1 + 60.0);
+
+        // Sem modelo configurado o cartão de configuração pede mais altura.
+        s.loaded = true;
+        assert_eq!(floating_height(&s, 3), FLOATING_SIZE.1 + 68.0);
+        s.loaded = false;
 
         s.quick_lib.prompts.push(QuickPrompt {
             pin_slot: Some(1),
             scope: QuickScope::Global,
             ..QuickPrompt::new("p1", "Fix", "body", 1)
         });
-        let with_slot = floating_height(&s);
+        let with_slot = floating_height(&s, 3);
         assert!(with_slot > FLOATING_SIZE.1 && with_slot <= FLOATING_MAX_HEIGHT);
 
         s.phase = Phase::Calling;
-        assert_eq!(floating_height(&s), FLOATING_MAX_HEIGHT);
+        assert_eq!(floating_height(&s, 3), FLOATING_MAX_HEIGHT);
     }
 
     #[test]
