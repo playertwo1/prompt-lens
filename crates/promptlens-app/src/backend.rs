@@ -17,13 +17,13 @@ use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
 use promptlens_core::storage::{
-    Project, Settings, Storage, backup_corrupt_file, canonical_project_key,
+    Project, ProjectFilters, Settings, Storage, backup_corrupt_file, canonical_project_key,
 };
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ pub struct Snapshot {
     pub settings: Settings,
     pub prefs: Prefs,
     pub projects: Vec<Project>,
+    pub project_filters: BTreeMap<String, ProjectFilters>,
     pub profiles: Vec<Profile>,
     pub rules: Vec<Rule>,
     pub structures: Vec<Structure>,
@@ -192,6 +193,12 @@ impl Backend {
             &mut warnings,
         );
         backfill_project_keys(&mut projects);
+        let project_filters = self.load_store(
+            Some("project_filters.json"),
+            "project_filters",
+            || self.storage.all_project_filters(),
+            &mut warnings,
+        );
         let rules = self.load_store(
             Some("rules.json"),
             "rules",
@@ -225,6 +232,7 @@ impl Backend {
         Snapshot {
             prefs,
             projects,
+            project_filters,
             rules,
             structures,
             quick,
