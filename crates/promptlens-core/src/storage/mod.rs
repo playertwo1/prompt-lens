@@ -261,6 +261,64 @@ struct ProjectsFile {
     projects: Vec<Project>,
 }
 
+/// Filtros de contexto por projeto (salvos em `%APPDATA%\PromptLens`, nunca no repositório).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectFilters {
+    /// Caminhos relativos ou globs fixados (`always_include`).
+    pub always_include: Vec<String>,
+    /// Padrões de exclusão adicionais (além de `DEFAULT_EXCLUDES` quando ativo).
+    pub exclude_patterns: Vec<String>,
+    /// Quando `true` (padrão), inclui `DEFAULT_EXCLUDES`.
+    pub use_default_excludes: bool,
+}
+
+impl Default for ProjectFilters {
+    fn default() -> Self {
+        Self {
+            always_include: Vec::new(),
+            exclude_patterns: Vec::new(),
+            use_default_excludes: true,
+        }
+    }
+}
+
+impl ProjectFilters {
+    pub fn is_default(&self) -> bool {
+        self.always_include.is_empty()
+            && self.exclude_patterns.is_empty()
+            && self.use_default_excludes
+    }
+}
+
+fn sanitize_pattern_list(list: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in list {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let s = trimmed.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+pub fn sanitize_project_filters(filters: ProjectFilters) -> ProjectFilters {
+    ProjectFilters {
+        always_include: sanitize_pattern_list(filters.always_include),
+        exclude_patterns: sanitize_pattern_list(filters.exclude_patterns),
+        use_default_excludes: filters.use_default_excludes,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ProjectFiltersFile {
+    filters: BTreeMap<String, ProjectFilters>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogEntry {
@@ -597,6 +655,39 @@ impl Storage {
         let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
         list.retain(|p| p.key != key);
         self.save_projects(list)
+    }
+
+    // --- filtros de contexto por projeto ---------------------------------------------------
+
+    pub fn all_project_filters(&self) -> Result<BTreeMap<String, ProjectFilters>> {
+        Ok(self
+            .load_json::<ProjectFiltersFile>("project_filters.json")?
+            .filters)
+    }
+
+    pub fn project_filters(&self, project: &Path) -> Result<ProjectFilters> {
+        let key = canonical_project_key(project);
+        self.project_filters_by_key(&key)
+    }
+
+    pub fn project_filters_by_key(&self, key: &str) -> Result<ProjectFilters> {
+        Ok(self.all_project_filters()?.remove(key).unwrap_or_default())
+    }
+
+    pub fn save_project_filters(&self, project: &Path, filters: ProjectFilters) -> Result<()> {
+        let key = canonical_project_key(project);
+        self.save_project_filters_by_key(&key, filters)
+    }
+
+    pub fn save_project_filters_by_key(&self, key: &str, filters: ProjectFilters) -> Result<()> {
+        let clean = sanitize_project_filters(filters);
+        let mut file = self.load_json::<ProjectFiltersFile>("project_filters.json")?;
+        if clean.is_default() {
+            file.filters.remove(key);
+        } else {
+            file.filters.insert(key.to_string(), clean);
+        }
+        self.save_json("project_filters.json", &file, false)
     }
 
     // --- telemetria e catálogo de modelos --------------------------------------------------
@@ -1062,5 +1153,48 @@ mod tests {
             Arc::ptr_eq(&h1, &h2),
             "Storage::history deve reutilizar a mesma conexão"
         );
+    }
+
+    #[test]
+    fn project_filters_roundtrip_and_canonical_key() {
+        let (dir, s) = store();
+        let proj = project(&dir, "my-repo");
+        assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
+
+        let filters = ProjectFilters {
+            always_include: vec![
+                " src/auth/*.rs ".into(),
+                "src/auth/*.rs".into(),
+                "  ".into(),
+                "Cargo.toml".into(),
+            ],
+            exclude_patterns: vec![
+                "*.generated.ts".into(),
+                "# comment".into(),
+                "fixtures/".into(),
+                "fixtures/".into(),
+            ],
+            use_default_excludes: false,
+        };
+        s.save_project_filters(&proj, filters).unwrap();
+
+        let loaded = s.project_filters(&proj).unwrap();
+        assert_eq!(
+            loaded,
+            ProjectFilters {
+                always_include: vec!["src/auth/*.rs".into(), "Cargo.toml".into()],
+                exclude_patterns: vec!["*.generated.ts".into(), "fixtures/".into()],
+                use_default_excludes: false,
+            }
+        );
+        // Persisted under Storage::dir(), never inside the project folder
+        assert!(s.dir().join("project_filters.json").is_file());
+        assert!(!proj.join("project_filters.json").exists());
+
+        // Resetting to defaults removes the key from project_filters.json
+        s.save_project_filters(&proj, ProjectFilters::default())
+            .unwrap();
+        assert!(s.all_project_filters().unwrap().is_empty());
+        assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
     }
 }

@@ -326,6 +326,7 @@ pub enum Pop {
     Structure,
     HistoryProject,
     HistoryModel,
+    PinFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,6 +372,8 @@ pub struct Inputs {
     pub composer: Entity<TextareaState>,
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
+    pub pin_file_query: Entity<InputState>,
+    pub exclude_glob: Entity<InputState>,
     pub history_search: Entity<InputState>,
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
@@ -563,6 +566,8 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub compare_previous: bool,
     pub comparing: bool,
+    pub filters_open: bool,
+    pub context_strip_expanded: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
@@ -641,6 +646,8 @@ impl PromptLens {
             composer,
             draft: textarea(window, cx, "", (8, 16)),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
+            pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
+            exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
             rule_body: textarea(window, cx, &lang.t("rules.placeholder"), (6, 12)),
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
@@ -720,6 +727,37 @@ impl PromptLens {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &inp.pin_file_query,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.exclude_glob,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    }
+                ) {
+                    let pattern = state.read(cx).value().to_string();
+                    if !pattern.trim().is_empty() {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.add_exclude_pattern(pattern, prompt, cx));
+                        state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    }
+                }
+            },
+        ));
         // Digitar em um campo apaga o erro inline dele.
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
@@ -767,6 +805,8 @@ impl PromptLens {
             quick_form: None,
             compare_previous: false,
             comparing: false,
+            filters_open: false,
+            context_strip_expanded: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
@@ -846,6 +886,12 @@ impl PromptLens {
         });
         self.inp.project_filter.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_search"), window, cx)
+        });
+        self.inp.pin_file_query.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.pin_file_placeholder"), window, cx)
+        });
+        self.inp.exclude_glob.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.exclude_glob_placeholder"), window, cx)
         });
         self.inp.history_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.search_history"), window, cx)
@@ -1327,6 +1373,13 @@ impl PromptLens {
             self.inp
                 .project_filter
                 .update(cx, |input, cx| input.focus(window, cx));
+        } else if pop == Pop::PinFile {
+            self.st
+                .update(cx, |s, cx| s.load_project_files_if_needed(cx));
+            self.inp.pin_file_query.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+                input.focus(window, cx);
+            });
         } else {
             self.overlay_focus.focus(window, cx);
         }
