@@ -169,6 +169,10 @@ Em **Modelos**, organize os agentes na ordem em que devem ser usados e escolha m
 | `Ctrl+Shift+E` | Alternar entre Flutuante e Workbench ou sair do Mini |
 | `Esc` | Fechar a sobreposição ativa ou recolher a janela para a bandeja |
 
+## Novidades da v0.1.3
+
+A v0.1.3 traz navegação completa por teclado, contraste WCAG AA nos temas claro e escuro, janelas que se adaptam ao tamanho da tela e um Modo Mini que recolhe por evento, sem consumir CPU. Segredos são mascarados antes de qualquer envio, inclusive em anexos de texto, e o histórico ficou mais rápido e resistente a falhas. O cancelamento agora encerra também as CLIs em execução.
+
 ## Novidades da v0.1.2
 
 Na v0.1.2, o Workbench mostra o peso dos itens de contexto e permite comparar revisões. Use `Ctrl+Shift+S` para buscar estilos. Quick Prompts aceitam campos como `{{input:modulo}}` e escolhas como `{{select:Alta,Média,Baixa}}`. [Veja o guia de uso e avaliação local](docs/REFERENCIAS-E-MELHORIAS.md#como-usar-as-novidades).
