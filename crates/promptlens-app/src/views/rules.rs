@@ -482,7 +482,7 @@ fn structures_list(
                         .gap(px(6.))
                         .when(is_default, |d| {
                             d.child(ui.status_badge(
-                                p.primary_text(),
+                                p.primary(),
                                 p.primary_tint(),
                                 ui.l.t("rules.default"),
                             ))

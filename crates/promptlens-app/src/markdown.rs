@@ -174,7 +174,7 @@ fn render_inline(p: &Palette, parsed: &ParsedInline, size: f32, color: gpui::Rgb
             (
                 r,
                 HighlightStyle {
-                    color: Some(p.primary_text().into()),
+                    color: Some(p.primary().into()),
                     background_color: Some(p.hover().into()),
                     font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
@@ -200,7 +200,7 @@ pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> Any
                     .text_size(px(TEXT_SMALL))
                     .line_height(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.primary_text())
+                    .text_color(p.primary())
                     .child(h.clone()),
             ),
             ParsedBlock::Bullet(t) => col.child(
@@ -239,7 +239,7 @@ pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> Any
                     .py(px(8.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(p.border_subtle())
+                    .border_color(p.border())
                     .bg(p.surface())
                     .font_family(fonts.mono.clone())
                     .text_size(px(TEXT_SMALL))

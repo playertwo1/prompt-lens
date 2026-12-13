@@ -13,7 +13,7 @@ mod windows;
 
 use app::{
     PasteKind, PromptLens, StartupWarning, bind_keys, capture_selection_enabled, close_window,
-    focus_editor, install_rebind_channel, install_tray_label_channel, mode_min_size, mode_size,
+    focus_editor, install_rebind_channel, install_tray_label_channel, mode_size,
     push_startup_warning, set_active_hotkey, set_capture_selection, tray_labels, trim_when_idle,
 };
 use async_channel::Sender;
@@ -49,7 +49,6 @@ fn open_window(
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(mode_min_size(mode)),
             // Sem a barra nativa: o cabeçalho do PromptLens desenha título, arrasto e controles,
             // e o Windows mantém resize, snap e sombra.
             titlebar: Some(TitlebarOptions {

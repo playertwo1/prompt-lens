@@ -749,7 +749,7 @@ pub fn result_card(
                         .bg(p.primary_tint())
                         .child(
                             ui.micro(ui.l.t(result.quick.label_key()))
-                                .text_color(p.primary_text()),
+                                .text_color(p.primary()),
                         ),
                 )
                 .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
@@ -1325,7 +1325,7 @@ pub fn projects_popover(
                 .flex_col()
                 .min_w_0()
                 .child(ui.label(project.name.clone()).text_color(if current {
-                    p.primary_text()
+                    p.primary()
                 } else {
                     p.text()
                 }))
@@ -1340,9 +1340,7 @@ pub fn projects_popover(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .when(active, |d| {
-                    d.child(ui.micro("↵").text_color(p.primary_text()))
-                })
+                .when(active, |d| d.child(ui.micro("↵").text_color(p.primary())))
                 .child(if pinned_section {
                     ui.micro(ui.l.t("context.unpin")).into_any_element()
                 } else {
@@ -1362,7 +1360,7 @@ pub fn projects_popover(
                         this.focus.get(format!("pop-pin:{}", project.key), cx),
                     )
                     .text_color(if pinned_section {
-                        p.primary_text()
+                        p.primary()
                     } else {
                         p.muted()
                     })
@@ -1539,14 +1537,13 @@ pub fn level_popover(
                             )
                             .child(
                                 div().min_w(px(30.)).child(
-                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO).text_color(
-                                        if active { p.primary_text() } else { p.muted() },
-                                    ),
+                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
+                                        .text_color(if active { p.primary() } else { p.muted() }),
                                 ),
                             )
                             .child(
                                 ui.label(ui.l.t(level_label_key(*level)))
-                                    .text_color(if active { p.primary_text() } else { p.text() }),
+                                    .text_color(if active { p.primary() } else { p.text() }),
                             )
                             .when(active, |d| {
                                 d.child(
@@ -1554,7 +1551,7 @@ pub fn level_popover(
                                         .flex_1()
                                         .flex()
                                         .justify_end()
-                                        .text_color(p.primary_text())
+                                        .text_color(p.primary())
                                         .child("✓"),
                                 )
                             })
@@ -1665,7 +1662,7 @@ pub fn skills_popover(
                             .flex_col()
                             .min_w_0()
                             .child(ui.label(e.title).text_color(if selected {
-                                p.primary_text()
+                                p.primary()
                             } else {
                                 p.text()
                             }))
@@ -1852,7 +1849,7 @@ pub fn menu_popover(
                         ui.l.t("ui.search_style"),
                         this.style_query
                     ))
-                    .text_color(p.primary_text()),
+                    .text_color(p.primary()),
                 ),
             )
         })
@@ -1884,13 +1881,13 @@ pub fn menu_popover(
                         if pop == Pop::Style && label == ui.l.t("style.custom") {
                             p.warning()
                         } else if selected {
-                            p.primary_text()
+                            p.primary()
                         } else {
                             p.text()
                         },
                     ))
                     .when(selected, |d| {
-                        d.child(div().text_color(p.primary_text()).child("✓"))
+                        d.child(div().text_color(p.primary()).child("✓"))
                     })
                     .on_activate(cx, move |this, window, cx| {
                         pop_apply(this, pop, i, window, cx)

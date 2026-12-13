@@ -20,7 +20,6 @@ PromptLens uses a **neutral carbon and graphite** surface hierarchy (`#0B0B0D` â
 colors:
   dark:
     primary: "#FB923C"
-    primary-text: "#FB923C"
     on-primary: "#0B0B0D"
     surface: "#0B0B0D"
     on-surface: "#F4F4F5"
@@ -29,7 +28,7 @@ colors:
     card: "#17171C"
     on-card: "#F4F4F5"
     hover: "#202027"
-    border-subtle: "#27272F"
+    border: "#27272F"
     border-control: "#63636E"
     text-secondary: "#A1A1AA"
     text-muted: "#8E8E99"
@@ -39,7 +38,6 @@ colors:
     on-semantic: "#0B0B0D"
   light:
     primary: "#9A3412"
-    primary-text: "#9A3412"
     on-primary: "#FFFFFF"
     surface: "#FAFAFA"
     on-surface: "#18181B"
@@ -47,8 +45,8 @@ colors:
     on-sidebar: "#18181B"
     card: "#FFFFFF"
     on-card: "#18181B"
-    hover: "#F0F0F3"
-    border-subtle: "#D4D4D8"
+    hover: "#E4E4E7"
+    border: "#E4E4E7"
     border-control: "#76767F"
     text-secondary: "#52525B"
     text-muted: "#63636D"

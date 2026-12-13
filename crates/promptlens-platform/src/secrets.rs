@@ -39,32 +39,6 @@ pub struct WindowsSecretStore {
     service: String,
 }
 
-#[cfg(not(windows))]
-#[derive(Default)]
-pub struct WindowsSecretStore(MemorySecretStore);
-
-#[cfg(not(windows))]
-impl WindowsSecretStore {
-    pub fn new() -> Self {
-        Self(MemorySecretStore::default())
-    }
-}
-
-#[cfg(not(windows))]
-impl SecretStore for WindowsSecretStore {
-    fn get(&self, key: &str) -> Result<Option<String>, String> {
-        self.0.get(key)
-    }
-
-    fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        self.0.set(key, value)
-    }
-
-    fn delete(&self, key: &str) -> Result<(), String> {
-        self.0.delete(key)
-    }
-}
-
 #[cfg(windows)]
 impl WindowsSecretStore {
     /// Usa o serviço padrão `PromptLens`.

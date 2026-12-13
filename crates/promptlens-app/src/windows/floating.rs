@@ -183,7 +183,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .gap(px(10.))
                 .child(composer_card(this, ui, s, cx))
                 .child(quick_pills(this, ui, s, cx))
-                .children(crate::views::quick::floating_slots_bar(this, ui, s, cx))
+                .children(crate::views::quick::slots_bar(this, ui, s, false, cx))
                 .child(match &s.phase {
                     Phase::Failed(message) => failure_view(this, ui, message, cx),
                     _ if unconfigured => setup_card(this, ui, s, cx),

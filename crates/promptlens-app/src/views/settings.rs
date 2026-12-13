@@ -274,7 +274,7 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
         .when(recording, |d| {
             d.border_color(p.primary())
                 .bg(p.primary_tint())
-                .text_color(p.primary_text())
+                .text_color(p.primary())
         })
         .on_activate(cx, |this, _w, cx| this.toggle_recording(cx));
     let chips = PRESET_HOTKEYS.into_iter().map(|preset| {

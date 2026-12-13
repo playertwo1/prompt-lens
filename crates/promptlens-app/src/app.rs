@@ -30,8 +30,8 @@ use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
     TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
-    copy_to_clipboard, cursor_pos, paste_keys_released, position_window_corner, trim_working_set,
-    window_rect,
+    copy_to_clipboard, cursor_pos, paste_keys_released, position_window_corner,
+    set_window_min_size, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -134,13 +134,24 @@ pub fn mode_size(mode: Mode) -> Size<Pixels> {
     size(px(w), px(h))
 }
 
-pub fn mode_min_size(mode: Mode) -> Size<Pixels> {
-    let (w, h) = match mode {
+/// Piso de redimensionamento em pixels lógicos; `(0, 0)` = sem piso (a aba do Mini tem 44×36).
+fn mode_min_size(mode: Mode) -> (f32, f32) {
+    match mode {
         Mode::Floating => FLOATING_SIZE,
         Mode::Workbench => WORKBENCH_MIN_SIZE,
-        Mode::Mini => MINI_PEEK_SIZE,
-    };
-    size(px(w), px(h))
+        Mode::Mini => (0.0, 0.0),
+    }
+}
+
+/// Aplica o piso do modo atual. A mesma janela troca de modo, e o `window_min_size` do GPUI só
+/// vale na criação.
+fn apply_min_size(mode: Mode, window: &Window) {
+    let (w, h) = mode_min_size(mode);
+    if let Some(hwnd) = hwnd_of(window)
+        && let Err(error) = set_window_min_size(hwnd, w as u16, h as u16)
+    {
+        eprintln!("PromptLens: {error}");
+    }
 }
 
 /// Altura alvo do Modo Flutuante (460–560 px) conforme os blocos visíveis no momento.
@@ -562,7 +573,7 @@ pub struct PromptLens {
     pub hotkey_rec: Option<Subscription>,
     /// Ação de alto impacto "armada" pelo 1º clique (trava de 2 cliques, D13).
     pub armed: Option<String>,
-    /// Modo Mini: o cursor está sobre a janela expandida (evento `on_hover` do GPUI).
+    /// Modo Mini: último `is_window_hovered` visto no desenho (detecta entrada e saída do cursor).
     mini_hovered: bool,
     /// Modo Mini: timer único (one-shot) agendado quando o cursor sai da janela; zero polling em repouso.
     mini_collapse_task: Option<Task<()>>,
@@ -791,6 +802,7 @@ impl PromptLens {
         }
         st.update(cx, |s, cx| s.load(cx));
         this.sync_theme(window, cx);
+        apply_min_size(mode, window);
         if mode == Mode::Mini {
             this.enter_mini(window, cx);
         }
@@ -984,7 +996,7 @@ impl PromptLens {
     }
 
     /// Troca o modo da janela. Entrar no Mini encaixa no canto e liga o "sempre por cima"; sair
-    /// dele desliga o polling do cursor e o "sempre por cima" e recentraliza a janela.
+    /// dele cancela o timer de recolhimento e o "sempre por cima" e recentraliza a janela.
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.st.read(cx).mode;
         self.st.update(cx, |s, cx| {
@@ -993,6 +1005,8 @@ impl PromptLens {
             cx.notify();
         });
         self.pop = None;
+        // Antes de qualquer redimensionamento, para o piso antigo não prender o novo tamanho.
+        apply_min_size(mode, window);
         if mode == Mode::Mini {
             self.enter_mini(window, cx);
         } else if previous == Mode::Mini {
@@ -1033,6 +1047,10 @@ impl PromptLens {
         self.mini_hovered = false;
         self.mini_collapse_task = None;
         self.apply_mode_geometry(Mode::Mini, window, cx);
+        // Antes de `Loaded` as preferências ainda são as padrão; o evento reavalia depois.
+        if self.st.read(cx).loaded {
+            self.schedule_mini_collapse(window, cx);
+        }
     }
 
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
@@ -1083,6 +1101,8 @@ impl PromptLens {
             });
             self.apply_mode_geometry(Mode::Mini, window, cx);
             self.focus_composer(window, cx);
+            // Aberto pelo atalho com o cursor longe: volta a recolher, como antes.
+            self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
     }
@@ -1099,7 +1119,7 @@ impl PromptLens {
         cx.notify();
     }
 
-    /// Evento de hover do Modo Mini: entrar cancela o recolhimento; sair agenda um único timer.
+    /// Entrada/saída do cursor na janela Mini: entrar cancela o recolhimento; sair agenda um único timer.
     pub fn on_mini_hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.mini_hovered = hovered;
         if hovered {
@@ -1784,6 +1804,14 @@ impl Render for PromptLens {
         {
             self.last_floating_height = h;
             window.resize(size(px(FLOATING_SIZE.0), px(h)));
+        }
+        // No Windows o GPUI não emite `MouseExited` ao sair da janela, então `on_hover(false)` não
+        // dispara; `WM_MOUSELEAVE` só atualiza `is_window_hovered` e redesenha.
+        if mode == Mode::Mini {
+            let hovered = window.is_window_hovered();
+            if hovered != self.mini_hovered {
+                self.on_mini_hover(hovered, window, cx);
+            }
         }
         let p = ui.p;
         let body: AnyElement = match mode {

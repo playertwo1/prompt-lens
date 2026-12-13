@@ -271,12 +271,12 @@ impl Ui {
         div()
             .rounded(px(RADIUS_MD))
             .border_1()
-            .border_color(self.p.border_subtle())
+            .border_color(self.p.border())
             .bg(self.p.card())
     }
 
     pub fn divider(&self) -> Div {
-        div().h(px(1.)).w_full().bg(self.p.border_subtle())
+        div().h(px(1.)).w_full().bg(self.p.border())
     }
 
     /// Pill de modo rápido; ativa usa o tint do acento.
@@ -301,16 +301,14 @@ impl Ui {
             .when(active, |d| {
                 d.bg(p.primary_tint())
                     .border_color(p.primary())
-                    .text_color(p.primary_text())
+                    .text_color(p.primary())
             })
             .when(!active, |d| {
-                d.border_color(p.border_subtle())
-                    .text_color(p.text2())
-                    .hover(|s| {
-                        s.bg(p.hover())
-                            .border_color(p.border_control())
-                            .text_color(p.text())
-                    })
+                d.border_color(p.border()).text_color(p.text2()).hover(|s| {
+                    s.bg(p.hover())
+                        .border_color(p.border_control())
+                        .text_color(p.text())
+                })
             })
             .focusable_ring(focus, p)
             .child(label.into())
@@ -335,10 +333,8 @@ impl Ui {
             .rounded(px(RADIUS_SM))
             .border_1()
             .cursor_pointer()
-            .when(checked, |d| d.border_color(p.border_subtle()).bg(p.card()))
-            .when(!checked, |d| {
-                d.border_color(p.border_subtle()).bg(p.surface())
-            })
+            .when(checked, |d| d.border_color(p.border()).bg(p.card()))
+            .when(!checked, |d| d.border_color(p.border()).bg(p.surface()))
             .hover(|s| s.bg(p.hover()).border_color(p.border_control()))
             .focusable_ring(focus, p)
             .child(self.checkbox_mark(checked))

@@ -70,13 +70,12 @@ impl ThemePref {
 pub struct Palette {
     pub dark: bool,
     pub primary: u32,
-    pub primary_text: u32,
     pub on_primary: u32,
     pub surface: u32,
     pub sidebar: u32,
     pub card: u32,
     pub hover: u32,
-    pub border_subtle: u32,
+    pub border: u32,
     pub border_control: u32,
     pub on_surface: u32,
     pub text_secondary: u32,
@@ -90,13 +89,12 @@ pub struct Palette {
 pub const DARK: Palette = Palette {
     dark: true,
     primary: 0xFB923C,
-    primary_text: 0xFB923C,
     on_primary: 0x0B0B0D,
     surface: 0x0B0B0D,
     sidebar: 0x111114,
     card: 0x17171C,
     hover: 0x202027,
-    border_subtle: 0x27272F,
+    border: 0x27272F,
     border_control: 0x63636E,
     on_surface: 0xF4F4F5,
     text_secondary: 0xA1A1AA,
@@ -110,13 +108,12 @@ pub const DARK: Palette = Palette {
 pub const LIGHT: Palette = Palette {
     dark: false,
     primary: 0x9A3412,
-    primary_text: 0x9A3412,
     on_primary: 0xFFFFFF,
     surface: 0xFAFAFA,
     sidebar: 0xF4F4F5,
     card: 0xFFFFFF,
-    hover: 0xF0F0F3,
-    border_subtle: 0xD4D4D8,
+    hover: 0xE4E4E7,
+    border: 0xE4E4E7,
     border_control: 0x76767F,
     on_surface: 0x18181B,
     text_secondary: 0x52525B,
@@ -136,9 +133,6 @@ impl Palette {
     pub fn primary(&self) -> Rgba {
         rgb(self.primary)
     }
-    pub fn primary_text(&self) -> Rgba {
-        rgb(self.primary_text)
-    }
     pub fn on_primary(&self) -> Rgba {
         rgb(self.on_primary)
     }
@@ -155,10 +149,7 @@ impl Palette {
         rgb(self.hover)
     }
     pub fn border(&self) -> Rgba {
-        rgb(self.border_subtle)
-    }
-    pub fn border_subtle(&self) -> Rgba {
-        rgb(self.border_subtle)
+        rgb(self.border)
     }
     pub fn border_control(&self) -> Rgba {
         rgb(self.border_control)
@@ -251,7 +242,7 @@ pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
         let c = &mut theme.colors;
         c.background = hsla(p.card());
         c.foreground = hsla(p.text());
-        c.border = hsla(p.border_subtle());
+        c.border = hsla(p.border());
         c.input = hsla(p.border_control());
         c.caret = hsla(p.primary());
         c.ring = hsla(p.primary());
@@ -264,7 +255,7 @@ pub fn apply_component_theme(cx: &mut App, p: &Palette, fonts: &Fonts) {
         c.selection = hsla(p.alpha(p.primary, 0x55));
         c.accent = hsla(p.hover());
         c.accent_foreground = hsla(p.text());
-        c.scrollbar = hsla(p.alpha(p.border_subtle, 0x00));
+        c.scrollbar = hsla(p.alpha(p.border, 0x00));
         c.scrollbar_thumb = hsla(p.alpha(p.text_muted, 0x99));
         c.scrollbar_thumb_hover = hsla(p.alpha(p.text_secondary, 0xCC));
         theme.font_family = ui;
@@ -285,9 +276,7 @@ mod tests {
     #[test]
     fn tokens_match_design_md() {
         assert_eq!(DARK.primary, 0xFB923C);
-        assert_eq!(DARK.primary_text, 0xFB923C);
         assert_eq!(LIGHT.primary, 0x9A3412);
-        assert_eq!(LIGHT.primary_text, 0x9A3412);
         assert_eq!(
             (DARK.surface, DARK.sidebar, DARK.card),
             (0x0B0B0D, 0x111114, 0x17171C)
@@ -296,16 +285,12 @@ mod tests {
             (LIGHT.surface, LIGHT.sidebar, LIGHT.card),
             (0xFAFAFA, 0xF4F4F5, 0xFFFFFF)
         );
-        assert_eq!(
-            (DARK.border_subtle, LIGHT.border_subtle),
-            (0x27272F, 0xD4D4D8)
-        );
+        assert_eq!((DARK.border, LIGHT.border), (0x27272F, 0xE4E4E7));
         assert_eq!(
             (DARK.border_control, LIGHT.border_control),
             (0x63636E, 0x76767F)
         );
-        assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xF0F0F3));
-        assert_ne!(LIGHT.hover, LIGHT.border_subtle);
+        assert_eq!((DARK.hover, LIGHT.hover), (0x202027, 0xE4E4E7));
         assert_eq!((DARK.on_surface, LIGHT.on_surface), (0xF4F4F5, 0x18181B));
         assert_eq!((DARK.text_muted, LIGHT.text_muted), (0x8E8E99, 0x63636D));
         assert_eq!(
@@ -378,7 +363,7 @@ mod tests {
                 ("on_surface", p.on_surface),
                 ("text_secondary", p.text_secondary),
                 ("text_muted", p.text_muted),
-                ("primary_text", p.primary_text),
+                ("primary", p.primary),
             ] {
                 for (bg_name, bg) in neutral_bgs {
                     pairs.push((format!("{fg_name} on {bg_name}"), fg, bg));
@@ -405,8 +390,8 @@ mod tests {
             }
             for (bg_name, bg) in tint_bgs {
                 pairs.push((
-                    format!("primary_text on primary_tint/{bg_name}"),
-                    p.primary_text,
+                    format!("primary on primary_tint/{bg_name}"),
+                    p.primary,
                     blend_over(p.primary, 0x26, bg),
                 ));
             }
