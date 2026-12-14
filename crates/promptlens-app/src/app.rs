@@ -4,7 +4,7 @@
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
 use crate::i18n::{L, Lang, trx, tx};
-use crate::markdown::ParsedMarkdown;
+use crate::markdown::{self, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
     AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
@@ -19,8 +19,8 @@ use crate::windows::{floating, mini, workbench};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, SharedString, Size, Styled, Subscription, Task,
-    Window, actions, div, prelude::*, px, size,
+    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size, Styled,
+    Subscription, Task, Window, actions, div, point, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
@@ -782,6 +782,12 @@ pub struct PromptLens {
     markdown_cache: MarkdownCache,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
+    /// Handle persistente do `result-scroll` para medir overflow real do preview.
+    pub result_scroll: ScrollHandle,
+    /// Último texto de resultado renderizado (reseta rolagem quando muda).
+    last_result_text: Option<String>,
+    /// Último contexto de layout do `result-scroll` para atualizar o indicador após o prepaint.
+    result_scroll_layout_key: Option<(Mode, bool, i32, i32)>,
     pub fonts: Fonts,
     _subs: Vec<Subscription>,
 }
@@ -1045,6 +1051,9 @@ impl PromptLens {
             paste_in_flight: false,
             markdown_cache: RefCell::new(None),
             diff_cache: RefCell::new(None),
+            result_scroll: ScrollHandle::new(),
+            last_result_text: None,
+            result_scroll_layout_key: None,
             fonts,
             _subs: subs,
         };
@@ -1090,6 +1099,13 @@ impl PromptLens {
         let parsed = Rc::new(ParsedMarkdown::parse(text));
         *self.markdown_cache.borrow_mut() = Some((text.to_string(), parsed.clone()));
         parsed
+    }
+
+    /// Indica se o `result-scroll` tem conteúdo abaixo da dobra visível.
+    pub fn result_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.result_scroll.max_offset().y);
+        let offset_y = f32::from(self.result_scroll.offset().y);
+        markdown::has_vertical_scroll_more(max_y, offset_y)
     }
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
@@ -2278,14 +2294,35 @@ impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
         let ui = self.ui(window, cx);
-        let (mode, notice, target_floating_h) = {
+        let (mode, notice, target_floating_h, result_changed) = {
             let s = self.st.read(cx);
+            let current_result = s.result.as_ref().map(|r| r.text.as_str());
+            let changed = if current_result != self.last_result_text.as_deref() {
+                self.last_result_text = current_result.map(str::to_string);
+                self.result_scroll.set_offset(point(px(0.), px(0.)));
+                true
+            } else {
+                false
+            };
             (
                 s.mode,
                 s.notice.clone(),
                 (s.mode == Mode::Floating).then(|| floating_height(s, self.composer_lines(cx))),
+                changed,
             )
         };
+        let bounds = window.bounds().size;
+        let layout_key = (
+            mode,
+            self.editing_draft,
+            f32::from(bounds.width).round() as i32,
+            f32::from(bounds.height).round() as i32,
+        );
+        if result_changed || self.result_scroll_layout_key != Some(layout_key) {
+            self.result_scroll_layout_key = Some(layout_key);
+            let view_id = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view_id));
+        }
         if let Some(h) = target_floating_h
             && (h - self.last_floating_height).abs() >= 1.0
         {
