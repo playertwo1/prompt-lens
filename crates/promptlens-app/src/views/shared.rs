@@ -693,6 +693,8 @@ fn format_redaction_entry(entry: &promptlens_core::context::secrets::RedactionEn
     }
 }
 
+const BANNER_DETAIL_MAX_H: f32 = 96.0;
+
 pub fn paste_recovery_banner(
     this: &PromptLens,
     ui: &Ui,
@@ -706,6 +708,7 @@ pub fn paste_recovery_banner(
         div()
             .flex()
             .flex_wrap()
+            .flex_none()
             .items_center()
             .justify_between()
             .gap(px(8.))
@@ -778,6 +781,9 @@ pub fn dropped_attachments_banner(
     let detail: Option<AnyElement> = if this.inspect_dropped {
         Some(
             div()
+                .id("dropped-attachments-detail")
+                .max_h(px(BANNER_DETAIL_MAX_H))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -797,7 +803,12 @@ pub fn dropped_attachments_banner(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
-                                .child(ui.mono(item.path.clone(), TEXT_MICRO).text_color(p.text2()))
+                                .child(
+                                    ui.mono(item.path.clone(), TEXT_MICRO)
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(p.text2()),
+                                )
                                 .child(
                                     ui.mono(reason, TEXT_MICRO)
                                         .flex_none()
@@ -815,6 +826,7 @@ pub fn dropped_attachments_banner(
         div()
             .flex()
             .flex_col()
+            .flex_none()
             .gap(px(4.))
             .px(px(12.))
             .py(px(8.))
@@ -979,6 +991,9 @@ fn secrets_banner_inner(
             let lang = ui.l.lang();
             Some(
                 div()
+                    .id("secrets-banner-detail")
+                    .max_h(px(BANNER_DETAIL_MAX_H))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -1009,15 +1024,20 @@ fn secrets_banner_inner(
                 result.masked_labels.join(", ")
             };
             Some(
-                ui.mono(names, TEXT_MICRO)
-                    .text_color(p.text2())
+                div()
+                    .id("secrets-banner-detail")
+                    .max_h(px(BANNER_DETAIL_MAX_H))
+                    .overflow_y_scroll()
+                    .pt(px(4.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .child(ui.mono(names, TEXT_MICRO).text_color(p.text2()))
                     .into_any_element(),
             )
         }
     } else {
         None
     };
-
     let pad_x = if compact { 8. } else { 12. };
     let pad_y = if compact { 4. } else { 8. };
     let row_gap = if compact { 6. } else { 8. };
@@ -1037,7 +1057,7 @@ fn secrets_banner_inner(
         div()
             .flex()
             .flex_col()
-            .when(compact, |d| d.flex_none())
+            .flex_none()
             .gap(px(4.))
             .px(px(pad_x))
             .py(px(pad_y))
@@ -1107,7 +1127,7 @@ fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement
     let card = div()
         .flex()
         .flex_col()
-        .when(compact, |d| d.flex_none())
+        .flex_none()
         .gap(px(gap))
         .px(px(pad_x))
         .py(px(pad_y))
@@ -1137,16 +1157,25 @@ fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement
             )
         })
     } else {
-        card.children(failed.iter().map(|line| {
-            ui.mono(
-                ui.l.f(
-                    "ui.fallback_line",
-                    &[("from", &line.from), ("reason", &line.reason), ("to", to)],
-                ),
-                TEXT_SMALL,
-            )
-            .text_color(p.text2())
-        }))
+        card.child(
+            div()
+                .id("fallback-log-detail")
+                .max_h(px(BANNER_DETAIL_MAX_H))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(failed.iter().map(|line| {
+                    ui.mono(
+                        ui.l.f(
+                            "ui.fallback_line",
+                            &[("from", &line.from), ("reason", &line.reason), ("to", to)],
+                        ),
+                        TEXT_SMALL,
+                    )
+                    .text_color(p.text2())
+                })),
+        )
     };
 
     Some(card.into_any_element())
@@ -1232,17 +1261,19 @@ pub fn result_card(
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(
-                    ui.btn_ghost(
-                        "undo",
-                        format!("↶ {}", ui.l.t("ui.undo")),
-                        this.focus.get("undo", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.editing_draft = false;
-                        this.st.update(cx, |s, cx| s.undo(cx));
-                    }),
-                )
+                .child({
+                    let can_undo = !s.undo.is_empty();
+                    let undo_label = format!("↶ {}", ui.l.t("ui.undo"));
+                    let undo_focus = this.focus.get("undo", cx);
+                    if can_undo && this.is_armed("undo-discard-draft") {
+                        ui.btn_confirm("undo", undo_label, true, undo_focus)
+                    } else {
+                        ui.btn_ghost_state("undo", undo_label, can_undo, undo_focus)
+                    }
+                    .when(can_undo, |d| {
+                        d.on_activate(cx, |this, _window, cx| this.undo_result(cx))
+                    })
+                })
                 .child(if this.editing_draft {
                     ui.btn_ghost(
                         "edit-draft",
