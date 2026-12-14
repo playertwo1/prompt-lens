@@ -31,6 +31,10 @@ use promptlens_platform::{
 };
 use state::Mode;
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 struct ComponentsInitialized;
@@ -151,7 +155,99 @@ fn configured_hotkey(text: &str) -> HotkeySpec {
 
 enum LoopEvent {
     Desktop(DesktopEvent),
+    SelectionCaptured {
+        generation: u64,
+        target: WindowsPasteBack,
+        selection: Option<String>,
+    },
     ReopenPasteFailure(PasteReopenRequest),
+}
+
+/// Coordena capturas de seleção em background para que qualquer novo evento de desktop
+/// cancele imediatamente uma captura pendente e descarte resultados atrasados.
+#[derive(Default)]
+struct PendingCapture {
+    generation: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    task: Option<gpui::Task<()>>,
+}
+
+impl PendingCapture {
+    fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(flag) = self.cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.task = None;
+    }
+
+    fn begin(&mut self) -> (u64, Arc<AtomicBool>) {
+        self.cancel();
+        let flag = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(flag.clone());
+        (self.generation, flag)
+    }
+
+    fn set_task(&mut self, task: gpui::Task<()>) {
+        self.task = Some(task);
+    }
+
+    fn accept(&mut self, generation: u64) -> bool {
+        if generation != self.generation || self.cancel.is_none() {
+            return false;
+        }
+        self.cancel = None;
+        self.task = None;
+        true
+    }
+}
+
+async fn present_desktop_window(
+    cx: &mut AsyncApp,
+    handle: &mut Option<WindowHandle<Root>>,
+    target: WindowsPasteBack,
+    toggle: bool,
+    mini: bool,
+    selection: Option<String>,
+) {
+    if let Some(open) = *handle
+        && open
+            .update(cx, |root, window, cx| {
+                focus_editor(window, cx);
+                let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
+                view.update(cx, |view, cx| {
+                    view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
+                    if target.validate_target().is_ok() {
+                        view.previous = target;
+                    }
+                    if let Some(text) = &selection {
+                        view.set_captured_selection(text, window, cx);
+                    }
+                    if mini {
+                        view.set_mode(Mode::Mini, window, cx);
+                    } else if toggle {
+                        view.toggle_mode(window, cx);
+                    } else {
+                        view.focus_composer(window, cx);
+                    }
+                });
+            })
+            .is_ok()
+    {
+        return;
+    }
+    let mode = if mini {
+        Mode::Mini
+    } else if toggle {
+        Mode::Workbench
+    } else {
+        Mode::Floating
+    };
+    let task = cx.update(|cx| open_window(cx, mode, target, selection, None));
+    match task.await {
+        Ok(open) => *handle = Some(open),
+        Err(error) => eprintln!("PromptLens: {error}"),
+    }
 }
 
 async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
@@ -193,8 +289,11 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     set_capture_selection(initial_prefs.capture_selection);
     let requested = configured_hotkey(&initial_prefs.hotkey);
     let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
-        hotkey.on_open(move |event| {
-            let _ = send.try_send(LoopEvent::Desktop(event));
+        hotkey.on_open({
+            let send = send.clone();
+            move |event| {
+                let _ = send.try_send(LoopEvent::Desktop(event));
+            }
         });
         // Atalho ocupado por outro programa: cai em Ctrl+Alt+P e avisa na janela.
         let outcome = hotkey.register(&requested)?;
@@ -250,9 +349,11 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         );
     }
 
+    let mut pending_capture = PendingCapture::default();
     while let Ok(event) = events.recv().await {
         match event {
             LoopEvent::ReopenPasteFailure(request) => {
+                pending_capture.cancel();
                 // Não captura seleção (Ctrl+C) para preservar o prompt já copiado no clipboard.
                 let reason = request.reason.clone();
                 if let Some(open) = handle
@@ -284,7 +385,18 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                 }
                 continue;
             }
+            LoopEvent::SelectionCaptured {
+                generation,
+                target,
+                selection,
+            } => {
+                if !pending_capture.accept(generation) {
+                    continue;
+                }
+                present_desktop_window(cx, &mut handle, target, false, false, selection).await;
+            }
             LoopEvent::Desktop(desktop_event) => {
+                pending_capture.cancel();
                 let (target, toggle, mini) = match desktop_event {
                     DesktopEvent::Open(target) => (target, false, false),
                     DesktopEvent::ToggleMode(target) => (target, true, false),
@@ -301,55 +413,29 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     }
                 };
                 // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
-                // Precisa rodar antes de o PromptLens tomar o foco.
-                let selection = if !toggle && !mini && capture_selection_enabled() {
-                    cx.background_executor()
-                        .spawn(async move { target.capture_selected_text() })
-                        .await
-                } else {
-                    None
-                };
-                if let Some(open) = handle
-                    && open
-                        .update(cx, |root, window, cx| {
-                            focus_editor(window, cx);
-                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
-                            view.update(cx, |view, cx| {
-                                view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
-                                if target.validate_target().is_ok() {
-                                    view.previous = target;
-                                }
-                                if let Some(text) = &selection {
-                                    view.set_captured_selection(text, window, cx);
-                                }
-                                if mini {
-                                    view.set_mode(Mode::Mini, window, cx);
-                                } else if toggle {
-                                    view.toggle_mode(window, cx);
-                                } else {
-                                    view.focus_composer(window, cx);
-                                }
+                // Roda em background sem bloquear o loop de eventos para que novos DesktopEvents
+                // cancelem uma captura pendente imediatamente.
+                if !toggle && !mini && capture_selection_enabled() {
+                    let (generation, cancel) = pending_capture.begin();
+                    let send = send.clone();
+                    let task = cx.background_executor().spawn(async move {
+                        let selection = target.capture_selected_text_cancelable(&cancel);
+                        if !cancel.load(Ordering::Relaxed) {
+                            let _ = send.try_send(LoopEvent::SelectionCaptured {
+                                generation,
+                                target,
+                                selection,
                             });
-                        })
-                        .is_ok()
-                {
+                        }
+                    });
+                    pending_capture.set_task(task);
                     continue;
                 }
-                let mode = if mini {
-                    Mode::Mini
-                } else if toggle {
-                    Mode::Workbench
-                } else {
-                    Mode::Floating
-                };
-                let task = cx.update(|cx| open_window(cx, mode, target, selection, None));
-                match task.await {
-                    Ok(open) => handle = Some(open),
-                    Err(error) => eprintln!("PromptLens: {error}"),
-                }
+                present_desktop_window(cx, &mut handle, target, toggle, mini, None).await;
             }
         }
     }
+    pending_capture.cancel();
     cx.update(|cx| {
         cache::clear_process_cache(cx);
         theme::Fonts::clear_cache(cx);
@@ -364,22 +450,42 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
+async fn bench_open(cx: &mut AsyncApp, with_capture: bool) -> Result<(), String> {
     let mut samples = Vec::new();
     let mut loaded_samples = Vec::new();
+    let mut capture_samples = Vec::new();
     for cycle in 1..=5 {
         trim_when_idle(cx).await;
         let (frame_tx, rendered) = async_channel::bounded(1);
         let (loaded_tx, loaded_rx) = async_channel::bounded(1);
+        let target = WindowsPasteBack::capture();
         let started = Instant::now();
+        let selection = if with_capture {
+            let capture_started = Instant::now();
+            let selection = cx
+                .background_executor()
+                .spawn(async move { target.capture_selected_text() })
+                .await;
+            let capture_ms = capture_started.elapsed().as_secs_f64() * 1_000.;
+            println!("capture-{cycle}-ms={capture_ms:.3}");
+            capture_samples.push(capture_ms);
+            selection
+        } else {
+            None
+        };
+        let open_started = if with_capture {
+            started
+        } else {
+            Instant::now()
+        };
         let task = cx.update(|cx| {
             open_window(
                 cx,
                 Mode::Floating,
-                WindowsPasteBack::capture(),
-                None,
+                target,
+                selection,
                 Some(BenchProbe {
-                    started,
+                    started: open_started,
                     frame: frame_tx.clone(),
                     loaded: loaded_tx.clone(),
                 }),
@@ -408,6 +514,10 @@ async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
         samples.push(ms);
         loaded_samples.push(loaded_ms);
     }
+    if with_capture {
+        capture_samples.sort_by(f64::total_cmp);
+        println!("median-capture-ms={:.3}", capture_samples[2]);
+    }
     samples.sort_by(f64::total_cmp);
     loaded_samples.sort_by(f64::total_cmp);
     println!("median-open-ms={:.3}", samples[2]);
@@ -422,10 +532,15 @@ fn main() -> std::process::ExitCode {
 
     let mut tray_only = false;
     let mut benchmark = false;
+    let mut bench_capture = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--tray" => tray_only = true,
             "--bench-open" => benchmark = true,
+            "--bench-open-capture" => {
+                benchmark = true;
+                bench_capture = true;
+            }
             _ => {}
         }
     }
@@ -437,7 +552,7 @@ fn main() -> std::process::ExitCode {
         .run(move |cx| {
             cx.spawn(async move |cx| {
                 let result = if benchmark {
-                    bench_open(cx).await
+                    bench_open(cx, bench_capture).await
                 } else {
                     desktop(cx, tray_only).await
                 };
@@ -453,5 +568,45 @@ fn main() -> std::process::ExitCode {
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_capture_cancels_previous_and_rejects_stale_generations() {
+        let mut pending = PendingCapture::default();
+
+        let (gen1, cancel1) = pending.begin();
+        assert!(!cancel1.load(Ordering::Relaxed));
+
+        let (gen2, cancel2) = pending.begin();
+        assert_ne!(gen1, gen2);
+        assert!(
+            cancel1.load(Ordering::Relaxed),
+            "starting a newer capture must cancel the previous one"
+        );
+        assert!(!cancel2.load(Ordering::Relaxed));
+
+        assert!(
+            !pending.accept(gen1),
+            "stale capture generation must be ignored"
+        );
+        assert!(pending.accept(gen2));
+        assert!(
+            !pending.accept(gen2),
+            "already-accepted capture must not be applied twice"
+        );
+    }
+
+    #[test]
+    fn pending_capture_cancel_signals_flag_and_invalidates_generation() {
+        let mut pending = PendingCapture::default();
+        let (generation, cancel) = pending.begin();
+        pending.cancel();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!pending.accept(generation));
     }
 }
