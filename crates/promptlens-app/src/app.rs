@@ -270,6 +270,12 @@ impl FocusScope {
     pub fn allows_window_shortcuts(self) -> bool {
         matches!(self, Self::Main | Self::EditingDraft | Self::Busy)
     }
+
+    /// `true` quando eventos de ciclo de vida podem reconciliar o foco sem roubá-lo de overlays
+    /// ou da edição de rascunho.
+    pub fn allows_focus_reconciliation(self) -> bool {
+        matches!(self, Self::Main | Self::Busy)
+    }
 }
 
 pub fn resolve_focus_scope(
@@ -793,7 +799,10 @@ impl PromptLens {
             &st,
             window,
             |this, _, event: &StateEvent, window, cx| match event {
-                StateEvent::SetComposer(text) => this.set_composer(text, window, cx),
+                StateEvent::SetComposer(text) => {
+                    this.set_composer(text, window, cx);
+                    this.reconcile_focus(window, cx);
+                }
                 StateEvent::Appearance => {
                     this.sync_theme(window, cx);
                     this.sync_placeholders(window, cx);
@@ -803,6 +812,7 @@ impl PromptLens {
                     this.sync_placeholders(window, cx);
                     this.reconcile_mini_collapse(window, cx);
                 }
+                StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
                 StateEvent::EnhanceFinished => {
                     this.st.update(cx, |s, _| {
                         if matches!(s.phase, Phase::Done | Phase::Failed(_)) {
@@ -810,6 +820,7 @@ impl PromptLens {
                         }
                     });
                     this.reconcile_mini_collapse(window, cx);
+                    this.reconcile_focus(window, cx);
                 }
             },
         ));
@@ -1215,6 +1226,13 @@ impl PromptLens {
             self.focus_composer(window, cx);
         } else {
             self.root_focus.focus(window, cx);
+        }
+    }
+
+    /// Reconcilia o foco após transições de ciclo de vida sem roubá-lo de overlays ou rascunho.
+    pub fn reconcile_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_scope(cx).allows_focus_reconciliation() {
+            self.refocus(window, cx);
         }
     }
 
@@ -1759,6 +1777,8 @@ impl PromptLens {
             .map(|r| r.original.clone());
         let text = original.unwrap_or_else(|| self.composer_text(cx));
         self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             // `enhance` empilha o resultado atual no desfazer: regenerar também pode ser desfeito.
@@ -2844,6 +2864,17 @@ mod tests {
             resolve_focus_scope(false, false, false, false, false, false),
             FocusScope::Main
         );
+    }
+
+    #[test]
+    fn focus_reconciliation_skips_overlays_and_draft_editing() {
+        assert!(!FocusScope::HotkeyRecorder.allows_focus_reconciliation());
+        assert!(!FocusScope::QuickForm.allows_focus_reconciliation());
+        assert!(!FocusScope::ProviderModal.allows_focus_reconciliation());
+        assert!(!FocusScope::Popover.allows_focus_reconciliation());
+        assert!(!FocusScope::EditingDraft.allows_focus_reconciliation());
+        assert!(FocusScope::Busy.allows_focus_reconciliation());
+        assert!(FocusScope::Main.allows_focus_reconciliation());
     }
 
     #[test]
