@@ -12,7 +12,7 @@
 pub mod history;
 pub mod sync;
 
-use crate::context::secrets::redact_secrets_counted;
+use crate::context::secrets::contains_secret;
 use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::providers::ModelInfo;
@@ -178,7 +178,7 @@ pub fn write_json_atomic<T: Serialize>(
 ) -> Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     if let Some(label) = secret_guard
-        && redact_secrets_counted(&text).1 > 0
+        && contains_secret(&text)
     {
         return Err(StorageError::SecretDetected(label));
     }

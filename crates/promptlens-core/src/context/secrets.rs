@@ -733,6 +733,13 @@ pub fn redact_secrets_counted(text: &str) -> (String, usize) {
     (out.into_owned(), tracker.count)
 }
 
+/// Verifica se o texto parece conter um segredo sem alocar `String` quando nada é mascarado.
+pub fn contains_secret(text: &str) -> bool {
+    let mut tracker = Tracker::new(false);
+    let _ = redact_secrets_cow(text, &mut tracker);
+    tracker.count > 0
+}
+
 /// Como [`redact_secrets_counted`], mas com placeholders tipados `[REDACTED_*]` e metadados.
 pub fn redact_secrets_detailed(text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(true);
@@ -918,6 +925,8 @@ MIIEowIBAAKCAQEA
             let (out, n) = redact_secrets_counted(sample);
             assert_eq!(n, 1, "failed to redact {sample}: {out}");
             assert_eq!(out, REDACTED, "unexpected output for {sample}");
+            assert!(contains_secret(sample), "contains_secret missed {sample}");
         }
+        assert!(!contains_secret("normal text without any credentials"));
     }
 }

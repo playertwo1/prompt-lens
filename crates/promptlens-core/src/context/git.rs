@@ -11,7 +11,7 @@ use super::secrets::{RedactionEntry, redact_file_with_entries, redact_secrets_wi
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -136,31 +136,8 @@ fn run_git(
     }
 
     // Stdout já fechou; colhe o status de saída respeitando o prazo restante.
-    let status = match child.try_wait() {
-        Ok(Some(status)) => status,
-        Ok(None) => {
-            // Na prática o git encerra imediatamente após fechar stdout; espera sem polling longo.
-            loop {
-                if cancel.is_cancelled() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Cancelled);
-                }
-                match child.try_wait() {
-                    Ok(Some(s)) => break s,
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Ok(None);
-                        }
-                        std::thread::yield_now();
-                    }
-                    Err(_) => return Ok(None),
-                }
-            }
-        }
-        Err(_) => return Ok(None),
+    let Some(status) = wait_for_exit(child, deadline, cancel)? else {
+        return Ok(None);
     };
 
     if !status.success() {
@@ -171,6 +148,60 @@ fn run_git(
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     };
     Ok(Some(text))
+}
+
+/// Colhe o status de saída após o fechamento de stdout sem busy-spin:
+/// tenta `try_wait` imediatamente e, se o processo ainda estiver finalizando,
+/// usa backoff exponencial via `Condvar` inscrita no `CancellationToken`.
+fn wait_for_exit(
+    mut child: Child,
+    deadline: Instant,
+    cancel: &CancellationToken,
+) -> Result<Option<ExitStatus>, Cancelled> {
+    const INITIAL_BACKOFF: Duration = Duration::from_millis(1);
+    const MAX_BACKOFF: Duration = Duration::from_millis(25);
+
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(Some(status)),
+        Ok(None) => {}
+        Err(_) => return Ok(None),
+    }
+
+    let signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let _cancel_guard = cancel.subscribe(Arc::clone(&signal));
+    let mut backoff = INITIAL_BACKOFF;
+
+    loop {
+        if cancel.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(_) => return Ok(None),
+        }
+        let Some(remaining) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        };
+        let wait_for = backoff.min(remaining);
+        {
+            let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !*guard {
+                let _ = signal
+                    .1
+                    .wait_timeout(guard, wait_for)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
+    }
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -431,15 +462,22 @@ pub(super) fn git_diff_with_mask(
         }
         let remaining = max_chars - acc_chars;
         let path = diff_b_path(part).unwrap_or_default();
-        let chunk_text = if mask_secrets {
-            let report = redact_file_with_entries(&path, part);
+        let (chunk_text, chunk_chars) = if mask_secrets {
+            let (slice, was_presliced) = preslice_diff_chunk(part, remaining);
+            let mut report = redact_file_with_entries(&path, slice);
+            let mut chars = report.text.chars().count();
+            if was_presliced && chars <= remaining {
+                report = redact_file_with_entries(&path, part);
+                chars = report.text.chars().count();
+            }
             masked += report.count;
             entries.extend(report.entries);
-            report.text
+            (report.text, chars)
         } else {
-            part.to_string()
+            let (slice, _) = preslice_diff_chunk(part, remaining);
+            let chars = slice.chars().count();
+            (slice.to_string(), chars)
         };
-        let chunk_chars = chunk_text.chars().count();
         if acc_chars + chunk_chars > max_chars {
             redacted.extend(chunk_text.chars().take(remaining));
             truncated = true;
@@ -502,4 +540,297 @@ fn diff_b_path(part: &str) -> Option<String> {
     let rest = first.strip_prefix("diff --git ")?;
     let idx = rest.rfind(" b/")?;
     Some(rest[idx + 3..].to_string())
+}
+
+/// Recorta um bloco de diff muito maior que `remaining_chars` em uma fronteira de linha
+/// com margem de segurança antes de chamar `redact_file_with_entries`.
+/// Se o prefixo recortado abrir um bloco `PRIVATE KEY-----` sem fechá-lo, estende o recorte
+/// até depois da linha de fechamento correspondente ou recua para o bloco inteiro.
+fn preslice_diff_chunk(part: &str, remaining_chars: usize) -> (&str, bool) {
+    let budget_chars = remaining_chars.saturating_mul(2).saturating_add(4096);
+    if part.len() <= budget_chars {
+        return (part, false);
+    }
+    let Some((byte_idx, _)) = part.char_indices().nth(budget_chars) else {
+        return (part, false);
+    };
+    let mut cut = match part[byte_idx..].find('\n') {
+        Some(rel) => byte_idx + rel + 1,
+        None => return (part, false),
+    };
+    if cut >= part.len() {
+        return (part, false);
+    }
+
+    if has_unclosed_private_key(&part[..cut]) {
+        let mut offset = cut;
+        let mut closed = false;
+        while offset < part.len() {
+            let line_end = match part[offset..].find('\n') {
+                Some(rel) => offset + rel + 1,
+                None => part.len(),
+            };
+            let line = &part[offset..line_end];
+            offset = line_end;
+            if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                cut = offset;
+                closed = true;
+                break;
+            }
+        }
+        if !closed || cut >= part.len() {
+            return (part, false);
+        }
+    } else if part[..cut]
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(is_key_tail_line)
+    {
+        let mut offset = cut;
+        while offset < part.len() {
+            let line_end = match part[offset..].find('\n') {
+                Some(rel) => offset + rel + 1,
+                None => part.len(),
+            };
+            let line = &part[offset..line_end];
+            offset = line_end;
+            if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+                cut = offset;
+                break;
+            }
+            if !is_key_tail_line(line) {
+                break;
+            }
+        }
+        if cut >= part.len() {
+            return (part, false);
+        }
+    }
+
+    (&part[..cut], true)
+}
+
+fn is_key_tail_line(line: &str) -> bool {
+    let trimmed = line.trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n');
+    let body = trimmed
+        .strip_prefix('+')
+        .or_else(|| trimmed.strip_prefix('-'))
+        .unwrap_or(trimmed)
+        .trim_start_matches([' ', '\t']);
+    !body.is_empty()
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn has_unclosed_private_key(prefix: &str) -> bool {
+    let mut unclosed = false;
+    for line in prefix.lines() {
+        if !line.contains("PRIVATE KEY-----") {
+            continue;
+        }
+        let last_begin = line.rfind("-----BEGIN ");
+        let last_end = line.rfind("-----END ");
+        match (last_begin, last_end) {
+            (Some(_), None) => unclosed = true,
+            (None, Some(_)) => unclosed = false,
+            (Some(b), Some(e)) => unclosed = b > e,
+            (None, None) => {}
+        }
+    }
+    unclosed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawn_immediate_exit() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 0"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit 0"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn immediate exit child")
+    }
+
+    fn spawn_delayed_exit_after_eof() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "printf 'ok'; exec 1>&-; exec sleep 0.05"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "2", "127.0.0.1"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn delayed exit child")
+    }
+
+    fn spawn_long_running_after_eof() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exec 1>&-; exec sleep 5"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "10", "127.0.0.1"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn long running child")
+    }
+
+    #[test]
+    fn wait_for_exit_returns_immediately_for_exited_child() {
+        let mut child = spawn_immediate_exit();
+        let mut buf = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_end(&mut buf);
+        }
+        // Dá tempo para o processo concluir o encerramento no kernel antes do fast path.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let cancel = CancellationToken::new();
+        let started = Instant::now();
+        let status = wait_for_exit(child, Instant::now() + Duration::from_secs(2), &cancel)
+            .expect("not cancelled")
+            .expect("exited status");
+        assert!(status.success());
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn wait_for_exit_waits_for_delayed_exit_after_stdout_eof() {
+        let mut child = spawn_delayed_exit_after_eof();
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            stdout.read_to_end(&mut buf).expect("read stdout");
+            assert_eq!(buf, b"ok");
+        }
+        #[cfg(windows)]
+        {
+            drop(child.stdout.take());
+        }
+
+        let cancel = CancellationToken::new();
+        let status = wait_for_exit(child, Instant::now() + Duration::from_secs(5), &cancel)
+            .expect("not cancelled")
+            .expect("delayed exit status");
+        assert!(status.success());
+    }
+
+    #[test]
+    fn wait_for_exit_kills_child_on_deadline_timeout() {
+        let mut child = spawn_long_running_after_eof();
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            stdout.read_to_end(&mut buf).expect("read stdout");
+        }
+        #[cfg(windows)]
+        {
+            drop(child.stdout.take());
+        }
+
+        let cancel = CancellationToken::new();
+        let started = Instant::now();
+        let res = wait_for_exit(child, Instant::now() + Duration::from_millis(40), &cancel)
+            .expect("not cancelled");
+        assert!(res.is_none());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn wait_for_exit_wakes_promptly_on_cancellation() {
+        let mut child = spawn_long_running_after_eof();
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            stdout.read_to_end(&mut buf).expect("read stdout");
+        }
+        #[cfg(windows)]
+        {
+            drop(child.stdout.take());
+        }
+
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            trigger.cancel();
+        });
+
+        let started = Instant::now();
+        let res = wait_for_exit(child, Instant::now() + Duration::from_secs(5), &cancel);
+        assert_eq!(res, Err(Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn preslice_diff_chunk_extends_past_unclosed_private_key_and_falls_back_if_unterminated() {
+        // 1. Oversized chunk with a PRIVATE KEY straddling the preslice boundary (~5096 chars for remaining=500).
+        let mut with_closed_key = String::new();
+        for i in 0..100 {
+            with_closed_key.push_str(&format!("+pub fn pad_{i:04}() -> usize {{ {i} }}\n"));
+        }
+        with_closed_key.push_str("+-----BEGIN RSA PRIVATE KEY-----\n");
+        for _ in 0..40 {
+            with_closed_key.push_str("+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n");
+        }
+        with_closed_key.push_str("+-----END RSA PRIVATE KEY-----\n");
+        for i in 0..3000 {
+            with_closed_key.push_str(&format!("+pub fn tail_{i:04}() -> usize {{ {i} }}\n"));
+        }
+
+        let (slice, was_presliced) = preslice_diff_chunk(&with_closed_key, 500);
+        assert!(was_presliced);
+        assert!(slice.len() < with_closed_key.len() / 2);
+        assert!(slice.contains("+-----BEGIN RSA PRIVATE KEY-----"));
+        assert!(slice.contains("+-----END RSA PRIVATE KEY-----"));
+        assert!(slice.ends_with('\n'));
+
+        // 2. Unterminated PRIVATE KEY falls back to the full chunk.
+        let mut unterminated = String::new();
+        for i in 0..100 {
+            unterminated.push_str(&format!("+pub fn pad_{i:04}() -> usize {{ {i} }}\n"));
+        }
+        unterminated.push_str("+-----BEGIN PRIVATE KEY-----\n");
+        for _ in 0..400 {
+            unterminated.push_str("+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n");
+        }
+        let (fallback, was_presliced) = preslice_diff_chunk(&unterminated, 500);
+        assert!(!was_presliced);
+        assert_eq!(fallback, unterminated);
+    }
 }
