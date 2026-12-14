@@ -4351,6 +4351,7 @@ mod tests {
             sent_prompt: "orig".into(),
             redactions: Vec::new(),
             redacted_files: Vec::new(),
+            telemetry: None,
             dropped_attachments: Vec::new(),
         };
         assert!(
@@ -4386,6 +4387,7 @@ mod tests {
             sent_prompt: "orig".into(),
             redactions: Vec::new(),
             redacted_files: Vec::new(),
+            telemetry: None,
             dropped_attachments: Vec::new(),
         };
         assert!(
