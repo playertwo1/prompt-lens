@@ -452,24 +452,8 @@ impl Backend {
             || self.storage.all_project_filters(),
             &mut warnings,
         );
-        let rules = self.load_store(
-            Some("rules.json"),
-            StorageDomain::Rules,
-            || self.storage.rules(),
-            &mut warnings,
-        );
-        let structures = self.load_store(
-            Some("structures.json"),
-            StorageDomain::Structures,
-            || self.storage.structures(),
-            &mut warnings,
-        );
-        let quick = self.load_store(
-            Some("quick.json"),
-            StorageDomain::Quick,
-            || self.storage.quick(),
-            &mut warnings,
-        );
+        let synced = self.synced_domains();
+        warnings.extend(synced.warnings);
         let telemetry = self.load_store(
             Some("telemetry.json"),
             StorageDomain::Telemetry,
@@ -486,9 +470,9 @@ impl Backend {
             prefs,
             projects,
             project_filters,
-            rules,
-            structures,
-            quick,
+            rules: synced.rules,
+            structures: synced.structures,
+            quick: synced.quick,
             clis: detect_installed_clis(),
             telemetry,
             history_count,
@@ -636,6 +620,59 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
             .collect();
         assert_eq!(backups.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_records_synced_domain_warnings_between_project_filters_and_telemetry() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-warning-order-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        for name in [
+            "project_filters.json",
+            "rules.json",
+            "structures.json",
+            "quick.json",
+            "telemetry.json",
+        ] {
+            std::fs::write(storage.dir().join(name), "{broken").unwrap();
+        }
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        };
+        let snap = backend.snapshot();
+        let domains: Vec<_> = snap.warnings.iter().map(|w| w.domain).collect();
+        assert_eq!(
+            domains,
+            [
+                StorageDomain::ProjectFilters,
+                StorageDomain::Rules,
+                StorageDomain::Structures,
+                StorageDomain::Quick,
+                StorageDomain::Telemetry,
+            ],
+            "{:?}",
+            snap.warnings
+        );
+        assert!(
+            snap.warnings
+                .iter()
+                .all(|w| w.kind == StorageWarningKind::Json),
+            "{:?}",
+            snap.warnings
+        );
+        let backups: Vec<_> = std::fs::read_dir(backend.storage.dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
+            .collect();
+        assert_eq!(backups.len(), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

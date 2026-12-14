@@ -444,20 +444,32 @@ pub fn quick_pills(
 }
 
 /// Botão compacto para abrir o popover de busca de Quick Prompts (`Ctrl+K`).
-pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
+pub fn quick_prompts_trigger(
+    this: &PromptLens,
+    ui: &Ui,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let open = this.pop == Some(Pop::QuickPrompts);
-    div()
-        .id("floating-quick-prompts-trigger")
+    let id = if compact {
+        "mini-quick-prompts"
+    } else {
+        "floating-quick-prompts-trigger"
+    };
+    let (gap, pad_x, pad_y) = if compact { (4., 6., 2.) } else { (6., 8., 3.) };
+    let trigger = div()
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .py(px(3.))
+        .gap(px(gap))
+        .px(px(pad_x))
+        .py(px(pad_y))
         .rounded(px(RADIUS_SM))
         .border_1()
         .cursor_pointer()
+        .when(compact, |d| d.text_size(px(TEXT_MICRO)))
         .when(open, |d| {
             d.border_color(p.primary())
                 .bg(p.primary_tint())
@@ -473,13 +485,29 @@ pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens
                         .text_color(p.primary())
                 })
         })
-        .focusable_ring(this.focus.get("floating-quick-prompts-trigger", cx), p)
-        .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
-            p.primary()
-        } else {
-            p.text()
-        }))
-        .child(ui.kbd("Ctrl+K"))
+        .focusable_ring(this.focus.get(id, cx), p);
+    let trigger = if compact {
+        let tip = ui.l.t("ui.quick_open_picker");
+        trigger
+            .child("✦")
+            .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
+                p.primary()
+            } else {
+                p.text2()
+            }))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+    } else {
+        trigger
+            .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
+                p.primary()
+            } else {
+                p.text()
+            }))
+            .child(ui.kbd("Ctrl+K"))
+    };
+    trigger
         .on_activate(cx, |this, window, cx| {
             this.open_pop(Pop::QuickPrompts, window, cx)
         })
@@ -2447,7 +2475,7 @@ pub fn projects_popover(
     panel.into_any_element()
 }
 
-fn quick_preview_line(text: &str, max: usize) -> String {
+pub(crate) fn quick_preview_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())
