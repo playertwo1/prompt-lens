@@ -1350,12 +1350,7 @@ pub fn result_header(
 }
 
 /// Corpo rolável do cartão de resultado (markdown ou editor de rascunho) + dica de rolagem.
-pub fn result_body_card(
-    this: &PromptLens,
-    ui: &Ui,
-    s: &AppState,
-    cx: &Context<PromptLens>,
-) -> AnyElement {
+pub fn result_body_card(this: &PromptLens, ui: &Ui, s: &AppState) -> AnyElement {
     let p = ui.p;
     let Some(result) = &s.result else {
         return div().into_any_element();
@@ -1418,7 +1413,7 @@ pub fn result_card(
         .min_w_0()
         .gap(px(8.))
         .child(result_header(this, ui, s, false, cx))
-        .child(result_body_card(this, ui, s, cx))
+        .child(result_body_card(this, ui, s))
         .into_any_element()
 }
 
