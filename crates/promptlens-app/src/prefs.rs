@@ -129,10 +129,15 @@ impl Prefs {
     pub const FILE: &'static str = "ui-prefs.json";
 
     pub fn load(dir: &Path) -> Self {
-        promptlens_core::storage::read_json_optional(&dir.join(Self::FILE))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        let path = dir.join(Self::FILE);
+        match promptlens_core::storage::read_json_optional(&path) {
+            Ok(Some(prefs)) => prefs,
+            Ok(None) => Self::default(),
+            Err(_) => {
+                promptlens_core::storage::backup_corrupt_file(&path);
+                Self::default()
+            }
+        }
     }
 
     /// Grava de forma atômica (`.tmp` + rename), recusando conteúdo com cara de segredo.
@@ -230,5 +235,78 @@ mod tests {
             before
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_backs_up_corrupt_file_and_returns_defaults() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-prefs-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(Prefs::FILE), "{not valid json").unwrap();
+
+        let loaded = Prefs::load(&dir);
+        assert_eq!(loaded, Prefs::default());
+
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("ui-prefs.json.") && n.ends_with(".corrupt.bak"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one corrupt backup file");
+        assert_eq!(
+            std::fs::read_to_string(&backups[0]).unwrap(),
+            "{not valid json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_save_succeeds_with_valid_json_and_no_tmp_leftovers() {
+        let dir = std::sync::Arc::new(std::env::temp_dir().join(format!(
+            "promptlens-prefs-concurrent-{}",
+            std::process::id()
+        )));
+        let _ = std::fs::remove_dir_all(dir.as_ref());
+        std::fs::create_dir_all(dir.as_ref()).unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let dir = std::sync::Arc::clone(&dir);
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for i in 0..20 {
+                        let prefs = Prefs {
+                            theme: format!("theme-{t}-{i}"),
+                            ..Prefs::default()
+                        };
+                        prefs.save(&dir).unwrap();
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let loaded: Prefs = promptlens_core::storage::read_json_optional(&dir.join(Prefs::FILE))
+            .unwrap()
+            .expect("ui-prefs.json must exist and parse cleanly");
+        assert!(loaded.theme.starts_with("theme-"));
+
+        let leftovers: Vec<String> = std::fs::read_dir(dir.as_ref())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(dir.as_ref());
     }
 }

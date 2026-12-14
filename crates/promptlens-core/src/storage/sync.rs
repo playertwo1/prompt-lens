@@ -366,20 +366,20 @@ impl Storage {
             quick_prompts: Vec::new(),
         });
         let rules = merge(
-            self.rules()?,
+            self.rules_unlocked()?,
             |r| r.id.clone(),
             &mut meta.rules,
             remote.rules,
             now,
         );
         let structures = merge(
-            self.structures()?,
+            self.structures_unlocked()?,
             |s| s.id.clone(),
             &mut meta.structures,
             remote.structures,
             now,
         );
-        let quick = self.quick()?;
+        let quick = self.quick_unlocked()?;
         let folders = merge(
             quick.folders,
             |f| f.id.clone(),
@@ -438,13 +438,13 @@ impl Storage {
     /// Persiste no disco local o resultado de um merge já preparado.
     fn commit_merge(&self, prepared: &PreparedSync) -> Result<()> {
         if prepared.rules_pulled > 0 {
-            self.save_rules(prepared.rules.clone())?;
+            self.save_rules_unlocked(prepared.rules.clone())?;
         }
         if prepared.structures_pulled > 0 {
-            self.save_structures(prepared.structures.clone())?;
+            self.save_structures_unlocked(prepared.structures.clone())?;
         }
         if prepared.quick_pulled > 0 {
-            self.save_quick(prepared.quick.clone())?;
+            self.save_quick_unlocked(prepared.quick.clone())?;
         }
         if prepared.meta_changed {
             self.save_json(META_FILE, &prepared.meta, None)?;
@@ -458,6 +458,7 @@ impl Storage {
     }
 
     pub fn sync_with_file_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let _guard = self.lock_json();
         let remote = read_sync_file(path)?;
         let prepared = self.prepare_merge(remote, now)?;
         if prepared.write_remote {
@@ -469,6 +470,7 @@ impl Storage {
 
     /// Export manual: grava só o estado local no destino (nada é puxado de lá).
     pub fn export_json(&self, path: &Path) -> Result<SyncReport> {
+        let _guard = self.lock_json();
         let prepared = self.prepare_merge(None, now_ms())?;
         write_sync_file(path, &prepared.file)?;
         self.commit_merge(&prepared)?;
@@ -481,6 +483,7 @@ impl Storage {
     }
 
     pub fn import_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let _guard = self.lock_json();
         let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
         let prepared = self.prepare_merge(Some(remote), now)?;
         self.commit_merge(&prepared)?;
@@ -775,18 +778,39 @@ mod tests {
         };
         std::fs::write(&remote_file, serde_json::to_string(&remote).unwrap()).unwrap();
 
-        // Pointing sync_with_file_at to a path whose .tmp sibling is a directory guarantees write_sync_file fails
-        // deterministically even when running as root on Unix or on Windows.
-        let blocking_tmp = ro_dir.join("sync.json.tmp");
-        std::fs::create_dir_all(&blocking_tmp).unwrap();
+        // Make the remote write fail while still allowing read_sync_file to succeed:
+        // - on Unix, a read-only parent directory prevents creating the unique temp file;
+        // - on Windows, a read-only target file prevents renaming over it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        #[cfg(windows)]
+        let orig_perms = {
+            let orig = std::fs::metadata(&remote_file).unwrap().permissions();
+            let mut ro = orig.clone();
+            ro.set_readonly(true);
+            std::fs::set_permissions(&remote_file, ro).unwrap();
+            orig
+        };
 
         let err = a.sync_with_file_at(&remote_file, 6_000);
-        assert!(
-            err.is_err(),
-            "remote write should fail when .tmp is a directory"
-        );
 
-        // Local files and sync-meta.json must remain untouched
+        // Restore writable permissions so TempDir cleanup always succeeds.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            std::fs::set_permissions(&remote_file, orig_perms).unwrap();
+        }
+
+        assert!(err.is_err(), "remote write should fail");
+
+        // Local files and sync-meta.json must remain untouched, and no .tmp files left behind.
         assert_eq!(
             std::fs::read_to_string(a.dir().join("rules.json")).unwrap(),
             rules_before
@@ -795,6 +819,66 @@ mod tests {
             !a.dir().join(META_FILE).exists(),
             "sync-meta.json must not be created on remote failure"
         );
+        let leftovers: Vec<String> = std::fs::read_dir(&ro_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn concurrent_sync_with_file_succeeds_without_errors_or_tmp_leftovers() {
+        use std::sync::{Arc, Barrier};
+
+        let (dir, storage) = store();
+        let storage = Arc::new(storage);
+        let shared_dir = dir.path().join("shared");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        let sync_file = Arc::new(shared_dir.join("sync.json"));
+
+        let threads = 6usize;
+        let barrier = Arc::new(Barrier::new(threads));
+
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let storage = Arc::clone(&storage);
+                let sync_file = Arc::clone(&sync_file);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for i in 0..8 {
+                        storage
+                            .add_rule(&format!("sync-rule-{t}-{i}"), None)
+                            .unwrap();
+                        storage.sync_with_file(&sync_file).unwrap();
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        assert_eq!(storage.rules().unwrap().len(), threads * 8);
+        let parsed = read_sync_file(&sync_file)
+            .unwrap()
+            .expect("shared sync file must be valid JSON");
+        assert_eq!(parsed.rules.len(), threads * 8);
+
+        for check_dir in [storage.dir(), shared_dir.as_path()] {
+            let leftovers: Vec<String> = std::fs::read_dir(check_dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".tmp"))
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "leftover tmp files in {}: {leftovers:?}",
+                check_dir.display()
+            );
+        }
     }
 
     fn backdate_mtime(path: &Path) -> std::time::SystemTime {
