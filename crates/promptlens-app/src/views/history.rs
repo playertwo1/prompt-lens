@@ -35,6 +35,9 @@ fn delete_confirm_key(id: i64) -> String {
     format!("h-delete:{id}")
 }
 
+const HISTORY_SEARCH_MIN_W: f32 = 200.0;
+const HISTORY_FILTER_BUTTON_MAX_W: f32 = 180.0;
+
 fn clear_confirm_key(query: &Query, count: i64) -> String {
     format!(
         "h-clear:{}:{}:{}:{}",
@@ -212,13 +215,14 @@ fn filter_button(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let tip = label.clone();
     div()
         .id(id)
+        .min_w_0()
+        .max_w(px(HISTORY_FILTER_BUTTON_MAX_W))
         .flex()
         .items_center()
         .gap(px(6.))
-        .max_w(px(180.))
-        .min_w_0()
         .px(px(10.))
         .py(px(6.))
         .rounded(px(RADIUS_SM))
@@ -228,6 +232,9 @@ fn filter_button(
         .cursor_pointer()
         .hover(move |d| d.bg(if active { p.primary_tint() } else { p.hover() }))
         .focusable_ring(this.focus.get(id, cx), p)
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .child(ui.label(label).min_w_0().truncate().text_color(if active {
             p.primary()
         } else {
@@ -551,15 +558,20 @@ pub fn render(
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .min_w_0()
                 .gap(px(10.))
                 .child(
-                    div().flex_1().min_w(px(180.)).child(
-                        ui.field_frame().child(
-                            Input::new(&this.inp.history_search)
-                                .appearance(false)
-                                .bordered(false),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_w(px(HISTORY_SEARCH_MIN_W))
+                        .child(
+                            ui.field_frame().min_w_0().child(
+                                Input::new(&this.inp.history_search)
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
                         ),
-                    ),
                 )
                 .child(filter_button(
                     this,
@@ -586,6 +598,7 @@ pub fn render(
                             ui.l.t("ui.clear_filters"),
                             this.focus.get("f-clear", cx),
                         )
+                        .flex_none()
                         .on_activate(cx, |this, window, cx| {
                             this.inp
                                 .history_search
@@ -756,6 +769,16 @@ mod tests {
         assert_eq!(
             clear_scope_name(&both, "None", "filtered").as_deref(),
             Some("filtered")
+        );
+    }
+
+    #[test]
+    fn toolbar_budget_fits_search_and_two_capped_filters_at_min_workbench_width() {
+        let inner_w = crate::theme::WORKBENCH_MIN_SIZE.0 - crate::theme::SIDEBAR_WIDTH - 48.0;
+        let single_row = HISTORY_SEARCH_MIN_W + 10.0 + HISTORY_FILTER_BUTTON_MAX_W * 2.0 + 10.0;
+        assert!(
+            single_row <= inner_w,
+            "toolbar search + 2 capped filters ({single_row}px) exceeds inner width ({inner_w}px)"
         );
     }
 }
