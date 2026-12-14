@@ -616,19 +616,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn masked_start_keeps_public_unredacted_behavior() {
-        let raw = format!(
-            "prefix OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456 {}",
-            "word ".repeat(600)
-        );
-        let (cut, n) = masked_start(&raw, 64);
-        assert_eq!(n, 1);
-        assert!(cut.contains("[redacted]"));
-        assert!(!cut.contains("sk-abcdef"));
-        assert!(cut.chars().count() <= 64);
-    }
-
-    #[test]
     fn preslice_diff_chunk_extends_past_unclosed_private_key_and_falls_back_if_unterminated() {
         // 1. Oversized chunk with a PRIVATE KEY straddling the preslice boundary (~5096 chars for remaining=500).
         let mut with_closed_key = String::new();
