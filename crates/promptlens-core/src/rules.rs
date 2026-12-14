@@ -164,51 +164,6 @@ pub fn sanitize_structures(list: Vec<Structure>) -> Vec<Structure> {
     out
 }
 
-/// Modo rápido exibido na barra flutuante: um estilo ou uma estrutura.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QuickMode {
-    Style {
-        id: &'static str,
-        label: &'static str,
-    },
-    Structure {
-        id: String,
-        label: String,
-    },
-}
-
-impl QuickMode {
-    pub fn label(&self) -> &str {
-        match self {
-            QuickMode::Style { label, .. } => label,
-            QuickMode::Structure { label, .. } => label,
-        }
-    }
-}
-
-/// Estilos (menos `custom`) seguidos das estruturas embutidas e personalizadas.
-/// Inclui `Feature spec (SDD)` (estrutura `spec`).
-pub fn quick_modes(custom: &[Structure]) -> Vec<QuickMode> {
-    let mut modes: Vec<QuickMode> = crate::prompts::Style::ALL
-        .iter()
-        .filter(|s| **s != crate::prompts::Style::Custom)
-        .map(|s| QuickMode::Style {
-            id: s.as_str(),
-            label: s.label(),
-        })
-        .collect();
-    modes.extend(
-        built_in_structures()
-            .into_iter()
-            .chain(custom.iter().cloned())
-            .map(|s| QuickMode::Structure {
-                id: s.id,
-                label: s.label,
-            }),
-    );
-    modes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,13 +263,5 @@ mod tests {
         let out = sanitize_structures(vec![ok, clash, blank]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].sections.len(), MAX_SECTIONS);
-    }
-
-    #[test]
-    fn quick_modes_include_feature_spec_sdd() {
-        let modes = quick_modes(&[]);
-        assert!(modes.iter().any(|m| m.label() == "Feature spec (SDD)"));
-        assert!(modes.iter().any(|m| m.label() == "Bug fix"));
-        assert!(!modes.iter().any(|m| m.label() == "Custom only"));
     }
 }

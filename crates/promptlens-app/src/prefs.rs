@@ -69,7 +69,6 @@ pub struct Prefs {
     pub capture_selection: bool,
     #[serde(default = "default_true")]
     pub preserve_clipboard: bool,
-    pub auto_enhance: bool,
     pub external_terminal: String,
     pub editor: String,
     /// Template PowerShell opcional para "Disparar CLI" (`{{prompt}}`, `{{dir}}`); vazio = só as
@@ -108,7 +107,6 @@ impl Default for Prefs {
             hotkey: "Ctrl+Shift+Space".into(),
             capture_selection: false,
             preserve_clipboard: true,
-            auto_enhance: false,
             external_terminal: "Windows Terminal".into(),
             editor: "VS Code".into(),
             cli_template: String::new(),
@@ -201,6 +199,15 @@ mod tests {
         assert!(custom.quick_auto_seeded && custom.quick_user_emptied);
         let text = serde_json::to_string(&custom).unwrap();
         assert!(text.contains("\"miniCorner\":\"topLeft\""));
+    }
+
+    #[test]
+    fn ignores_legacy_auto_enhance_and_omits_it_when_serializing() {
+        let prefs: Prefs = serde_json::from_str(r#"{"theme":"light","autoEnhance":true}"#).unwrap();
+        assert_eq!(prefs.theme, "light");
+        assert!(prefs.preserve_clipboard);
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert!(!text.contains("autoEnhance"));
     }
 
     #[test]
