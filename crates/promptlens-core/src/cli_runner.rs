@@ -8,12 +8,13 @@
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::prompts::strip_think;
+use crate::stream::{StreamEvent, StreamSender, ThinkFilter, Utf8Decoder};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -61,6 +62,15 @@ impl CliKind {
             CliKind::Codex => Some("codex"),
             CliKind::AgyCli => Some("agy"),
             CliKind::CustomCli => None,
+        }
+    }
+
+    /// Flag opcional passada antes do prompt ao abrir a CLI em modo interativo no terminal.
+    /// Para o Agy CLI, `-i` (`--prompt-interactive`) abre a sessão já com o prompt, sem modo one-shot.
+    pub fn interactive_prompt_flag(self) -> Option<&'static str> {
+        match self {
+            CliKind::AgyCli => Some("-i"),
+            CliKind::ClaudeCode | CliKind::Codex | CliKind::CustomCli => None,
         }
     }
 }
@@ -351,21 +361,22 @@ pub fn expand_env_vars(text: &str, lookup: impl Fn(&str) -> Option<String>) -> S
     out
 }
 
-/// `Path` de usuário e de máquina gravados no Registro: o que um programa aberto pelo Menu Iniciar
-/// ou pelo Explorer deveria enxergar, mesmo com o ambiente herdado desatualizado.
-#[cfg(windows)]
-fn registry_path_dirs() -> Vec<PathBuf> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    let user = read_registry_path(HKEY_CURRENT_USER, "Environment");
-    let machine = read_registry_path(
-        HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-    );
-    [user, machine]
-        .into_iter()
-        .flatten()
+static REGISTRY_PATH_PROVIDER: OnceLock<fn() -> Vec<String>> = OnceLock::new();
+
+/// Registra o leitor de `Path` do Registro fornecido pela camada de plataforma (Windows).
+/// Chamadas subsequentes são ignoradas (`OnceLock`).
+pub fn set_registry_path_provider(provider: fn() -> Vec<String>) {
+    let _ = REGISTRY_PATH_PROVIDER.set(provider);
+}
+
+fn expand_and_split_path_values(
+    values: &[String],
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
+    values
+        .iter()
         .flat_map(|raw| {
-            let expanded = expand_env_vars(&raw, |v| std::env::var(v).ok());
+            let expanded = expand_env_vars(raw, &lookup);
             std::env::split_paths(&expanded)
                 .filter(|d| !d.as_os_str().is_empty())
                 .collect::<Vec<_>>()
@@ -373,71 +384,14 @@ fn registry_path_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(not(windows))]
+/// `Path` de usuário e de máquina gravados no Registro: o que um programa aberto pelo Menu Iniciar
+/// ou pelo Explorer deveria enxergar, mesmo com o ambiente herdado desatualizado.
 fn registry_path_dirs() -> Vec<PathBuf> {
-    Vec::new()
-}
-
-#[cfg(windows)]
-fn read_registry_path(
-    root: windows::Win32::System::Registry::HKEY,
-    subkey: &str,
-) -> Option<String> {
-    use windows::Win32::System::Registry::{
-        KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    let Some(provider) = REGISTRY_PATH_PROVIDER.get() else {
+        return Vec::new();
     };
-    use windows::core::PCWSTR;
-    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
-    let name: Vec<u16> = "Path".encode_utf16().chain(Some(0)).collect();
-    let mut key = windows::Win32::System::Registry::HKEY::default();
-    unsafe {
-        if RegOpenKeyExW(
-            root,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_QUERY_VALUE,
-            &mut key,
-        )
-        .is_err()
-        {
-            return None;
-        }
-        let mut bytes = 0u32;
-        let mut value = None;
-        if RegQueryValueExW(
-            key,
-            PCWSTR(name.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut bytes),
-        )
-        .is_ok()
-            && bytes > 0
-        {
-            let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
-            let mut size = (buf.len() * 2) as u32;
-            if RegQueryValueExW(
-                key,
-                PCWSTR(name.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-            .is_ok()
-            {
-                let units = (size as usize / 2).min(buf.len());
-                value = Some(
-                    String::from_utf16_lossy(&buf[..units])
-                        .trim_end_matches('\0')
-                        .to_string(),
-                );
-            }
-        }
-        let _ = RegCloseKey(key);
-        value
-    }
+    let values = provider();
+    expand_and_split_path_values(&values, |v| std::env::var(v).ok())
 }
 
 fn default_pathext() -> String {
@@ -774,12 +728,66 @@ async fn read_all<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> Vec<u8> {
     buf
 }
 
+async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
+    mut r: R,
+    stream: Option<&StreamSender>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut decoder = Utf8Decoder::new();
+    let mut think = ThinkFilter::new();
+    loop {
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+                if let Some(tx) = stream {
+                    let decoded = decoder.push(&chunk[..n]);
+                    if !decoded.is_empty() {
+                        let visible = think.push(&decoded);
+                        if !visible.is_empty() {
+                            let _ = tx.send(StreamEvent::Delta(visible));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(tx) = stream {
+        let rest = decoder.finish();
+        if !rest.is_empty() {
+            let visible = think.push(&rest);
+            if !visible.is_empty() {
+                let _ = tx.send(StreamEvent::Delta(visible));
+            }
+        }
+        let tail = think.finish();
+        if !tail.is_empty() {
+            let _ = tx.send(StreamEvent::Delta(tail));
+        }
+    }
+    out
+}
+
 /// Executa o CLI uma vez e devolve o prompt melhorado.
 pub async fn run_cli(
     cfg: &CliRunConfig,
     system: &str,
     user: &str,
     cancel: &CancellationToken,
+) -> Result<String, LlmError> {
+    run_cli_streaming(cfg, system, user, cancel, None).await
+}
+
+/// Igual a [`run_cli`], mas emite chunks incrementais de `stdout` via `stream` sem esperar EOF.
+/// Para o Codex, os chunks de `stdout` são emitidos ao vivo enquanto o resultado final é
+/// reconciliado com `-o last-message.txt` na saída do processo.
+pub async fn run_cli_streaming(
+    cfg: &CliRunConfig,
+    system: &str,
+    user: &str,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
 ) -> Result<String, LlmError> {
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
@@ -838,7 +846,11 @@ pub async fn run_cli(
                 let _ = s.shutdown().await;
             }
         };
-        let (_, out, err) = tokio::join!(write, read_all(stdout), read_all(stderr));
+        let (_, out, err) = tokio::join!(
+            write,
+            read_stdout_streaming(stdout, stream),
+            read_all(stderr)
+        );
         let status = child.wait().await;
         (status, out, err)
     };
@@ -1320,6 +1332,32 @@ mod tests {
         assert_eq!(expand_env_vars("%%x", lookup), "%%x");
     }
 
+    #[test]
+    fn expand_and_split_path_values_expands_splits_and_filters_empty_entries() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let lookup = |v: &str| match v {
+            "HOME_DIR" => Some("/users/me".to_string()),
+            "TOOLS_DIR" => Some("/opt/tools".to_string()),
+            _ => None,
+        };
+        let raw = vec![
+            format!("{sep}%HOME_DIR%/bin{sep}{sep}%UNKNOWN%/bin{sep}"),
+            String::new(),
+            format!("%TOOLS_DIR%/bin{sep}/usr/local/bin"),
+        ];
+        let dirs = expand_and_split_path_values(&raw, lookup);
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/users/me/bin"),
+                PathBuf::from("%UNKNOWN%/bin"),
+                PathBuf::from("/opt/tools/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+        assert!(registry_path_dirs().is_empty());
+    }
+
     /// Verificação real nesta máquina (depende do que está instalado): `cargo test -p promptlens-core
     /// -- --ignored detects_claude_codex_and_agy_even_with_a_stale_path --nocapture`.
     #[cfg(windows)]
@@ -1390,6 +1428,14 @@ mod tests {
         assert_eq!(CliKind::Codex.binary(), Some("codex"));
         assert_eq!(CliKind::CustomCli.binary(), None);
         assert_eq!(CliKind::ClaudeCode.preset_id(), "claude-code");
+    }
+
+    #[test]
+    fn interactive_prompt_flag_matches_each_cli_kind() {
+        assert_eq!(CliKind::ClaudeCode.interactive_prompt_flag(), None);
+        assert_eq!(CliKind::Codex.interactive_prompt_flag(), None);
+        assert_eq!(CliKind::AgyCli.interactive_prompt_flag(), Some("-i"));
+        assert_eq!(CliKind::CustomCli.interactive_prompt_flag(), None);
     }
 
     // --- execução real (scripts falsos; Windows usa .cmd via `cmd.exe /d /s /c`) -------------
@@ -1771,6 +1817,67 @@ mod tests {
                 .await
                 .is_ok()
             );
+        }
+
+        #[tokio::test]
+        async fn run_cli_streaming_emits_stdout_chunks_before_eof_and_strips_think() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = script(
+                dir.path(),
+                "cli-stream",
+                "cat >/dev/null\nprintf '<think>hidden</think>First '\nsleep 0.25\nprintf 'Second'\n",
+            );
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let c = cfg(CliKind::ClaudeCode, exe);
+            let cancel = CancellationToken::new();
+            let started = std::time::Instant::now();
+            let handle =
+                tokio::spawn(
+                    async move { run_cli_streaming(&c, "S", "U", &cancel, Some(&tx)).await },
+                );
+
+            let first = tokio::time::timeout(Duration::from_millis(200), rx.recv())
+                .await
+                .expect("first chunk should arrive before child exits")
+                .expect("stream should emit first delta");
+            let first_elapsed = started.elapsed();
+            assert_eq!(first, StreamEvent::Delta("First ".into()));
+
+            let mut rest = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                rest.push(ev);
+            }
+            let final_text = handle.await.unwrap().unwrap();
+            assert_eq!(final_text, "First Second");
+            assert_eq!(rest, vec![StreamEvent::Delta("Second".into())]);
+            assert!(
+                first_elapsed < Duration::from_millis(200),
+                "first chunk arrived too late: {first_elapsed:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn run_cli_streaming_codex_streams_stdout_and_reconciles_last_message() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = script(
+                dir.path(),
+                "codex-stream",
+                "cat >/dev/null\nout=''\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; else shift; fi\ndone\nprintf 'streaming progress...'\nprintf 'Reconciled final prompt' > \"$out\"\n",
+            );
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let c = cfg(CliKind::Codex, exe);
+            let final_text = run_cli_streaming(&c, "S", "U", &CancellationToken::new(), Some(&tx))
+                .await
+                .unwrap();
+            drop(tx);
+            let mut deltas = String::new();
+            while let Some(ev) = rx.recv().await {
+                if let StreamEvent::Delta(d) = ev {
+                    deltas.push_str(&d);
+                }
+            }
+            assert_eq!(deltas, "streaming progress...");
+            assert_eq!(final_text, "Reconciled final prompt");
         }
     }
 }

@@ -7,9 +7,7 @@ use super::cancel::{CancellationToken, Cancelled};
 use super::files::{
     Excludes, is_agent_config, is_personal_notes, is_sensitive, sensitive_pathspecs,
 };
-use super::secrets::{
-    RedactionEntry, redact_file_with_entries, redact_secrets_counted, redact_secrets_with_entries,
-};
+use super::secrets::{RedactionEntry, redact_file_with_entries, redact_secrets_with_entries};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
@@ -331,22 +329,6 @@ pub fn safe_pathspecs() -> Vec<String> {
     specs
 }
 
-/// Corta `text` em `max_chars` já mascarado: pega um pouco além do limite,
-/// descarta a palavra/linha pela metade, mascara tudo e só então fatia.
-pub fn masked_start(text: &str, max_chars: usize) -> (String, usize) {
-    if text.chars().count() <= max_chars {
-        let (t, n) = redact_secrets_counted(text);
-        return (t, n);
-    }
-    let head: String = text.chars().take(max_chars + 2000).collect();
-    let trimmed = match head.rfind(char::is_whitespace) {
-        Some(i) => &head[..i],
-        None => head.as_str(),
-    };
-    let (masked, n) = redact_secrets_counted(trimmed);
-    (masked.chars().take(max_chars).collect(), n)
-}
-
 pub struct GitDiff {
     pub text: String,
     pub masked: usize,
@@ -355,15 +337,6 @@ pub struct GitDiff {
 
 /// Diff contra `HEAD` (stat + patch), recusando arquivos sensíveis/excluídos.
 /// Devolve `None` se houver exclusões demais (evita vazar por omissão) ou árvore limpa.
-pub fn git_diff(
-    root: &Path,
-    max_chars: usize,
-    excludes: &Excludes,
-    cancel: &CancellationToken,
-) -> Result<Option<GitDiff>, Cancelled> {
-    git_diff_with_mask(root, max_chars, excludes, true, cancel)
-}
-
 pub(super) fn git_diff_with_mask(
     root: &Path,
     max_chars: usize,

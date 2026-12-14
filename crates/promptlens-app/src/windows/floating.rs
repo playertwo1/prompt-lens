@@ -8,12 +8,13 @@ use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Phase};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
-    brand, composer_card, context_strip, delivery_bar, drag_region, expand_button, failure_view,
-    fallback_log, level_pill, model_indicator, overlay, progress_view, project_pill, quick_pills,
+    brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
+    expand_button, failure_view, fallback_log, level_pill, model_indicator, overlay,
+    paste_recovery_banner, progress_view, project_pill, quick_pills, quick_prompts_trigger,
     result_badge, result_card, secrets_banner, settings_button, setup_card, shortcut_hint,
-    window_controls,
+    streaming_badge, truncation_banner, window_controls,
 };
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 pub fn render(
@@ -45,7 +46,10 @@ pub fn render(
                 .gap(px(12.))
                 .child(brand(ui))
                 .child(project_pill(this, ui, s, cx))
-                .child(if has_result {
+                .child(if busy {
+                    streaming_badge(ui, s)
+                        .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
+                } else if has_result {
                     result_badge(ui, s)
                         .unwrap_or_else(|| level_pill(this, ui, s, cx).into_any_element())
                 } else {
@@ -66,8 +70,8 @@ pub fn render(
 
     let (body, footer): (AnyElement, AnyElement) = if busy {
         (
-            progress_view(this, ui, s, cx),
-            footer_input(this, ui, s, cx).into_any_element(),
+            progress_view(this, ui, s, false, cx),
+            footer_streaming(this, ui, cx).into_any_element(),
         )
     } else if has_result {
         let can_deliver = !busy && this.has_delivery_text(cx);
@@ -107,14 +111,7 @@ pub fn render(
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(
-            this,
-            ui,
-            s,
-            Mode::Floating,
-            window.viewport_size(),
-            cx,
-        ))
+        .children(overlay(this, ui, s, Mode::Floating, window, cx))
         .into_any_element()
 }
 
@@ -122,6 +119,15 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     let at_cap = crate::app::floating_height(s, this.composer_lines(cx))
         >= crate::theme::FLOATING_MAX_HEIGHT;
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let slots = crate::views::quick::slots_bar(
+        this,
+        ui,
+        s,
+        false,
+        Some(quick_prompts_trigger(this, ui, cx)),
+        cx,
+    );
+    let has_slots = slots.is_some();
     div()
         .flex()
         .flex_col()
@@ -137,9 +143,22 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .min_h_0()
                 .overflow_y_scroll()
                 .gap(px(10.))
+                .children(paste_recovery_banner(this, ui, s, cx))
                 .child(composer_card(this, ui, s, cx))
-                .child(quick_pills(this, ui, s, cx))
-                .children(crate::views::quick::slots_bar(this, ui, s, false, cx))
+                .child(if has_slots {
+                    quick_pills(this, ui, s, cx).into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(quick_pills(this, ui, s, cx))
+                        .child(quick_prompts_trigger(this, ui, cx))
+                        .into_any_element()
+                })
+                .children(slots)
                 .child(match &s.phase {
                     Phase::Failed(message) => failure_view(this, ui, message, cx),
                     _ if unconfigured => setup_card(this, ui, s, "floating", cx),
@@ -157,10 +176,37 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .flex_1()
         .min_h_0()
         .gap(px(8.))
+        .children(paste_recovery_banner(this, ui, s, cx))
+        .children(truncation_banner(ui, s))
+        .children(dropped_attachments_banner(this, ui, s, cx))
         .children(secrets_banner(this, ui, s, cx))
         .children(fallback_log(ui, s))
         .child(result_card(this, ui, s, cx))
         .into_any_element()
+}
+
+fn footer_streaming(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(ui.p.border())
+        .child(
+            ui.btn_secondary(
+                "floating-cancel-enhance",
+                ui.l.t("improve.cancel"),
+                this.focus.get("floating-cancel-enhance", cx),
+            )
+            .child(ui.kbd("Esc"))
+            .on_activate(cx, |this, _window, cx| {
+                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+            }),
+        )
+        .child(delivery_bar(this, ui, false, cx))
 }
 
 fn footer_input(
@@ -175,6 +221,7 @@ fn footer_input(
         .flex_none()
         .items_center()
         .justify_between()
+        .gap(px(12.))
         .px(px(14.))
         .py(px(8.))
         .border_t_1()
@@ -183,6 +230,7 @@ fn footer_input(
         .child(if failed {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Ctrl+R", ui.l.t("ui.shortcut_retry")))
@@ -195,6 +243,7 @@ fn footer_input(
         } else {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))

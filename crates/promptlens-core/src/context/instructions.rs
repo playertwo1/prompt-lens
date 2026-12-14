@@ -256,18 +256,68 @@ fn read_masked(
     }
 }
 
-/// Lê regras, specs, arquivos "Always include" e o README dentro de `budget`.
-/// Mascara SEMPRE antes de truncar (quando `mask_secrets` está ativo).
-pub fn read_project_rules(
-    root: &Path,
-    known: &[String],
-    extra_files: &[String],
-    budget: usize,
-    cancel: &CancellationToken,
-) -> Result<Rules, Cancelled> {
-    read_project_rules_with_mask(root, known, extra_files, budget, true, cancel)
+fn normalize_extra_pattern(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    while let Some(rest) = s.strip_prefix('/') {
+        s = rest.to_string();
+    }
+    if s.is_empty() { None } else { Some(s) }
 }
 
+fn is_glob_pattern(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '[', '{'])
+}
+
+/// Verifica se uma entrada de `always_include` (caminho exato ou glob) casa com `path`.
+pub fn matches_extra_pattern(pattern: &str, path: &str) -> bool {
+    let Some(pat) = normalize_extra_pattern(pattern) else {
+        return false;
+    };
+    let Some(norm_path) = normalize_extra_pattern(path) else {
+        return false;
+    };
+    if is_glob_pattern(&pat) {
+        globset::GlobBuilder::new(&pat)
+            .literal_separator(true)
+            .build()
+            .is_ok_and(|g| g.compile_matcher().is_match(&norm_path))
+    } else {
+        pat == norm_path
+    }
+}
+
+/// Resolve entradas de `always_include`: caminhos relativos exatos e padrões glob
+/// contra os arquivos descobertos do repositório (`known`), preservando ordem e sem duplicatas.
+pub(super) fn resolve_extra_files(extra_files: &[String], known: &[String]) -> Vec<String> {
+    use globset::GlobBuilder;
+    let mut resolved = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in extra_files {
+        let Some(pat) = normalize_extra_pattern(raw) else {
+            continue;
+        };
+        if is_glob_pattern(&pat) {
+            let Ok(glob) = GlobBuilder::new(&pat).literal_separator(true).build() else {
+                continue;
+            };
+            let matcher = glob.compile_matcher();
+            for candidate in known {
+                if matcher.is_match(candidate) && seen.insert(candidate.clone()) {
+                    resolved.push(candidate.clone());
+                }
+            }
+        } else if seen.insert(pat.clone()) {
+            resolved.push(pat);
+        }
+    }
+    resolved
+}
+
+/// Lê regras, specs, arquivos "Always include" e o README dentro de `budget`.
+/// Mascara SEMPRE antes de truncar (quando `mask_secrets` está ativo).
 pub(super) fn read_project_rules_with_mask(
     root: &Path,
     known: &[String],
@@ -281,18 +331,19 @@ pub(super) fn read_project_rules_with_mask(
     let mut used = 0usize;
 
     // "Always include" vem primeiro e dispõe do orçamento inteiro.
-    for rel in extra_files {
+    // Cada caminho resolvido passa por `read_masked` -> `files::read_text` (confinado e sem sensíveis).
+    for rel in resolve_extra_files(extra_files, known) {
         cancel.check()?;
         if used >= budget {
             break;
         }
         if let Some((text, n, entries)) =
-            read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)
+            read_masked(root, &rel, 200_000, mask_secrets, &mut out.masked)
         {
             let content = cap(&text, MAX_RULE_CHARS.min(budget - used));
             used += content.chars().count();
             out.extras.push(
-                Item::new(&format!("extra:{rel}"), "file", rel, content)
+                Item::new(&format!("extra:{rel}"), "file", &rel, content)
                     .with_redactions(n, entries),
             );
         }
