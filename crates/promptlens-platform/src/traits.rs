@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::PathBuf;
 
 /// Atalho de reserva quando o configurado está ocupado por outro programa.
 pub const FALLBACK_HOTKEY: &str = "Ctrl+Alt+P";
@@ -23,6 +24,359 @@ pub enum CaptureError {
     /// Tecla fora de `A`–`Z`, `0`–`9`, `Space` e `F1`–`F12`.
     UnsupportedKey(String),
 }
+
+/// Erro ao interpretar um atalho global configurado em texto (ex.: `Ctrl+Shift+Space`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyParseError {
+    EmptyPart,
+    DuplicateModifier(String),
+    MultipleKeys,
+    UnsupportedKey(String),
+    MissingKey,
+    NeedsModifier,
+}
+
+impl fmt::Display for HotkeyParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyPart => write!(f, "invalid shortcut: empty segment"),
+            Self::DuplicateModifier(m) => {
+                write!(f, "invalid shortcut: duplicate modifier '{m}'")
+            }
+            Self::MultipleKeys => write!(f, "invalid shortcut: multiple keys"),
+            Self::UnsupportedKey(k) => write!(f, "unsupported shortcut key '{k}'"),
+            Self::MissingKey => write!(f, "invalid shortcut: missing key"),
+            Self::NeedsModifier => {
+                write!(f, "invalid shortcut: requires at least Ctrl, Alt, or Win")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HotkeyParseError {}
+
+/// Erro ao inicializar ou registrar um atalho global no sistema operacional.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyError {
+    UnsupportedKey(String),
+    ManagerInit {
+        detail: Option<String>,
+    },
+    RegistrationFailed {
+        detail: Option<String>,
+    },
+    RequestedFallbackFailed {
+        requested: HotkeySpec,
+        detail: Option<String>,
+    },
+    FallbackUnavailable {
+        requested: HotkeySpec,
+        fallback: HotkeySpec,
+        requested_detail: Option<String>,
+        fallback_detail: Option<String>,
+    },
+}
+
+impl HotkeyError {
+    fn detail_str(&self) -> Option<&str> {
+        match self {
+            Self::ManagerInit { detail }
+            | Self::RegistrationFailed { detail }
+            | Self::RequestedFallbackFailed { detail, .. } => detail.as_deref(),
+            Self::FallbackUnavailable {
+                requested_detail, ..
+            } => requested_detail.as_deref(),
+            Self::UnsupportedKey(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for HotkeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedKey(key) => write!(f, "unsupported hotkey key: {key}"),
+            Self::ManagerInit { detail: Some(d) } => {
+                write!(f, "could not initialize global hotkey manager: {d}")
+            }
+            Self::ManagerInit { detail: None } => {
+                write!(f, "could not initialize global hotkey manager")
+            }
+            Self::RegistrationFailed { detail: Some(d) } => {
+                write!(f, "hotkey registration failed: {d}")
+            }
+            Self::RegistrationFailed { detail: None } => write!(f, "hotkey registration failed"),
+            Self::RequestedFallbackFailed { requested, detail } => match detail {
+                Some(d) => write!(f, "could not register fallback hotkey {requested}: {d}"),
+                None => write!(f, "could not register fallback hotkey {requested}"),
+            },
+            Self::FallbackUnavailable {
+                requested,
+                fallback,
+                requested_detail,
+                fallback_detail,
+            } => write!(
+                f,
+                "could not register {requested} ({}) or fallback {fallback} ({})",
+                requested_detail.as_deref().unwrap_or("unknown"),
+                fallback_detail.as_deref().unwrap_or("unknown"),
+            ),
+        }
+    }
+}
+
+impl std::error::Error for HotkeyError {}
+
+/// Erro de operações de área de transferência (Win32 clipboard).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardError {
+    OpenFailed { detail: Option<String> },
+    AllocationFailed { detail: Option<String> },
+    LockFailed,
+    WriteFailed { detail: Option<String> },
+    CloseFailed { detail: Option<String> },
+}
+
+impl fmt::Display for ClipboardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenFailed { detail: Some(d) } => write!(f, "OpenClipboard failed: {d}"),
+            Self::OpenFailed { detail: None } => write!(f, "OpenClipboard failed"),
+            Self::AllocationFailed { detail: Some(d) } => write!(f, "GlobalAlloc failed: {d}"),
+            Self::AllocationFailed { detail: None } => write!(f, "GlobalAlloc failed"),
+            Self::LockFailed => write!(f, "GlobalLock returned null"),
+            Self::WriteFailed { detail: Some(d) } => {
+                write!(f, "EmptyClipboard/SetClipboardData failed: {d}")
+            }
+            Self::WriteFailed { detail: None } => {
+                write!(f, "EmptyClipboard/SetClipboardData failed")
+            }
+            Self::CloseFailed { detail: Some(d) } => write!(f, "CloseClipboard failed: {d}"),
+            Self::CloseFailed { detail: None } => write!(f, "CloseClipboard failed"),
+        }
+    }
+}
+
+impl std::error::Error for ClipboardError {}
+
+/// Erro de colagem automática na janela anterior (Paste-back).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteError {
+    NoPreviousWindow,
+    PreviousWindowClosed,
+    RestoreFocusDenied,
+    ElevatedTarget,
+    FocusLostBeforePaste,
+    SendInputIncomplete { mode: PasteMode },
+    WindowHandleUnavailable { detail: Option<String> },
+    Clipboard(ClipboardError),
+}
+
+impl From<ClipboardError> for PasteError {
+    fn from(error: ClipboardError) -> Self {
+        Self::Clipboard(error)
+    }
+}
+
+impl fmt::Display for PasteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoPreviousWindow => write!(f, "no previous window available"),
+            Self::PreviousWindowClosed => write!(f, "previous window was closed or is invalid"),
+            Self::RestoreFocusDenied => write!(f, "Windows refused to restore focus"),
+            Self::ElevatedTarget => {
+                write!(f, "target window is elevated (UIPI blocks simulated input)")
+            }
+            Self::FocusLostBeforePaste => {
+                write!(f, "focus left the previous window before pasting")
+            }
+            Self::SendInputIncomplete { mode } => {
+                write!(f, "SendInput did not deliver all {} events", mode.label())
+            }
+            Self::WindowHandleUnavailable { detail: Some(d) } => {
+                write!(f, "native window handle unavailable: {d}")
+            }
+            Self::WindowHandleUnavailable { detail: None } => {
+                write!(f, "native window handle unavailable")
+            }
+            Self::Clipboard(e) => write!(f, "clipboard error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PasteError {}
+
+/// Erro ao ler, salvar ou remover segredos no cofre do sistema (Windows Credential Manager).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretError {
+    EmptyKey,
+    BackendFailed { detail: Option<String> },
+}
+
+impl fmt::Display for SecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyKey => write!(f, "secret key name is empty"),
+            Self::BackendFailed { detail: Some(d) } => {
+                write!(f, "Windows Credential Manager error: {d}")
+            }
+            Self::BackendFailed { detail: None } => {
+                write!(f, "Windows Credential Manager error")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SecretError {}
+
+/// Erro ao abrir um terminal externo / CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalLaunchError {
+    ProjectDirNotFound(PathBuf),
+    TempDirFailed {
+        detail: Option<String>,
+    },
+    PromptFileWriteFailed {
+        detail: Option<String>,
+    },
+    NoTerminalAvailable,
+    SpawnFailed {
+        program: String,
+        detail: Option<String>,
+    },
+}
+
+impl fmt::Display for TerminalLaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ProjectDirNotFound(dir) => {
+                write!(f, "project directory not found: {}", dir.display())
+            }
+            Self::TempDirFailed { detail: Some(d) } => {
+                write!(f, "failed to create temp launch directory: {d}")
+            }
+            Self::TempDirFailed { detail: None } => {
+                write!(f, "failed to create temp launch directory")
+            }
+            Self::PromptFileWriteFailed { detail: Some(d) } => {
+                write!(f, "failed to write temp prompt file: {d}")
+            }
+            Self::PromptFileWriteFailed { detail: None } => {
+                write!(f, "failed to write temp prompt file")
+            }
+            Self::NoTerminalAvailable => write!(f, "no terminal executable available"),
+            Self::SpawnFailed {
+                program,
+                detail: Some(d),
+            } => write!(f, "failed to spawn {program}: {d}"),
+            Self::SpawnFailed {
+                program,
+                detail: None,
+            } => write!(f, "failed to spawn {program}"),
+        }
+    }
+}
+
+impl std::error::Error for TerminalLaunchError {}
+
+/// Erro ao abrir um arquivo de contexto no editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOpenError {
+    FileNotFound(PathBuf),
+    EditorLaunchFailed {
+        program: String,
+        detail: Option<String>,
+    },
+    SystemDefaultFailed {
+        code: usize,
+    },
+}
+
+impl fmt::Display for FileOpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FileNotFound(path) => write!(f, "file not found: {}", path.display()),
+            Self::EditorLaunchFailed {
+                program,
+                detail: Some(d),
+            } => write!(f, "failed to launch editor {program}: {d}"),
+            Self::EditorLaunchFailed {
+                program,
+                detail: None,
+            } => write!(f, "failed to launch editor {program}"),
+            Self::SystemDefaultFailed { code } => {
+                write!(f, "ShellExecuteW failed with code {code}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FileOpenError {}
+
+/// Erro ao criar o ícone ou menu da bandeja do sistema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayError {
+    MenuBuildFailed { detail: Option<String> },
+    IconCreationFailed { detail: Option<String> },
+    TrayCreationFailed { detail: Option<String> },
+}
+
+impl fmt::Display for TrayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MenuBuildFailed { detail: Some(d) } => {
+                write!(f, "could not build tray menu: {d}")
+            }
+            Self::MenuBuildFailed { detail: None } => write!(f, "could not build tray menu"),
+            Self::IconCreationFailed { detail: Some(d) } => {
+                write!(f, "could not create tray icon bitmap: {d}")
+            }
+            Self::IconCreationFailed { detail: None } => {
+                write!(f, "could not create tray icon bitmap")
+            }
+            Self::TrayCreationFailed { detail: Some(d) } => {
+                write!(f, "could not create system tray icon: {d}")
+            }
+            Self::TrayCreationFailed { detail: None } => {
+                write!(f, "could not create system tray icon")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TrayError {}
+
+/// Erro em operações Win32 de janela (posicionamento, foco, tamanho mínimo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowError {
+    WindowClosed,
+    ActivationDenied,
+    WorkAreaUnavailable { detail: Option<String> },
+    MeasureFailed { detail: Option<String> },
+    PositionFailed { detail: Option<String> },
+    MinSizeFailed,
+}
+
+impl fmt::Display for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WindowClosed => write!(f, "PromptLens window is closed"),
+            Self::ActivationDenied => write!(f, "Windows refused to bring PromptLens to front"),
+            Self::WorkAreaUnavailable { detail: Some(d) } => {
+                write!(f, "work area unavailable: {d}")
+            }
+            Self::WorkAreaUnavailable { detail: None } => write!(f, "work area unavailable"),
+            Self::MeasureFailed { detail: Some(d) } => write!(f, "could not measure window: {d}"),
+            Self::MeasureFailed { detail: None } => write!(f, "could not measure window"),
+            Self::PositionFailed { detail: Some(d) } => {
+                write!(f, "could not position window: {d}")
+            }
+            Self::PositionFailed { detail: None } => write!(f, "could not position window"),
+            Self::MinSizeFailed => write!(f, "could not install window min-size subclass"),
+        }
+    }
+}
+
+impl std::error::Error for WindowError {}
 
 /// Hotkey usada pelo aplicativo, analisada sem tocar nas APIs de registro do Windows para que a
 /// configuração possa ser validada em qualquer lugar.
@@ -57,7 +411,7 @@ impl HotkeySpec {
     /// Aceita combinações como `Ctrl+Shift+Space`, `Ctrl+Alt+P`, `Alt+Space`, `Win+Shift+K`
     /// (maiúsculas, espaços e ordem são livres). Exige ao menos um modificador entre Ctrl, Alt e
     /// Win (Shift sozinho atrapalharia a digitação) e exatamente uma tecla.
-    pub fn parse(value: &str) -> Result<Self, String> {
+    pub fn parse(value: &str) -> Result<Self, HotkeyParseError> {
         let mut spec = Self {
             ctrl: false,
             alt: false,
@@ -68,7 +422,7 @@ impl HotkeySpec {
         for raw in value.split('+') {
             let part = raw.trim();
             if part.is_empty() {
-                return Err(format!("atalho inválido '{value}': parte vazia"));
+                return Err(HotkeyParseError::EmptyPart);
             }
             let flag = match part.to_ascii_lowercase().as_str() {
                 "ctrl" | "control" | "ctl" => Some(&mut spec.ctrl),
@@ -80,31 +434,24 @@ impl HotkeySpec {
             match flag {
                 Some(flag) => {
                     if *flag {
-                        return Err(format!(
-                            "atalho inválido '{value}': modificador repetido '{part}'"
-                        ));
+                        return Err(HotkeyParseError::DuplicateModifier(part.to_string()));
                     }
                     *flag = true;
                 }
                 None => {
                     if !spec.key.is_empty() {
-                        return Err(format!(
-                            "atalho inválido '{value}': mais de uma tecla ('{}' e '{part}')",
-                            spec.key
-                        ));
+                        return Err(HotkeyParseError::MultipleKeys);
                     }
                     spec.key = canonical_key(part)
-                        .ok_or_else(|| format!("tecla não suportada '{part}'"))?;
+                        .ok_or_else(|| HotkeyParseError::UnsupportedKey(part.to_string()))?;
                 }
             }
         }
         if spec.key.is_empty() {
-            return Err(format!("atalho inválido '{value}': falta a tecla"));
+            return Err(HotkeyParseError::MissingKey);
         }
         if !(spec.ctrl || spec.alt || spec.win) {
-            return Err(format!(
-                "atalho inválido '{value}': use ao menos Ctrl, Alt ou Win"
-            ));
+            return Err(HotkeyParseError::NeedsModifier);
         }
         Ok(spec)
     }
@@ -199,7 +546,7 @@ fn canonical_key(part: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyFallback {
     pub requested: HotkeySpec,
-    pub reason: String,
+    pub reason: HotkeyError,
     pub active: HotkeySpec,
 }
 
@@ -208,7 +555,7 @@ pub struct HotkeyFallback {
 pub struct HotkeyOutcome {
     /// Atalho realmente ativo.
     pub active: HotkeySpec,
-    /// Aviso claro para a UI quando foi preciso usar o atalho de reserva.
+    /// Aviso de diagnóstico (para log interno) quando foi preciso usar o atalho de reserva.
     pub warning: Option<String>,
     /// Dados estruturados do fallback para formatação localizada.
     pub fallback: Option<HotkeyFallback>,
@@ -218,8 +565,8 @@ pub struct HotkeyOutcome {
 /// que a lógica seja testável sem o Windows.
 pub fn register_with_fallback(
     requested: &HotkeySpec,
-    mut register: impl FnMut(&HotkeySpec) -> Result<(), String>,
-) -> Result<HotkeyOutcome, String> {
+    mut register: impl FnMut(&HotkeySpec) -> Result<(), HotkeyError>,
+) -> Result<HotkeyOutcome, HotkeyError> {
     let first = match register(requested) {
         Ok(()) => {
             return Ok(HotkeyOutcome {
@@ -232,13 +579,15 @@ pub fn register_with_fallback(
     };
     let fallback = HotkeySpec::fallback();
     if *requested == fallback {
-        return Err(format!("não foi possível registrar {requested}: {first}"));
+        return Err(HotkeyError::RequestedFallbackFailed {
+            requested: requested.clone(),
+            detail: first.detail_str().map(str::to_string),
+        });
     }
     match register(&fallback) {
         Ok(()) => Ok(HotkeyOutcome {
             warning: Some(format!(
-                "O atalho {requested} está ocupado por outro programa ({first}). O PromptLens está usando {fallback}; \
-                 escolha outro em Configurações."
+                "Hotkey {requested} unavailable ({first}); falling back to {fallback}"
             )),
             fallback: Some(HotkeyFallback {
                 requested: requested.clone(),
@@ -247,21 +596,24 @@ pub fn register_with_fallback(
             }),
             active: fallback,
         }),
-        Err(second) => Err(format!(
-            "não foi possível registrar {requested} ({first}) nem o atalho de reserva {fallback} ({second})"
-        )),
+        Err(second) => Err(HotkeyError::FallbackUnavailable {
+            requested: requested.clone(),
+            fallback,
+            requested_detail: first.detail_str().map(str::to_string),
+            fallback_detail: second.detail_str().map(str::to_string),
+        }),
     }
 }
 
 /// Troca um registro por outro: **desregistra o anterior primeiro** e só então registra o novo;
 /// se o novo falhar (ocupado por outro programa), registra o anterior de volta. Assim nunca ficam
 /// dois atalhos ativos nem nenhum. `register` e `unregister` são injetados para testar sem Windows.
-pub fn swap_registration<T: Clone>(
+pub fn swap_registration<T: Clone, E>(
     previous: Option<&T>,
     next: &T,
     mut unregister: impl FnMut(&T),
-    mut register: impl FnMut(&T) -> Result<(), String>,
-) -> Result<(), String> {
+    mut register: impl FnMut(&T) -> Result<(), E>,
+) -> Result<(), E> {
     if let Some(old) = previous {
         unregister(old);
     }
@@ -309,20 +661,24 @@ pub fn uipi_blocks(target_elevated: bool, self_elevated: bool) -> bool {
 }
 
 pub trait SecretStore {
-    fn get(&self, key: &str) -> Result<Option<String>, String>;
-    fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError>;
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError>;
     /// Remove o segredo (inexistente não é erro).
-    fn delete(&self, key: &str) -> Result<(), String>;
+    fn delete(&self, key: &str) -> Result<(), SecretError>;
 }
 
 /// Abre um agente de linha de comando em um terminal externo (ver `crate::terminal`).
 pub trait TerminalLauncher {
-    fn launch(&self, request: &crate::terminal::LaunchRequest) -> Result<(), String>;
+    fn launch(&self, request: &crate::terminal::LaunchRequest) -> Result<(), TerminalLaunchError>;
 }
 
 /// Abre um arquivo no editor (ver `crate::opener`).
 pub trait FileOpener {
-    fn open(&self, request: &crate::opener::OpenRequest) -> Result<(), String>;
+    fn open(&self, request: &crate::opener::OpenRequest) -> Result<(), FileOpenError>;
+}
+
+pub trait Notifier {
+    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
 }
 
 #[cfg(test)]
@@ -437,7 +793,7 @@ mod tests {
     #[test]
     fn swap_unregisters_the_previous_before_registering_the_new_one() {
         let log = std::cell::RefCell::new(Vec::<String>::new());
-        let result = swap_registration(
+        let result: Result<(), HotkeyError> = swap_registration(
             Some(&"old".to_string()),
             &"new".to_string(),
             |k| log.borrow_mut().push(format!("unregister {k}")),
@@ -453,6 +809,9 @@ mod tests {
     #[test]
     fn swap_restores_the_previous_hotkey_when_the_new_one_is_taken() {
         let log = std::cell::RefCell::new(Vec::<String>::new());
+        let busy_err = HotkeyError::RegistrationFailed {
+            detail: Some("in use".into()),
+        };
         let result = swap_registration(
             Some(&"old".to_string()),
             &"busy".to_string(),
@@ -460,13 +819,13 @@ mod tests {
             |k| {
                 log.borrow_mut().push(format!("register {k}"));
                 if k == "busy" {
-                    Err("em uso".into())
+                    Err(busy_err.clone())
                 } else {
                     Ok(())
                 }
             },
         );
-        assert_eq!(result, Err("em uso".to_string()));
+        assert_eq!(result, Err(busy_err));
         assert_eq!(
             *log.borrow(),
             ["unregister old", "register busy", "register old"]
@@ -479,7 +838,7 @@ mod tests {
                 none,
                 &"busy".to_string(),
                 |_| unreachable!(),
-                |_| Err("x".into())
+                |_| Err(HotkeyError::RegistrationFailed { detail: None })
             )
             .is_err()
         );
@@ -487,20 +846,28 @@ mod tests {
 
     #[test]
     fn rejects_invalid_hotkeys() {
-        for bad in [
-            "",
-            "Space",
-            "P",
-            "Shift+P",
-            "Ctrl+",
-            "Ctrl+Shift",
-            "Ctrl+Ctrl+P",
-            "Ctrl+A+B",
-            "Ctrl+Ç",
-            "Ctrl+F25",
-            "Ctrl++",
-        ] {
-            assert!(HotkeySpec::parse(bad).is_err(), "deveria rejeitar '{bad}'");
+        let cases = [
+            ("", HotkeyParseError::EmptyPart),
+            ("Space", HotkeyParseError::NeedsModifier),
+            ("P", HotkeyParseError::NeedsModifier),
+            ("Shift+P", HotkeyParseError::NeedsModifier),
+            ("Ctrl+", HotkeyParseError::EmptyPart),
+            ("Ctrl+Shift", HotkeyParseError::MissingKey),
+            (
+                "Ctrl+Ctrl+P",
+                HotkeyParseError::DuplicateModifier("Ctrl".into()),
+            ),
+            ("Ctrl+A+B", HotkeyParseError::MultipleKeys),
+            ("Ctrl+Ç", HotkeyParseError::UnsupportedKey("Ç".into())),
+            ("Ctrl+F25", HotkeyParseError::UnsupportedKey("F25".into())),
+            ("Ctrl++", HotkeyParseError::EmptyPart),
+        ];
+        for (bad, expected) in cases {
+            assert_eq!(
+                HotkeySpec::parse(bad),
+                Err(expected),
+                "deveria rejeitar '{bad}'"
+            );
         }
     }
 
@@ -511,7 +878,9 @@ mod tests {
         let outcome = register_with_fallback(&requested, |spec| {
             tried.push(spec.to_string());
             if spec.to_string() == "Ctrl+Shift+Space" {
-                Err("em uso".into())
+                Err(HotkeyError::RegistrationFailed {
+                    detail: Some("in use".into()),
+                })
             } else {
                 Ok(())
             }
@@ -519,28 +888,56 @@ mod tests {
         .unwrap();
         assert_eq!(tried, ["Ctrl+Shift+Space", "Ctrl+Alt+P"]);
         assert_eq!(outcome.active, HotkeySpec::fallback());
-        let warning = outcome.warning.unwrap();
-        assert!(
-            warning.contains("Ctrl+Shift+Space")
-                && warning.contains("Ctrl+Alt+P")
-                && warning.contains("ocupado")
+        let fb = outcome.fallback.unwrap();
+        assert_eq!(fb.requested, requested);
+        assert_eq!(fb.active, HotkeySpec::fallback());
+        assert_eq!(
+            fb.reason,
+            HotkeyError::RegistrationFailed {
+                detail: Some("in use".into()),
+            }
         );
+        let warning = outcome.warning.unwrap();
+        assert!(warning.contains("Ctrl+Shift+Space") && warning.contains("Ctrl+Alt+P"));
     }
 
     #[test]
     fn no_warning_when_the_hotkey_registers_and_error_when_nothing_works() {
         let requested = HotkeySpec::parse("Alt+Space").unwrap();
         let ok = register_with_fallback(&requested, |_| Ok(())).unwrap();
-        assert!(ok.warning.is_none() && ok.active == requested);
-        let err = register_with_fallback(&requested, |_| Err("x".into())).unwrap_err();
-        assert!(err.contains("Alt+Space") && err.contains("Ctrl+Alt+P"));
+        assert!(ok.warning.is_none() && ok.fallback.is_none() && ok.active == requested);
+        let err = register_with_fallback(&requested, |_| {
+            Err(HotkeyError::RegistrationFailed {
+                detail: Some("x".into()),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(
+            err,
+            HotkeyError::FallbackUnavailable {
+                requested: requested.clone(),
+                fallback: HotkeySpec::fallback(),
+                requested_detail: Some("x".into()),
+                fallback_detail: Some("x".into()),
+            }
+        );
         // Reserva pedida e ocupada: só uma tentativa.
         let mut n = 0;
-        let _ = register_with_fallback(&HotkeySpec::fallback(), |_| {
+        let err = register_with_fallback(&HotkeySpec::fallback(), |_| {
             n += 1;
-            Err("x".into())
-        });
+            Err(HotkeyError::RegistrationFailed {
+                detail: Some("x".into()),
+            })
+        })
+        .unwrap_err();
         assert_eq!(n, 1);
+        assert_eq!(
+            err,
+            HotkeyError::RequestedFallbackFailed {
+                requested: HotkeySpec::fallback(),
+                detail: Some("x".into()),
+            }
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! `SecretStore` do PromptLens (D11): as chaves de API ficam no **Gerenciador de Credenciais do
 //! Windows** (via `keyring`) e nunca em JSON, SQLite ou logs.
 
-use crate::traits::SecretStore;
+use crate::traits::{SecretError, SecretStore};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -15,11 +15,17 @@ pub struct MemorySecretStore {
 }
 
 impl SecretStore for MemorySecretStore {
-    fn get(&self, key: &str) -> Result<Option<String>, String> {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        if key.trim().is_empty() {
+            return Err(SecretError::EmptyKey);
+        }
         Ok(self.values.lock().unwrap().get(key).cloned())
     }
 
-    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        if key.trim().is_empty() {
+            return Err(SecretError::EmptyKey);
+        }
         self.values
             .lock()
             .unwrap()
@@ -27,7 +33,10 @@ impl SecretStore for MemorySecretStore {
         Ok(())
     }
 
-    fn delete(&self, key: &str) -> Result<(), String> {
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        if key.trim().is_empty() {
+            return Err(SecretError::EmptyKey);
+        }
         self.values.lock().unwrap().remove(key);
         Ok(())
     }
@@ -55,11 +64,13 @@ impl WindowsSecretStore {
         }
     }
 
-    fn entry(&self, key: &str) -> Result<keyring::Entry, String> {
+    fn entry(&self, key: &str) -> Result<keyring::Entry, SecretError> {
         if key.trim().is_empty() {
-            return Err("nome de segredo vazio".into());
+            return Err(SecretError::EmptyKey);
         }
-        keyring::Entry::new(&self.service, key).map_err(|e| format!("Credential Manager: {e}"))
+        keyring::Entry::new(&self.service, key).map_err(|e| SecretError::BackendFailed {
+            detail: Some(e.to_string()),
+        })
     }
 }
 
@@ -72,24 +83,30 @@ impl Default for WindowsSecretStore {
 
 #[cfg(windows)]
 impl SecretStore for WindowsSecretStore {
-    fn get(&self, key: &str) -> Result<Option<String>, String> {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
         match self.entry(key)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("Credential Manager: {e}")),
+            Err(e) => Err(SecretError::BackendFailed {
+                detail: Some(e.to_string()),
+            }),
         }
     }
 
-    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
         self.entry(key)?
             .set_password(value)
-            .map_err(|e| format!("Credential Manager: {e}"))
+            .map_err(|e| SecretError::BackendFailed {
+                detail: Some(e.to_string()),
+            })
     }
 
-    fn delete(&self, key: &str) -> Result<(), String> {
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
         match self.entry(key)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("Credential Manager: {e}")),
+            Err(e) => Err(SecretError::BackendFailed {
+                detail: Some(e.to_string()),
+            }),
         }
     }
 }

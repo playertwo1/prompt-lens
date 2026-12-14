@@ -4,37 +4,38 @@
 //! idle abaixo de 40 MB), enquanto o `Arc<Backend>`, o `ContextEngine` aquecido e o último
 //! `Snapshot` permanecem vivos em um `gpui::Global` até `DesktopEvent::Exit`.
 
-use crate::backend::{Backend, Snapshot};
+use crate::backend::{Backend, Snapshot, StorageFileStamps};
 use async_channel::{Receiver, Sender};
 use gpui::App;
+use promptlens_core::storage::StorageError;
 use std::sync::Arc;
 
 /// Resultado da tentativa de obter `(B, S)` a partir do cache de processo.
-pub enum LoadStep<B, S> {
+pub enum LoadStep<B, S, E = String> {
     /// Cache já aquecido: pronto para hidratação síncrona na primeira frame.
     Warm(B, S),
     /// Primeiro carregamento (ou nova tentativa após falha): o chamador deve iniciar `open()`.
-    Start(u64, Receiver<Result<(B, S), String>>),
+    Start(u64, Receiver<Result<(B, S), E>>),
     /// Já existe um `open()` em andamento: basta aguardar o resultado compartilhado.
-    Wait(Receiver<Result<(B, S), String>>),
+    Wait(Receiver<Result<(B, S), E>>),
 }
 
 /// Máquina de estados pura para cachear `(B, S)` ao longo da vida do processo, deduplicar
 /// inicializações concorrentes e permitir fallback/retry após erro de cold-start.
-pub struct WarmCache<B, S> {
+pub struct WarmCache<B, S, E = String> {
     warm: Option<(B, S)>,
     loading: bool,
     generation: u64,
-    waiters: Vec<Sender<Result<(B, S), String>>>,
+    waiters: Vec<Sender<Result<(B, S), E>>>,
 }
 
-impl<B, S> Default for WarmCache<B, S> {
+impl<B, S, E> Default for WarmCache<B, S, E> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<B, S> WarmCache<B, S> {
+impl<B, S, E> WarmCache<B, S, E> {
     pub fn new() -> Self {
         Self {
             warm: None,
@@ -65,6 +66,14 @@ impl<B, S> WarmCache<B, S> {
         }
     }
 
+    pub fn warm_backend(&self) -> Option<&B> {
+        self.warm.as_ref().map(|(b, _)| b)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Limpa o cache e invalida qualquer carregamento ainda em andamento.
     pub fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -74,7 +83,7 @@ impl<B, S> WarmCache<B, S> {
     }
 }
 
-impl<B: Clone, S: Clone> WarmCache<B, S> {
+impl<B: Clone, S: Clone, E: Clone> WarmCache<B, S, E> {
     /// Devolve o par aquecido se existir, executando `consume_once` sobre a cópia retida em cache
     /// (ex.: limpar avisos de boot já entregues à primeira janela).
     pub fn take_warm(&mut self, consume_once: impl FnOnce(&mut S)) -> Option<(B, S)> {
@@ -85,7 +94,7 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
     }
 
     /// Solicita o backend: responde sincronamente em warm hit ou agenda/compartilha o `open()`.
-    pub fn begin_load(&mut self, consume_once: impl FnOnce(&mut S)) -> LoadStep<B, S> {
+    pub fn begin_load(&mut self, consume_once: impl FnOnce(&mut S)) -> LoadStep<B, S, E> {
         if let Some((backend, snapshot)) = self.take_warm(consume_once) {
             return LoadStep::Warm(backend, snapshot);
         }
@@ -104,7 +113,7 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
     pub fn finish_open(
         &mut self,
         generation: u64,
-        result: Result<(B, S), String>,
+        result: Result<(B, S), E>,
         consume_once: impl FnOnce(&mut S),
     ) {
         if self.generation != generation {
@@ -143,14 +152,20 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
     }
 }
 
+/// Resultado entregue pelo canal de abertura assíncrona do backend.
+pub type BackendOpenResult = Result<(Arc<Backend>, Snapshot), Arc<StorageError>>;
+
 /// Resultado de `request_backend`: imediato (warm restore) ou assíncrono (cold start / em curso).
 pub enum BackendLoad {
     Warm(Arc<Backend>, Box<Snapshot>),
-    Pending(Receiver<Result<(Arc<Backend>, Snapshot), String>>),
+    Pending(Receiver<BackendOpenResult>),
 }
 
 #[derive(Default)]
-struct WarmBackendGlobal(WarmCache<Arc<Backend>, Snapshot>);
+struct WarmBackendGlobal {
+    cache: WarmCache<Arc<Backend>, Snapshot, Arc<StorageError>>,
+    file_stamps: StorageFileStamps,
+}
 impl gpui::Global for WarmBackendGlobal {}
 
 fn clear_snapshot_warnings(snapshot: &mut Snapshot) {
@@ -161,15 +176,23 @@ fn spawn_backend_open(cx: &mut App, generation: u64, trim_if_idle: bool) {
     cx.spawn(async move |cx| {
         let opened = cx
             .background_executor()
-            .spawn(async move { Backend::open() })
+            .spawn(async move { Backend::open().map_err(Arc::new) })
             .await;
+        let (opened, file_stamps) = match opened {
+            Ok((backend, snapshot, stamps)) => (Ok((backend, snapshot)), Some(stamps)),
+            Err(err) => (Err(err), None),
+        };
         cx.update(|cx| {
             if cx.has_global::<WarmBackendGlobal>() {
-                cx.global_mut::<WarmBackendGlobal>().0.finish_open(
-                    generation,
-                    opened,
-                    clear_snapshot_warnings,
-                );
+                let global = cx.global_mut::<WarmBackendGlobal>();
+                if global.cache.generation() == generation
+                    && let Some(stamps) = file_stamps
+                {
+                    global.file_stamps = stamps;
+                }
+                global
+                    .cache
+                    .finish_open(generation, opened, clear_snapshot_warnings);
             }
         });
         if trim_if_idle {
@@ -184,7 +207,7 @@ pub fn warmup_backend(cx: &mut App) {
     if !cx.has_global::<WarmBackendGlobal>() {
         cx.set_global(WarmBackendGlobal::default());
     }
-    if let Some(generation) = cx.global_mut::<WarmBackendGlobal>().0.begin_warmup() {
+    if let Some(generation) = cx.global_mut::<WarmBackendGlobal>().cache.begin_warmup() {
         spawn_backend_open(cx, generation, true);
     }
 }
@@ -196,7 +219,7 @@ pub fn request_backend(cx: &mut App) -> BackendLoad {
     }
     match cx
         .global_mut::<WarmBackendGlobal>()
-        .0
+        .cache
         .begin_load(clear_snapshot_warnings)
     {
         LoadStep::Warm(backend, snapshot) => BackendLoad::Warm(backend, Box::new(snapshot)),
@@ -208,11 +231,23 @@ pub fn request_backend(cx: &mut App) -> BackendLoad {
     }
 }
 
+/// Devolve o `Arc<Backend>` aquecido, se já estiver em cache.
+pub fn warm_backend(cx: &App) -> Option<Arc<Backend>> {
+    cx.try_global::<WarmBackendGlobal>()
+        .and_then(|g| g.cache.warm_backend().cloned())
+}
+
+/// Devolve os carimbos de arquivo JSON conhecidos pelo cache de processo.
+pub fn cached_file_stamps(cx: &App) -> Option<StorageFileStamps> {
+    cx.try_global::<WarmBackendGlobal>()
+        .map(|g| g.file_stamps.clone())
+}
+
 /// Atualiza o `Snapshot` retido no cache de processo (chamado após mutações e ao fechar a janela).
 pub fn sync_cached_snapshot(cx: &mut App, snapshot: Snapshot) {
     if cx.has_global::<WarmBackendGlobal>() {
         cx.global_mut::<WarmBackendGlobal>()
-            .0
+            .cache
             .update_snapshot(snapshot);
     }
 }
@@ -221,14 +256,30 @@ pub fn sync_cached_snapshot(cx: &mut App, snapshot: Snapshot) {
 /// plano conclui depois que a janela já foi fechada).
 pub fn mutate_cached_snapshot(cx: &mut App, f: impl FnOnce(&mut Snapshot)) {
     if cx.has_global::<WarmBackendGlobal>() {
-        cx.global_mut::<WarmBackendGlobal>().0.mutate_snapshot(f);
+        cx.global_mut::<WarmBackendGlobal>()
+            .cache
+            .mutate_snapshot(f);
+    }
+}
+
+/// Substitui os carimbos de arquivo JSON retidos no cache de processo.
+pub fn sync_cached_stamps(cx: &mut App, stamps: StorageFileStamps) {
+    if cx.has_global::<WarmBackendGlobal>() {
+        cx.global_mut::<WarmBackendGlobal>().file_stamps = stamps;
+    }
+}
+
+/// Aplica uma mutação pontual aos carimbos de arquivo JSON retidos no cache de processo.
+pub fn mutate_cached_stamps(cx: &mut App, f: impl FnOnce(&mut StorageFileStamps)) {
+    if cx.has_global::<WarmBackendGlobal>() {
+        f(&mut cx.global_mut::<WarmBackendGlobal>().file_stamps);
     }
 }
 
 /// Limpa o cache de processo na saída definitiva (`DesktopEvent::Exit`).
 pub fn clear_process_cache(cx: &mut App) {
     if cx.has_global::<WarmBackendGlobal>() {
-        cx.global_mut::<WarmBackendGlobal>().0.clear();
+        cx.global_mut::<WarmBackendGlobal>().cache.clear();
         cx.remove_global::<WarmBackendGlobal>();
     }
 }

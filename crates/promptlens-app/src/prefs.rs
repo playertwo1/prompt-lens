@@ -141,9 +141,12 @@ impl Prefs {
     }
 
     /// Grava de forma atômica (`.tmp` + rename), recusando conteúdo com cara de segredo.
-    pub fn save(&self, dir: &Path) -> Result<(), String> {
-        promptlens_core::storage::write_json_atomic(&dir.join(Self::FILE), self, Some(Self::FILE))
-            .map_err(|e| e.to_string())
+    pub fn save(&self, dir: &Path) -> promptlens_core::storage::Result<()> {
+        promptlens_core::storage::write_json_atomic(
+            &dir.join(Self::FILE),
+            self,
+            Some(promptlens_core::storage::SecretGuardTarget::Prefs),
+        )
     }
 }
 

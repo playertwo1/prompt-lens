@@ -1,6 +1,6 @@
 //! Aba **Configurações & Privacidade** (T7).
 
-use crate::app::{HotkeyStatus, PromptLens, framed_input};
+use crate::app::{HotkeyRebindError, HotkeyStatus, PromptLens, framed_input};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab};
 use crate::theme::ThemePref;
@@ -196,15 +196,24 @@ impl PromptLens {
     pub fn apply_hotkey(&mut self, spec: HotkeySpec, cx: &mut Context<Self>) {
         self.hotkey_rec = None;
         let wanted = spec.to_string();
-        let lang = self.st.read(cx).lang;
-        match crate::app::request_rebind(spec, lang) {
+        match crate::app::request_rebind(spec) {
             Ok(answer) => cx
                 .spawn(async move |this, cx| {
-                    let result = answer.recv().await.unwrap_or_else(|e| Err(e.to_string()));
+                    let result = match answer.recv().await {
+                        Ok(Ok(active)) => Ok(active),
+                        Ok(Err(error)) => Err(HotkeyRebindError::Platform(error)),
+                        Err(error) => {
+                            eprintln!("PromptLens: hotkey rebind channel closed: {error}");
+                            Err(HotkeyRebindError::ChannelClosed)
+                        }
+                    };
                     let _ = this.update(cx, |this, cx| this.finish_hotkey(wanted, result, cx));
                 })
                 .detach(),
-            Err(reason) => self.hotkey_status = Some(HotkeyStatus::Failed(reason)),
+            Err(reason) => {
+                eprintln!("PromptLens: hotkey rebind request failed: {reason}");
+                self.hotkey_status = Some(HotkeyStatus::Failed(reason));
+            }
         }
         cx.notify();
     }
@@ -212,7 +221,7 @@ impl PromptLens {
     fn finish_hotkey(
         &mut self,
         wanted: String,
-        result: Result<String, String>,
+        result: Result<String, HotkeyRebindError>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -223,7 +232,14 @@ impl PromptLens {
                     s.save_prefs(cx);
                 });
             }
-            Err(reason) => self.hotkey_status = Some(HotkeyStatus::Taken { wanted, reason }),
+            Err(HotkeyRebindError::Platform(reason)) => {
+                eprintln!("PromptLens: hotkey {wanted} rejected: {reason}");
+                self.hotkey_status = Some(HotkeyStatus::Taken { wanted, reason });
+            }
+            Err(error) => {
+                eprintln!("PromptLens: hotkey rebind failed: {error}");
+                self.hotkey_status = Some(HotkeyStatus::Failed(error));
+            }
         }
         cx.notify();
     }
@@ -239,14 +255,7 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
             (ui.l.f("ui.hotkey_active", &[("hotkey", a)]), p.success())
         }
         (Some(HotkeyStatus::Taken { wanted, reason }), _) => (
-            ui.l.f(
-                "ui.hotkey_taken",
-                &[
-                    ("hotkey", wanted),
-                    ("error", reason),
-                    ("active", active.as_deref().unwrap_or("—")),
-                ],
-            ),
+            crate::i18n::format_hotkey_taken(ui.l.lang(), wanted, reason, active.as_deref()),
             p.warning(),
         ),
         (Some(HotkeyStatus::NeedsModifier), _) => {
@@ -255,9 +264,10 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
         (Some(HotkeyStatus::BadKey(key)), _) => {
             (ui.l.f("ui.hotkey_bad_key", &[("key", key)]), p.warning())
         }
-        (Some(HotkeyStatus::Failed(error)), _) => {
-            (ui.l.f("ui.hotkey_failed", &[("error", error)]), p.danger())
-        }
+        (Some(HotkeyStatus::Failed(error)), _) => (
+            crate::i18n::format_hotkey_failed(ui.l.lang(), error),
+            p.danger(),
+        ),
         (None, None) => (ui.l.t("ui.hotkey_inactive").to_string(), p.muted()),
     };
     let record_label = if recording {
@@ -288,7 +298,10 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
         )
         .on_activate(cx, move |this, _w, cx| match HotkeySpec::parse(preset) {
             Ok(spec) => this.apply_hotkey(spec, cx),
-            Err(error) => this.hotkey_status = Some(HotkeyStatus::Failed(error)),
+            Err(error) => {
+                eprintln!("PromptLens: preset hotkey parse failed: {error}");
+                this.hotkey_status = Some(HotkeyStatus::Failed(HotkeyRebindError::Parse(error)));
+            }
         })
     });
     div()

@@ -21,13 +21,13 @@ use app::{
 };
 use async_channel::Sender;
 use gpui::{
-    App, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
-    prelude::*,
+    App, AsyncApp, Bounds, DisplayId, QuitMode, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, prelude::*,
 };
 use gpui_component::Root;
 use promptlens_platform::{
     traits::HotkeySpec,
-    windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray},
+    windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray, active_monitor},
 };
 use state::Mode;
 use std::rc::Rc;
@@ -58,9 +58,14 @@ fn open_window(
         bind_keys(cx);
         cx.set_global(ComponentsInitialized);
     }
-    let bounds = Bounds::centered(None, mode_size(mode), cx);
+    let display_id = active_monitor(previous.previous().0 as isize, 0)
+        .ok()
+        .and_then(|monitor| monitor.display_id())
+        .map(DisplayId::new);
+    let bounds = Bounds::centered(display_id, mode_size(mode), cx);
     cx.open_window(
         WindowOptions {
+            display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Sem a barra nativa: o cabeçalho do PromptLens desenha título, arrasto e controles,
             // e o Windows mantém resize, snap e sombra.
@@ -114,14 +119,14 @@ fn open_window(
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 if let Some(view) = editor.upgrade() {
-                    let (previous, snapshot) = {
-                        let v = view.read(cx);
+                    let (previous, snapshot) = view.update(cx, |v, cx| {
+                        v.flush_pending_history_clear(cx);
                         v.save_session(cx);
                         let s = v.st.read(cx);
                         let snapshot =
                             (s.loaded && s.backend.is_some()).then(|| s.capture_snapshot());
                         (v.previous, snapshot)
-                    };
+                    });
                     if let Some(snapshot) = snapshot {
                         cache::sync_cached_snapshot(cx, snapshot);
                     }
@@ -145,6 +150,7 @@ fn initial_lang() -> i18n::Lang {
 /// Atalho das preferências; inválido vira o padrão (com aviso na janela).
 fn configured_hotkey(text: &str) -> HotkeySpec {
     HotkeySpec::parse(text).unwrap_or_else(|error| {
+        eprintln!("PromptLens: invalid configured hotkey: {error}");
         push_startup_warning(StartupWarning::InvalidHotkey {
             error,
             fallback: HotkeySpec::default_hotkey().to_string(),
@@ -228,6 +234,8 @@ async fn present_desktop_window(
                     } else if toggle {
                         view.toggle_mode(window, cx);
                     } else {
+                        let current_mode = view.st.read(cx).mode;
+                        view.reposition_on_active_monitor(current_mode, window, cx);
                         view.focus_composer(window, cx);
                     }
                 });
@@ -261,7 +269,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         })
         .await;
     // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
-    let tray = Rc::new(WindowsTray::new(&tray_labels(lang))?);
+    let tray = Rc::new(WindowsTray::new(&tray_labels(lang)).map_err(|e| e.to_string())?);
     tray.on_event({
         let send = send.clone();
         move |event| {
@@ -401,7 +409,16 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     DesktopEvent::Open(target) => (target, false, false),
                     DesktopEvent::ToggleMode(target) => (target, true, false),
                     DesktopEvent::Mini(target) => (target, false, true),
-                    DesktopEvent::Exit => break,
+                    DesktopEvent::Exit => {
+                        if let Some(open) = handle {
+                            let _ = open.update(cx, |root, _window, cx| {
+                                if let Ok(view) = root.view().clone().downcast::<PromptLens>() {
+                                    view.update(cx, |v, cx| v.flush_pending_history_clear(cx));
+                                }
+                            });
+                        }
+                        break;
+                    }
                 };
                 // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
                 // Roda em background sem bloquear o loop de eventos para que novos DesktopEvents

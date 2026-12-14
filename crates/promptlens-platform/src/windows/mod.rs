@@ -1,5 +1,11 @@
-use crate::autostart::{RUN_KEY_PATH, RunKeyStore};
-use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
+use crate::autostart::{AutostartError, RUN_KEY_PATH, RunKeyStore};
+use crate::clipboard::{
+    CF_UNICODETEXT, ClipboardFormatKind, ClipboardSnapshotBuilder, classify_clipboard_format,
+};
+use crate::geometry::{
+    Corner, Rect, STANDARD_DPI, centered_rect, corner_rect, resolve_active_monitor,
+    scale_factor_from_dpi,
+};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
     UiaSelectionOutcome, capture_selection_with_fallback, normalize_selected_text,
@@ -7,8 +13,9 @@ use crate::selection::{
 };
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
-    FileOpener, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher, register_with_fallback,
-    swap_registration, uipi_blocks,
+    ClipboardError, FileOpenError, FileOpener, HotkeyError, HotkeyOutcome, HotkeySpec, Notifier,
+    PasteError, PasteMode, TerminalLaunchError, TerminalLauncher, TrayError, WindowError,
+    register_with_fallback, swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -28,6 +35,10 @@ use windows::{
             CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT,
             RPC_E_CHANGED_MODE, WPARAM,
         },
+        Graphics::Gdi::{
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+            MonitorFromWindow,
+        },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             Com::{
@@ -35,10 +46,11 @@ use windows::{
                 CoUninitialize,
             },
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-                IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+                CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+                GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+                SetClipboardData,
             },
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             ProcessStatus::K32EmptyWorkingSet,
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
@@ -55,13 +67,17 @@ use windows::{
                 CUIAutomation, IUIAutomation, IUIAutomationTextPattern,
                 SupportedTextSelection_None, UIA_TextPatternId,
             },
-            HiDpi::GetDpiForWindow,
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
                 SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
                 VK_SHIFT, VK_V,
             },
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW},
+            Shell::{
+                DefSubclassProc, NIF_INFO, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+                NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+                ShellExecuteW,
+            },
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
                 GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
@@ -74,6 +90,12 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
+
+pub use crate::clipboard::{
+    CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshot, SnapshotCapture, SnapshotSkipReason,
+    should_restore_clipboard,
+};
+pub use crate::geometry::logical_to_physical_size;
 
 const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
@@ -98,7 +120,7 @@ pub struct WindowsHotkey {
 }
 
 /// `HotkeySpec` → `HotKey` do `global-hotkey`.
-pub fn to_hotkey(spec: &HotkeySpec) -> Result<HotKey, String> {
+pub fn to_hotkey(spec: &HotkeySpec) -> Result<HotKey, HotkeyError> {
     let mut mods = Modifiers::empty();
     for (on, flag) in [
         (spec.ctrl, Modifiers::CONTROL),
@@ -119,14 +141,15 @@ pub fn to_hotkey(spec: &HotkeySpec) -> Result<HotKey, String> {
         "Right" => "ArrowRight".to_string(),
         other => other.to_string(),
     };
-    let code = Code::from_str(&name).map_err(|_| format!("tecla não suportada: {}", spec.key))?;
+    let code = Code::from_str(&name).map_err(|_| HotkeyError::UnsupportedKey(spec.key.clone()))?;
     Ok(HotKey::new(Some(mods), code))
 }
 
 impl WindowsHotkey {
-    pub fn new() -> Result<Self, String> {
-        let manager = GlobalHotKeyManager::new()
-            .map_err(|e| format!("could not initialize global hotkey manager: {e}"))?;
+    pub fn new() -> Result<Self, HotkeyError> {
+        let manager = GlobalHotKeyManager::new().map_err(|e| HotkeyError::ManagerInit {
+            detail: Some(e.to_string()),
+        })?;
         Ok(Self {
             manager,
             active_id: Arc::new(AtomicU32::new(0)),
@@ -144,10 +167,14 @@ impl WindowsHotkey {
     }
 
     /// Registra `requested`; se estiver ocupado, cai em `Ctrl+Alt+P` e devolve um aviso para a UI.
-    pub fn register(&self, requested: &HotkeySpec) -> Result<HotkeyOutcome, String> {
+    pub fn register(&self, requested: &HotkeySpec) -> Result<HotkeyOutcome, HotkeyError> {
         register_with_fallback(requested, |spec| {
             let hotkey = to_hotkey(spec)?;
-            self.manager.register(hotkey).map_err(|e| e.to_string())?;
+            self.manager
+                .register(hotkey)
+                .map_err(|e| HotkeyError::RegistrationFailed {
+                    detail: Some(e.to_string()),
+                })?;
             let mut slot = self.registered.lock().unwrap();
             if let Some(old) = slot.replace(hotkey) {
                 let _ = self.manager.unregister(old);
@@ -162,7 +189,7 @@ impl WindowsHotkey {
     /// Troca o atalho ativo por `requested` sem reiniciar: desregistra o anterior, registra o novo
     /// e, se estiver ocupado por outro programa, devolve o anterior ao lugar e retorna o erro (sem
     /// cair na reserva: quem pediu precisa saber que o atalho escolhido não ficou ativo).
-    pub fn rebind(&self, requested: &HotkeySpec) -> Result<HotkeySpec, String> {
+    pub fn rebind(&self, requested: &HotkeySpec) -> Result<HotkeySpec, HotkeyError> {
         let next = to_hotkey(requested)?;
         let mut slot = self.registered.lock().unwrap();
         let previous = *slot;
@@ -172,7 +199,13 @@ impl WindowsHotkey {
             |old| {
                 let _ = self.manager.unregister(*old);
             },
-            |key| self.manager.register(*key).map_err(|e| e.to_string()),
+            |key| {
+                self.manager
+                    .register(*key)
+                    .map_err(|e| HotkeyError::RegistrationFailed {
+                        detail: Some(e.to_string()),
+                    })
+            },
         )?;
         *slot = Some(next);
         self.active_id.store(next.id(), Ordering::Relaxed);
@@ -198,14 +231,16 @@ pub struct WindowsTray {
 }
 
 impl WindowsTray {
-    pub fn new(labels: &TrayLabels) -> Result<Self, String> {
+    pub fn new(labels: &TrayLabels) -> Result<Self, TrayError> {
         let menu = Menu::new();
         let open = MenuItem::with_id(TRAY_OPEN_ID, &labels.open, true, None);
         let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, &labels.toggle, true, None);
         let mini = MenuItem::with_id(TRAY_MINI_ID, &labels.mini, true, None);
         let exit = MenuItem::with_id(TRAY_EXIT_ID, &labels.exit, true, None);
         menu.append_items(&[&open, &toggle, &mini, &exit])
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| TrayError::MenuBuildFailed {
+                detail: Some(e.to_string()),
+            })?;
 
         // An opaque blue tile with a white prompt chevron and cursor.
         let mut rgba = Vec::new();
@@ -220,7 +255,9 @@ impl WindowsTray {
                 });
             }
         }
-        let icon = Icon::from_rgba(rgba, 16, 16).map_err(|e| e.to_string())?;
+        let icon = Icon::from_rgba(rgba, 16, 16).map_err(|e| TrayError::IconCreationFailed {
+            detail: Some(e.to_string()),
+        })?;
         let tray = TrayIconBuilder::new()
             .with_id(TRAY_ID)
             .with_icon(icon)
@@ -228,7 +265,9 @@ impl WindowsTray {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
-            .map_err(|e| format!("could not create system tray icon: {e}"))?;
+            .map_err(|e| TrayError::TrayCreationFailed {
+                detail: Some(e.to_string()),
+            })?;
         Ok(Self {
             _tray: tray,
             open,
@@ -312,22 +351,22 @@ impl WindowsPasteBack {
         HWND(self.previous as *mut _)
     }
 
-    pub fn validate_target(&self) -> Result<(), String> {
+    pub fn validate_target(&self) -> Result<(), PasteError> {
         if self.previous == 0 {
-            return Err("nenhuma janela anterior disponível".into());
+            return Err(PasteError::NoPreviousWindow);
         }
         if !unsafe { IsWindow(Some(self.previous())) }.as_bool() {
-            return Err("a janela anterior foi fechada ou é inválida".into());
+            return Err(PasteError::PreviousWindowClosed);
         }
         Ok(())
     }
 
-    pub fn restore_focus(&self) -> Result<(), String> {
+    pub fn restore_focus(&self) -> Result<(), PasteError> {
         self.validate_target()?;
         let hwnd = self.previous();
         unsafe {
             if GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd).as_bool() {
-                return Err("o Windows não permitiu reativar a janela anterior".into());
+                return Err(PasteError::RestoreFocusDenied);
             }
         }
         Ok(())
@@ -348,14 +387,14 @@ impl WindowsPasteBack {
     }
 
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
-    pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), String> {
+    pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), PasteError> {
         self.validate_target()?;
         if self.is_target_elevated() {
-            return Err(ELEVATED_TARGET.into());
+            return Err(PasteError::ElevatedTarget);
         }
         unsafe {
             if GetForegroundWindow() != self.previous() {
-                return Err("o foco saiu da janela anterior antes da colagem".into());
+                return Err(PasteError::FocusLostBeforePaste);
             }
             let inputs: Vec<INPUT> = match mode {
                 PasteMode::CtrlV => vec![
@@ -374,10 +413,7 @@ impl WindowsPasteBack {
                 ],
             };
             if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
-                return Err(format!(
-                    "o Windows não enviou todo o atalho {}",
-                    mode.label()
-                ));
+                return Err(PasteError::SendInputIncomplete { mode });
             }
         }
         Ok(())
@@ -457,9 +493,13 @@ impl WindowsPasteBack {
         if !keys_released || !self.is_foreground() {
             return None;
         }
-        let owner = self.previous;
+        // Snapshot multi-formato antes do Ctrl+C simulado. Se o clipboard contém payload grande
+        // demais ou formato não serializável, pulamos a captura destrutiva para não perder dados.
+        let snapshot = match capture_clipboard_snapshot() {
+            SnapshotCapture::Captured(snapshot) => snapshot,
+            SnapshotCapture::Unsafe(_) => return None,
+        };
         let before = clipboard_sequence_number();
-        let previous_text = read_clipboard_text();
         let inputs = [
             key(VK_CONTROL, false),
             key(VK_C, false),
@@ -480,9 +520,10 @@ impl WindowsPasteBack {
         if !updated {
             return None; // nada selecionado ou cancelado antes do clipboard mudar
         }
+        let after_copy_seq = clipboard_sequence_number();
         let captured = read_clipboard_text().and_then(|t| normalize_selected_text(&t));
-        if let Some(old) = previous_text {
-            let _ = copy_to_clipboard(owner, &old);
+        if !snapshot.is_empty() {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snapshot, after_copy_seq);
         }
         if cancelled.load(Ordering::Relaxed) {
             return None;
@@ -549,9 +590,6 @@ impl Drop for ComGuard {
     }
 }
 
-const ELEVATED_TARGET: &str = "a janela de destino roda como administrador e o Windows bloqueia a colagem automática; \
-     o texto está na área de transferência, cole com Ctrl+V";
-
 fn process_elevated(process: HANDLE) -> bool {
     unsafe {
         let mut token = HANDLE::default();
@@ -596,11 +634,11 @@ pub fn is_window_elevated(hwnd: HWND) -> bool {
     }
 }
 
-pub fn activate_editor(handle: isize) -> Result<(), String> {
+pub fn activate_editor(handle: isize) -> Result<(), WindowError> {
     let window = HWND(handle as *mut _);
     unsafe {
         if !IsWindow(Some(window)).as_bool() {
-            return Err("a janela do PromptLens foi fechada".into());
+            return Err(WindowError::WindowClosed);
         }
         if IsIconic(window).as_bool() {
             let _ = ShowWindowAsync(window, SW_RESTORE);
@@ -626,7 +664,7 @@ pub fn activate_editor(handle: isize) -> Result<(), String> {
             }
         }
     }
-    Err("o Windows não permitiu trazer o PromptLens para frente".into())
+    Err(WindowError::ActivationDenied)
 }
 
 const OPEN_CLIPBOARD_ATTEMPTS: usize = 10;
@@ -657,14 +695,16 @@ fn retry_open_clipboard<E>(
     Err(last_error.expect("attempts is at least 1"))
 }
 
-fn open_clipboard_with_retry(owner: isize) -> Result<(), String> {
+fn open_clipboard_with_retry(owner: isize) -> Result<(), ClipboardError> {
     let hwnd = clipboard_owner(owner);
     retry_open_clipboard(
         OPEN_CLIPBOARD_ATTEMPTS,
         || unsafe { OpenClipboard(hwnd) },
         || std::thread::sleep(OPEN_CLIPBOARD_RETRY_DELAY),
     )
-    .map_err(|e| format!("OpenClipboard: {e}"))
+    .map_err(|e| ClipboardError::OpenFailed {
+        detail: Some(e.to_string()),
+    })
 }
 
 pub fn clipboard_sequence_number() -> u32 {
@@ -714,20 +754,22 @@ fn ensure_copy_owner(owner: isize) -> (isize, TempClipboardOwner) {
     (foreground, TempClipboardOwner(None))
 }
 
-pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
+pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), ClipboardError> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let (resolved_owner, _owner_guard) = ensure_copy_owner(owner);
     unsafe {
         open_clipboard_with_retry(resolved_owner)?;
         let result = (|| {
-            let handle = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>())
-                .map_err(|e| format!("GlobalAlloc: {e}"))?;
+            let handle =
+                GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>()).map_err(|e| {
+                    ClipboardError::AllocationFailed {
+                        detail: Some(e.to_string()),
+                    }
+                })?;
             let ptr = GlobalLock(handle);
             if ptr.is_null() {
                 let _ = GlobalFree(Some(handle));
-                return Err(
-                    "GlobalLock: falha ao preparar o texto da área de transferência".into(),
-                );
+                return Err(ClipboardError::LockFailed);
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
             let _ = GlobalUnlock(handle);
@@ -736,19 +778,148 @@ pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
                 .and_then(|()| SetClipboardData(CF_UNICODETEXT, Some(HANDLE(handle.0))).map(|_| ()))
             {
                 let _ = GlobalFree(Some(handle));
-                return Err(format!("falha ao copiar o texto: {error}"));
+                return Err(ClipboardError::WriteFailed {
+                    detail: Some(error.to_string()),
+                });
             }
             Ok(())
         })();
-        let close = CloseClipboard().map_err(|e| format!("CloseClipboard: {e}"));
+        let close = CloseClipboard().map_err(|e| ClipboardError::CloseFailed {
+            detail: Some(e.to_string()),
+        });
         result.and(close)
+    }
+}
+
+/// Captura todos os formatos memory-backed (HGLOBAL) da área de transferência do Windows até o
+/// limite padrão de [`CLIPBOARD_SNAPSHOT_MAX_BYTES`] (32 MiB).
+pub fn capture_clipboard_snapshot() -> SnapshotCapture {
+    capture_clipboard_snapshot_with_limit(CLIPBOARD_SNAPSHOT_MAX_BYTES)
+}
+
+/// Captura um [`ClipboardSnapshot`] respeitando `max_bytes` no total entre todos os formatos.
+pub fn capture_clipboard_snapshot_with_limit(max_bytes: usize) -> SnapshotCapture {
+    unsafe {
+        if open_clipboard_with_retry(0).is_err() {
+            return SnapshotCapture::Unsafe(SnapshotSkipReason::ClipboardUnavailable);
+        }
+        let outcome = {
+            let mut builder = ClipboardSnapshotBuilder::new(max_bytes);
+            let mut format = 0u32;
+            loop {
+                format = EnumClipboardFormats(format);
+                if format == 0 {
+                    break;
+                }
+                match classify_clipboard_format(format) {
+                    ClipboardFormatKind::SynthesizableNonHGlobal => {
+                        builder.record_synthesizable_non_hglobal();
+                        continue;
+                    }
+                    ClipboardFormatKind::UnsupportedNonHGlobal => {
+                        builder.record_unsupported_non_hglobal();
+                        continue;
+                    }
+                    ClipboardFormatKind::MemoryBacked => {}
+                }
+                let Ok(handle) = GetClipboardData(format) else {
+                    builder.record_unreadable();
+                    continue;
+                };
+                if handle.0.is_null() {
+                    builder.record_unreadable();
+                    continue;
+                }
+                let global = HGLOBAL(handle.0);
+                let size = GlobalSize(global);
+                if size == 0 {
+                    builder.record_unreadable();
+                    continue;
+                }
+                if !builder.can_fit(size) {
+                    builder.record_budget_exceeded();
+                    break;
+                }
+                let ptr = GlobalLock(global);
+                if ptr.is_null() {
+                    builder.record_unreadable();
+                    continue;
+                }
+                let data = std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec();
+                let _ = GlobalUnlock(global);
+                if !builder.push_entry(format, data) {
+                    break;
+                }
+            }
+            builder.finish()
+        };
+        let _ = CloseClipboard();
+        outcome
+    }
+}
+
+/// Restaura todos os formatos de `snapshot` em uma única transação `OpenClipboard`, somente se
+/// `GetClipboardSequenceNumber()` ainda coincidir com `expected_sequence`.
+/// Retorna `Ok(true)` quando restaurou, `Ok(false)` quando pulou por mudança concorrente.
+pub fn restore_clipboard_snapshot_if_unchanged(
+    owner: isize,
+    snapshot: &ClipboardSnapshot,
+    expected_sequence: u32,
+) -> Result<bool, ClipboardError> {
+    if !should_restore_clipboard(expected_sequence, clipboard_sequence_number()) {
+        return Ok(false);
+    }
+    let (resolved_owner, _owner_guard) = ensure_copy_owner(owner);
+    unsafe {
+        open_clipboard_with_retry(resolved_owner)?;
+        let result = (|| {
+            // Revalida sob o lock do clipboard para eliminar corrida entre a leitura e o OpenClipboard.
+            if !should_restore_clipboard(expected_sequence, GetClipboardSequenceNumber()) {
+                return Ok(false);
+            }
+            EmptyClipboard().map_err(|e| ClipboardError::WriteFailed {
+                detail: Some(format!("EmptyClipboard: {e}")),
+            })?;
+            for entry in snapshot.entries() {
+                let handle = GlobalAlloc(GMEM_MOVEABLE, entry.data.len()).map_err(|e| {
+                    ClipboardError::AllocationFailed {
+                        detail: Some(e.to_string()),
+                    }
+                })?;
+                let ptr = GlobalLock(handle);
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(handle));
+                    return Err(ClipboardError::LockFailed);
+                }
+                std::ptr::copy_nonoverlapping(
+                    entry.data.as_ptr(),
+                    ptr.cast::<u8>(),
+                    entry.data.len(),
+                );
+                let _ = GlobalUnlock(handle);
+                if let Err(error) = SetClipboardData(entry.format, Some(HANDLE(handle.0))) {
+                    let _ = GlobalFree(Some(handle));
+                    return Err(ClipboardError::WriteFailed {
+                        detail: Some(format!("SetClipboardData({}): {error}", entry.format)),
+                    });
+                }
+            }
+            Ok(true)
+        })();
+        let close = CloseClipboard().map_err(|e| ClipboardError::CloseFailed {
+            detail: Some(e.to_string()),
+        });
+        match (result, close) {
+            (Ok(restored), Ok(())) => Ok(restored),
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(err)) => Err(err),
+        }
     }
 }
 
 /// Texto atual da área de transferência (`CF_UNICODETEXT`), com algumas tentativas porque outro
 /// programa pode estar com o clipboard aberto.
 pub fn read_clipboard_text() -> Option<String> {
-    const CF_UNICODETEXT: u32 = 13;
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return None;
@@ -784,10 +955,117 @@ pub fn paste_keys_released() -> bool {
     .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
 }
 
+/// Informações do monitor ativo: handle Win32 (`0` no fallback `SPI_GETWORKAREA`), área de
+/// trabalho útil (`rcWork`, sem a barra de tarefas) em pixels físicos e DPI efetivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveMonitor {
+    pub handle: isize,
+    pub work_area: Rect,
+    pub dpi: u32,
+}
+
+impl ActiveMonitor {
+    pub fn scale_factor(&self) -> f32 {
+        scale_factor_from_dpi(self.dpi)
+    }
+
+    pub fn display_id(&self) -> Option<u64> {
+        (self.handle != 0).then_some(self.handle as usize as u64)
+    }
+}
+
+fn monitor_from_valid_window(hwnd: isize) -> Option<HMONITOR> {
+    if hwnd == 0 {
+        return None;
+    }
+    let window = HWND(hwnd as *mut _);
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() || IsIconic(window).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        (!monitor.is_invalid()).then_some(monitor)
+    }
+}
+
+fn monitor_from_cursor_point((x, y): (i32, i32)) -> Option<HMONITOR> {
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    (!monitor.is_invalid()).then_some(monitor)
+}
+
+fn monitor_work_area(monitor: HMONITOR) -> Option<Rect> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let rc = info.rcWork;
+    Some(Rect::new(
+        rc.left,
+        rc.top,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+    ))
+}
+
+fn monitor_dpi(monitor: HMONITOR, fallback_hwnd: isize) -> u32 {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+        && dpi_x > 0
+    {
+        return dpi_x;
+    }
+    fallback_window_dpi(fallback_hwnd)
+}
+
+fn fallback_window_dpi(hwnd: isize) -> u32 {
+    if hwnd != 0 {
+        let window = HWND(hwnd as *mut _);
+        if unsafe { IsWindow(Some(window)) }.as_bool() {
+            let dpi = unsafe { GetDpiForWindow(window) };
+            if dpi > 0 {
+                return dpi;
+            }
+        }
+    }
+    STANDARD_DPI
+}
+
+/// Resolve o monitor ativo (janela anterior → cursor → janela do PromptLens → `SPI_GETWORKAREA`)
+/// e devolve sua área de trabalho útil (`rcWork`) e DPI efetivo (`GetDpiForMonitor`).
+pub fn active_monitor(previous_hwnd: isize, app_hwnd: isize) -> Result<ActiveMonitor, WindowError> {
+    let resolved = resolve_active_monitor(
+        (previous_hwnd != 0).then_some(previous_hwnd),
+        cursor_pos(),
+        (app_hwnd != 0).then_some(app_hwnd),
+        monitor_from_valid_window,
+        monitor_from_cursor_point,
+    );
+    if let Some(monitor) = resolved
+        && let Some(work_area) = monitor_work_area(monitor)
+    {
+        let dpi = monitor_dpi(monitor, app_hwnd);
+        return Ok(ActiveMonitor {
+            handle: monitor.0 as isize,
+            work_area,
+            dpi,
+        });
+    }
+    let (x, y, w, h) = work_area_rect()?;
+    Ok(ActiveMonitor {
+        handle: 0,
+        work_area: Rect::new(x, y, w, h),
+        dpi: fallback_window_dpi(app_hwnd),
+    })
+}
+
 /// Área de trabalho útil do monitor principal (sem a barra de tarefas), em pixels físicos.
 /// Devolve `(esquerda, topo, largura, altura)`; o app é DPI-aware, então é a mesma unidade de
 /// `GetCursorPos`/`GetWindowRect`.
-pub fn work_area_rect() -> Result<(i32, i32, i32, i32), String> {
+pub fn work_area_rect() -> Result<(i32, i32, i32, i32), WindowError> {
     let mut rect = RECT::default();
     unsafe {
         SystemParametersInfoW(
@@ -796,7 +1074,9 @@ pub fn work_area_rect() -> Result<(i32, i32, i32, i32), String> {
             Some(&mut rect as *mut RECT as *mut _),
             Default::default(),
         )
-        .map_err(|e| format!("área de trabalho indisponível: {e}"))?;
+        .map_err(|e| WindowError::WorkAreaUnavailable {
+            detail: Some(e.to_string()),
+        })?;
     }
     Ok((
         rect.left,
@@ -807,30 +1087,33 @@ pub fn work_area_rect() -> Result<(i32, i32, i32, i32), String> {
 }
 
 /// Converte o tamanho da área desenhável em tamanho externo para SetWindowPos.
-fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), String> {
+fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), WindowError> {
     let mut outer = RECT::default();
     let mut client = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut outer).and_then(|_| GetClientRect(hwnd, &mut client)) }
-        .map_err(|error| format!("não foi possível medir a janela: {error}"))?;
+        .map_err(|error| WindowError::MeasureFailed {
+            detail: Some(error.to_string()),
+        })?;
     let insets_x = (outer.right - outer.left) - (client.right - client.left);
     let insets_y = (outer.bottom - outer.top) - (client.bottom - client.top);
     Ok((width + insets_x, height + insets_y))
 }
 
-/// Encaixa a janela `hwnd` no `corner` da área de trabalho com área interna de `width_px × height_px` físicos,
-/// `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`. Não rouba o foco.
+/// Encaixa a janela `hwnd` no `corner` da área de trabalho `work_area` com área interna de
+/// `width_px × height_px` físicos, `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou
+/// `HWND_NOTOPMOST`. Não rouba o foco.
 pub fn position_window_corner(
     hwnd: isize,
+    work_area: Rect,
     corner: Corner,
     width_px: i32,
     height_px: i32,
     margin_px: i32,
     topmost: bool,
-) -> Result<(), String> {
-    let (x, y, w, h) = work_area_rect()?;
+) -> Result<(), WindowError> {
     let window = HWND(hwnd as *mut _);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = corner_rect(Rect::new(x, y, w, h), corner, width, height, margin_px);
+    let rect = corner_rect(work_area, corner, width, height, margin_px);
     unsafe {
         SetWindowPos(
             window,
@@ -847,17 +1130,23 @@ pub fn position_window_corner(
             // impõe a largura mínima da moldura e desloca a aba para fora do canto.
             SWP_NOACTIVATE | SWP_NOSENDCHANGING,
         )
-        .map_err(|e| format!("não foi possível posicionar a janela: {e}"))
+        .map_err(|e| WindowError::PositionFailed {
+            detail: Some(e.to_string()),
+        })
     }
 }
 
-/// Centraliza a janela com área interna de `width_px × height_px` e tira o "sempre por cima"
-/// (saída do Modo Mini para o Flutuante/Workbench).
-pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), String> {
-    let (x, y, w, h) = work_area_rect()?;
+/// Centraliza a janela na área de trabalho `work_area` com área interna de `width_px × height_px`
+/// e tira o "sempre por cima" (saída do Modo Mini para o Flutuante/Workbench).
+pub fn center_window(
+    hwnd: isize,
+    work_area: Rect,
+    width_px: i32,
+    height_px: i32,
+) -> Result<(), WindowError> {
     let window = HWND(hwnd as *mut _);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = centered_rect(Rect::new(x, y, w, h), width, height);
+    let rect = centered_rect(work_area, width, height);
     unsafe {
         SetWindowPos(
             window,
@@ -868,7 +1157,9 @@ pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), S
             rect.height,
             SWP_NOACTIVATE,
         )
-        .map_err(|e| format!("não foi possível centralizar a janela: {e}"))
+        .map_err(|e| WindowError::PositionFailed {
+            detail: Some(e.to_string()),
+        })
     }
 }
 
@@ -876,7 +1167,7 @@ const MIN_SIZE_SUBCLASS_ID: usize = 1;
 
 /// Define o tamanho mínimo da área cliente (pixels lógicos) para o redimensionamento; `(0, 0)`
 /// remove o piso. Pode ser chamada de novo a qualquer momento, na thread dona da janela.
-pub fn set_window_min_size(hwnd: isize, width: u16, height: u16) -> Result<(), String> {
+pub fn set_window_min_size(hwnd: isize, width: u16, height: u16) -> Result<(), WindowError> {
     let data = (usize::from(width) << 16) | usize::from(height);
     let installed = unsafe {
         SetWindowSubclass(
@@ -889,7 +1180,7 @@ pub fn set_window_min_size(hwnd: isize, width: u16, height: u16) -> Result<(), S
     if installed.as_bool() {
         Ok(())
     } else {
-        Err("não foi possível definir o tamanho mínimo da janela".into())
+        Err(WindowError::MinSizeFailed)
     }
 }
 
@@ -981,19 +1272,16 @@ fn on_path(name: &str) -> bool {
 pub struct WindowsTerminalLauncher;
 
 impl TerminalLauncher for WindowsTerminalLauncher {
-    fn launch(&self, request: &LaunchRequest) -> Result<(), String> {
+    fn launch(&self, request: &LaunchRequest) -> Result<(), TerminalLaunchError> {
         use std::os::windows::process::CommandExt;
         if let Some(dir) = &request.dir
             && !dir.is_dir()
         {
-            return Err(format!(
-                "pasta do projeto não encontrada: {}",
-                dir.display()
-            ));
+            return Err(TerminalLaunchError::ProjectDirNotFound(dir.clone()));
         }
         let prompt_file = write_prompt_file(&request.prompt)?;
         let plans = plan_launch(request, &prompt_file, &on_path);
-        let mut last = String::from("nenhum terminal disponível");
+        let mut last = TerminalLaunchError::NoTerminalAvailable;
         for plan in plans {
             let mut cmd = std::process::Command::new(&plan.program);
             cmd.args(&plan.args);
@@ -1007,7 +1295,12 @@ impl TerminalLauncher for WindowsTerminalLauncher {
             });
             match cmd.spawn() {
                 Ok(_) => return Ok(()),
-                Err(e) => last = format!("{}: {e}", plan.program),
+                Err(e) => {
+                    last = TerminalLaunchError::SpawnFailed {
+                        program: plan.program,
+                        detail: Some(e.to_string()),
+                    };
+                }
             }
         }
         let _ = std::fs::remove_file(&prompt_file);
@@ -1017,9 +1310,11 @@ impl TerminalLauncher for WindowsTerminalLauncher {
 
 /// Grava o prompt em `%TEMP%\promptlens-launch\` (o script do terminal lê e apaga o arquivo) e
 /// remove restos com mais de uma hora.
-fn write_prompt_file(prompt: &str) -> Result<PathBuf, String> {
+fn write_prompt_file(prompt: &str) -> Result<PathBuf, TerminalLaunchError> {
     let dir = std::env::temp_dir().join("promptlens-launch");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("pasta temporária: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| TerminalLaunchError::TempDirFailed {
+        detail: Some(e.to_string()),
+    })?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let stale = std::time::Duration::from_secs(3600);
         for entry in entries.flatten() {
@@ -1037,23 +1332,130 @@ fn write_prompt_file(prompt: &str) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let path = dir.join(format!("prompt-{}-{nanos}.txt", std::process::id()));
-    std::fs::write(&path, prompt).map_err(|e| format!("prompt temporário: {e}"))?;
+    std::fs::write(&path, prompt).map_err(|e| TerminalLaunchError::PromptFileWriteFailed {
+        detail: Some(e.to_string()),
+    })?;
     Ok(path)
+}
+
+const NOTIFY_CLEANUP_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
+static NEXT_NOTIFY_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Codifica `text` em UTF-16 dentro de um buffer fixo terminado em NUL, sem cortar pares substitutos.
+fn encode_wide_fixed<const N: usize>(text: &str) -> [u16; N] {
+    let mut out = [0u16; N];
+    if N <= 1 {
+        return out;
+    }
+    let max_units = N - 1;
+    let mut pos = 0;
+    for ch in text.chars() {
+        let mut buf = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut buf);
+        if pos + encoded.len() > max_units {
+            break;
+        }
+        out[pos..pos + encoded.len()].copy_from_slice(encoded);
+        pos += encoded.len();
+    }
+    out
+}
+
+fn build_notify_icon_data(hwnd: HWND, id: u32, title: &str, body: &str) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: id,
+        uFlags: NIF_INFO | NIF_TIP,
+        szTip: encode_wide_fixed::<128>("PromptLens"),
+        szInfo: encode_wide_fixed::<256>(body),
+        szInfoTitle: encode_wide_fixed::<64>(title),
+        dwInfoFlags: NIIF_WARNING,
+        ..Default::default()
+    }
+}
+
+/// Envia notificações do Windows via `Shell_NotifyIconW` sem bloquear a thread de UI.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsNotifier;
+
+impl WindowsNotifier {
+    fn notify_with_cleanup_delay(
+        &self,
+        title: &str,
+        body: &str,
+        cleanup_delay: std::time::Duration,
+    ) -> Result<(), String> {
+        let title = title.to_string();
+        let body = body.to_string();
+        let id = NEXT_NOTIFY_ID.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("promptlens-notify".into())
+            .spawn(move || {
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        w!("STATIC"),
+                        w!(""),
+                        WINDOW_STYLE(0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                let hwnd = match hwnd {
+                    Ok(hwnd) => hwnd,
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("CreateWindowExW: {e}")));
+                        return;
+                    }
+                };
+                let data = build_notify_icon_data(hwnd, id, &title, &body);
+                let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() };
+                if !added {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    let _ = tx.send(Err("Shell_NotifyIconW(NIM_ADD) falhou".into()));
+                    return;
+                }
+                let _ = tx.send(Ok(()));
+                if !cleanup_delay.is_zero() {
+                    std::thread::sleep(cleanup_delay);
+                }
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+                    let _ = DestroyWindow(hwnd);
+                }
+            })
+            .map_err(|e| format!("não foi possível criar thread de notificação: {e}"))?;
+        rx.recv()
+            .map_err(|_| "thread de notificação encerrou inesperadamente".to_string())?
+    }
+}
+
+impl Notifier for WindowsNotifier {
+    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+        self.notify_with_cleanup_delay(title, body, NOTIFY_CLEANUP_DELAY)
+    }
 }
 
 /// Abre arquivos no VS Code/Cursor (`-g caminho:linha`) ou no editor padrão do Windows.
 pub struct WindowsFileOpener;
 
 impl FileOpener for WindowsFileOpener {
-    fn open(&self, request: &OpenRequest) -> Result<(), String> {
+    fn open(&self, request: &OpenRequest) -> Result<(), FileOpenError> {
         use std::os::windows::process::CommandExt;
         if !request.path.exists() {
-            return Err(format!(
-                "arquivo não encontrado: {}",
-                request.path.display()
-            ));
+            return Err(FileOpenError::FileNotFound(request.path.clone()));
         }
-        let mut last = String::new();
+        let mut last = None;
         for plan in plan_open(request) {
             match plan {
                 OpenPlan::Program { program, args } => {
@@ -1061,7 +1463,12 @@ impl FileOpener for WindowsFileOpener {
                     cmd.args(&args).creation_flags(CREATE_NO_WINDOW);
                     match cmd.spawn() {
                         Ok(_) => return Ok(()),
-                        Err(e) => last = format!("{program}: {e}"),
+                        Err(e) => {
+                            last = Some(FileOpenError::EditorLaunchFailed {
+                                program,
+                                detail: Some(e.to_string()),
+                            });
+                        }
                     }
                 }
                 OpenPlan::SystemDefault(path) => {
@@ -1085,17 +1492,23 @@ impl FileOpener for WindowsFileOpener {
                     if result.0 as usize > 32 {
                         return Ok(());
                     }
-                    last = format!("ShellExecute falhou (código {})", result.0 as usize);
+                    last = Some(FileOpenError::SystemDefaultFailed {
+                        code: result.0 as usize,
+                    });
                 }
             }
         }
-        Err(last)
+        Err(last.unwrap_or(FileOpenError::SystemDefaultFailed { code: 0 }))
     }
 }
 
 /// Lê um valor string do Registro do Windows (`REG_SZ` / `REG_EXPAND_SZ`).
 /// Retorna `Ok(None)` quando a subchave ou o valor não existem (`ERROR_FILE_NOT_FOUND`).
-fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Option<String>, String> {
+fn query_registry_string(
+    root: HKEY,
+    subkey: &[u16],
+    name: &str,
+) -> Result<Option<String>, AutostartError> {
     let mut key = HKEY::default();
     let open_status = unsafe {
         RegOpenKeyExW(
@@ -1109,7 +1522,11 @@ fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Optio
     if open_status.0 == 2 {
         return Ok(None); // ERROR_FILE_NOT_FOUND
     }
-    open_status.ok().map_err(|e| format!("registro: {e}"))?;
+    open_status
+        .ok()
+        .map_err(|e| AutostartError::RegistryOpenFailed {
+            detail: Some(e.to_string()),
+        })?;
 
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut len = 0u32;
@@ -1121,7 +1538,9 @@ fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Optio
         }
         if let Err(e) = probe.ok() {
             let _ = RegCloseKey(key);
-            return Err(format!("registro: {e}"));
+            return Err(AutostartError::RegistryReadFailed {
+                detail: Some(e.to_string()),
+            });
         }
         if len == 0 {
             let _ = RegCloseKey(key);
@@ -1147,7 +1566,11 @@ fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Optio
     unsafe {
         let _ = RegCloseKey(key);
     }
-    result.map(Some).map_err(|e| format!("registro: {e}"))
+    result
+        .map(Some)
+        .map_err(|e| AutostartError::RegistryReadFailed {
+            detail: Some(e.to_string()),
+        })
 }
 
 /// Lê os valores brutos de `Path` do usuário (`HKCU\Environment`) e da máquina
@@ -1196,7 +1619,7 @@ impl RegistryRunKey {
         &self,
         access: windows::Win32::System::Registry::REG_SAM_FLAGS,
         create: bool,
-    ) -> Result<Option<HKEY>, String> {
+    ) -> Result<Option<HKEY>, AutostartError> {
         let mut key = HKEY::default();
         let status = unsafe {
             if create {
@@ -1224,20 +1647,24 @@ impl RegistryRunKey {
         if status.0 == 2 {
             return Ok(None); // ERROR_FILE_NOT_FOUND
         }
-        status.ok().map_err(|e| format!("registro: {e}"))?;
+        status
+            .ok()
+            .map_err(|e| AutostartError::RegistryOpenFailed {
+                detail: Some(e.to_string()),
+            })?;
         Ok(Some(key))
     }
 }
 
 impl RunKeyStore for RegistryRunKey {
-    fn get(&self, name: &str) -> Result<Option<String>, String> {
+    fn get(&self, name: &str) -> Result<Option<String>, AutostartError> {
         query_registry_string(HKEY_CURRENT_USER, &self.subkey, name)
     }
 
-    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+    fn set(&self, name: &str, value: &str) -> Result<(), AutostartError> {
         let key = self
             .open(KEY_SET_VALUE, true)?
-            .ok_or("registro: chave indisponível")?;
+            .ok_or(AutostartError::RegistryKeyUnavailable)?;
         let wide_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let data: Vec<u8> = value
             .encode_utf16()
@@ -1249,10 +1676,14 @@ impl RunKeyStore for RegistryRunKey {
         unsafe {
             let _ = RegCloseKey(key);
         }
-        status.ok().map_err(|e| format!("registro: {e}"))
+        status
+            .ok()
+            .map_err(|e| AutostartError::RegistryWriteFailed {
+                detail: Some(e.to_string()),
+            })
     }
 
-    fn remove(&self, name: &str) -> Result<(), String> {
+    fn remove(&self, name: &str) -> Result<(), AutostartError> {
         let Some(key) = self.open(KEY_SET_VALUE, false)? else {
             return Ok(());
         };
@@ -1264,7 +1695,11 @@ impl RunKeyStore for RegistryRunKey {
         if status.0 == 2 {
             return Ok(());
         }
-        status.ok().map_err(|e| format!("registro: {e}"))
+        status
+            .ok()
+            .map_err(|e| AutostartError::RegistryDeleteFailed {
+                detail: Some(e.to_string()),
+            })
     }
 }
 
@@ -1312,6 +1747,10 @@ mod tests {
     fn work_area_and_cursor_are_readable() {
         if let Ok((_, _, w, h)) = work_area_rect() {
             assert!(w > 0 && h > 0);
+        }
+        if let Ok(monitor) = active_monitor(0, 0) {
+            assert!(monitor.work_area.width > 0 && monitor.work_area.height > 0);
+            assert!(monitor.dpi >= STANDARD_DPI);
         }
         // Sem sessão interativa o cursor pode faltar; quando existe, cai numa coordenada finita.
         let _ = cursor_pos();
@@ -1451,7 +1890,7 @@ mod tests {
         let err = WindowsPasteBack::default()
             .paste_clipboard_with(PasteMode::CtrlV)
             .unwrap_err();
-        assert!(err.contains("nenhuma janela"));
+        assert_eq!(err, PasteError::NoPreviousWindow);
     }
 
     #[test]
@@ -1459,7 +1898,7 @@ mod tests {
         let err = WindowsPasteBack::from_hwnd(HWND(std::ptr::dangling_mut()))
             .paste_clipboard_with(PasteMode::CtrlV)
             .unwrap_err();
-        assert!(err.contains("inválida"));
+        assert_eq!(err, PasteError::PreviousWindowClosed);
     }
 
     #[test]
@@ -1513,6 +1952,57 @@ mod tests {
         assert_eq!(result, Err(OPEN_CLIPBOARD_ATTEMPTS));
         assert_eq!(attempts, OPEN_CLIPBOARD_ATTEMPTS);
         assert_eq!(sleeps, OPEN_CLIPBOARD_ATTEMPTS - 1);
+    }
+
+    #[test]
+    fn encode_wide_fixed_preserves_nul_and_surrogate_boundaries() {
+        let empty = encode_wide_fixed::<4>("");
+        assert_eq!(empty, [0, 0, 0, 0]);
+
+        let ascii = encode_wide_fixed::<6>("hello world");
+        assert_eq!(String::from_utf16_lossy(&ascii[..5]), "hello");
+        assert_eq!(ascii[5], 0);
+
+        // Emoji ocupa 2 unidades UTF-16: com limite de 3 unidades úteis (N = 4), cabe "a" + emoji
+        // (3 unidades), e não deve incluir um segundo emoji pela metade.
+        let with_emoji = encode_wide_fixed::<4>("a🚀🔥");
+        assert_eq!(String::from_utf16_lossy(&with_emoji[..3]), "a🚀");
+        assert_eq!(with_emoji[3], 0);
+
+        // Com N = 3 (2 unidades úteis), "a" ocupa 1 e "🚀" (2 unidades) não cabe sem cortar.
+        let boundary = encode_wide_fixed::<3>("a🚀");
+        assert_eq!(String::from_utf16_lossy(&boundary[..1]), "a");
+        assert_eq!(boundary[1], 0);
+        assert_eq!(boundary[2], 0);
+    }
+
+    #[test]
+    fn build_notify_icon_data_populates_shell_fields() {
+        let data = build_notify_icon_data(
+            HWND(42isize as *mut _),
+            7,
+            "PromptLens — Falha ao colar",
+            "Seu prompt está na área de transferência.",
+        );
+        assert_eq!(data.cbSize, size_of::<NOTIFYICONDATAW>() as u32);
+        assert_eq!(data.uID, 7);
+        assert_eq!(data.uFlags, NIF_INFO | NIF_TIP);
+        assert_eq!(data.dwInfoFlags, NIIF_WARNING);
+        let tip_len = data.szTip.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&data.szTip[..tip_len]),
+            "PromptLens"
+        );
+        let title_len = data.szInfoTitle.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&data.szInfoTitle[..title_len]),
+            "PromptLens — Falha ao colar"
+        );
+        let body_len = data.szInfo.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&data.szInfo[..body_len]),
+            "Seu prompt está na área de transferência."
+        );
     }
 
     #[test]
