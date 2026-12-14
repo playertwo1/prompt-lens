@@ -30,8 +30,10 @@ use promptlens_core::quick::QuickScopeFilter;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
-use promptlens_platform::traits::HotkeySpec;
-use promptlens_platform::traits::{Notifier as _, PasteMode, TerminalLauncher as _};
+use promptlens_platform::traits::{
+    HotkeyError, HotkeyParseError, HotkeySpec, Notifier as _, PasteError, PasteMode,
+    TerminalLauncher as _,
+};
 use promptlens_platform::windows::{
     ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsNotifier, WindowsPasteBack,
     WindowsTerminalLauncher, activate_editor, active_monitor, capture_clipboard_snapshot,
@@ -575,9 +577,9 @@ fn prepare_paste_clipboard_with(
     elevated: bool,
     preserve_clipboard: bool,
     capture_snapshot: impl FnOnce() -> Option<ClipboardSnapshot>,
-    copy_clipboard: impl FnOnce() -> Result<(), String>,
+    copy_clipboard: impl FnOnce() -> Result<(), promptlens_platform::traits::ClipboardError>,
     sequence_number: impl FnOnce() -> u32,
-) -> Result<(bool, Option<ClipboardBackup>), String> {
+) -> Result<(bool, Option<ClipboardBackup>), promptlens_platform::traits::ClipboardError> {
     let snapshot = (preserve_clipboard && !elevated)
         .then(capture_snapshot)
         .flatten()
@@ -595,7 +597,7 @@ fn prepare_paste_clipboard(
     owner: isize,
     text: &str,
     preserve_clipboard: bool,
-) -> Result<(bool, Option<ClipboardBackup>), String> {
+) -> Result<(bool, Option<ClipboardBackup>), PasteError> {
     prepare_paste_clipboard_with(
         previous.is_target_elevated(),
         preserve_clipboard,
@@ -606,20 +608,26 @@ fn prepare_paste_clipboard(
         || copy_to_clipboard(owner, text),
         clipboard_sequence_number,
     )
+    .map_err(PasteError::from)
 }
 
 fn restore_clipboard_with(
     backup: &ClipboardBackup,
     current_sequence: u32,
-    restore_snapshot: impl FnOnce(&ClipboardSnapshot, u32) -> Result<bool, String>,
-) -> Result<(), String> {
+    restore_snapshot: impl FnOnce(
+        &ClipboardSnapshot,
+        u32,
+    ) -> Result<bool, promptlens_platform::traits::ClipboardError>,
+) -> Result<(), promptlens_platform::traits::ClipboardError> {
     if let Some(snapshot) = clipboard_restore_snapshot(Some(backup), current_sequence) {
         let _ = restore_snapshot(snapshot, backup.expected_sequence)?;
     }
     Ok(())
 }
 
-fn restore_clipboard_if_unchanged(backup: &ClipboardBackup) -> Result<(), String> {
+fn restore_clipboard_if_unchanged(
+    backup: &ClipboardBackup,
+) -> Result<(), promptlens_platform::traits::ClipboardError> {
     restore_clipboard_with(
         backup,
         clipboard_sequence_number(),
@@ -662,16 +670,16 @@ pub fn request_paste_reopen(request: PasteReopenRequest) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupWarning {
     InvalidHotkey {
-        error: String,
+        error: HotkeyParseError,
         fallback: String,
     },
     HotkeyFallback {
         requested: String,
         active: String,
-        error: String,
+        error: HotkeyError,
     },
     HotkeyFailed {
-        error: String,
+        error: HotkeyError,
     },
     ClipboardRestoreFailed {
         error: String,
@@ -681,25 +689,15 @@ pub enum StartupWarning {
 impl StartupWarning {
     pub fn format(&self, lang: Lang) -> String {
         match self {
-            Self::InvalidHotkey { error, fallback } => trx(
-                lang,
-                "ui.warn_hotkey_invalid",
-                &[("error", error), ("fallback", fallback)],
-            ),
+            Self::InvalidHotkey { error, fallback } => {
+                crate::i18n::format_startup_hotkey_invalid(lang, error, fallback)
+            }
             Self::HotkeyFallback {
                 requested,
                 active,
                 error,
-            } => trx(
-                lang,
-                "ui.warn_hotkey_fallback",
-                &[
-                    ("requested", requested),
-                    ("active", active),
-                    ("error", error),
-                ],
-            ),
-            Self::HotkeyFailed { error } => trx(lang, "ui.warn_hotkey_failed", &[("error", error)]),
+            } => crate::i18n::format_startup_hotkey_fallback(lang, requested, active, error),
+            Self::HotkeyFailed { error } => crate::i18n::format_startup_hotkey_failed(lang, error),
             Self::ClipboardRestoreFailed { error } => trx(
                 lang,
                 "ui.warn_clipboard_restore_failed",
@@ -774,11 +772,31 @@ pub fn capture_selection_enabled() -> bool {
     CAPTURE_SELECTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Falha estruturada ao solicitar ou processar a troca de atalho global ao vivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyRebindError {
+    Unavailable,
+    ChannelClosed,
+    Platform(HotkeyError),
+    Parse(HotkeyParseError),
+}
+
+impl std::fmt::Display for HotkeyRebindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => write!(f, "global hotkey rebind channel unavailable"),
+            Self::ChannelClosed => write!(f, "global hotkey rebind channel closed"),
+            Self::Platform(e) => write!(f, "{e}"),
+            Self::Parse(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 /// Pedido para trocar o atalho global ao vivo. Quem registra é a tarefa `desktop()` (a thread dona
 /// do gerenciador de atalhos); a resposta traz o atalho ativo ou o motivo da recusa.
 pub struct HotkeyRebind {
     pub spec: HotkeySpec,
-    pub reply: async_channel::Sender<Result<String, String>>,
+    pub reply: async_channel::Sender<Result<String, HotkeyError>>,
 }
 
 static REBIND_TX: std::sync::OnceLock<async_channel::Sender<HotkeyRebind>> =
@@ -794,15 +812,12 @@ pub fn install_rebind_channel() -> async_channel::Receiver<HotkeyRebind> {
 /// Pede a troca do atalho global e devolve o canal da resposta.
 pub fn request_rebind(
     spec: HotkeySpec,
-    lang: Lang,
-) -> Result<async_channel::Receiver<Result<String, String>>, String> {
-    let sender = REBIND_TX
-        .get()
-        .ok_or_else(|| tx(lang, "ui.hotkey_rebind_unavailable").to_string())?;
+) -> Result<async_channel::Receiver<Result<String, HotkeyError>>, HotkeyRebindError> {
+    let sender = REBIND_TX.get().ok_or(HotkeyRebindError::Unavailable)?;
     let (reply, answer) = async_channel::bounded(1);
     sender
         .try_send(HotkeyRebind { spec, reply })
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| HotkeyRebindError::ChannelClosed)?;
     Ok(answer)
 }
 
@@ -812,13 +827,13 @@ pub enum HotkeyStatus {
     /// Registrado e valendo agora.
     Active(String),
     /// O Windows recusou (ocupado por outro programa); o atalho anterior continua ativo.
-    Taken { wanted: String, reason: String },
+    Taken { wanted: String, reason: HotkeyError },
     /// Faltou Ctrl, Alt ou Win na combinação gravada.
     NeedsModifier,
     /// Tecla fora de A–Z, 0–9, Espaço e F1–F12.
     BadKey(String),
     /// Não houve como falar com o registro de atalhos.
-    Failed(String),
+    Failed(HotkeyRebindError),
 }
 
 type MarkdownCache = RefCell<Option<(String, Rc<ParsedMarkdown>)>>;
@@ -2193,8 +2208,9 @@ impl PromptLens {
         self.reconcile_mini_collapse(window, cx);
     }
 
-    fn report_paste_error(&mut self, error: &str, text: String, cx: &mut Context<Self>) {
-        let msg = trx(self.st.read(cx).lang, "ui.paste_error", &[("error", error)]);
+    fn report_paste_error(&mut self, error: &PasteError, text: String, cx: &mut Context<Self>) {
+        eprintln!("PromptLens: paste failed: {error}");
+        let msg = crate::i18n::format_paste_error(self.st.read(cx).lang, error);
         // O texto continua no composer/resultado; só avisamos e deixamos copiar.
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
@@ -2205,19 +2221,24 @@ impl PromptLens {
             return;
         }
         self.commit_draft(cx);
-        let (mode, lang, preserve_clipboard) = {
+        let (mode, preserve_clipboard, lang) = {
             let s = self.st.read(cx);
             (
                 PasteMode::from_pref(&s.prefs.paste_shortcut),
-                s.lang,
                 s.prefs.preserve_clipboard,
+                s.lang,
             )
         };
         let previous = self.previous;
         let owner = previous.validate_target().and_then(|()| {
-            let handle = window.window_handle().map_err(|e| e.to_string())?;
+            let handle =
+                window
+                    .window_handle()
+                    .map_err(|e| PasteError::WindowHandleUnavailable {
+                        detail: Some(e.to_string()),
+                    })?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                return Err(tx(lang, "ui.paste_win32_unavailable").into());
+                return Err(PasteError::WindowHandleUnavailable { detail: None });
             };
             Ok(handle.hwnd.get())
         });
@@ -2314,6 +2335,7 @@ impl PromptLens {
             target,
             terminal,
             prompt: text,
+            messages: crate::i18n::terminal_messages(lang),
         };
         self.pop = None;
         cx.spawn(async move |this, cx| {
@@ -2324,7 +2346,10 @@ impl PromptLens {
             let _ = this.update(cx, |this, cx| {
                 let msg = match outcome {
                     Ok(()) => L(lang).t("ui.cli_copied_note").to_string(),
-                    Err(error) => trx(lang, "ui.cli_launch_error", &[("error", &error)]),
+                    Err(error) => {
+                        eprintln!("PromptLens: terminal launch failed: {error}");
+                        crate::i18n::format_terminal_launch_error(lang, &error)
+                    }
                 };
                 this.st.update(cx, |s, cx| s.notify_user(msg, cx));
             });
@@ -2910,7 +2935,7 @@ pub fn close_window(
                         if let Err(error) = restore_result {
                             let bg = cx.background_executor().clone();
                             handle_clipboard_restore_failure_with_notifier(
-                                error,
+                                error.to_string(),
                                 lang,
                                 |title, body| {
                                     bg.spawn(async move {
@@ -3125,7 +3150,9 @@ mod tests {
         let w = StartupWarning::HotkeyFallback {
             requested: "Ctrl+Shift+P".into(),
             active: "Ctrl+Alt+P".into(),
-            error: "busy".into(),
+            error: HotkeyError::RegistrationFailed {
+                detail: Some("busy".into()),
+            },
         };
         let pt = w.format(Lang::PtBr);
         let en = w.format(Lang::En);

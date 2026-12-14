@@ -23,6 +23,26 @@ pub enum LaunchTarget {
     CustomTemplate(String),
 }
 
+/// Mensagens de status exibidas via `Write-Host` no script PowerShell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalMessages {
+    /// Exibida quando o terminal abre sem agente CLI.
+    pub terminal_ready: String,
+    /// Exibida quando a CLI não é `.exe` nativo e o usuário precisa colar do clipboard.
+    pub prompt_copied_hint: String,
+}
+
+impl Default for TerminalMessages {
+    fn default() -> Self {
+        Self {
+            terminal_ready: "PromptLens: terminal ready.".to_string(),
+            prompt_copied_hint:
+                "PromptLens: prompt copied; paste with Ctrl+Shift+V and review before sending."
+                    .to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
     /// Pasta do projeto (`None` = pasta padrão do terminal).
@@ -33,6 +53,8 @@ pub struct LaunchRequest {
     pub terminal: String,
     /// Prompt pronto para a CLI (gravado em arquivo temporário pelo executor).
     pub prompt: String,
+    /// Mensagens localizadas para os `Write-Host` do script PowerShell.
+    pub messages: TerminalMessages,
 }
 
 /// Um jeito de abrir o terminal; o executor tenta os planos em ordem até um funcionar.
@@ -63,7 +85,7 @@ fn clean_dir(dir: &Path) -> String {
 /// Script PowerShell executado dentro do terminal.
 pub fn powershell_script(request: &LaunchRequest, prompt_file: &Path) -> String {
     let Some(target) = &request.target else {
-        return "Write-Host 'PromptLens: terminal pronto.'".to_string();
+        return format!("Write-Host {}", ps_quote(&request.messages.terminal_ready));
     };
     let read = format!(
         "$p = Get-Content -Raw -Encoding UTF8 -LiteralPath {f}; Remove-Item -LiteralPath {f} -Force -ErrorAction SilentlyContinue; ",
@@ -93,13 +115,14 @@ pub fn powershell_script(request: &LaunchRequest, prompt_file: &Path) -> String 
                 Some(flag) => format!("{flag} $p"),
                 None => "$p".to_string(),
             };
+            let copied_hint = ps_quote(&request.messages.prompt_copied_hint);
             // Windows PowerShell 5.1 não escapa aspas ao chamar executáveis nativos.
             format!(
                 "{read}$c = Get-Command {binary} -ErrorAction SilentlyContinue; \
                  if ($c -and $c.CommandType -eq 'Application' -and $c.Source -like '*.exe') {{ \
                  if ($PSVersionTable.PSVersion.Major -lt 7) {{ $p = $p -replace '(\\\\*)\"', '$1$1\\\"' }}; \
                  & $c.Source {args} }} \
-                 else {{ Write-Host 'PromptLens: prompt copiado; cole com Ctrl+Shift+V e revise antes de enviar.'; & {binary} }}"
+                 else {{ Write-Host {copied_hint}; & {binary} }}"
             )
         }
     }
@@ -173,6 +196,7 @@ mod tests {
             target,
             terminal: terminal.into(),
             prompt: "oi".into(),
+            messages: TerminalMessages::default(),
         }
     }
 
@@ -303,6 +327,25 @@ mod tests {
     fn no_target_just_opens_the_terminal() {
         let script = powershell_script(&request(None, ""), Path::new("p.txt"));
         assert!(!script.contains("Get-Content"));
-        assert_eq!(script, "Write-Host 'PromptLens: terminal pronto.'");
+        assert_eq!(script, "Write-Host 'PromptLens: terminal ready.'");
+    }
+
+    #[test]
+    fn powershell_script_uses_localized_messages_and_escapes_quotes() {
+        let mut req = request(None, "Windows Terminal");
+        req.messages = TerminalMessages {
+            terminal_ready: "PromptLens: terminal pronto.".into(),
+            prompt_copied_hint: "PromptLens: prompt copiado; cole com Ctrl+Shift+V.".into(),
+        };
+        let ready_script = powershell_script(&req, Path::new("p.txt"));
+        assert_eq!(ready_script, "Write-Host 'PromptLens: terminal pronto.'");
+
+        req.target = Some(binary_target("claude", None));
+        req.messages.prompt_copied_hint =
+            "PromptLens: it's copied; paste with Ctrl+Shift+V.".into();
+        let cli_script = powershell_script(&req, Path::new("p.txt"));
+        assert!(
+            cli_script.contains("Write-Host 'PromptLens: it''s copied; paste with Ctrl+Shift+V.'")
+        );
     }
 }

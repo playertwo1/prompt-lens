@@ -7,34 +7,35 @@
 use crate::backend::{Backend, Snapshot, StorageFileStamps};
 use async_channel::{Receiver, Sender};
 use gpui::App;
+use promptlens_core::storage::StorageError;
 use std::sync::Arc;
 
 /// Resultado da tentativa de obter `(B, S)` a partir do cache de processo.
-pub enum LoadStep<B, S> {
+pub enum LoadStep<B, S, E = String> {
     /// Cache já aquecido: pronto para hidratação síncrona na primeira frame.
     Warm(B, S),
     /// Primeiro carregamento (ou nova tentativa após falha): o chamador deve iniciar `open()`.
-    Start(u64, Receiver<Result<(B, S), String>>),
+    Start(u64, Receiver<Result<(B, S), E>>),
     /// Já existe um `open()` em andamento: basta aguardar o resultado compartilhado.
-    Wait(Receiver<Result<(B, S), String>>),
+    Wait(Receiver<Result<(B, S), E>>),
 }
 
 /// Máquina de estados pura para cachear `(B, S)` ao longo da vida do processo, deduplicar
 /// inicializações concorrentes e permitir fallback/retry após erro de cold-start.
-pub struct WarmCache<B, S> {
+pub struct WarmCache<B, S, E = String> {
     warm: Option<(B, S)>,
     loading: bool,
     generation: u64,
-    waiters: Vec<Sender<Result<(B, S), String>>>,
+    waiters: Vec<Sender<Result<(B, S), E>>>,
 }
 
-impl<B, S> Default for WarmCache<B, S> {
+impl<B, S, E> Default for WarmCache<B, S, E> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<B, S> WarmCache<B, S> {
+impl<B, S, E> WarmCache<B, S, E> {
     pub fn new() -> Self {
         Self {
             warm: None,
@@ -82,7 +83,7 @@ impl<B, S> WarmCache<B, S> {
     }
 }
 
-impl<B: Clone, S: Clone> WarmCache<B, S> {
+impl<B: Clone, S: Clone, E: Clone> WarmCache<B, S, E> {
     /// Devolve o par aquecido se existir, executando `consume_once` sobre a cópia retida em cache
     /// (ex.: limpar avisos de boot já entregues à primeira janela).
     pub fn take_warm(&mut self, consume_once: impl FnOnce(&mut S)) -> Option<(B, S)> {
@@ -93,7 +94,7 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
     }
 
     /// Solicita o backend: responde sincronamente em warm hit ou agenda/compartilha o `open()`.
-    pub fn begin_load(&mut self, consume_once: impl FnOnce(&mut S)) -> LoadStep<B, S> {
+    pub fn begin_load(&mut self, consume_once: impl FnOnce(&mut S)) -> LoadStep<B, S, E> {
         if let Some((backend, snapshot)) = self.take_warm(consume_once) {
             return LoadStep::Warm(backend, snapshot);
         }
@@ -112,7 +113,7 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
     pub fn finish_open(
         &mut self,
         generation: u64,
-        result: Result<(B, S), String>,
+        result: Result<(B, S), E>,
         consume_once: impl FnOnce(&mut S),
     ) {
         if self.generation != generation {
@@ -151,15 +152,18 @@ impl<B: Clone, S: Clone> WarmCache<B, S> {
     }
 }
 
+/// Resultado entregue pelo canal de abertura assíncrona do backend.
+pub type BackendOpenResult = Result<(Arc<Backend>, Snapshot), Arc<StorageError>>;
+
 /// Resultado de `request_backend`: imediato (warm restore) ou assíncrono (cold start / em curso).
 pub enum BackendLoad {
     Warm(Arc<Backend>, Box<Snapshot>),
-    Pending(Receiver<Result<(Arc<Backend>, Snapshot), String>>),
+    Pending(Receiver<BackendOpenResult>),
 }
 
 #[derive(Default)]
 struct WarmBackendGlobal {
-    cache: WarmCache<Arc<Backend>, Snapshot>,
+    cache: WarmCache<Arc<Backend>, Snapshot, Arc<StorageError>>,
     file_stamps: StorageFileStamps,
 }
 impl gpui::Global for WarmBackendGlobal {}
@@ -172,7 +176,7 @@ fn spawn_backend_open(cx: &mut App, generation: u64, trim_if_idle: bool) {
     cx.spawn(async move |cx| {
         let opened = cx
             .background_executor()
-            .spawn(async move { Backend::open() })
+            .spawn(async move { Backend::open().map_err(Arc::new) })
             .await;
         let (opened, file_stamps) = match opened {
             Ok((backend, snapshot, stamps)) => (Ok((backend, snapshot)), Some(stamps)),

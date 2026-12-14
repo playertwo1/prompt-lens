@@ -3,8 +3,19 @@
 //! Chaves `ui.*` vivem aqui (telas do Stitch); o resto vem do dicionário do núcleo
 //! (`promptlens_core::i18n`). Chave desconhecida volta como está, nunca quebra a UI.
 
+use crate::app::HotkeyRebindError;
+use crate::backend::{StorageDomain, StorageLoadWarning, StorageWarningKind};
+use crate::state::SaveError;
 use gpui::SharedString;
+use promptlens_core::attachments::{AttachmentError, MAX_IMAGES};
 pub use promptlens_core::i18n::Lang;
+use promptlens_core::storage::{SecretGuardTarget, StorageError};
+use promptlens_platform::autostart::AutostartError;
+use promptlens_platform::terminal::TerminalMessages;
+use promptlens_platform::traits::{
+    ClipboardError, FileOpenError, HotkeyError, HotkeyParseError, PasteError, SecretError,
+    TerminalLaunchError,
+};
 
 /// `(chave, PT-BR, EN)`. Uma única tabela garante paridade entre os idiomas.
 pub const TABLE: &[(&str, &str, &str)] = &[
@@ -88,24 +99,9 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "↓ scroll for more",
     ),
     (
-        "ui.storage_error",
-        "Não foi possível abrir a pasta de dados: {error}",
-        "Could not open the data folder: {error}",
-    ),
-    (
         "ui.empty_prompt",
         "Digite uma ideia antes de melhorar.",
         "Type an idea before enhancing.",
-    ),
-    (
-        "ui.attach_error",
-        "Não foi possível anexar: {error}",
-        "Could not attach: {error}",
-    ),
-    (
-        "ui.save_error",
-        "Não foi possível salvar: {error}",
-        "Could not save: {error}",
     ),
     (
         "ui.warnings_summary",
@@ -121,31 +117,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.tray_mini", "Modo Mini", "Mini mode"),
     ("ui.tray_exit", "Sair", "Exit"),
-    (
-        "ui.warn_hotkey_invalid",
-        "Atalho configurado inválido ({error}). Usando {fallback}.",
-        "Invalid configured shortcut ({error}). Using {fallback}.",
-    ),
-    (
-        "ui.warn_hotkey_fallback",
-        "O atalho {requested} estava ocupado ({error}). Usando {active}.",
-        "Shortcut {requested} was in use ({error}). Using {active}.",
-    ),
-    (
-        "ui.warn_hotkey_failed",
-        "Nenhum atalho global pôde ser registrado ({error}). Use o ícone da bandeja.",
-        "No global shortcut could be registered ({error}). Use the tray icon.",
-    ),
-    (
-        "ui.hotkey_rebind_unavailable",
-        "o registro de atalhos globais não está disponível",
-        "global shortcut registration is unavailable",
-    ),
-    (
-        "ui.paste_win32_unavailable",
-        "janela do Windows indisponível",
-        "Windows window handle unavailable",
-    ),
     // --- entrega ---
     ("ui.paste_back", "Colar de volta", "Paste back"),
     (
@@ -153,17 +124,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Cola sem pressionar Enter automaticamente",
         "Pastes without pressing Enter",
     ),
-    (
-        "ui.paste_error",
-        "Não foi possível colar: {error}",
-        "Could not paste: {error}",
-    ),
     ("ui.paste_retry", "Tentar colar", "Retry paste"),
-    (
-        "ui.paste_recovery_restore_focus",
-        "Não foi possível colar automaticamente — falha ao devolver o foco à janela anterior ({error}). Seu prompt está na área de transferência (Ctrl+V).",
-        "Could not paste automatically — failed to return focus to the previous window ({error}). Your prompt is on the clipboard (Ctrl+V).",
-    ),
     (
         "ui.paste_recovery_focus_timeout",
         "Não foi possível colar automaticamente — a janela anterior não recuperou o foco. Seu prompt está na área de transferência (Ctrl+V).",
@@ -173,11 +134,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.paste_recovery_keys_held",
         "Não foi possível colar automaticamente — as teclas do atalho permaneceram pressionadas. Seu prompt está na área de transferência (Ctrl+V).",
         "Could not paste automatically — shortcut keys remained pressed. Your prompt is on the clipboard (Ctrl+V).",
-    ),
-    (
-        "ui.paste_recovery_paste_failed",
-        "Não foi possível colar automaticamente — falha ao enviar o comando de colar ({error}). Seu prompt está na área de transferência (Ctrl+V).",
-        "Could not paste automatically — paste command failed ({error}). Your prompt is on the clipboard (Ctrl+V).",
     ),
     (
         "ui.paste_notify_title",
@@ -295,11 +251,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.cli_copied_note",
         "Terminal aberto na pasta do projeto. O prompt também está na área de transferência (Ctrl+Shift+V).",
         "Terminal opened in the project folder. The prompt is also on the clipboard (Ctrl+Shift+V).",
-    ),
-    (
-        "ui.cli_launch_error",
-        "Não foi possível abrir o terminal: {error}",
-        "Could not open the terminal: {error}",
     ),
     // --- melhorar ---
     ("ui.improve", "Melhorar", "Enhance"),
@@ -933,11 +884,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.hotkey_active", "Ativo: {hotkey}", "Active: {hotkey}"),
     (
-        "ui.hotkey_taken",
-        "{hotkey} está ocupado por outro programa ({error}). Continua ativo: {active}.",
-        "{hotkey} is in use by another program ({error}). Still active: {active}.",
-    ),
-    (
         "ui.hotkey_need_modifier",
         "Use Ctrl, Alt ou Win junto com a tecla.",
         "Hold Ctrl, Alt or Win together with the key.",
@@ -946,11 +892,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.hotkey_bad_key",
         "Tecla não suportada ({key}). Use A–Z, 0–9, Espaço ou F1–F12.",
         "Unsupported key ({key}). Use A–Z, 0–9, Space or F1–F12.",
-    ),
-    (
-        "ui.hotkey_failed",
-        "Não foi possível registrar o atalho: {error}",
-        "Could not register the shortcut: {error}",
     ),
     (
         "ui.hotkey_inactive",
@@ -998,16 +939,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "The target window runs as administrator and Windows blocks automatic pasting. The text is on the clipboard: paste with Ctrl+V.",
     ),
     (
-        "ui.autostart_error",
-        "Não foi possível alterar \"Iniciar com o Windows\": {error}",
-        "Could not change \"Start with Windows\": {error}",
-    ),
-    (
-        "ui.open_file_error",
-        "Não foi possível abrir o arquivo: {error}",
-        "Could not open the file: {error}",
-    ),
-    (
         "ui.cli_template",
         "Template de CLI personalizado",
         "Custom CLI template",
@@ -1049,11 +980,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.sync_done",
         "Sync concluído: {pulled} recebidos, {pushed} enviados, {skipped} ignorados por conter chave.",
         "Sync done: {pulled} pulled, {pushed} pushed, {skipped} skipped for containing a key.",
-    ),
-    (
-        "ui.sync_error",
-        "Falha no sync: {error}",
-        "Sync failed: {error}",
     ),
     (
         "ui.paste_shortcut",
@@ -1349,6 +1275,689 @@ impl L {
     }
 }
 
+fn pick(lang: Lang, pt: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        Lang::PtBr => pt,
+        Lang::En => en,
+    }
+}
+
+/// Mensagens exibidas no script PowerShell ao abrir o terminal externo (ASCII para compatibilidade com PowerShell 5.1).
+pub fn terminal_messages(lang: Lang) -> TerminalMessages {
+    match lang {
+        Lang::PtBr => TerminalMessages {
+            terminal_ready: "PromptLens: terminal pronto na pasta do projeto.".to_string(),
+            prompt_copied_hint: "O prompt esta na area de transferencia (Ctrl+Shift+V para colar)."
+                .to_string(),
+        },
+        Lang::En => TerminalMessages::default(),
+    }
+}
+
+fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static str {
+    match target {
+        SecretGuardTarget::Settings => pick(lang, "configurações", "settings"),
+        SecretGuardTarget::Profiles => pick(lang, "perfis de modelos", "model profiles"),
+        SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
+        SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
+    }
+}
+
+fn format_storage_domain(lang: Lang, domain: StorageDomain) -> &'static str {
+    match domain {
+        StorageDomain::Settings => pick(lang, "Configurações", "Settings"),
+        StorageDomain::Profiles => pick(lang, "Perfis de modelos", "Model profiles"),
+        StorageDomain::Projects => pick(lang, "Projetos recentes", "Recent projects"),
+        StorageDomain::ProjectFilters => pick(lang, "Filtros de projeto", "Project filters"),
+        StorageDomain::Rules => pick(lang, "Regras", "Rules"),
+        StorageDomain::Structures => pick(lang, "Estruturas", "Structures"),
+        StorageDomain::Quick => pick(lang, "Quick Prompts", "Quick Prompts"),
+        StorageDomain::Telemetry => pick(lang, "Estatísticas locais", "Local telemetry"),
+        StorageDomain::History => pick(lang, "Histórico em SQLite", "SQLite history"),
+    }
+}
+
+pub fn format_storage_warning(lang: Lang, warning: StorageLoadWarning) -> String {
+    let domain = format_storage_domain(lang, warning.domain);
+    match warning.kind {
+        StorageWarningKind::Io => match lang {
+            Lang::PtBr => {
+                format!("{domain}: não foi possível ler o arquivo local; usando valores padrão.")
+            }
+            Lang::En => format!("{domain}: could not read local file; using default values."),
+        },
+        StorageWarningKind::Json => match lang {
+            Lang::PtBr => {
+                format!("{domain}: arquivo local inválido; usando valores padrão.")
+            }
+            Lang::En => format!("{domain}: local file was invalid; using default values."),
+        },
+        StorageWarningKind::Sql => match lang {
+            Lang::PtBr => {
+                format!("{domain}: não foi possível abrir o banco SQLite; usando histórico vazio.")
+            }
+            Lang::En => {
+                format!("{domain}: could not open the SQLite database; using empty history.")
+            }
+        },
+        StorageWarningKind::Other => match lang {
+            Lang::PtBr => {
+                format!(
+                    "{domain}: não foi possível carregar os dados locais; usando valores padrão."
+                )
+            }
+            Lang::En => format!("{domain}: could not load local data; using default values."),
+        },
+    }
+}
+
+pub fn format_storage_open_cancelled(lang: Lang) -> String {
+    pick(
+        lang,
+        "A inicialização da pasta de dados foi cancelada. Tente reabrir o PromptLens.",
+        "Data folder initialization was cancelled. Try reopening PromptLens.",
+    )
+    .to_string()
+}
+
+pub fn format_storage_open_error(lang: Lang, error: &StorageError) -> String {
+    match error {
+        StorageError::InsideRepository(_) => pick(
+            lang,
+            "Não foi possível abrir a pasta de dados: ela não pode ficar dentro de um repositório Git.",
+            "Could not open the data folder: it cannot be inside a Git repository.",
+        )
+        .to_string(),
+        StorageError::Io(_) => pick(
+            lang,
+            "Não foi possível abrir a pasta de dados. Verifique as permissões de leitura e escrita.",
+            "Could not open the data folder. Check read and write permissions.",
+        )
+        .to_string(),
+        StorageError::Json(_) => pick(
+            lang,
+            "Não foi possível abrir a pasta de dados porque um arquivo local está corrompido.",
+            "Could not open the data folder because a local file is corrupted.",
+        )
+        .to_string(),
+        StorageError::Sql(_) => pick(
+            lang,
+            "Não foi possível abrir o histórico local em SQLite.",
+            "Could not open the local SQLite history database.",
+        )
+        .to_string(),
+        StorageError::SecretDetected(target) => {
+            let area = format_secret_guard_target(lang, *target);
+            match lang {
+                Lang::PtBr => format!(
+                    "Gravação bloqueada em {area}: foi detectada uma chave de API em texto puro."
+                ),
+                Lang::En => format!(
+                    "Save blocked for {area}: a plaintext API key was detected."
+                ),
+            }
+        }
+        StorageError::InvalidProfile(_) => pick(
+            lang,
+            "Não foi possível abrir a pasta de dados devido a um perfil de modelo inválido.",
+            "Could not open the data folder due to an invalid model profile.",
+        )
+        .to_string(),
+        StorageError::NotFound => pick(
+            lang,
+            "Não foi possível encontrar a pasta de dados.",
+            "Could not find the data folder.",
+        )
+        .to_string(),
+        StorageError::UnsupportedSyncVersion(version) => match lang {
+            Lang::PtBr => format!(
+                "O arquivo de sync usa a versão {version}, criada por uma versão mais nova do PromptLens."
+            ),
+            Lang::En => format!(
+                "The sync file uses version {version}, created by a newer version of PromptLens."
+            ),
+        },
+    }
+}
+
+fn format_storage_save_error(lang: Lang, error: &StorageError) -> String {
+    match error {
+        StorageError::Io(_) => pick(
+            lang,
+            "Não foi possível salvar no disco. Verifique espaço livre e permissões da pasta de dados.",
+            "Could not save to disk. Check free space and data folder permissions.",
+        )
+        .to_string(),
+        StorageError::Json(_) => pick(
+            lang,
+            "Não foi possível serializar os dados locais para salvar.",
+            "Could not serialize local data for saving.",
+        )
+        .to_string(),
+        StorageError::Sql(_) => pick(
+            lang,
+            "Não foi possível atualizar o histórico local em SQLite.",
+            "Could not update the local SQLite history database.",
+        )
+        .to_string(),
+        StorageError::InsideRepository(_) => pick(
+            lang,
+            "Não foi possível salvar: a pasta de dados não pode ficar dentro de um repositório Git.",
+            "Could not save: the data folder cannot be inside a Git repository.",
+        )
+        .to_string(),
+        StorageError::SecretDetected(target) => {
+            let area = format_secret_guard_target(lang, *target);
+            match lang {
+                Lang::PtBr => format!(
+                    "Não foi possível salvar {area}: foi detectado um segredo em texto puro. Chaves de API ficam no Windows Credential Manager."
+                ),
+                Lang::En => format!(
+                    "Could not save {area}: a plaintext secret was detected. API keys belong in Windows Credential Manager."
+                ),
+            }
+        }
+        StorageError::InvalidProfile(_) => pick(
+            lang,
+            "Não foi possível salvar: o perfil de modelo tem dados inválidos.",
+            "Could not save: the model profile contains invalid data.",
+        )
+        .to_string(),
+        StorageError::NotFound => pick(
+            lang,
+            "Não foi possível salvar: arquivo de destino não encontrado.",
+            "Could not save: target file was not found.",
+        )
+        .to_string(),
+        StorageError::UnsupportedSyncVersion(version) => match lang {
+            Lang::PtBr => format!(
+                "Não foi possível salvar: o arquivo de sync usa a versão {version}, criada por uma versão mais nova do PromptLens."
+            ),
+            Lang::En => format!(
+                "Could not save: the sync file uses version {version}, created by a newer version of PromptLens."
+            ),
+        },
+    }
+}
+
+fn format_secret_error(lang: Lang, error: &SecretError) -> String {
+    match error {
+        SecretError::EmptyKey => pick(
+            lang,
+            "Não foi possível salvar a chave de API no Windows Credential Manager: identificador inválido.",
+            "Could not save the API key in Windows Credential Manager: invalid key identifier.",
+        )
+        .to_string(),
+        SecretError::BackendFailed { .. } => pick(
+            lang,
+            "Não foi possível acessar o Windows Credential Manager para salvar a chave de API.",
+            "Could not access Windows Credential Manager to save the API key.",
+        )
+        .to_string(),
+    }
+}
+
+pub fn format_save_error(lang: Lang, error: &SaveError) -> String {
+    match error {
+        SaveError::Storage(e) => format_storage_save_error(lang, e),
+        SaveError::Secret(e) => format_secret_error(lang, e),
+    }
+}
+
+pub fn format_sync_error(lang: Lang, error: &StorageError) -> String {
+    match error {
+        StorageError::Io(_) => pick(
+            lang,
+            "Falha no sync: não foi possível ler ou gravar o arquivo de sync. Verifique se o caminho existe e está acessível.",
+            "Sync failed: could not read or write the sync file. Check that the path exists and is accessible.",
+        )
+        .to_string(),
+        StorageError::Json(_) => pick(
+            lang,
+            "Falha no sync: o arquivo JSON está inválido ou corrompido.",
+            "Sync failed: the JSON file is invalid or corrupted.",
+        )
+        .to_string(),
+        StorageError::UnsupportedSyncVersion(version) => match lang {
+            Lang::PtBr => format!(
+                "Falha no sync: o arquivo usa a versão {version}, criada por uma versão mais nova do PromptLens."
+            ),
+            Lang::En => format!(
+                "Sync failed: the file uses version {version}, created by a newer version of PromptLens."
+            ),
+        },
+        StorageError::SecretDetected(target) => {
+            let area = format_secret_guard_target(lang, *target);
+            match lang {
+                Lang::PtBr => format!(
+                    "Falha no sync: foi detectada uma chave de API em texto puro ao gravar {area}."
+                ),
+                Lang::En => format!(
+                    "Sync failed: a plaintext API key was detected while writing {area}."
+                ),
+            }
+        }
+        StorageError::InsideRepository(_) => pick(
+            lang,
+            "Falha no sync: o destino não pode ficar dentro de um repositório Git.",
+            "Sync failed: the destination cannot be inside a Git repository.",
+        )
+        .to_string(),
+        StorageError::Sql(_) | StorageError::InvalidProfile(_) | StorageError::NotFound => pick(
+            lang,
+            "Falha no sync: não foi possível concluir a sincronização.",
+            "Sync failed: could not complete synchronization.",
+        )
+        .to_string(),
+    }
+}
+
+pub fn format_attachment_error(lang: Lang, error: &AttachmentError) -> String {
+    match error {
+        AttachmentError::Empty => pick(
+            lang,
+            "Não foi possível anexar: o arquivo está vazio.",
+            "Could not attach: the file is empty.",
+        )
+        .to_string(),
+        AttachmentError::TooLarge { limit, .. } => {
+            let mb = (*limit / (1024 * 1024)).max(1);
+            match lang {
+                Lang::PtBr => {
+                    format!("Não foi possível anexar: o arquivo excede o limite de {mb} MB.")
+                }
+                Lang::En => format!("Could not attach: the file exceeds the {mb} MB limit."),
+            }
+        }
+        AttachmentError::UnsupportedType => pick(
+            lang,
+            "Não foi possível anexar: tipo de arquivo não suportado.",
+            "Could not attach: unsupported file type.",
+        )
+        .to_string(),
+        AttachmentError::TooManyImages => match lang {
+            Lang::PtBr => {
+                format!("Não foi possível anexar: no máximo {MAX_IMAGES} imagens por prompt.")
+            }
+            Lang::En => {
+                format!("Could not attach: at most {MAX_IMAGES} images per prompt.")
+            }
+        },
+        AttachmentError::Io(_) => pick(
+            lang,
+            "Não foi possível anexar: falha ao ler ou salvar o arquivo.",
+            "Could not attach: failed to read or save the file.",
+        )
+        .to_string(),
+    }
+}
+
+pub fn format_autostart_error(lang: Lang, error: &AutostartError) -> String {
+    match error {
+        AutostartError::ExecutablePathUnavailable { .. } => pick(
+            lang,
+            "Não foi possível alterar \"Iniciar com o Windows\": não foi possível localizar o executável do PromptLens.",
+            "Could not change \"Start with Windows\": could not locate the PromptLens executable.",
+        )
+        .to_string(),
+        AutostartError::RegistryKeyUnavailable
+        | AutostartError::RegistryOpenFailed { .. }
+        | AutostartError::RegistryReadFailed { .. }
+        | AutostartError::RegistryWriteFailed { .. }
+        | AutostartError::RegistryDeleteFailed { .. } => pick(
+            lang,
+            "Não foi possível alterar \"Iniciar com o Windows\": o Windows recusou o acesso ao registro de inicialização.",
+            "Could not change \"Start with Windows\": Windows denied access to the startup registry.",
+        )
+        .to_string(),
+    }
+}
+
+pub fn format_file_open_error(lang: Lang, error: &FileOpenError) -> String {
+    match error {
+        FileOpenError::FileNotFound(_) => pick(
+            lang,
+            "Não foi possível abrir o arquivo: ele não existe mais na pasta do projeto.",
+            "Could not open the file: it no longer exists in the project folder.",
+        )
+        .to_string(),
+        FileOpenError::EditorLaunchFailed { program, .. } => match lang {
+            Lang::PtBr => format!(
+                "Não foi possível abrir o arquivo no editor configurado ({program}). Verifique se ele está instalado."
+            ),
+            Lang::En => format!(
+                "Could not open the file in the configured editor ({program}). Check that it is installed."
+            ),
+        },
+        FileOpenError::SystemDefaultFailed { .. } => pick(
+            lang,
+            "Não foi possível abrir o arquivo com o aplicativo padrão do Windows.",
+            "Could not open the file with the Windows default application.",
+        )
+        .to_string(),
+    }
+}
+
+pub fn format_terminal_launch_error(lang: Lang, error: &TerminalLaunchError) -> String {
+    match error {
+        TerminalLaunchError::ProjectDirNotFound(_) => pick(
+            lang,
+            "Não foi possível abrir o terminal: a pasta do projeto não existe mais.",
+            "Could not open the terminal: the project folder no longer exists.",
+        )
+        .to_string(),
+        TerminalLaunchError::TempDirFailed { .. }
+        | TerminalLaunchError::PromptFileWriteFailed { .. } => pick(
+            lang,
+            "Não foi possível abrir o terminal: falha ao preparar o arquivo temporário do prompt.",
+            "Could not open the terminal: failed to prepare the temporary prompt file.",
+        )
+        .to_string(),
+        TerminalLaunchError::NoTerminalAvailable => pick(
+            lang,
+            "Não foi possível abrir o terminal: nenhum terminal compatível (Windows Terminal ou PowerShell) foi encontrado.",
+            "Could not open the terminal: no compatible terminal (Windows Terminal or PowerShell) was found.",
+        )
+        .to_string(),
+        TerminalLaunchError::SpawnFailed { .. } => pick(
+            lang,
+            "Não foi possível abrir o terminal externo. Verifique o terminal configurado nas Configurações.",
+            "Could not open the external terminal. Check the configured terminal in Settings.",
+        )
+        .to_string(),
+    }
+}
+
+fn format_clipboard_error(lang: Lang, error: &ClipboardError) -> &'static str {
+    match error {
+        ClipboardError::OpenFailed { .. } => pick(
+            lang,
+            "a área de transferência está ocupada por outro programa",
+            "the clipboard is busy in another program",
+        ),
+        ClipboardError::AllocationFailed { .. }
+        | ClipboardError::LockFailed
+        | ClipboardError::WriteFailed { .. }
+        | ClipboardError::CloseFailed { .. } => pick(
+            lang,
+            "não foi possível copiar o texto para a área de transferência",
+            "could not copy the text to the clipboard",
+        ),
+    }
+}
+
+pub fn format_paste_error(lang: Lang, error: &PasteError) -> String {
+    match error {
+        PasteError::NoPreviousWindow => pick(
+            lang,
+            "Não foi possível colar: nenhuma janela anterior foi encontrada. O texto está na área de transferência (Ctrl+V).",
+            "Could not paste: no previous window was found. The text is on the clipboard (Ctrl+V).",
+        )
+        .to_string(),
+        PasteError::PreviousWindowClosed => pick(
+            lang,
+            "Não foi possível colar: a janela anterior foi fechada. O texto está na área de transferência (Ctrl+V).",
+            "Could not paste: the previous window was closed. The text is on the clipboard (Ctrl+V).",
+        )
+        .to_string(),
+        PasteError::RestoreFocusDenied => pick(
+            lang,
+            "Não foi possível colar: o Windows impediu devolver o foco à janela anterior. O texto está na área de transferência (Ctrl+V).",
+            "Could not paste: Windows prevented returning focus to the previous window. The text is on the clipboard (Ctrl+V).",
+        )
+        .to_string(),
+        PasteError::ElevatedTarget => tx(lang, "ui.paste_elevated").to_string(),
+        PasteError::FocusLostBeforePaste => pick(
+            lang,
+            "Não foi possível colar: o foco saiu da janela anterior antes de colar. O texto está na área de transferência (Ctrl+V).",
+            "Could not paste: focus left the previous window before pasting. The text is on the clipboard (Ctrl+V).",
+        )
+        .to_string(),
+        PasteError::SendInputIncomplete { .. } => pick(
+            lang,
+            "Não foi possível colar: o Windows bloqueou o envio do atalho de colagem. O texto está na área de transferência (Ctrl+V).",
+            "Could not paste: Windows blocked the paste shortcut input. The text is on the clipboard (Ctrl+V).",
+        )
+        .to_string(),
+        PasteError::WindowHandleUnavailable { .. } => pick(
+            lang,
+            "Não foi possível colar: a janela do Windows não está disponível. O texto está na área de transferência (Ctrl+V).",
+            "Could not paste: the Windows window is unavailable. The text is on the clipboard (Ctrl+V).",
+        )
+        .to_string(),
+        PasteError::Clipboard(e) => {
+            let reason = format_clipboard_error(lang, e);
+            match lang {
+                Lang::PtBr => format!(
+                    "Não foi possível colar: {reason}. Tente novamente ou use Ctrl+V."
+                ),
+                Lang::En => format!("Could not paste: {reason}. Try again or use Ctrl+V."),
+            }
+        }
+    }
+}
+
+pub fn format_paste_recovery_restore_focus(lang: Lang, error: &PasteError) -> String {
+    let detail = match error {
+        PasteError::NoPreviousWindow => pick(
+            lang,
+            "nenhuma janela anterior estava disponível",
+            "no previous window was available",
+        ),
+        PasteError::PreviousWindowClosed => pick(
+            lang,
+            "a janela anterior foi fechada",
+            "the previous window was closed",
+        ),
+        PasteError::ElevatedTarget => pick(
+            lang,
+            "a janela de destino roda como administrador",
+            "the target window runs as administrator",
+        ),
+        PasteError::RestoreFocusDenied
+        | PasteError::FocusLostBeforePaste
+        | PasteError::SendInputIncomplete { .. }
+        | PasteError::WindowHandleUnavailable { .. }
+        | PasteError::Clipboard(_) => pick(
+            lang,
+            "o Windows recusou devolver o foco",
+            "Windows refused to restore focus",
+        ),
+    };
+    match lang {
+        Lang::PtBr => format!(
+            "Não foi possível colar automaticamente — {detail}. Seu prompt está na área de transferência (Ctrl+V)."
+        ),
+        Lang::En => format!(
+            "Could not paste automatically — {detail}. Your prompt is on the clipboard (Ctrl+V)."
+        ),
+    }
+}
+
+pub fn format_paste_recovery_paste_failed(lang: Lang, error: &PasteError) -> String {
+    let detail = match error {
+        PasteError::ElevatedTarget => pick(
+            lang,
+            "a janela de destino roda como administrador",
+            "the target window runs as administrator",
+        ),
+        PasteError::FocusLostBeforePaste => pick(
+            lang,
+            "a janela anterior perdeu o foco antes da colagem",
+            "the previous window lost focus before pasting",
+        ),
+        PasteError::PreviousWindowClosed | PasteError::NoPreviousWindow => pick(
+            lang,
+            "a janela anterior não está mais aberta",
+            "the previous window is no longer open",
+        ),
+        PasteError::Clipboard(e) => format_clipboard_error(lang, e),
+        PasteError::RestoreFocusDenied
+        | PasteError::SendInputIncomplete { .. }
+        | PasteError::WindowHandleUnavailable { .. } => pick(
+            lang,
+            "o Windows bloqueou o comando de colagem",
+            "Windows blocked the paste command",
+        ),
+    };
+    match lang {
+        Lang::PtBr => format!(
+            "Não foi possível colar automaticamente — {detail}. Seu prompt está na área de transferência (Ctrl+V)."
+        ),
+        Lang::En => format!(
+            "Could not paste automatically — {detail}. Your prompt is on the clipboard (Ctrl+V)."
+        ),
+    }
+}
+
+fn format_hotkey_parse_error(lang: Lang, error: &HotkeyParseError) -> String {
+    match error {
+        HotkeyParseError::EmptyPart => pick(
+            lang,
+            "formato de atalho incompleto",
+            "incomplete shortcut format",
+        )
+        .to_string(),
+        HotkeyParseError::DuplicateModifier(modifier) => match lang {
+            Lang::PtBr => format!("modificador repetido ({modifier})"),
+            Lang::En => format!("duplicate modifier ({modifier})"),
+        },
+        HotkeyParseError::MultipleKeys => pick(
+            lang,
+            "mais de uma tecla principal no atalho",
+            "more than one main key in the shortcut",
+        )
+        .to_string(),
+        HotkeyParseError::UnsupportedKey(key) => match lang {
+            Lang::PtBr => format!("tecla não suportada ({key})"),
+            Lang::En => format!("unsupported key ({key})"),
+        },
+        HotkeyParseError::MissingKey => pick(
+            lang,
+            "faltou a tecla principal do atalho",
+            "missing main key in the shortcut",
+        )
+        .to_string(),
+        HotkeyParseError::NeedsModifier => pick(
+            lang,
+            "precisa de Ctrl, Alt ou Win",
+            "requires Ctrl, Alt, or Win",
+        )
+        .to_string(),
+    }
+}
+
+fn format_hotkey_error(lang: Lang, error: &HotkeyError) -> String {
+    match error {
+        HotkeyError::UnsupportedKey(key) => match lang {
+            Lang::PtBr => format!("tecla não suportada ({key})"),
+            Lang::En => format!("unsupported key ({key})"),
+        },
+        HotkeyError::ManagerInit { .. } => pick(
+            lang,
+            "o registro de atalhos globais do Windows não respondeu",
+            "Windows global shortcut manager could not start",
+        )
+        .to_string(),
+        HotkeyError::RegistrationFailed { .. } | HotkeyError::RequestedFallbackFailed { .. } => {
+            pick(
+                lang,
+                "o atalho pode estar em uso por outro programa",
+                "the shortcut may be in use by another program",
+            )
+            .to_string()
+        }
+        HotkeyError::FallbackUnavailable { .. } => pick(
+            lang,
+            "o atalho configurado e o atalho reserva estão em uso por outros programas",
+            "both the configured and fallback shortcuts are in use by other programs",
+        )
+        .to_string(),
+    }
+}
+
+fn format_hotkey_rebind_error(lang: Lang, error: &HotkeyRebindError) -> String {
+    match error {
+        HotkeyRebindError::Unavailable => pick(
+            lang,
+            "o registro de atalhos globais não está disponível",
+            "global shortcut registration is unavailable",
+        )
+        .to_string(),
+        HotkeyRebindError::ChannelClosed => pick(
+            lang,
+            "o serviço de atalhos globais não respondeu",
+            "the global shortcut service did not respond",
+        )
+        .to_string(),
+        HotkeyRebindError::Platform(e) => format_hotkey_error(lang, e),
+        HotkeyRebindError::Parse(e) => format_hotkey_parse_error(lang, e),
+    }
+}
+
+pub fn format_startup_hotkey_invalid(
+    lang: Lang,
+    error: &HotkeyParseError,
+    fallback: &str,
+) -> String {
+    let reason = format_hotkey_parse_error(lang, error);
+    match lang {
+        Lang::PtBr => format!("Atalho configurado inválido ({reason}). Usando {fallback}."),
+        Lang::En => format!("Invalid configured shortcut ({reason}). Using {fallback}."),
+    }
+}
+
+pub fn format_startup_hotkey_fallback(
+    lang: Lang,
+    requested: &str,
+    active: &str,
+    error: &HotkeyError,
+) -> String {
+    let reason = format_hotkey_error(lang, error);
+    match lang {
+        Lang::PtBr => format!("O atalho {requested} estava ocupado ({reason}). Usando {active}."),
+        Lang::En => format!("Shortcut {requested} was unavailable ({reason}). Using {active}."),
+    }
+}
+
+pub fn format_startup_hotkey_failed(lang: Lang, error: &HotkeyError) -> String {
+    let reason = format_hotkey_error(lang, error);
+    match lang {
+        Lang::PtBr => {
+            format!("Nenhum atalho global pôde ser registrado ({reason}). Use o ícone da bandeja.")
+        }
+        Lang::En => {
+            format!("No global shortcut could be registered ({reason}). Use the tray icon.")
+        }
+    }
+}
+
+pub fn format_hotkey_taken(
+    lang: Lang,
+    wanted: &str,
+    reason: &HotkeyError,
+    active: Option<&str>,
+) -> String {
+    let detail = format_hotkey_error(lang, reason);
+    let current = active.unwrap_or("—");
+    match lang {
+        Lang::PtBr => {
+            format!("{wanted} não pôde ser registrado ({detail}). Continua ativo: {current}.")
+        }
+        Lang::En => {
+            format!("{wanted} could not be registered ({detail}). Still active: {current}.")
+        }
+    }
+}
+
+pub fn format_hotkey_failed(lang: Lang, error: &HotkeyRebindError) -> String {
+    let reason = format_hotkey_rebind_error(lang, error);
+    match lang {
+        Lang::PtBr => format!("Não foi possível registrar o atalho: {reason}."),
+        Lang::En => format!("Could not register the shortcut: {reason}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1443,6 +2052,335 @@ mod tests {
             .filter(|k| !used.contains(*k))
             .collect();
         assert!(unused.is_empty(), "chaves sem uso em TABLE: {unused:?}");
+    }
+
+    const FORBIDDEN_TOKENS: &[&str] = &[
+        "OpenClipboard",
+        "GlobalAlloc",
+        "GlobalLock",
+        "CloseClipboard",
+        "ShellExecute",
+        "SendInput",
+        "RAW_OS_ERR_SENTINEL",
+    ];
+
+    fn assert_clean_bilingual(pt: &str, en: &str, label: &str) {
+        assert!(!pt.trim().is_empty(), "{label}: empty PT-BR");
+        assert!(!en.trim().is_empty(), "{label}: empty EN");
+        assert_ne!(pt, en, "{label}: PT-BR and EN must differ");
+        for token in FORBIDDEN_TOKENS {
+            assert!(
+                !pt.contains(token),
+                "{label}: PT-BR leaked forbidden token {token:?}: {pt}"
+            );
+            assert!(
+                !en.contains(token),
+                "{label}: EN leaked forbidden token {token:?}: {en}"
+            );
+        }
+    }
+
+    #[test]
+    fn storage_and_save_errors_localize_without_jargon() {
+        let io_err = || StorageError::Io(std::io::Error::other("RAW_OS_ERR_SENTINEL"));
+        let json_err = || {
+            StorageError::Json(
+                serde_json::from_str::<serde_json::Value>("{RAW_OS_ERR_SENTINEL").unwrap_err(),
+            )
+        };
+        let sql_err = || {
+            promptlens_core::storage::history::History::open(&std::env::temp_dir())
+                .err()
+                .expect("opening a directory as SQLite history should fail")
+        };
+        let variants: Vec<StorageError> = vec![
+            io_err(),
+            json_err(),
+            sql_err(),
+            StorageError::InsideRepository(std::path::PathBuf::from("C:/RAW_OS_ERR_SENTINEL")),
+            StorageError::SecretDetected(SecretGuardTarget::Settings),
+            StorageError::SecretDetected(SecretGuardTarget::Profiles),
+            StorageError::SecretDetected(SecretGuardTarget::Prefs),
+            StorageError::SecretDetected(SecretGuardTarget::SyncFile),
+            StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
+            StorageError::NotFound,
+            StorageError::UnsupportedSyncVersion(99),
+        ];
+
+        for (i, err) in variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_storage_open_error(Lang::PtBr, err),
+                &format_storage_open_error(Lang::En, err),
+                &format!("storage_open[{i}]"),
+            );
+            assert_clean_bilingual(
+                &format_storage_save_error(Lang::PtBr, err),
+                &format_storage_save_error(Lang::En, err),
+                &format!("storage_save[{i}]"),
+            );
+            assert_clean_bilingual(
+                &format_sync_error(Lang::PtBr, err),
+                &format_sync_error(Lang::En, err),
+                &format!("sync[{i}]"),
+            );
+        }
+
+        let secret_variants = [
+            SecretError::EmptyKey,
+            SecretError::BackendFailed {
+                detail: Some("RAW_OS_ERR_SENTINEL".into()),
+            },
+        ];
+        for (i, err) in secret_variants.iter().enumerate() {
+            let save_err = SaveError::Secret(err.clone());
+            assert_clean_bilingual(
+                &format_save_error(Lang::PtBr, &save_err),
+                &format_save_error(Lang::En, &save_err),
+                &format!("secret_save[{i}]"),
+            );
+        }
+
+        for domain in [
+            StorageDomain::Settings,
+            StorageDomain::Profiles,
+            StorageDomain::Projects,
+            StorageDomain::ProjectFilters,
+            StorageDomain::Rules,
+            StorageDomain::Structures,
+            StorageDomain::Quick,
+            StorageDomain::Telemetry,
+            StorageDomain::History,
+        ] {
+            for kind in [
+                StorageWarningKind::Io,
+                StorageWarningKind::Json,
+                StorageWarningKind::Sql,
+                StorageWarningKind::Other,
+            ] {
+                let w = StorageLoadWarning { domain, kind };
+                assert_clean_bilingual(
+                    &format_storage_warning(Lang::PtBr, w),
+                    &format_storage_warning(Lang::En, w),
+                    &format!("warning[{domain:?}/{kind:?}]"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn platform_and_attachment_errors_localize_without_jargon() {
+        let sentinel = Some("OpenClipboard GlobalAlloc RAW_OS_ERR_SENTINEL".to_string());
+
+        let attach_variants = [
+            AttachmentError::Empty,
+            AttachmentError::TooLarge {
+                limit: 5 * 1024 * 1024,
+                actual: 6 * 1024 * 1024,
+            },
+            AttachmentError::UnsupportedType,
+            AttachmentError::TooManyImages,
+            AttachmentError::Io(std::io::Error::other("RAW_OS_ERR_SENTINEL")),
+        ];
+        for (i, err) in attach_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_attachment_error(Lang::PtBr, err),
+                &format_attachment_error(Lang::En, err),
+                &format!("attachment[{i}]"),
+            );
+        }
+
+        let autostart_variants = [
+            AutostartError::ExecutablePathUnavailable {
+                detail: sentinel.clone(),
+            },
+            AutostartError::RegistryKeyUnavailable,
+            AutostartError::RegistryOpenFailed {
+                detail: sentinel.clone(),
+            },
+            AutostartError::RegistryReadFailed {
+                detail: sentinel.clone(),
+            },
+            AutostartError::RegistryWriteFailed {
+                detail: sentinel.clone(),
+            },
+            AutostartError::RegistryDeleteFailed {
+                detail: sentinel.clone(),
+            },
+        ];
+        for (i, err) in autostart_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_autostart_error(Lang::PtBr, err),
+                &format_autostart_error(Lang::En, err),
+                &format!("autostart[{i}]"),
+            );
+        }
+
+        let file_open_variants = [
+            FileOpenError::FileNotFound(std::path::PathBuf::from("C:/RAW_OS_ERR_SENTINEL")),
+            FileOpenError::EditorLaunchFailed {
+                program: "code".into(),
+                detail: sentinel.clone(),
+            },
+            FileOpenError::SystemDefaultFailed { code: 5 },
+        ];
+        for (i, err) in file_open_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_file_open_error(Lang::PtBr, err),
+                &format_file_open_error(Lang::En, err),
+                &format!("file_open[{i}]"),
+            );
+        }
+
+        let term_variants = [
+            TerminalLaunchError::ProjectDirNotFound(std::path::PathBuf::from(
+                "C:/RAW_OS_ERR_SENTINEL",
+            )),
+            TerminalLaunchError::TempDirFailed {
+                detail: sentinel.clone(),
+            },
+            TerminalLaunchError::PromptFileWriteFailed {
+                detail: sentinel.clone(),
+            },
+            TerminalLaunchError::NoTerminalAvailable,
+            TerminalLaunchError::SpawnFailed {
+                program: "wt".into(),
+                detail: sentinel.clone(),
+            },
+        ];
+        for (i, err) in term_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_terminal_launch_error(Lang::PtBr, err),
+                &format_terminal_launch_error(Lang::En, err),
+                &format!("terminal[{i}]"),
+            );
+        }
+
+        let paste_variants = [
+            PasteError::NoPreviousWindow,
+            PasteError::PreviousWindowClosed,
+            PasteError::RestoreFocusDenied,
+            PasteError::ElevatedTarget,
+            PasteError::FocusLostBeforePaste,
+            PasteError::SendInputIncomplete {
+                mode: promptlens_platform::traits::PasteMode::CtrlV,
+            },
+            PasteError::WindowHandleUnavailable {
+                detail: sentinel.clone(),
+            },
+            PasteError::Clipboard(ClipboardError::OpenFailed {
+                detail: sentinel.clone(),
+            }),
+            PasteError::Clipboard(ClipboardError::AllocationFailed {
+                detail: sentinel.clone(),
+            }),
+            PasteError::Clipboard(ClipboardError::LockFailed),
+            PasteError::Clipboard(ClipboardError::WriteFailed {
+                detail: sentinel.clone(),
+            }),
+            PasteError::Clipboard(ClipboardError::CloseFailed {
+                detail: sentinel.clone(),
+            }),
+        ];
+        for (i, err) in paste_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_paste_error(Lang::PtBr, err),
+                &format_paste_error(Lang::En, err),
+                &format!("paste[{i}]"),
+            );
+            assert_clean_bilingual(
+                &format_paste_recovery_restore_focus(Lang::PtBr, err),
+                &format_paste_recovery_restore_focus(Lang::En, err),
+                &format!("paste_recovery_focus[{i}]"),
+            );
+            assert_clean_bilingual(
+                &format_paste_recovery_paste_failed(Lang::PtBr, err),
+                &format_paste_recovery_paste_failed(Lang::En, err),
+                &format!("paste_recovery_cmd[{i}]"),
+            );
+        }
+
+        let spec = promptlens_platform::traits::HotkeySpec::default_hotkey();
+        let hotkey_parse_variants = [
+            HotkeyParseError::EmptyPart,
+            HotkeyParseError::DuplicateModifier("Ctrl".into()),
+            HotkeyParseError::MultipleKeys,
+            HotkeyParseError::UnsupportedKey("Tab".into()),
+            HotkeyParseError::MissingKey,
+            HotkeyParseError::NeedsModifier,
+        ];
+        for (i, err) in hotkey_parse_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_startup_hotkey_invalid(Lang::PtBr, err, "Ctrl+Shift+Space"),
+                &format_startup_hotkey_invalid(Lang::En, err, "Ctrl+Shift+Space"),
+                &format!("hotkey_parse[{i}]"),
+            );
+        }
+
+        let hotkey_variants = [
+            HotkeyError::UnsupportedKey("Tab".into()),
+            HotkeyError::ManagerInit {
+                detail: sentinel.clone(),
+            },
+            HotkeyError::RegistrationFailed {
+                detail: sentinel.clone(),
+            },
+            HotkeyError::RequestedFallbackFailed {
+                requested: spec.clone(),
+                detail: sentinel.clone(),
+            },
+            HotkeyError::FallbackUnavailable {
+                requested: spec.clone(),
+                fallback: spec,
+                requested_detail: sentinel.clone(),
+                fallback_detail: sentinel,
+            },
+        ];
+        for (i, err) in hotkey_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_startup_hotkey_fallback(Lang::PtBr, "Ctrl+Shift+P", "Ctrl+Alt+P", err),
+                &format_startup_hotkey_fallback(Lang::En, "Ctrl+Shift+P", "Ctrl+Alt+P", err),
+                &format!("hotkey_fallback[{i}]"),
+            );
+            assert_clean_bilingual(
+                &format_startup_hotkey_failed(Lang::PtBr, err),
+                &format_startup_hotkey_failed(Lang::En, err),
+                &format!("hotkey_failed[{i}]"),
+            );
+            assert_clean_bilingual(
+                &format_hotkey_taken(Lang::PtBr, "Ctrl+Shift+P", err, Some("Ctrl+Alt+P")),
+                &format_hotkey_taken(Lang::En, "Ctrl+Shift+P", err, Some("Ctrl+Alt+P")),
+                &format!("hotkey_taken[{i}]"),
+            );
+        }
+
+        let rebind_variants = [
+            HotkeyRebindError::Unavailable,
+            HotkeyRebindError::ChannelClosed,
+            HotkeyRebindError::Platform(HotkeyError::RegistrationFailed {
+                detail: Some("RAW_OS_ERR_SENTINEL".into()),
+            }),
+            HotkeyRebindError::Parse(HotkeyParseError::MissingKey),
+        ];
+        for (i, err) in rebind_variants.iter().enumerate() {
+            assert_clean_bilingual(
+                &format_hotkey_failed(Lang::PtBr, err),
+                &format_hotkey_failed(Lang::En, err),
+                &format!("hotkey_rebind[{i}]"),
+            );
+        }
+
+        let pt_term = terminal_messages(Lang::PtBr);
+        let en_term = terminal_messages(Lang::En);
+        assert_clean_bilingual(
+            &pt_term.terminal_ready,
+            &en_term.terminal_ready,
+            "term_ready",
+        );
+        assert_clean_bilingual(
+            &pt_term.prompt_copied_hint,
+            &en_term.prompt_copied_hint,
+            "term_hint",
+        );
     }
 }
 

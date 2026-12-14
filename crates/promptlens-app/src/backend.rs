@@ -17,7 +17,8 @@ use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, Storage, backup_corrupt_file, canonical_project_key,
+    Project, ProjectFilters, Settings, Storage, StorageError, backup_corrupt_file,
+    canonical_project_key,
 };
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::WindowsSecretStore;
@@ -110,6 +111,51 @@ pub struct Backend {
     http_client: Mutex<Option<HttpClient>>,
 }
 
+/// Domínio de armazenamento local cuja leitura falhou e caiu nos valores padrão.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageDomain {
+    Settings,
+    Profiles,
+    Projects,
+    ProjectFilters,
+    Rules,
+    Structures,
+    Quick,
+    Telemetry,
+    History,
+}
+
+/// Categoria técnica do aviso ao carregar um domínio local (a causa bruta é registrada em `stderr`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageWarningKind {
+    Io,
+    Json,
+    Sql,
+    Other,
+}
+
+impl StorageWarningKind {
+    pub fn from_error(error: &StorageError) -> Self {
+        match error {
+            StorageError::Io(_) => Self::Io,
+            StorageError::Json(_) => Self::Json,
+            StorageError::Sql(_) => Self::Sql,
+            StorageError::InsideRepository(_)
+            | StorageError::SecretDetected(_)
+            | StorageError::InvalidProfile(_)
+            | StorageError::NotFound
+            | StorageError::UnsupportedSyncVersion(_) => Self::Other,
+        }
+    }
+}
+
+/// Aviso estruturado de falha ao carregar um arquivo local (formatado em `i18n`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageLoadWarning {
+    pub domain: StorageDomain,
+    pub kind: StorageWarningKind,
+}
+
 /// Fotografia de tudo o que a UI mostra, lida do disco de uma vez.
 #[derive(Clone)]
 pub struct Snapshot {
@@ -126,7 +172,7 @@ pub struct Snapshot {
     pub key_sources: HashMap<String, KeySource>,
     pub detected_env_vars: Vec<&'static str>,
     pub history_count: i64,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<StorageLoadWarning>,
 }
 
 /// Alterações externas detectadas em segundo plano após uma reabertura quente.
@@ -146,7 +192,7 @@ pub struct RevalidationDelta {
     pub telemetry: Option<Telemetry>,
     pub clis: Vec<DetectedCli>,
     pub file_stamps: StorageFileStamps,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<StorageLoadWarning>,
 }
 
 /// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`).
@@ -155,7 +201,7 @@ pub struct SyncedDomains {
     pub rules: Vec<Rule>,
     pub structures: Vec<Structure>,
     pub quick: QuickLibrary,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<StorageLoadWarning>,
 }
 
 /// Garante que todo projeto carregado tenha `key` canônica preenchida (compatibilidade com JSON antigo).
@@ -178,9 +224,9 @@ impl Backend {
         })
     }
 
-    pub fn open() -> Result<(Arc<Backend>, Snapshot, StorageFileStamps), String> {
+    pub fn open() -> Result<(Arc<Backend>, Snapshot, StorageFileStamps), StorageError> {
         prune_redacted_if_due();
-        let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
+        let storage = Storage::open(Storage::default_dir())?;
         let backend = Arc::new(Backend {
             storage,
             secrets: WindowsSecretStore::new(),
@@ -215,7 +261,7 @@ impl Backend {
         if file_stamps.settings != prev_stamps.settings {
             delta.settings = Some(self.load_store(
                 Some("settings.json"),
-                "settings",
+                StorageDomain::Settings,
                 || self.storage.settings(),
                 &mut delta.warnings,
             ));
@@ -230,7 +276,7 @@ impl Backend {
         if file_stamps.projects != prev_stamps.projects {
             let mut projects = self.load_store(
                 Some("projects.json"),
-                "projects",
+                StorageDomain::Projects,
                 || self.storage.projects(),
                 &mut delta.warnings,
             );
@@ -240,7 +286,7 @@ impl Backend {
         if file_stamps.project_filters != prev_stamps.project_filters {
             delta.project_filters = Some(self.load_store(
                 Some("project_filters.json"),
-                "project_filters",
+                StorageDomain::ProjectFilters,
                 || self.storage.all_project_filters(),
                 &mut delta.warnings,
             ));
@@ -248,7 +294,7 @@ impl Backend {
         if file_stamps.profiles != prev_stamps.profiles {
             delta.profiles = Some(self.load_store(
                 Some("profiles.json"),
-                "profiles",
+                StorageDomain::Profiles,
                 || self.storage.profiles(),
                 &mut delta.warnings,
             ));
@@ -256,7 +302,7 @@ impl Backend {
         if file_stamps.rules != prev_stamps.rules {
             delta.rules = Some(self.load_store(
                 Some("rules.json"),
-                "rules",
+                StorageDomain::Rules,
                 || self.storage.rules(),
                 &mut delta.warnings,
             ));
@@ -264,7 +310,7 @@ impl Backend {
         if file_stamps.structures != prev_stamps.structures {
             delta.structures = Some(self.load_store(
                 Some("structures.json"),
-                "structures",
+                StorageDomain::Structures,
                 || self.storage.structures(),
                 &mut delta.warnings,
             ));
@@ -272,7 +318,7 @@ impl Backend {
         if file_stamps.quick != prev_stamps.quick {
             delta.quick = Some(self.load_store(
                 Some("quick.json"),
-                "quick",
+                StorageDomain::Quick,
                 || self.storage.quick(),
                 &mut delta.warnings,
             ));
@@ -280,7 +326,7 @@ impl Backend {
         if file_stamps.telemetry != prev_stamps.telemetry {
             delta.telemetry = Some(self.load_store(
                 Some("telemetry.json"),
-                "telemetry",
+                StorageDomain::Telemetry,
                 || self.storage.telemetry(),
                 &mut delta.warnings,
             ));
@@ -307,34 +353,34 @@ impl Backend {
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
     /// configurado, ou `Some(Result)` para a UI reportar falhas e reagir a itens recebidos.
-    pub fn auto_sync(&self) -> Option<Result<SyncReport, String>> {
+    pub fn auto_sync(&self) -> Option<Result<SyncReport, StorageError>> {
         let path = self
             .storage
             .settings()
             .ok()?
             .sync_file_path
             .filter(|p| !p.trim().is_empty())?;
-        Some(
-            self.storage
-                .sync_with_file(std::path::Path::new(&path))
-                .map_err(|e| e.to_string()),
-        )
+        Some(self.storage.sync_with_file(std::path::Path::new(&path)))
     }
 
     fn load_store<T: Default>(
         &self,
         file: Option<&str>,
-        label: &str,
+        domain: StorageDomain,
         load: impl FnOnce() -> promptlens_core::storage::Result<T>,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<StorageLoadWarning>,
     ) -> T {
         match load() {
             Ok(value) => value,
             Err(error) => {
+                eprintln!("PromptLens: failed to load {domain:?}: {error}");
                 if let Some(name) = file {
                     backup_corrupt_file(&self.storage.dir().join(name));
                 }
-                warnings.push(format!("{label}: {error}"));
+                warnings.push(StorageLoadWarning {
+                    domain,
+                    kind: StorageWarningKind::from_error(&error),
+                });
                 T::default()
             }
         }
@@ -345,19 +391,19 @@ impl Backend {
         let mut warnings = Vec::new();
         let rules = self.load_store(
             Some("rules.json"),
-            "rules",
+            StorageDomain::Rules,
             || self.storage.rules(),
             &mut warnings,
         );
         let structures = self.load_store(
             Some("structures.json"),
-            "structures",
+            StorageDomain::Structures,
             || self.storage.structures(),
             &mut warnings,
         );
         let quick = self.load_store(
             Some("quick.json"),
-            "quick",
+            StorageDomain::Quick,
             || self.storage.quick(),
             &mut warnings,
         );
@@ -375,13 +421,13 @@ impl Backend {
         let mut warnings = Vec::new();
         let settings = self.load_store(
             Some("settings.json"),
-            "settings",
+            StorageDomain::Settings,
             || self.storage.settings(),
             &mut warnings,
         );
         let profiles = self.load_store(
             Some("profiles.json"),
-            "profiles",
+            StorageDomain::Profiles,
             || self.storage.profiles(),
             &mut warnings,
         );
@@ -395,44 +441,44 @@ impl Backend {
         }
         let mut projects = self.load_store(
             Some("projects.json"),
-            "projects",
+            StorageDomain::Projects,
             || self.storage.projects(),
             &mut warnings,
         );
         backfill_project_keys(&mut projects);
         let project_filters = self.load_store(
             Some("project_filters.json"),
-            "project_filters",
+            StorageDomain::ProjectFilters,
             || self.storage.all_project_filters(),
             &mut warnings,
         );
         let rules = self.load_store(
             Some("rules.json"),
-            "rules",
+            StorageDomain::Rules,
             || self.storage.rules(),
             &mut warnings,
         );
         let structures = self.load_store(
             Some("structures.json"),
-            "structures",
+            StorageDomain::Structures,
             || self.storage.structures(),
             &mut warnings,
         );
         let quick = self.load_store(
             Some("quick.json"),
-            "quick",
+            StorageDomain::Quick,
             || self.storage.quick(),
             &mut warnings,
         );
         let telemetry = self.load_store(
             Some("telemetry.json"),
-            "telemetry",
+            StorageDomain::Telemetry,
             || self.storage.telemetry(),
             &mut warnings,
         );
         let history_count = self.load_store(
             None,
-            "history",
+            StorageDomain::History,
             || self.storage.history().and_then(|h| h.count()),
             &mut warnings,
         );
@@ -571,12 +617,16 @@ mod tests {
         };
         let snap = backend.snapshot();
         assert!(
-            snap.warnings.iter().any(|w| w.starts_with("rules:")),
+            snap.warnings.iter().any(|w| {
+                w.domain == StorageDomain::Rules && w.kind == StorageWarningKind::Json
+            }),
             "{:?}",
             snap.warnings
         );
         assert!(
-            snap.warnings.iter().any(|w| w.starts_with("quick:")),
+            snap.warnings.iter().any(|w| {
+                w.domain == StorageDomain::Quick && w.kind == StorageWarningKind::Json
+            }),
             "{:?}",
             snap.warnings
         );
@@ -647,7 +697,10 @@ mod tests {
         assert_eq!(delta.rules.as_ref().unwrap()[0].id, "r-ext");
         assert!(delta.quick.is_some());
         assert!(
-            delta.warnings.iter().any(|w| w.starts_with("quick:")),
+            delta
+                .warnings
+                .iter()
+                .any(|w| w.domain == StorageDomain::Quick && w.kind == StorageWarningKind::Json),
             "{:?}",
             delta.warnings
         );
