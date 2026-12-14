@@ -319,10 +319,15 @@ impl History {
     pub fn models(&self) -> Result<Vec<String>> {
         self.distinct("model")
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     /// Verifica o índice FTS contra a tabela de conteúdo (`false` = corrompido).
-    pub fn integrity_ok(&self) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+    fn fts_integrity_ok(history: &History) -> Result<bool> {
+        let conn = history.conn.lock().unwrap();
         Ok(conn
             .execute(
                 "INSERT INTO history_fts(history_fts, rank) VALUES ('integrity-check', 1)",
@@ -330,11 +335,6 @@ impl History {
             )
             .is_ok())
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     fn entry(project: Option<&str>, model: &str, original: &str, enhanced: &str) -> NewEntry {
         NewEntry {
@@ -414,7 +414,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(ids(&r), [1], "acha no texto melhorado também");
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
     }
 
     #[test]
@@ -592,7 +592,7 @@ mod tests {
             .is_empty()
         );
         assert_eq!(h.count().unwrap(), 3);
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
     }
 
     #[test]
