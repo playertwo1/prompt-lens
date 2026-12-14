@@ -767,6 +767,11 @@ impl AppState {
         }
     }
 
+    /// Geração atual do ciclo de melhoria (incrementada a cada nova requisição ou cancelamento).
+    pub fn enhance_gen(&self) -> u64 {
+        self.enhance_gen
+    }
+
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
     pub fn has_visible_result(&self) -> bool {
         self.result.is_some() && matches!(self.phase, Phase::Done | Phase::Cancelled)
