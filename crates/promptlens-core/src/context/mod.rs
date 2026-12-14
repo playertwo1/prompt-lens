@@ -166,16 +166,6 @@ impl Item {
     }
 }
 
-/// Resumo de um item para a lista de caixas de seleção da UI.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SelectableItem {
-    pub id: String,
-    pub kind: String,
-    pub label: String,
-    pub note: Option<String>,
-    pub chars: usize,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
     Working,
@@ -317,19 +307,6 @@ pub struct ContextBlock {
 }
 
 impl ContextBlock {
-    pub fn selectable(&self) -> Vec<SelectableItem> {
-        self.items
-            .iter()
-            .map(|i| SelectableItem {
-                id: i.id.clone(),
-                kind: i.kind.clone(),
-                label: i.label.clone(),
-                note: i.note.clone(),
-                chars: i.chars,
-            })
-            .collect()
-    }
-
     /// `<project_context>…</project_context>` (vazio se não há itens).
     pub fn to_xml(&self) -> String {
         format_project_context(&self.items)

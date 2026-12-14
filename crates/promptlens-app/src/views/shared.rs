@@ -636,6 +636,7 @@ pub fn model_indicator(
     };
     div()
         .id("model-indicator")
+        .flex_1()
         .min_w_0()
         .max_w_full()
         .tooltip(move |window, cx| {
@@ -650,9 +651,9 @@ pub fn model_indicator(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(this.focus.get("model-indicator", cx), p)
-        .child(div().size(px(6.)).rounded(px(9999.)).bg(dot))
+        .child(div().size(px(6.)).flex_none().rounded(px(9999.)).bg(dot))
         .child(ui.micro(text).min_w_0().truncate())
-        .child(ui.micro("⚙").text_color(p.muted()))
+        .child(ui.micro("⚙").flex_none().text_color(p.muted()))
         .on_activate(cx, |this, window, cx| {
             this.open_workbench_at(Tab::Models, window, cx)
         })
@@ -897,23 +898,80 @@ pub fn secrets_banner(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
+    secrets_banner_inner(this, ui, s, false, cx)
+}
+
+/// Versão compacta do banner de segredos para o Modo Mini (`380×320`).
+pub fn secrets_banner_compact(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    secrets_banner_inner(this, ui, s, true, cx)
+}
+
+fn secrets_banner_inner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let result = s.result.as_ref()?;
     if result.secrets == 0 {
         return None;
     }
     let p = ui.p;
-    let base_summary = ui.l.f(
-        "ui.secrets_banner",
-        &[("count", &result.secrets.to_string())],
-    );
-    let label_summary = summarize_secret_labels(&result.redactions);
-    let summary = if label_summary.is_empty() {
-        base_summary
+    let count = result.secrets.to_string();
+    let summary = if compact {
+        ui.l.f("ui.secrets_banner_compact", &[("count", &count)])
     } else {
-        format!("{base_summary} ({label_summary})")
+        let base_summary = ui.l.f("ui.secrets_banner", &[("count", &count)]);
+        let label_summary = summarize_secret_labels(&result.redactions);
+        if label_summary.is_empty() {
+            base_summary
+        } else {
+            format!("{base_summary} ({label_summary})")
+        }
     };
     let detail: Option<AnyElement> = if this.inspect {
-        if !result.redactions.is_empty() {
+        if compact {
+            let lang = ui.l.lang();
+            let lines: Vec<String> = if !result.redactions.is_empty() {
+                result
+                    .redactions
+                    .iter()
+                    .map(|g| {
+                        let entries: Vec<String> =
+                            g.entries.iter().map(format_redaction_entry).collect();
+                        format!("{}: {}", g.source.label(lang), entries.join(", "))
+                    })
+                    .collect()
+            } else if !result.masked_labels.is_empty() {
+                vec![result.masked_labels.join(", ")]
+            } else {
+                vec![ui.l.t("ui.inspect_none").to_string()]
+            };
+            Some(
+                div()
+                    .id("mini-secrets-inspect")
+                    .max_h(px(64.))
+                    .overflow_y_scroll()
+                    .pt(px(4.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(
+                        lines
+                            .into_iter()
+                            .map(|line| ui.mono(line, TEXT_MICRO).text_color(p.text2())),
+                    )
+                    .into_any_element(),
+            )
+        } else if !result.redactions.is_empty() {
             let lang = ui.l.lang();
             Some(
                 div()
@@ -955,118 +1013,30 @@ pub fn secrets_banner(
     } else {
         None
     };
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(p.warning())
-            .bg(p.warning_tint())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SMALL))
-                                    .text_color(p.warning())
-                                    .child("⚠"),
-                            )
-                            .child(ui.label(summary).text_color(p.text())),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            "inspect-secrets",
-                            ui.l.t("ui.inspect"),
-                            this.focus.get("inspect-secrets", cx),
-                        )
-                        .flex_none()
-                        .text_color(p.warning())
-                        .on_activate(cx, |this, _window, cx| {
-                            this.inspect = !this.inspect;
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .children(detail)
-            .into_any_element(),
-    )
-}
 
-/// Versão compacta do banner de segredos para o Modo Mini (`380×320`).
-pub fn secrets_banner_compact(
-    this: &PromptLens,
-    ui: &Ui,
-    s: &AppState,
-    cx: &Context<PromptLens>,
-) -> Option<AnyElement> {
-    let result = s.result.as_ref()?;
-    if result.secrets == 0 {
-        return None;
-    }
-    let p = ui.p;
-    let summary = ui.l.f(
-        "ui.secrets_banner_compact",
-        &[("count", &result.secrets.to_string())],
-    );
-    let detail: Option<AnyElement> = if this.inspect {
-        let lang = ui.l.lang();
-        let lines: Vec<String> = if !result.redactions.is_empty() {
-            result
-                .redactions
-                .iter()
-                .map(|g| {
-                    let entries: Vec<String> =
-                        g.entries.iter().map(format_redaction_entry).collect();
-                    format!("{}: {}", g.source.label(lang), entries.join(", "))
-                })
-                .collect()
-        } else if !result.masked_labels.is_empty() {
-            vec![result.masked_labels.join(", ")]
-        } else {
-            vec![ui.l.t("ui.inspect_none").to_string()]
-        };
-        Some(
-            div()
-                .id("mini-secrets-inspect")
-                .max_h(px(64.))
-                .overflow_y_scroll()
-                .pt(px(4.))
-                .border_t_1()
-                .border_color(p.border())
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .children(
-                    lines
-                        .into_iter()
-                        .map(|line| ui.mono(line, TEXT_MICRO).text_color(p.text2())),
-                )
-                .into_any_element(),
-        )
+    let pad_x = if compact { 8. } else { 12. };
+    let pad_y = if compact { 4. } else { 8. };
+    let row_gap = if compact { 6. } else { 8. };
+    let icon_size = if compact { TEXT_MICRO } else { TEXT_SMALL };
+    let btn_id = if compact {
+        "mini-inspect-secrets"
     } else {
-        None
+        "inspect-secrets"
     };
+    let summary_el = if compact {
+        ui.micro(summary).text_color(p.text()).min_w_0().truncate()
+    } else {
+        ui.label(summary).text_color(p.text())
+    };
+
     Some(
         div()
             .flex()
             .flex_col()
-            .flex_none()
+            .when(compact, |d| d.flex_none())
             .gap(px(4.))
-            .px(px(8.))
-            .py(px(4.))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(p.warning())
@@ -1076,36 +1046,32 @@ pub fn secrets_banner_compact(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.))
+                    .gap(px(row_gap))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .min_w_0()
-                            .gap(px(6.))
+                            .gap(px(row_gap))
                             .child(
                                 div()
-                                    .text_size(px(TEXT_MICRO))
+                                    .text_size(px(icon_size))
                                     .text_color(p.warning())
                                     .child("⚠"),
                             )
-                            .child(ui.micro(summary).text_color(p.text()).min_w_0().truncate()),
+                            .child(summary_el),
                     )
                     .child(
-                        ui.btn_ghost(
-                            "mini-inspect-secrets",
-                            ui.l.t("ui.inspect"),
-                            this.focus.get("mini-inspect-secrets", cx),
-                        )
-                        .flex_none()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .text_size(px(TEXT_MICRO))
-                        .text_color(p.warning())
-                        .on_activate(cx, |this, _window, cx| {
-                            this.inspect = !this.inspect;
-                            cx.notify();
-                        }),
+                        ui.btn_ghost(btn_id, ui.l.t("ui.inspect"), this.focus.get(btn_id, cx))
+                            .flex_none()
+                            .when(compact, |b| {
+                                b.px(px(6.)).py(px(1.)).text_size(px(TEXT_MICRO))
+                            })
+                            .text_color(p.warning())
+                            .on_activate(cx, |this, _window, cx| {
+                                this.inspect = !this.inspect;
+                                cx.notify();
+                            }),
                     ),
             )
             .children(detail)
@@ -1114,77 +1080,72 @@ pub fn secrets_banner_compact(
 }
 
 pub fn fallback_log(ui: &Ui, s: &AppState) -> Option<AnyElement> {
-    let (failed, to) = s.result.as_ref()?.fell_back.as_ref()?;
-    let p = ui.p;
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(p.border())
-            .bg(p.card())
-            .child(
-                ui.micro(ui.l.t("ui.fallback_log"))
-                    .text_color(p.warning())
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .children(failed.iter().map(|line| {
-                ui.mono(
-                    ui.l.f(
-                        "ui.fallback_line",
-                        &[("from", &line.from), ("reason", &line.reason), ("to", to)],
-                    ),
-                    TEXT_SMALL,
-                )
-                .text_color(p.text2())
-            }))
-            .into_any_element(),
-    )
+    fallback_log_inner(ui, s, false)
 }
 
 /// Versão compacta do log de fallback para o Modo Mini (`380×320`).
 pub fn fallback_log_compact(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+    fallback_log_inner(ui, s, true)
+}
+
+fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement> {
     let (failed, to) = s.result.as_ref()?.fell_back.as_ref()?;
     let p = ui.p;
-    let title = ui.l.f("ui.fallback_compact", &[("to", to)]);
-    let detail = failed
-        .iter()
-        .map(|line| format!("{} ({})", line.from, line.reason))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(2.))
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(p.border())
-            .bg(p.card())
-            .child(
-                ui.micro(title)
-                    .text_color(p.warning())
-                    .font_weight(FontWeight::SEMIBOLD)
+    let gap = if compact { 2. } else { 4. };
+    let pad_x = if compact { 8. } else { 12. };
+    let pad_y = if compact { 4. } else { 8. };
+    let title: SharedString = if compact {
+        ui.l.f("ui.fallback_compact", &[("to", to)]).into()
+    } else {
+        ui.l.t("ui.fallback_log")
+    };
+
+    let card = div()
+        .flex()
+        .flex_col()
+        .when(compact, |d| d.flex_none())
+        .gap(px(gap))
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .child(
+            ui.micro(title)
+                .text_color(p.warning())
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(compact, |d| d.min_w_0().truncate()),
+        );
+
+    let card = if compact {
+        let detail = failed
+            .iter()
+            .map(|line| format!("{} ({})", line.from, line.reason))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        card.when(!detail.is_empty(), |d| {
+            d.child(
+                ui.mono(detail, TEXT_MICRO)
+                    .text_color(p.text2())
                     .min_w_0()
                     .truncate(),
             )
-            .when(!detail.is_empty(), |d| {
-                d.child(
-                    ui.mono(detail, TEXT_MICRO)
-                        .text_color(p.text2())
-                        .min_w_0()
-                        .truncate(),
-                )
-            })
-            .into_any_element(),
-    )
+        })
+    } else {
+        card.children(failed.iter().map(|line| {
+            ui.mono(
+                ui.l.f(
+                    "ui.fallback_line",
+                    &[("from", &line.from), ("reason", &line.reason), ("to", to)],
+                ),
+                TEXT_SMALL,
+            )
+            .text_color(p.text2())
+        }))
+    };
+
+    Some(card.into_any_element())
 }
 
 /// Selo do topo do resultado: `Melhorado em 1.3s · Claude Code` ou `Fallback ativo · ...`.
