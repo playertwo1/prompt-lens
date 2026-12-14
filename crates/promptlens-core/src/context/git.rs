@@ -11,7 +11,7 @@ use super::secrets::{RedactionEntry, redact_file_with_entries, redact_secrets_wi
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -156,31 +156,8 @@ fn run_git_raw(
     }
 
     // Stdout já fechou; colhe o status de saída respeitando o prazo restante.
-    let status = match child.try_wait() {
-        Ok(Some(status)) => status,
-        Ok(None) => {
-            // Na prática o git encerra imediatamente após fechar stdout; espera sem polling longo.
-            loop {
-                if cancel.is_cancelled() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Cancelled);
-                }
-                match child.try_wait() {
-                    Ok(Some(s)) => break s,
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Ok(GitOutput::Failed);
-                        }
-                        std::thread::yield_now();
-                    }
-                    Err(_) => return Ok(GitOutput::Failed),
-                }
-            }
-        }
-        Err(_) => return Ok(GitOutput::Failed),
+    let Some(status) = wait_for_exit(child, deadline, cancel)? else {
+        return Ok(GitOutput::Failed);
     };
 
     if !status.success() {
@@ -191,6 +168,60 @@ fn run_git_raw(
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     };
     Ok(GitOutput::Ok(text))
+}
+
+/// Colhe o status de saída após o fechamento de stdout sem busy-spin:
+/// tenta `try_wait` imediatamente e, se o processo ainda estiver finalizando,
+/// usa backoff exponencial via `Condvar` inscrita no `CancellationToken`.
+fn wait_for_exit(
+    mut child: Child,
+    deadline: Instant,
+    cancel: &CancellationToken,
+) -> Result<Option<ExitStatus>, Cancelled> {
+    const INITIAL_BACKOFF: Duration = Duration::from_millis(1);
+    const MAX_BACKOFF: Duration = Duration::from_millis(25);
+
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(Some(status)),
+        Ok(None) => {}
+        Err(_) => return Ok(None),
+    }
+
+    let signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let _cancel_guard = cancel.subscribe(Arc::clone(&signal));
+    let mut backoff = INITIAL_BACKOFF;
+
+    loop {
+        if cancel.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(_) => return Ok(None),
+        }
+        let Some(remaining) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        };
+        let wait_for = backoff.min(remaining);
+        {
+            let guard = signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !*guard {
+                let _ = signal
+                    .1
+                    .wait_timeout(guard, wait_for)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
+    }
 }
 
 fn args(list: &[&str]) -> Vec<String> {
@@ -942,6 +973,157 @@ fn has_unclosed_private_key(prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spawn_immediate_exit() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 0"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit 0"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn immediate exit child")
+    }
+
+    fn spawn_delayed_exit_after_eof() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "printf 'ok'; exec 1>&-; exec sleep 0.05"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "2", "127.0.0.1"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn delayed exit child")
+    }
+
+    fn spawn_long_running_after_eof() -> Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exec 1>&-; exec sleep 5"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "10", "127.0.0.1"]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn long running child")
+    }
+
+    #[test]
+    fn wait_for_exit_returns_immediately_for_exited_child() {
+        let mut child = spawn_immediate_exit();
+        let mut buf = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_end(&mut buf);
+        }
+        // Dá tempo para o processo concluir o encerramento no kernel antes do fast path.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let cancel = CancellationToken::new();
+        let started = Instant::now();
+        let status = wait_for_exit(child, Instant::now() + Duration::from_secs(2), &cancel)
+            .expect("not cancelled")
+            .expect("exited status");
+        assert!(status.success());
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn wait_for_exit_waits_for_delayed_exit_after_stdout_eof() {
+        let mut child = spawn_delayed_exit_after_eof();
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            stdout.read_to_end(&mut buf).expect("read stdout");
+            assert_eq!(buf, b"ok");
+        }
+        #[cfg(windows)]
+        {
+            drop(child.stdout.take());
+        }
+
+        let cancel = CancellationToken::new();
+        let status = wait_for_exit(child, Instant::now() + Duration::from_secs(5), &cancel)
+            .expect("not cancelled")
+            .expect("delayed exit status");
+        assert!(status.success());
+    }
+
+    #[test]
+    fn wait_for_exit_kills_child_on_deadline_timeout() {
+        let mut child = spawn_long_running_after_eof();
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            stdout.read_to_end(&mut buf).expect("read stdout");
+        }
+        #[cfg(windows)]
+        {
+            drop(child.stdout.take());
+        }
+
+        let cancel = CancellationToken::new();
+        let started = Instant::now();
+        let res = wait_for_exit(child, Instant::now() + Duration::from_millis(40), &cancel)
+            .expect("not cancelled");
+        assert!(res.is_none());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn wait_for_exit_wakes_promptly_on_cancellation() {
+        let mut child = spawn_long_running_after_eof();
+        #[cfg(unix)]
+        {
+            let mut buf = Vec::new();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            stdout.read_to_end(&mut buf).expect("read stdout");
+        }
+        #[cfg(windows)]
+        {
+            drop(child.stdout.take());
+        }
+
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            trigger.cancel();
+        });
+
+        let started = Instant::now();
+        let res = wait_for_exit(child, Instant::now() + Duration::from_secs(5), &cancel);
+        assert_eq!(res, Err(Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        handle.join().unwrap();
+    }
 
     #[test]
     fn preslice_diff_chunk_extends_past_unclosed_private_key_and_falls_back_if_unterminated() {
