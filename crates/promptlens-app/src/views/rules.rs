@@ -375,38 +375,31 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .flex_col()
         .gap(px(14.))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(ui.body_sm(ui.l.t("rules.sub")))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            ui.btn_secondary_state(
-                                "rule-new-project",
-                                ui.l.t("rules.new_project"),
-                                s.project_key().is_some(),
-                                this.focus.get("rule-new-project", cx),
-                            )
-                            .on_activate(cx, |this, window, cx| {
-                                this.edit_rule(None, true, window, cx)
-                            }),
-                        )
-                        .child(
-                            ui.btn_primary(
-                                "rule-new",
-                                ui.l.t("rules.new"),
-                                None,
-                                this.focus.get("rule-new", cx),
-                            )
-                            .on_activate(cx, |this, window, cx| {
-                                this.edit_rule(None, false, window, cx)
-                            }),
-                        ),
-                ),
+            ui.section_header(
+                ui.body_sm(ui.l.t("rules.sub")),
+                [
+                    ui.btn_secondary_state(
+                        "rule-new-project",
+                        ui.l.t("rules.new_project"),
+                        s.project_key().is_some(),
+                        this.focus.get("rule-new-project", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.edit_rule(None, true, window, cx)
+                    })
+                    .into_any_element(),
+                    ui.btn_primary(
+                        "rule-new",
+                        ui.l.t("rules.new"),
+                        None,
+                        this.focus.get("rule-new", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.edit_rule(None, false, window, cx)
+                    })
+                    .into_any_element(),
+                ],
+            ),
         )
         .child(list)
         .children(editor)

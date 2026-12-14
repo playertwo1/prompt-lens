@@ -71,7 +71,7 @@ pub fn render(
     let viewport_w = viewport.width.as_f32();
     let content: AnyElement = match s.tab {
         Tab::Improve => improve::render(this, ui, s, viewport_w, cx),
-        Tab::Quick => quick::render(this, ui, s, cx),
+        Tab::Quick => quick::render(this, ui, s, viewport_w, cx),
         Tab::Models => models::render(this, ui, s, cx),
         Tab::Rules => rules::render(this, ui, s, cx),
         Tab::History => history::render(this, ui, s, viewport_w, cx),
@@ -101,7 +101,7 @@ pub fn render(
                         .child(content),
                 ),
         )
-        .children(overlay(this, ui, s, Mode::Workbench, viewport, cx))
+        .children(overlay(this, ui, s, Mode::Workbench, window, cx))
         .children(models::provider_modal(this, ui, s, viewport, cx))
         .into_any_element()
 }
