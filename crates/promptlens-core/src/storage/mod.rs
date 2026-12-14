@@ -278,6 +278,31 @@ fn inside_git_repo(dir: &Path) -> bool {
 // Tipos salvos
 // ---------------------------------------------------------------------------
 
+/// Quais domínios participam do Sync multi-máquina e do Export/Import JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncScope {
+    pub rules: bool,
+    pub structures: bool,
+    pub quick_prompts: bool,
+}
+
+impl Default for SyncScope {
+    fn default() -> Self {
+        Self {
+            rules: true,
+            structures: true,
+            quick_prompts: true,
+        }
+    }
+}
+
+impl SyncScope {
+    pub fn any(self) -> bool {
+        self.rules || self.structures || self.quick_prompts
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -298,6 +323,8 @@ pub struct Settings {
     pub custom_instructions: String,
     /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
     pub sync_file_path: Option<String>,
+    /// Quais domínios são incluídos no Sync multi-máquina e no Export/Import JSON.
+    pub sync_scope: SyncScope,
 }
 
 /// Maps an OS locale tag (e.g. `pt-BR`, `pt_PT.UTF-8`, `en-US`) to a PromptLens UI language.
@@ -385,6 +412,7 @@ impl Default for Settings {
             preferred_profile_id: None,
             custom_instructions: String::new(),
             sync_file_path: None,
+            sync_scope: SyncScope::default(),
         }
     }
 }
@@ -956,6 +984,50 @@ mod tests {
         assert_eq!(
             (partial.style.as_str(), partial.ui_language.as_str()),
             ("bugfix", "pt-BR")
+        );
+        assert_eq!(
+            partial.sync_scope,
+            SyncScope::default(),
+            "existing settings.json without syncScope must default all domains to enabled"
+        );
+    }
+
+    #[test]
+    fn settings_sync_scope_roundtrip_and_partial_deserialization() {
+        let (_d, s) = store();
+        let custom = Settings {
+            sync_scope: SyncScope {
+                rules: true,
+                structures: false,
+                quick_prompts: false,
+            },
+            ..Settings::default()
+        };
+        s.save_settings(&custom).unwrap();
+        let raw = std::fs::read_to_string(s.dir().join("settings.json")).unwrap();
+        assert!(
+            raw.contains("\"syncScope\""),
+            "camelCase field expected: {raw}"
+        );
+        assert!(
+            raw.contains("\"quickPrompts\": false"),
+            "camelCase nested field expected: {raw}"
+        );
+        assert_eq!(s.settings().unwrap().sync_scope, custom.sync_scope);
+
+        // Partial syncScope object preserves defaults (true) for omitted keys.
+        std::fs::write(
+            s.dir().join("settings.json"),
+            r#"{"syncScope":{"quickPrompts":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.settings().unwrap().sync_scope,
+            SyncScope {
+                rules: true,
+                structures: true,
+                quick_prompts: false,
+            }
         );
     }
 

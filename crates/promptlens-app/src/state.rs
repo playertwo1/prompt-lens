@@ -45,8 +45,8 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, StorageError, new_id, normalize_project_key, now_ms,
-    sanitize_project_filters,
+    Project, ProjectFilters, Settings, StorageError, SyncScope, new_id, normalize_project_key,
+    now_ms, sanitize_project_filters,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
@@ -653,6 +653,23 @@ pub enum StateEvent {
     EnhanceFinished,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncDomain {
+    Rules,
+    Structures,
+    Quick,
+}
+
+impl SyncDomain {
+    fn is_enabled(self, scope: SyncScope) -> bool {
+        match self {
+            Self::Rules => scope.rules,
+            Self::Structures => scope.structures,
+            Self::Quick => scope.quick_prompts,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct RevalidationEffects {
     changed: bool,
@@ -880,9 +897,15 @@ impl AppState {
 
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
         self.synced_gen += 1;
-        self.rules = domains.rules;
-        self.structures = domains.structures;
-        self.quick_lib = domains.quick;
+        if let Some(rules) = domains.rules {
+            self.rules = rules;
+        }
+        if let Some(structures) = domains.structures {
+            self.structures = structures;
+        }
+        if let Some(quick) = domains.quick {
+            self.quick_lib = quick;
+        }
         self.sync_process_cache(cx);
         let warnings: Vec<String> = domains
             .warnings
@@ -900,12 +923,13 @@ impl AppState {
         mutate_cached_stamps(cx, update);
     }
 
-    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
-    /// reporta erros de gravação/sync e recarrega os domínios sincronizados se houve erro na
-    /// gravação ou se há sync configurado. Recarregar só quando `pulled > 0` perderia itens puxados
-    /// por uma gravação anterior descartada pela geração (e o próximo save os apagaria).
+    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`
+    /// apenas quando o domínio está ativo em `settings.sync_scope`, reporta erros de gravação/sync
+    /// e recarrega somente os domínios sincronizados (ou o domínio cuja gravação falhou) para não
+    /// sobrescrever domínios desativados em memória.
     fn persist_and_sync(
         &mut self,
+        domain: SyncDomain,
         cx: &mut Context<Self>,
         save: impl FnOnce(&Backend) -> Result<(), StorageError> + Send + 'static,
     ) {
@@ -913,6 +937,8 @@ impl AppState {
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let lang = self.lang;
+        let scope = self.settings.sync_scope;
+        let domain_enabled = domain.is_enabled(scope);
         let Some(backend) = self.backend.clone() else {
             cx.notify();
             return;
@@ -922,14 +948,26 @@ impl AppState {
                 .background_executor()
                 .spawn(async move {
                     let saved = save(&backend);
-                    let sync = backend.auto_sync();
-                    let domains =
-                        (saved.is_err() || sync.is_some()).then(|| backend.synced_domains());
+                    let sync = domain_enabled.then(|| backend.auto_sync(scope)).flatten();
+                    let reload_scope = SyncScope {
+                        rules: (saved.is_err() && domain == SyncDomain::Rules)
+                            || (sync.is_some() && scope.rules),
+                        structures: (saved.is_err() && domain == SyncDomain::Structures)
+                            || (sync.is_some() && scope.structures),
+                        quick_prompts: (saved.is_err() && domain == SyncDomain::Quick)
+                            || (sync.is_some() && scope.quick_prompts),
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
                     let dir = backend.storage.dir();
                     let stamps = (
-                        FileStamp::read(&dir.join("rules.json")),
-                        FileStamp::read(&dir.join("structures.json")),
-                        FileStamp::read(&dir.join("quick.json")),
+                        (domain == SyncDomain::Rules || (sync.is_some() && scope.rules))
+                            .then(|| FileStamp::read(&dir.join("rules.json"))),
+                        (domain == SyncDomain::Structures || (sync.is_some() && scope.structures))
+                            .then(|| FileStamp::read(&dir.join("structures.json"))),
+                        (domain == SyncDomain::Quick || (sync.is_some() && scope.quick_prompts))
+                            .then(|| FileStamp::read(&dir.join("quick.json"))),
                     );
                     (saved, sync, domains, stamps)
                 })
@@ -944,9 +982,15 @@ impl AppState {
                     state.notify_user(text, cx);
                 }
                 state.sync_warm_stamps(cx, |stamps| {
-                    stamps.rules = rules_s;
-                    stamps.structures = structures_s;
-                    stamps.quick = quick_s;
+                    if let Some(s) = rules_s {
+                        stamps.rules = s;
+                    }
+                    if let Some(s) = structures_s {
+                        stamps.structures = s;
+                    }
+                    if let Some(s) = quick_s {
+                        stamps.quick = s;
+                    }
                 });
                 if state.synced_gen == generation
                     && let Some(domains) = domains.clone()
@@ -958,15 +1002,27 @@ impl AppState {
             if updated.is_err() {
                 cx.update(|cx| {
                     mutate_cached_stamps(cx, |stamps| {
-                        stamps.rules = rules_s;
-                        stamps.structures = structures_s;
-                        stamps.quick = quick_s;
+                        if let Some(s) = rules_s {
+                            stamps.rules = s;
+                        }
+                        if let Some(s) = structures_s {
+                            stamps.structures = s;
+                        }
+                        if let Some(s) = quick_s {
+                            stamps.quick = s;
+                        }
                     });
                     if let Some(domains) = domains {
                         mutate_cached_snapshot(cx, |snap| {
-                            snap.rules = domains.rules;
-                            snap.structures = domains.structures;
-                            snap.quick = domains.quick;
+                            if let Some(rules) = domains.rules {
+                                snap.rules = rules;
+                            }
+                            if let Some(structures) = domains.structures {
+                                snap.structures = structures;
+                            }
+                            if let Some(quick) = domains.quick {
+                                snap.quick = quick;
+                            }
                         });
                     }
                 });
@@ -1518,13 +1574,23 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_sync_scope(&mut self, scope: SyncScope, cx: &mut Context<Self>) {
+        if self.settings.sync_scope == scope {
+            return;
+        }
+        self.settings.sync_scope = scope;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// Sync ao abrir: puxa o que as outras máquinas mudaram (silencioso se nada mudou).
     fn startup_sync(&mut self, cx: &mut Context<Self>) {
-        if self
-            .settings
-            .sync_file_path
-            .as_deref()
-            .is_none_or(|p| p.trim().is_empty())
+        if !self.settings.sync_scope.any()
+            || self
+                .settings
+                .sync_file_path
+                .as_deref()
+                .is_none_or(|p| p.trim().is_empty())
         {
             return;
         }
@@ -1543,6 +1609,7 @@ impl AppState {
             return;
         }
         let lang = self.lang;
+        let scope = self.settings.sync_scope;
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let Some(backend) = self.backend.clone() else {
@@ -1554,16 +1621,28 @@ impl AppState {
                 .spawn(async move {
                     let is_export = matches!(&action, SyncAction::Export(_));
                     let result = match (&action, &configured) {
-                        (SyncAction::Now, Some(path)) => {
-                            backend.storage.sync_with_file(Path::new(path))
+                        (SyncAction::Now, Some(path)) => backend
+                            .storage
+                            .sync_with_file_with_scope(Path::new(path), scope),
+                        (SyncAction::Export(path), _) => {
+                            backend.storage.export_json_with_scope(path, scope)
                         }
-                        (SyncAction::Export(path), _) => backend.storage.export_json(path),
-                        (SyncAction::Import(path), _) => backend.storage.import_json(path),
+                        (SyncAction::Import(path), _) => {
+                            backend.storage.import_json_with_scope(path, scope)
+                        }
                         (SyncAction::Now, None) => return Err(StorageError::NotFound),
                     };
                     let report = result?;
-                    let domains =
-                        (!is_export && report.pulled > 0).then(|| backend.synced_domains());
+                    let reload_scope = SyncScope {
+                        rules: !is_export && scope.rules && report.rules.pulled > 0,
+                        structures: !is_export && scope.structures && report.structures.pulled > 0,
+                        quick_prompts: !is_export
+                            && scope.quick_prompts
+                            && report.quick_prompts.pulled > 0,
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
                     Ok::<_, StorageError>((report, domains))
                 })
                 .await;
@@ -1571,12 +1650,25 @@ impl AppState {
             let updated = this.update(cx, |state, cx| match result {
                 Ok((report, domains)) => {
                     if announce || report.pulled > 0 {
+                        let rules_status =
+                            crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
+                        let structures_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.structures,
+                            scope.structures,
+                        );
+                        let quick_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.quick_prompts,
+                            scope.quick_prompts,
+                        );
                         let text = trx(
                             lang,
                             "ui.sync_done",
                             &[
-                                ("pulled", &report.pulled.to_string()),
-                                ("pushed", &report.pushed.to_string()),
+                                ("rules", &rules_status),
+                                ("structures", &structures_status),
+                                ("quick", &quick_status),
                                 ("skipped", &report.skipped_secrets.to_string()),
                             ],
                         );
@@ -1601,9 +1693,15 @@ impl AppState {
             {
                 cx.update(|cx| {
                     mutate_cached_snapshot(cx, |snap| {
-                        snap.rules = domains.rules;
-                        snap.structures = domains.structures;
-                        snap.quick = domains.quick;
+                        if let Some(rules) = domains.rules {
+                            snap.rules = rules;
+                        }
+                        if let Some(structures) = domains.structures {
+                            snap.structures = structures;
+                        }
+                        if let Some(quick) = domains.quick {
+                            snap.quick = quick;
+                        }
                     });
                 });
             }
@@ -3654,7 +3752,7 @@ impl AppState {
 
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_rules(rules));
+        self.persist_and_sync(SyncDomain::Rules, cx, move |b| b.storage.save_rules(rules));
     }
 
     pub fn save_structure(
@@ -3699,7 +3797,9 @@ impl AppState {
 
     fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
         self.structures = list.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_structures(list));
+        self.persist_and_sync(SyncDomain::Structures, cx, move |b| {
+            b.storage.save_structures(list)
+        });
     }
 
     pub fn set_default_structure(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -3845,7 +3945,7 @@ impl AppState {
             self.save_prefs(cx);
         }
         self.quick_lib = lib.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_quick(lib));
+        self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 
     /// Semeia o pacote inicial de Quick Prompts no primeiro uso, respeitando exclusão do usuário.
