@@ -111,14 +111,7 @@ pub fn render(
         .size_full()
         .relative()
         .child(panel)
-        .children(overlay(
-            this,
-            ui,
-            s,
-            Mode::Floating,
-            window.viewport_size(),
-            cx,
-        ))
+        .children(overlay(this, ui, s, Mode::Floating, window, cx))
         .into_any_element()
 }
 
@@ -228,6 +221,7 @@ fn footer_input(
         .flex_none()
         .items_center()
         .justify_between()
+        .gap(px(12.))
         .px(px(14.))
         .py(px(8.))
         .border_t_1()
@@ -236,6 +230,7 @@ fn footer_input(
         .child(if failed {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Ctrl+R", ui.l.t("ui.shortcut_retry")))
@@ -248,6 +243,7 @@ fn footer_input(
         } else {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
