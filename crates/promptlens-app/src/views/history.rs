@@ -2,26 +2,57 @@
 
 use crate::app::Pop;
 use crate::app::PromptLens;
-use crate::state::{AppState, HistoryEmptyState, HistoryError, PendingHistoryClear, Tab, ago};
+use crate::state::{
+    AppState, HISTORY_PREVIEW_MAX_CHARS, HistoryEmptyState, HistoryError, PendingHistoryClear, Tab,
+    ago,
+};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, div,
-    prelude::*, px,
+    AnyElement, Context, IntoElement, KeyDownEvent, ListOffset, ListState, ParentElement,
+    SharedString, Styled, div, list, prelude::*, px,
 };
 use gpui_component::input::Input;
 use promptlens_core::storage::history::{Entry, EntrySummary, Query};
 
-fn short(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        flat
-    } else {
-        format!("{}…", flat.chars().take(max).collect::<String>())
+pub(crate) fn short(text: &str, max: usize) -> String {
+    let mut out = String::with_capacity(max.min(text.len()).min(256) + 3);
+    let mut count = 0usize;
+    let mut pending_space = false;
+    let mut has_token = false;
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if has_token {
+                pending_space = true;
+            }
+            continue;
+        }
+
+        if pending_space {
+            if count == max {
+                out.push('…');
+                return out;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+
+        if count == max {
+            out.push('…');
+            return out;
+        }
+
+        out.push(ch);
+        count += 1;
+        has_token = true;
     }
+
+    out
 }
 
-fn project_name(path: &Option<String>, none: &str) -> String {
+pub(crate) fn project_name(path: &Option<String>, none: &str) -> String {
     match path {
         Some(p) => std::path::Path::new(p)
             .file_name()
@@ -33,6 +64,19 @@ fn project_name(path: &Option<String>, none: &str) -> String {
 
 fn delete_confirm_key(id: i64) -> String {
     format!("h-delete:{id}")
+}
+
+fn reveal_history_item(list_state: &ListState, next_ix: usize) {
+    if list_state.bounds_for_item(next_ix).is_some()
+        || next_ix <= list_state.logical_scroll_top().item_ix
+    {
+        list_state.scroll_to_reveal_item(next_ix);
+    } else {
+        list_state.scroll_to(ListOffset {
+            item_ix: next_ix,
+            offset_in_item: px(0.),
+        });
+    }
 }
 
 const HISTORY_SEARCH_MIN_W: f32 = 200.0;
@@ -264,11 +308,24 @@ fn row(
     let p = ui.p;
     let selected = s.history_selected == Some(e.id);
     let id = e.id;
+    let (project_label, preview, model) = match s.history_rows.get(i) {
+        Some(meta) => (
+            meta.project_label.clone(),
+            meta.preview.clone(),
+            meta.model.clone(),
+        ),
+        None => (
+            SharedString::from(project_name(&e.project, &ui.l.t("ui.no_project_short"))),
+            SharedString::from(short(&e.original_preview, HISTORY_PREVIEW_MAX_CHARS)),
+            SharedString::from(e.model.clone()),
+        ),
+    };
     let focus_key = format!("hist:{id}");
     let focus = this.focus.get(focus_key, cx);
     let click_focus = focus.clone();
     div()
         .id(("hist", i))
+        .w_full()
         .flex()
         .flex_col()
         .gap(px(3.))
@@ -284,20 +341,14 @@ fn row(
             div()
                 .flex()
                 .justify_between()
-                .child(
-                    ui.micro(project_name(&e.project, &ui.l.t("ui.no_project_short")))
-                        .text_color(p.primary()),
-                )
+                .child(ui.micro(project_label).text_color(p.primary()))
                 .child(
                     ui.micro(ago(ui.l.lang(), e.created_ms))
                         .text_color(p.muted()),
                 ),
         )
-        .child(
-            ui.label(short(&e.original_preview, 90))
-                .text_color(p.text()),
-        )
-        .child(ui.mono(e.model.clone(), TEXT_MICRO).text_color(p.muted()))
+        .child(ui.label(preview).text_color(p.text()))
+        .child(ui.mono(model, TEXT_MICRO).text_color(p.muted()))
         .on_click(cx.listener(move |this, _, window, cx| {
             click_focus.focus(window, cx);
             this.st.update(cx, |s, cx| s.select_history(Some(id), cx))
@@ -312,7 +363,7 @@ fn row(
             match event.keystroke.key.as_str() {
                 "down" | "up" => {
                     let down = event.keystroke.key.as_str() == "down";
-                    let target_id = {
+                    let target = {
                         let s = this.st.read(cx);
                         let len = s.history.len();
                         if len == 0 {
@@ -328,16 +379,17 @@ fn row(
                             } else {
                                 (cur + len - 1) % len
                             };
-                            Some(s.history[next].id)
+                            Some((next, s.history[next].id))
                         }
                     };
-                    if let Some(next_id) = target_id {
+                    if let Some((next_ix, next_id)) = target {
                         cx.stop_propagation();
-                        this.st
-                            .update(cx, |s, cx| s.select_history(Some(next_id), cx));
-                        if let Some(handle) = this.focus.lookup(&format!("hist:{next_id}")) {
-                            handle.focus(window, cx);
-                        }
+                        this.st.update(cx, |s, cx| {
+                            reveal_history_item(&s.history_list, next_ix);
+                            s.select_history(Some(next_id), cx);
+                        });
+                        let handle = this.focus.get(format!("hist:{next_id}"), cx);
+                        handle.focus(window, cx);
                     }
                 }
                 "space" => {
@@ -364,6 +416,69 @@ fn row(
                 _ => {}
             }
         }))
+}
+
+fn load_more_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let load_more_error = match s.history_error.as_ref() {
+        Some(HistoryError::LoadMore(msg)) => Some(msg.clone()),
+        _ => None,
+    };
+    if let Some(msg) = load_more_error {
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(6.))
+            .m(px(10.))
+            .p(px(10.))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.danger())
+            .bg(p.danger_tint())
+            .child(
+                ui.label(ui.l.t("ui.history_load_more_error"))
+                    .text_color(p.danger()),
+            )
+            .child(ui.micro(msg).text_color(p.text2()))
+            .child(
+                ui.btn_secondary(
+                    "h-retry-more",
+                    ui.l.t("ui.retry"),
+                    this.focus.get("h-retry-more", cx),
+                )
+                .on_activate(cx, |this, _w, cx| {
+                    this.st.update(cx, |s, cx| s.retry_history(cx));
+                }),
+            )
+            .into_any_element();
+    }
+    let loading = s.history_loading_more;
+    let label = if loading {
+        ui.l.t("ui.loading_more")
+    } else {
+        ui.l.t("ui.load_more")
+    };
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .p(px(10.))
+        .child(
+            ui.btn_secondary_state(
+                "h-load-more",
+                label,
+                !loading,
+                this.focus.get("h-load-more", cx),
+            )
+            .when(!loading, |b| {
+                b.on_activate(cx, |this, _w, cx| {
+                    this.st.update(cx, |s, cx| s.load_more_history(cx))
+                })
+            }),
+        )
+        .into_any_element()
 }
 
 fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> AnyElement {
@@ -496,13 +611,6 @@ pub fn render(
         ui.l.t("ui.clear_history")
     };
     let clear_armed_text = clear_armed_label(ui, &query, scoped_count);
-    let load_more_error = (!s.history.is_empty())
-        .then_some(s.history_error.as_ref())
-        .flatten()
-        .and_then(|e| match e {
-            HistoryError::LoadMore(msg) => Some(msg.clone()),
-            HistoryError::Search(_) => None,
-        });
 
     div()
         .flex_1()
@@ -629,80 +737,47 @@ pub fn render(
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .child(
+                        .child(if s.history.is_empty() && !s.history_has_more {
                             div()
                                 .id("hist-scroll")
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                                .when(s.history.is_empty(), |d| {
-                                    d.child(empty_state(this, ui, s, cx))
-                                })
-                                .children(
-                                    s.history
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, e)| row(this, ui, s, i, e, cx)),
+                                .child(empty_state(this, ui, s, cx))
+                                .into_any_element()
+                        } else {
+                            let view = cx.entity().downgrade();
+                            let list_ui = ui.clone();
+                            div()
+                                .id("hist-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    list(s.history_list.clone(), move |ix, _window, cx| {
+                                        let Some(view) = view.upgrade() else {
+                                            return div().into_any_element();
+                                        };
+                                        view.update(cx, |this, cx| {
+                                            let s = this.st.read(cx);
+                                            if let Some(entry) = s.history.get(ix) {
+                                                row(this, &list_ui, s, ix, entry, cx)
+                                                    .into_any_element()
+                                            } else if ix == s.history.len() && s.history_has_more {
+                                                load_more_row(this, &list_ui, s, cx)
+                                                    .into_any_element()
+                                            } else {
+                                                div().into_any_element()
+                                            }
+                                        })
+                                    })
+                                    .flex_1()
+                                    .w_full()
+                                    .min_h_0(),
                                 )
-                                .when_some(load_more_error.clone(), |d, msg| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .items_start()
-                                            .gap(px(6.))
-                                            .m(px(10.))
-                                            .p(px(10.))
-                                            .rounded(px(RADIUS_MD))
-                                            .border_1()
-                                            .border_color(p.danger())
-                                            .bg(p.danger_tint())
-                                            .child(
-                                                ui.label(ui.l.t("ui.history_load_more_error"))
-                                                    .text_color(p.danger()),
-                                            )
-                                            .child(ui.micro(msg).text_color(p.text2()))
-                                            .child(
-                                                ui.btn_secondary(
-                                                    "h-retry-more",
-                                                    ui.l.t("ui.retry"),
-                                                    this.focus.get("h-retry-more", cx),
-                                                )
-                                                .on_activate(cx, |this, _w, cx| {
-                                                    this.st.update(cx, |s, cx| s.retry_history(cx));
-                                                }),
-                                            ),
-                                    )
-                                })
-                                .when(s.history_has_more && load_more_error.is_none(), |d| {
-                                    let loading = s.history_loading_more;
-                                    let label = if loading {
-                                        ui.l.t("ui.loading_more")
-                                    } else {
-                                        ui.l.t("ui.load_more")
-                                    };
-                                    d.child(
-                                        div().flex().justify_center().p(px(10.)).child(
-                                            ui.btn_secondary_state(
-                                                "h-load-more",
-                                                label,
-                                                !loading,
-                                                this.focus.get("h-load-more", cx),
-                                            )
-                                            .when(
-                                                !loading,
-                                                |b| {
-                                                    b.on_activate(cx, |this, _w, cx| {
-                                                        this.st.update(cx, |s, cx| {
-                                                            s.load_more_history(cx)
-                                                        })
-                                                    })
-                                                },
-                                            ),
-                                        ),
-                                    )
-                                }),
-                        ),
+                                .into_any_element()
+                        }),
                 )
                 .child(
                     div()
@@ -738,6 +813,51 @@ mod tests {
         assert_ne!(delete_confirm_key(42), delete_confirm_key(43));
     }
 
+    fn reference_short(text: &str, max: usize) -> String {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if flat.chars().count() <= max {
+            flat
+        } else {
+            format!("{}…", flat.chars().take(max).collect::<String>())
+        }
+    }
+
+    #[test]
+    fn short_matches_reference_for_empty_ascii_whitespace_and_unicode() {
+        let samples = [
+            "",
+            "   \t\r\n  ",
+            "hello",
+            "hello   ",
+            "  hello   world  ",
+            "hello\n\tworld\u{00A0}again",
+            "ação 🚀 café   com\tleite",
+            "日本語のテキスト テスト 文字列",
+            "a b c d e f",
+        ];
+        for sample in samples {
+            for max in [0, 1, 2, 4, 5, 6, 10, 11, 12, 90] {
+                assert_eq!(
+                    short(sample, max),
+                    reference_short(sample, max),
+                    "mismatch for sample={sample:?} max={max}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_handles_very_long_prompt_within_bounded_output() {
+        let long = "word ".repeat(40_000);
+        let got = short(&long, HISTORY_PREVIEW_MAX_CHARS);
+        assert_eq!(got.chars().count(), HISTORY_PREVIEW_MAX_CHARS + 1);
+        assert!(got.ends_with('…'));
+        assert_eq!(
+            got,
+            reference_short(&long[..1024], HISTORY_PREVIEW_MAX_CHARS)
+        );
+    }
+
     #[test]
     fn clear_confirm_key_and_scope_change_with_filters_and_count() {
         let all = Query::default();
@@ -770,6 +890,30 @@ mod tests {
             clear_scope_name(&both, "None", "filtered").as_deref(),
             Some("filtered")
         );
+    }
+
+    #[test]
+    fn virtualized_list_item_bounds_and_scroll_to_reveal_target() {
+        let mk = |id| EntrySummary {
+            id,
+            created_ms: id,
+            project: Some("/workspace/demo".into()),
+            model: "gpt-4o".into(),
+            original_preview: format!("Prompt #{id} {}", "alpha ".repeat(50)),
+        };
+        let mut state = AppState::new();
+        let entries: Vec<EntrySummary> = (0..1_000).map(mk).collect();
+        state.replace_history_page(entries, true);
+
+        assert_eq!(state.history.len(), 1_000);
+        assert_eq!(state.history_rows.len(), 1_000);
+        assert_eq!(state.history_list.item_count(), 1_001);
+
+        reveal_history_item(&state.history_list, 999);
+        assert_eq!(state.history_list.logical_scroll_top().item_ix, 999);
+
+        reveal_history_item(&state.history_list, 0);
+        assert_eq!(state.history_list.logical_scroll_top().item_ix, 0);
     }
 
     #[test]

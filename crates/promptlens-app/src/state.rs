@@ -21,7 +21,7 @@ use crate::engine::{
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
-use gpui::{Context, EventEmitter};
+use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, px};
 use promptlens_core::attachments::{
     AttachmentError, AttachmentStore, RedactedFileGuard, SavedAttachment,
 };
@@ -117,6 +117,7 @@ pub struct PendingHistoryClear {
     pub scoped: bool,
     pub affected_count: i64,
     pub prev_history: Vec<EntrySummary>,
+    pub prev_rows: Vec<HistoryRowMeta>,
     pub prev_selected: Option<i64>,
     pub prev_detail: Option<Entry>,
     pub prev_has_more: bool,
@@ -507,6 +508,8 @@ pub struct AppState {
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
+    pub history_rows: Vec<HistoryRowMeta>,
+    pub history_list: ListState,
     pub history_detail: Option<Entry>,
     pub history_query: String,
     pub history_project: Option<String>,
@@ -545,6 +548,41 @@ pub struct AppState {
     pub paste_recovery: Option<PasteFailureReason>,
     /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
     pub paste_manual_retry_only: bool,
+}
+
+/// Overscan vertical (px) usado pela lista virtualizada do Histórico.
+pub const HISTORY_LIST_OVERDRAW: f32 = 240.;
+/// Altura estimada por linha do Histórico para dimensionar a barra de rolagem e revelar itens fora da tela.
+pub const HISTORY_ROW_HEIGHT_HINT: f32 = 76.;
+/// Número máximo de escalares Unicode na prévia de cada linha do Histórico.
+pub const HISTORY_PREVIEW_MAX_CHARS: usize = 90;
+
+/// Metadados de exibição pré-computados por entrada do histórico (evita trabalho por frame).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRowMeta {
+    pub preview: SharedString,
+    pub project_label: SharedString,
+    pub model: SharedString,
+}
+
+impl HistoryRowMeta {
+    pub fn from_entry(entry: &EntrySummary, no_project_label: &SharedString) -> Self {
+        let project_label = match &entry.project {
+            Some(_) => SharedString::from(crate::views::history::project_name(
+                &entry.project,
+                no_project_label.as_ref(),
+            )),
+            None => no_project_label.clone(),
+        };
+        Self {
+            preview: SharedString::from(crate::views::history::short(
+                &entry.original_preview,
+                HISTORY_PREVIEW_MAX_CHARS,
+            )),
+            project_label,
+            model: SharedString::from(entry.model.clone()),
+        }
+    }
 }
 
 /// O que o botão de sync faz.
@@ -692,6 +730,9 @@ impl AppState {
             enhance_gen: 0,
             cancel: None,
             history: Vec::new(),
+            history_rows: Vec::new(),
+            history_list: ListState::new(0, ListAlignment::Top, px(HISTORY_LIST_OVERDRAW))
+                .with_uniform_item_height(px(HISTORY_ROW_HEIGHT_HINT)),
             history_detail: None,
             history_query: String::new(),
             history_project: None,
@@ -1269,6 +1310,7 @@ impl AppState {
 
     fn apply_snapshot_fields(&mut self, snap: Snapshot) -> Vec<StorageLoadWarning> {
         self.lang = Lang::from_tag(&snap.settings.ui_language);
+        self.refresh_history_no_project_labels();
         self.theme = ThemePref::parse(&snap.prefs.theme);
         if !self.session_hydrated {
             self.level = level_from_str(&snap.settings.context_level);
@@ -1331,6 +1373,7 @@ impl AppState {
 
     pub fn set_lang(&mut self, lang: Lang, cx: &mut Context<Self>) {
         self.lang = lang;
+        self.refresh_history_no_project_labels();
         self.settings.ui_language = lang.tag().to_string();
         self.save_settings(cx);
         crate::app::update_tray_labels(lang);
@@ -2872,6 +2915,108 @@ impl AppState {
         }
     }
 
+    pub fn history_list_item_count(&self) -> usize {
+        self.history.len() + usize::from(self.history_has_more)
+    }
+
+    fn history_no_project_label(&self) -> SharedString {
+        L(self.lang).t("ui.no_project_short")
+    }
+
+    fn refresh_history_no_project_labels(&mut self) {
+        let label = self.history_no_project_label();
+        for (entry, meta) in self.history.iter().zip(self.history_rows.iter_mut()) {
+            if entry.project.is_none() {
+                meta.project_label = label.clone();
+            }
+        }
+    }
+
+    fn sync_history_list_tail(&self) {
+        let expected = self.history_list_item_count();
+        let current = self.history_list.item_count();
+        if current == expected {
+            return;
+        }
+        let len = self.history.len();
+        if len <= current {
+            self.history_list
+                .splice(len..current, usize::from(self.history_has_more));
+        } else {
+            self.history_list
+                .reset_with_uniform_height(expected, px(HISTORY_ROW_HEIGHT_HINT));
+        }
+    }
+
+    pub(crate) fn replace_history_page(&mut self, list: Vec<EntrySummary>, has_more: bool) {
+        let none = self.history_no_project_label();
+        self.history_rows = list
+            .iter()
+            .map(|entry| HistoryRowMeta::from_entry(entry, &none))
+            .collect();
+        self.history = list;
+        self.history_has_more = has_more;
+        self.history_list
+            .reset_with_uniform_height(self.history_list_item_count(), px(HISTORY_ROW_HEIGHT_HINT));
+    }
+
+    pub(crate) fn append_history_page(&mut self, page: Vec<EntrySummary>, has_more: bool) {
+        let old_len = self.history.len();
+        let old_total = self.history_list.item_count();
+        let none = self.history_no_project_label();
+        self.history_rows.extend(
+            page.iter()
+                .map(|entry| HistoryRowMeta::from_entry(entry, &none)),
+        );
+        let added = page.len();
+        self.history.extend(page);
+        self.history_has_more = has_more;
+        let new_tail = added + usize::from(has_more);
+        if old_len <= old_total {
+            self.history_list.splice(old_len..old_total, new_tail);
+        } else {
+            self.history_list.reset_with_uniform_height(
+                self.history_list_item_count(),
+                px(HISTORY_ROW_HEIGHT_HINT),
+            );
+        }
+    }
+
+    fn remove_history_entry(&mut self, id: i64) -> Option<(usize, EntrySummary, HistoryRowMeta)> {
+        let idx = self.history.iter().position(|e| e.id == id)?;
+        let entry = self.history.remove(idx);
+        let meta = if idx < self.history_rows.len() {
+            self.history_rows.remove(idx)
+        } else {
+            let none = self.history_no_project_label();
+            HistoryRowMeta::from_entry(&entry, &none)
+        };
+        if idx < self.history_list.item_count() {
+            self.history_list.splice(idx..idx + 1, 0);
+        } else {
+            self.history_list.reset_with_uniform_height(
+                self.history_list_item_count(),
+                px(HISTORY_ROW_HEIGHT_HINT),
+            );
+        }
+        Some((idx, entry, meta))
+    }
+
+    fn restore_history_entry(&mut self, idx: usize, entry: EntrySummary, meta: HistoryRowMeta) {
+        let pos = idx.min(self.history.len());
+        self.history.insert(pos, entry);
+        let meta_pos = pos.min(self.history_rows.len());
+        self.history_rows.insert(meta_pos, meta);
+        if pos <= self.history_list.item_count() {
+            self.history_list.splice(pos..pos, 1);
+        } else {
+            self.history_list.reset_with_uniform_height(
+                self.history_list_item_count(),
+                px(HISTORY_ROW_HEIGHT_HINT),
+            );
+        }
+    }
+
     pub fn current_history_query(&self) -> Query {
         Query {
             text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
@@ -3006,9 +3151,9 @@ impl AppState {
         match result {
             Ok(mut page) => {
                 self.history_error = None;
-                self.history_has_more =
+                let has_more =
                     Self::history_page_truncate(&mut page.entries, Self::HISTORY_PAGE_SIZE);
-                self.history = page.entries;
+                self.replace_history_page(page.entries, has_more);
                 self.history_count = page.total_count;
                 self.history_match_count = page.matched_count;
                 if let Some((projects, models)) = page.filters {
@@ -3035,11 +3180,10 @@ impl AppState {
                 }
             }
             Err(error) => {
-                self.history.clear();
+                self.replace_history_page(Vec::new(), false);
                 self.history_selected = None;
                 self.history_detail = None;
                 self.history_detail_gen += 1;
-                self.history_has_more = false;
                 self.history_loading_more = false;
                 self.history_match_count = 0;
                 self.history_error = Some(HistoryError::Search(error));
@@ -3060,9 +3204,8 @@ impl AppState {
         match result {
             Ok(mut page) => {
                 self.history_error = None;
-                self.history_has_more =
-                    Self::history_page_truncate(&mut page, Self::HISTORY_PAGE_SIZE);
-                self.history.extend(page);
+                let has_more = Self::history_page_truncate(&mut page, Self::HISTORY_PAGE_SIZE);
+                self.append_history_page(page, has_more);
             }
             Err(error) => {
                 self.history_error = Some(HistoryError::LoadMore(error));
@@ -3101,6 +3244,7 @@ impl AppState {
         // "Carregar mais" fica indisponível até a página 1 da nova busca chegar.
         self.history_has_more = false;
         self.history_loading_more = false;
+        self.sync_history_list_tail();
         let Some(backend) = self.backend.clone() else {
             return;
         };
@@ -3191,11 +3335,7 @@ impl AppState {
         if let Err(error) = self.flush_pending_history_clear() {
             self.report_save(Err(error.into()), cx);
         }
-        let removed = self
-            .history
-            .iter()
-            .position(|e| e.id == id)
-            .map(|idx| (idx, self.history.remove(idx)));
+        let removed = self.remove_history_entry(id);
         let prev_selected = self.history_selected;
         let prev_detail = self.history_detail.clone();
         if self.history_selected == Some(id) {
@@ -3226,9 +3366,8 @@ impl AppState {
                     }
                     Ok(false) => {}
                     Err(error) => {
-                        if let Some((idx, entry)) = removed {
-                            let pos = idx.min(state.history.len());
-                            state.history.insert(pos, entry);
+                        if let Some((idx, entry, meta)) = removed {
+                            state.restore_history_entry(idx, entry, meta);
                         }
                         state.history_selected = prev_selected;
                         state.history_detail = prev_detail;
@@ -3266,6 +3405,7 @@ impl AppState {
         let clear_id = self.history_clear_gen;
         self.history_gen = self.history_gen.wrapping_add(1);
         let prev_history = std::mem::take(&mut self.history);
+        let prev_rows = std::mem::take(&mut self.history_rows);
         let prev_selected = self.history_selected.take();
         let prev_has_more = self.history_has_more;
         let prev_detail = self.history_detail.take();
@@ -3273,6 +3413,8 @@ impl AppState {
         let prev_count = self.history_count;
         let prev_match_count = self.history_match_count;
         self.history_has_more = false;
+        self.history_list
+            .reset_with_uniform_height(0, px(HISTORY_ROW_HEIGHT_HINT));
         self.history_loading_more = false;
         self.history_error = None;
         self.history_count = (prev_count - affected_count).max(0);
@@ -3283,6 +3425,7 @@ impl AppState {
             scoped,
             affected_count,
             prev_history,
+            prev_rows,
             prev_selected,
             prev_detail,
             prev_has_more,
@@ -3299,10 +3442,13 @@ impl AppState {
         let pending = self.pending_history_clear.take()?;
         self.history_gen = self.history_gen.wrapping_add(1);
         self.history = pending.prev_history;
+        self.history_rows = pending.prev_rows;
         self.history_selected = pending.prev_selected;
         self.history_detail = pending.prev_detail;
         self.history_detail_gen += 1;
         self.history_has_more = pending.prev_has_more;
+        self.history_list
+            .reset_with_uniform_height(self.history_list_item_count(), px(HISTORY_ROW_HEIGHT_HINT));
         self.history_loading_more = false;
         self.history_count = pending.prev_count;
         self.history_match_count = pending.prev_match_count;
@@ -3383,10 +3529,15 @@ impl AppState {
                     Err(error) => {
                         if state.pending_history_clear.is_none() {
                             state.history = pending.prev_history;
+                            state.history_rows = pending.prev_rows;
                             state.history_selected = pending.prev_selected;
                             state.history_detail = pending.prev_detail;
                             state.history_detail_gen += 1;
                             state.history_has_more = pending.prev_has_more;
+                            state.history_list.reset_with_uniform_height(
+                                state.history_list_item_count(),
+                                px(HISTORY_ROW_HEIGHT_HINT),
+                            );
                             state.history_count = pending.prev_count;
                             state.history_match_count = pending.prev_match_count;
                             state.sync_process_cache(cx);
@@ -3434,10 +3585,15 @@ impl AppState {
             }
             Err(error) => {
                 self.history = pending.prev_history;
+                self.history_rows = pending.prev_rows;
                 self.history_selected = pending.prev_selected;
                 self.history_detail = pending.prev_detail;
                 self.history_detail_gen += 1;
                 self.history_has_more = pending.prev_has_more;
+                self.history_list.reset_with_uniform_height(
+                    self.history_list_item_count(),
+                    px(HISTORY_ROW_HEIGHT_HINT),
+                );
                 self.history_count = pending.prev_count;
                 self.history_match_count = pending.prev_match_count;
                 Err(error)
@@ -4743,6 +4899,78 @@ mod tests {
             AppState::HISTORY_PAGE_SIZE
         ));
         assert_eq!(extra.len(), 100);
+    }
+
+    #[test]
+    fn history_list_state_and_row_metadata_stay_synchronized() {
+        let mk = |id, project: Option<&str>, original_preview: &str| EntrySummary {
+            id,
+            created_ms: id,
+            project: project.map(String::from),
+            model: format!("model-{id}"),
+            original_preview: original_preview.into(),
+        };
+
+        let mut state = AppState::new();
+        state.lang = Lang::En;
+
+        // Replace page with has_more = true -> item_count = entries + 1 trailing load-more row.
+        state.replace_history_page(
+            vec![
+                mk(1, Some("/repo/prompt-lens"), "  hello\n\tworld  "),
+                mk(2, None, &"x".repeat(120)),
+            ],
+            true,
+        );
+        assert_eq!(state.history.len(), 2);
+        assert_eq!(state.history_rows.len(), 2);
+        assert_eq!(state.history_list.item_count(), 3);
+        assert_eq!(state.history_rows[0].project_label.as_ref(), "prompt-lens");
+        assert_eq!(state.history_rows[0].preview.as_ref(), "hello world");
+        assert_eq!(state.history_rows[0].model.as_ref(), "model-1");
+        assert_eq!(state.history_rows[1].project_label.as_ref(), "No project");
+        assert_eq!(
+            state.history_rows[1].preview.as_ref(),
+            format!("{}…", "x".repeat(HISTORY_PREVIEW_MAX_CHARS))
+        );
+
+        // Switching language refreshes only None-project labels.
+        state.lang = Lang::PtBr;
+        state.refresh_history_no_project_labels();
+        assert_eq!(state.history_rows[0].project_label.as_ref(), "prompt-lens");
+        assert_eq!(state.history_rows[1].project_label.as_ref(), "Sem projeto");
+
+        // Append page with has_more = false -> replaces trailing load-more with new items.
+        state.append_history_page(vec![mk(3, None, "third")], false);
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.history_rows.len(), 3);
+        assert_eq!(state.history_list.item_count(), 3);
+
+        // Delete middle entry and then roll back.
+        let removed = state.remove_history_entry(2).expect("entry 2 exists");
+        assert_eq!(state.history.len(), 2);
+        assert_eq!(state.history_rows.len(), 2);
+        assert_eq!(state.history_list.item_count(), 2);
+
+        state.restore_history_entry(removed.0, removed.1, removed.2);
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.history_rows.len(), 3);
+        assert_eq!(state.history_list.item_count(), 3);
+        assert_eq!(state.history[1].id, 2);
+
+        // Search start clears has_more and syncs tail count without panicking.
+        state.history_has_more = true;
+        state.sync_history_list_tail();
+        assert_eq!(state.history_list.item_count(), 4);
+        state.history_has_more = false;
+        state.sync_history_list_tail();
+        assert_eq!(state.history_list.item_count(), 3);
+
+        // Scroll to item 2 then replace page -> resets scroll position to top.
+        state.history_list.scroll_to_reveal_item(2);
+        state.replace_history_page(vec![mk(10, None, "fresh")], false);
+        assert_eq!(state.history_list.item_count(), 1);
+        assert_eq!(state.history_list.logical_scroll_top().item_ix, 0);
     }
 
     #[test]

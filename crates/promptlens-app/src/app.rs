@@ -53,15 +53,52 @@ use std::time::{Duration, Instant};
 ///
 /// Reutiliza o mesmo `FocusHandle` para cada chave enquanto o elemento estiver montado e
 /// descarta chaves obsoletas ao final de cada frame (`prune`) para manter o uso de memória limitado.
+///
+/// Mantém uma janela de carência de 1 frame (`last_seen >= frame - 1`) para que listas
+/// virtualizadas (`gpui::list`, cujos itens são construídos durante layout/prepaint depois de
+/// `PromptLens::render`) e foco disparado por navegação de teclado sobrevivam ao `prune()` do
+/// próximo frame, sem acumular handles de linhas fora da viewport.
 #[derive(Clone, Default)]
 pub struct FocusRegistry {
-    inner: Rc<RefCell<FocusRegistryInner>>,
+    inner: Rc<RefCell<FocusRegistryInner<FocusHandle>>>,
 }
 
-#[derive(Default)]
-struct FocusRegistryInner {
-    handles: HashMap<String, FocusHandle>,
-    seen: HashSet<String>,
+struct FocusRegistryInner<H> {
+    frame: u64,
+    handles: HashMap<String, (H, u64)>,
+}
+
+impl<H> Default for FocusRegistryInner<H> {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            handles: HashMap::new(),
+        }
+    }
+}
+
+impl<H: Clone> FocusRegistryInner<H> {
+    fn begin_frame(&mut self) {
+        self.frame = self.frame.saturating_add(1);
+    }
+
+    fn get_or_insert_with(&mut self, key: String, make: impl FnOnce() -> H) -> H {
+        let frame = self.frame;
+        let entry = self.handles.entry(key).or_insert_with(|| (make(), frame));
+        entry.1 = frame;
+        entry.0.clone()
+    }
+
+    #[cfg(test)]
+    fn lookup(&self, key: &str) -> Option<H> {
+        self.handles.get(key).map(|(handle, _)| handle.clone())
+    }
+
+    fn prune(&mut self) {
+        let min_frame = self.frame.saturating_sub(1);
+        self.handles
+            .retain(|_, (_, last_seen)| *last_seen >= min_frame);
+    }
 }
 
 impl FocusRegistry {
@@ -69,45 +106,28 @@ impl FocusRegistry {
         Self::default()
     }
 
-    /// Inicia um frame de renderização, zerando o conjunto de chaves vistas.
+    /// Inicia um frame de renderização, avançando o contador de frame.
     pub fn begin_frame(&self) {
-        self.inner.borrow_mut().seen.clear();
+        self.inner.borrow_mut().begin_frame();
     }
 
     /// Obtém ou aloca um `FocusHandle` com `tab_stop(true)` para `key`.
     pub fn get(&self, key: impl Into<String>, cx: &App) -> FocusHandle {
-        let key = key.into();
-        let mut inner = self.inner.borrow_mut();
-        inner.seen.insert(key.clone());
-        inner
-            .handles
-            .entry(key)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone()
+        self.inner
+            .borrow_mut()
+            .get_or_insert_with(key.into(), || cx.focus_handle().tab_stop(true))
     }
 
     /// Obtém ou aloca um `FocusHandle` com `tab_stop(false)` (contêineres de modal/overlay).
     pub fn get_non_tab(&self, key: impl Into<String>, cx: &App) -> FocusHandle {
-        let key = key.into();
-        let mut inner = self.inner.borrow_mut();
-        inner.seen.insert(key.clone());
-        inner
-            .handles
-            .entry(key)
-            .or_insert_with(|| cx.focus_handle().tab_stop(false))
-            .clone()
+        self.inner
+            .borrow_mut()
+            .get_or_insert_with(key.into(), || cx.focus_handle().tab_stop(false))
     }
 
-    /// Consulta um handle já registrado sem criar nem marcar como visto.
-    pub fn lookup(&self, key: &str) -> Option<FocusHandle> {
-        self.inner.borrow().handles.get(key).cloned()
-    }
-
-    /// Remove chaves dinâmicas que não foram renderizadas no frame atual.
+    /// Remove chaves dinâmicas que não foram renderizadas no frame atual nem no prepaint anterior.
     pub fn prune(&self) {
-        let mut inner = self.inner.borrow_mut();
-        let seen = std::mem::take(&mut inner.seen);
-        inner.handles.retain(|k, _| seen.contains(k));
+        self.inner.borrow_mut().prune();
     }
 }
 
@@ -3786,6 +3806,58 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn focus_registry_keeps_virtualized_and_pending_handles_then_prunes_offscreen() {
+        let mut reg = FocusRegistryInner::<usize>::default();
+        let mut next_id = 0usize;
+        let mut alloc = || {
+            next_id += 1;
+            next_id
+        };
+
+        // Frame 1: render non-virtualized widgets, prune, then prepaint virtualized rows.
+        reg.begin_frame();
+        let h_clear = reg.get_or_insert_with("h-clear".into(), &mut alloc);
+        reg.prune();
+        // Prepaint of gpui::list runs after render()'s prune():
+        let h_row0 = reg.get_or_insert_with("hist:10".into(), &mut alloc);
+        let h_row1 = reg.get_or_insert_with("hist:11".into(), &mut alloc);
+        // Between frames: arrow navigation focuses an off-screen row before next render.
+        let h_target = reg.get_or_insert_with("hist:999".into(), &mut alloc);
+
+        // Frame 2: prune must keep Frame 1's prepaint rows and arrow-key target alive.
+        reg.begin_frame();
+        assert_eq!(
+            reg.get_or_insert_with("h-clear".into(), &mut alloc),
+            h_clear
+        );
+        reg.prune();
+        assert_eq!(reg.lookup("hist:10"), Some(h_row0));
+        assert_eq!(reg.lookup("hist:11"), Some(h_row1));
+        assert_eq!(reg.lookup("hist:999"), Some(h_target));
+        // Frame 2 prepaint scrolls to hist:999, so hist:10 and hist:11 are now off-screen.
+        assert_eq!(
+            reg.get_or_insert_with("hist:999".into(), &mut alloc),
+            h_target
+        );
+
+        // Frame 3: off-screen rows from Frame 1 must now be pruned (no leaks), while hist:999 stays.
+        reg.begin_frame();
+        assert_eq!(
+            reg.get_or_insert_with("h-clear".into(), &mut alloc),
+            h_clear
+        );
+        reg.prune();
+        assert_eq!(reg.lookup("hist:10"), None);
+        assert_eq!(reg.lookup("hist:11"), None);
+        assert_eq!(reg.lookup("hist:999"), Some(h_target));
+
+        // Frame 4: after leaving the History tab (no prepaint for hist:999 in Frame 3), hist:999 is pruned.
+        reg.begin_frame();
+        reg.prune();
+        assert_eq!(reg.lookup("hist:999"), None);
     }
 
     #[test]
