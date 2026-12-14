@@ -2368,6 +2368,221 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
 }
 
 #[test]
+fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
+    let val = concat!("Zq8rT2vW", "5yB7nM4k");
+
+    // 1. Repeated keywords in one identifier must match once and never double-count.
+    let repeated_code = format!("const SECRET_API_KEY_TOKEN = \"{val}\";");
+    let code_rep = secrets::redact_code_with_entries(&repeated_code);
+    assert_eq!(code_rep.count, 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries.len(), 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries[0].count, 1);
+    assert_eq!(
+        code_rep.text,
+        "const SECRET_API_KEY_TOKEN = \"[redacted]\";"
+    );
+
+    let repeated_flag = format!("curl --my-token-secret-password {val}");
+    let flag_rep = secrets::redact_secrets_detailed(&repeated_flag);
+    assert_eq!(flag_rep.count, 1, "{flag_rep:?}");
+    assert_eq!(flag_rep.entries.len(), 1, "{flag_rep:?}");
+    assert_eq!(
+        flag_rep.text,
+        "curl --my-token-secret-password [REDACTED_MY_TOKEN_SECRET_PASSWORD]"
+    );
+
+    let repeated_assign = format!("SECRET_API_KEY_TOKEN={val}");
+    let assign_rep = secrets::redact_secrets_detailed(&repeated_assign);
+    assert_eq!(assign_rep.count, 1, "{assign_rep:?}");
+    assert_eq!(
+        assign_rep.text,
+        "SECRET_API_KEY_TOKEN=[REDACTED_SECRET_API_KEY_TOKEN]"
+    );
+
+    // 2. Multiline SECRET_LITERAL assignments (including uppercase `OR` in GIVEN) preserve newlines.
+    let multiline = format!(
+        "const API_TOKEN =\n\n\n\"{val}\";\nlet fallback = get(secret_key) OR\n\"{val}\";\n"
+    );
+    let ml_rep = secrets::redact_code_with_entries(&multiline);
+    assert_eq!(ml_rep.count, 2, "{ml_rep:?}");
+    assert!(!ml_rep.text.contains(val), "vazou: {}", ml_rep.text);
+    assert_eq!(
+        ml_rep.text.matches('\n').count(),
+        multiline.matches('\n').count()
+    );
+
+    // 3. Non-ASCII bytes before a keyword: non-word punctuation/emoji matches; Unicode word char does not.
+    for prefix in ["🔑", "“", "—"] {
+        let input = format!("{prefix}API_TOKEN = \"{val}\"");
+        let rep = secrets::redact_code_with_entries(&input);
+        assert_eq!(rep.count, 1, "prefix {prefix:?}: {rep:?}");
+        assert_eq!(rep.text, format!("{prefix}API_TOKEN = \"[redacted]\""));
+
+        let sec_rep = secrets::redact_secrets_detailed(&input);
+        assert_eq!(sec_rep.count, 1, "prefix {prefix:?}: {sec_rep:?}");
+        assert_eq!(
+            sec_rep.text,
+            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
+        );
+    }
+
+    // Unicode word character before ASCII identifier (`código_token`): `\b` is not satisfied after `ó`.
+    let non_boundary = format!("código_token = \"{val}\"");
+    assert_eq!(secrets::redact_code_with_entries(&non_boundary).count, 0);
+    assert_eq!(secrets::redact_secrets_counted(&non_boundary).1, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Per-project filters: always_include globs, .promptlensignore/.ignore & cache
+// ---------------------------------------------------------------------------
+
+#[test]
+fn always_include_supports_exact_paths_globs_and_blocks_sensitive_or_escaping() {
+    let d = TempDir::new("always_include_globs");
+    d.write("src/auth/login.rs", "pub fn login() {}\n");
+    d.write("src/auth/token.rs", "pub fn verify_token() {}\n");
+    d.write("src/ui/view.rs", "pub fn render() {}\n");
+    d.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    d.write(".env", &format!("OPENAI_API_KEY={FAKE_OPENAI}\n"));
+
+    let outside = TempDir::new("outside_pin");
+    outside.write("secret.txt", "outside-secret\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.0.join("secret.txt"), d.0.join("escape.txt")).unwrap();
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "review auth", Level::Standard);
+    req.options.always_include = vec![
+        "src/auth/*.rs".into(),
+        "Cargo.toml".into(),
+        "src/auth/login.rs".into(), // duplicate of glob match
+        ".env".into(),
+        "escape.txt".into(),
+        "../outside.txt".into(),
+    ];
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let extra_ids: Vec<&str> = block
+        .items
+        .iter()
+        .filter(|i| i.id.starts_with("extra:"))
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(
+        extra_ids,
+        vec![
+            "extra:src/auth/login.rs",
+            "extra:src/auth/token.rs",
+            "extra:Cargo.toml",
+        ]
+    );
+    let xml = block.to_xml();
+    assert!(!xml.contains("OPENAI_API_KEY"));
+    assert!(!xml.contains("outside-secret"));
+}
+
+#[test]
+fn ignore_files_exclude_paths_in_non_git_and_git_repos_and_invalidate_cache() {
+    let d = TempDir::new("ignore_files_non_git");
+    d.write("src/main.rs", "fn main() {}\n");
+    d.write("src/app.generated.ts", "export const generatedNoise = 1;\n");
+    d.write("fixtures/sample.json", "{\"fixture\": true}\n");
+    d.write("notes/scratch.txt", "scratch content\n");
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "generatedNoise fixture scratch", Level::Deep);
+
+    // Before adding ignore files, all files are discovered.
+    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(before.files.contains(&"src/app.generated.ts".to_string()));
+    assert!(before.files.contains(&"fixtures/sample.json".to_string()));
+    assert!(before.files.contains(&"notes/scratch.txt".to_string()));
+    assert_eq!(before.ignore_files.rule_count, 0);
+
+    // Add .promptlensignore and .ignore — cache must invalidate automatically!
+    d.write(
+        ".promptlensignore",
+        "# ignore generated\n*.generated.ts\nfixtures/\n",
+    );
+    d.write(".ignore", "notes/\n");
+
+    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(!after.files.contains(&"src/app.generated.ts".to_string()));
+    assert!(!after.files.contains(&"fixtures/sample.json".to_string()));
+    assert!(!after.files.contains(&"notes/scratch.txt".to_string()));
+    assert!(after.files.contains(&"src/main.rs".to_string()));
+    assert_eq!(
+        after.ignore_files.files,
+        vec![".promptlensignore".to_string(), ".ignore".to_string()]
+    );
+    assert_eq!(after.ignore_files.rule_count, 3);
+
+    // Edit .promptlensignore to stop ignoring fixtures/ — cache must invalidate again.
+    d.write(".promptlensignore", "*.generated.ts\n");
+    let updated = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(!updated.files.contains(&"src/app.generated.ts".to_string()));
+    assert!(updated.files.contains(&"fixtures/sample.json".to_string()));
+    assert_eq!(updated.ignore_files.rule_count, 2);
+}
+
+#[test]
+fn ignore_files_work_in_git_repo_and_respect_custom_excludes() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = TempDir::new("ignore_files_git");
+    d.write("src/lib.rs", "pub fn keep_me() {}\n");
+    d.write("src/gen.generated.ts", "export const gen = 1;\n");
+    d.write("fixtures/data.txt", "fixture payload\n");
+    d.write("custom/drop.txt", "custom drop\n");
+    d.write(".promptlensignore", "*.generated.ts\n");
+    d.write(".ignore", "fixtures/\n");
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+
+    // Modify ignored and kept files so git diff is exercised too.
+    d.write("src/lib.rs", "pub fn keep_me() { let _ = 1; }\n");
+    d.write("src/gen.generated.ts", "export const gen = 2;\n");
+    d.write("custom/drop.txt", "custom drop updated\n");
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "keep_me gen fixture custom", Level::Deep);
+    req.options.exclude_patterns.push("custom/".into());
+
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(block.files.contains(&"src/lib.rs".to_string()));
+    assert!(!block.files.contains(&"src/gen.generated.ts".to_string()));
+    assert!(!block.files.contains(&"fixtures/data.txt".to_string()));
+    assert!(!block.files.contains(&"custom/drop.txt".to_string()));
+    let diff = block
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .expect("diff");
+    assert!(diff.content.contains("src/lib.rs"));
+    assert!(!diff.content.contains("src/gen.generated.ts"));
+    assert!(!diff.content.contains("custom/drop.txt"));
+}
+
+#[cfg(unix)]
+#[test]
+fn escaping_symlink_promptlensignore_is_refused() {
+    let d = TempDir::new("symlink_ignore");
+    d.write("src/main.rs", "fn main() {}\n");
+    let outside = TempDir::new("outside_ignore");
+    outside.write("evil.ignore", "*.rs\n");
+    std::os::unix::fs::symlink(outside.0.join("evil.ignore"), d.0.join(".promptlensignore"))
+        .unwrap();
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "main", Level::Standard);
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(block.ignore_files.files.is_empty());
+    assert_eq!(block.ignore_files.rule_count, 0);
+}
+
+#[test]
 fn warm_gather_reuses_content_and_redaction_cache_with_identical_output() {
     let d = sample_project();
     let ghp = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";
@@ -2716,224 +2931,6 @@ fn git_diff_with_mask_preslices_oversized_chunks_without_leaking_or_splitting_ke
         "private key leaked in diff"
     );
     assert!(diff.masked >= 2, "expected top secret + private key masked");
-}
-
-#[test]
-fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
-    let val = concat!("Zq8rT2vW", "5yB7nM4k");
-
-    // 1. Repeated keywords in one identifier must match once and never double-count.
-    let repeated_code = format!("const SECRET_API_KEY_TOKEN = \"{val}\";");
-    let code_rep = secrets::redact_attachment_detailed("src/sample.rs", &repeated_code);
-    assert_eq!(code_rep.count, 1, "{code_rep:?}");
-    assert_eq!(code_rep.entries.len(), 1, "{code_rep:?}");
-    assert_eq!(code_rep.entries[0].count, 1);
-    assert_eq!(
-        code_rep.text,
-        "const SECRET_API_KEY_TOKEN = \"[REDACTED_SECRET_API_KEY_TOKEN]\";"
-    );
-
-    let repeated_flag = format!("curl --my-token-secret-password {val}");
-    let flag_rep = secrets::redact_secrets_detailed(&repeated_flag);
-    assert_eq!(flag_rep.count, 1, "{flag_rep:?}");
-    assert_eq!(flag_rep.entries.len(), 1, "{flag_rep:?}");
-    assert_eq!(
-        flag_rep.text,
-        "curl --my-token-secret-password [REDACTED_MY_TOKEN_SECRET_PASSWORD]"
-    );
-
-    let repeated_assign = format!("SECRET_API_KEY_TOKEN={val}");
-    let assign_rep = secrets::redact_secrets_detailed(&repeated_assign);
-    assert_eq!(assign_rep.count, 1, "{assign_rep:?}");
-    assert_eq!(
-        assign_rep.text,
-        "SECRET_API_KEY_TOKEN=[REDACTED_SECRET_API_KEY_TOKEN]"
-    );
-
-    // 2. Multiline SECRET_LITERAL assignments (including uppercase `OR` in GIVEN) preserve newlines.
-    let multiline = format!(
-        "const API_TOKEN =\n\n\n\"{val}\";\nlet fallback = get(secret_key) OR\n\"{val}\";\n"
-    );
-    let ml_rep = secrets::redact_attachment_detailed("src/sample.rs", &multiline);
-    assert_eq!(ml_rep.count, 2, "{ml_rep:?}");
-    assert!(!ml_rep.text.contains(val), "vazou: {}", ml_rep.text);
-    assert_eq!(
-        ml_rep.text.matches('\n').count(),
-        multiline.matches('\n').count()
-    );
-
-    // 3. Non-ASCII bytes before a keyword: non-word punctuation/emoji matches; Unicode word char does not.
-    for prefix in ["🔑", "“", "—"] {
-        let input = format!("{prefix}API_TOKEN = \"{val}\"");
-        let rep = secrets::redact_attachment_detailed("src/sample.rs", &input);
-        assert_eq!(rep.count, 1, "prefix {prefix:?}: {rep:?}");
-        assert_eq!(
-            rep.text,
-            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
-        );
-
-        let sec_rep = secrets::redact_secrets_detailed(&input);
-        assert_eq!(sec_rep.count, 1, "prefix {prefix:?}: {sec_rep:?}");
-        assert_eq!(
-            sec_rep.text,
-            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
-        );
-    }
-
-    // Unicode word character before ASCII identifier (`código_token`): `\b` is not satisfied after `ó`.
-    let non_boundary = format!("código_token = \"{val}\"");
-    assert_eq!(secrets::redact_code_with_entries(&non_boundary).count, 0);
-    assert_eq!(secrets::redact_secrets_counted(&non_boundary).1, 0);
-}
-
-// ---------------------------------------------------------------------------
-// Per-project filters: always_include globs, .promptlensignore/.ignore & cache
-// ---------------------------------------------------------------------------
-
-#[test]
-fn always_include_supports_exact_paths_globs_and_blocks_sensitive_or_escaping() {
-    let d = TempDir::new("always_include_globs");
-    d.write("src/auth/login.rs", "pub fn login() {}\n");
-    d.write("src/auth/token.rs", "pub fn verify_token() {}\n");
-    d.write("src/ui/view.rs", "pub fn render() {}\n");
-    d.write("Cargo.toml", "[package]\nname = \"demo\"\n");
-    d.write(".env", &format!("OPENAI_API_KEY={FAKE_OPENAI}\n"));
-
-    let outside = TempDir::new("outside_pin");
-    outside.write("secret.txt", "outside-secret\n");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.0.join("secret.txt"), d.0.join("escape.txt")).unwrap();
-
-    let engine = ContextEngine::new();
-    let mut req = request(&d.0, "review auth", Level::Standard);
-    req.options.always_include = vec![
-        "src/auth/*.rs".into(),
-        "Cargo.toml".into(),
-        "src/auth/login.rs".into(), // duplicate of glob match
-        ".env".into(),
-        "escape.txt".into(),
-        "../outside.txt".into(),
-    ];
-    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
-    let extra_ids: Vec<&str> = block
-        .items
-        .iter()
-        .filter(|i| i.id.starts_with("extra:"))
-        .map(|i| i.id.as_str())
-        .collect();
-    assert_eq!(
-        extra_ids,
-        vec![
-            "extra:src/auth/login.rs",
-            "extra:src/auth/token.rs",
-            "extra:Cargo.toml",
-        ]
-    );
-    let xml = block.to_xml();
-    assert!(!xml.contains("OPENAI_API_KEY"));
-    assert!(!xml.contains("outside-secret"));
-}
-
-#[test]
-fn ignore_files_exclude_paths_in_non_git_and_git_repos_and_invalidate_cache() {
-    let d = TempDir::new("ignore_files_non_git");
-    d.write("src/main.rs", "fn main() {}\n");
-    d.write("src/app.generated.ts", "export const generatedNoise = 1;\n");
-    d.write("fixtures/sample.json", "{\"fixture\": true}\n");
-    d.write("notes/scratch.txt", "scratch content\n");
-
-    let engine = ContextEngine::new();
-    let req = request(&d.0, "generatedNoise fixture scratch", Level::Deep);
-
-    // Before adding ignore files, all files are discovered.
-    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(before.files.contains(&"src/app.generated.ts".to_string()));
-    assert!(before.files.contains(&"fixtures/sample.json".to_string()));
-    assert!(before.files.contains(&"notes/scratch.txt".to_string()));
-    assert_eq!(before.ignore_files.rule_count, 0);
-
-    // Add .promptlensignore and .ignore — cache must invalidate automatically!
-    d.write(
-        ".promptlensignore",
-        "# ignore generated\n*.generated.ts\nfixtures/\n",
-    );
-    d.write(".ignore", "notes/\n");
-
-    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(!after.files.contains(&"src/app.generated.ts".to_string()));
-    assert!(!after.files.contains(&"fixtures/sample.json".to_string()));
-    assert!(!after.files.contains(&"notes/scratch.txt".to_string()));
-    assert!(after.files.contains(&"src/main.rs".to_string()));
-    assert_eq!(
-        after.ignore_files.files,
-        vec![".promptlensignore".to_string(), ".ignore".to_string()]
-    );
-    assert_eq!(after.ignore_files.rule_count, 3);
-
-    // Edit .promptlensignore to stop ignoring fixtures/ — cache must invalidate again.
-    d.write(".promptlensignore", "*.generated.ts\n");
-    let updated = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(!updated.files.contains(&"src/app.generated.ts".to_string()));
-    assert!(updated.files.contains(&"fixtures/sample.json".to_string()));
-    assert_eq!(updated.ignore_files.rule_count, 2);
-}
-
-#[test]
-fn ignore_files_work_in_git_repo_and_respect_custom_excludes() {
-    if !git_available() {
-        eprintln!("git indisponível: teste ignorado");
-        return;
-    }
-    let d = TempDir::new("ignore_files_git");
-    d.write("src/lib.rs", "pub fn keep_me() {}\n");
-    d.write("src/gen.generated.ts", "export const gen = 1;\n");
-    d.write("fixtures/data.txt", "fixture payload\n");
-    d.write("custom/drop.txt", "custom drop\n");
-    d.write(".promptlensignore", "*.generated.ts\n");
-    d.write(".ignore", "fixtures/\n");
-    git(&d.0, &["init", "-q", "-b", "main"]);
-    git(&d.0, &["add", "-A"]);
-    git(&d.0, &["commit", "-q", "-m", "init"]);
-
-    // Modify ignored and kept files so git diff is exercised too.
-    d.write("src/lib.rs", "pub fn keep_me() { let _ = 1; }\n");
-    d.write("src/gen.generated.ts", "export const gen = 2;\n");
-    d.write("custom/drop.txt", "custom drop updated\n");
-
-    let engine = ContextEngine::new();
-    let mut req = request(&d.0, "keep_me gen fixture custom", Level::Deep);
-    req.options.exclude_patterns.push("custom/".into());
-
-    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(block.files.contains(&"src/lib.rs".to_string()));
-    assert!(!block.files.contains(&"src/gen.generated.ts".to_string()));
-    assert!(!block.files.contains(&"fixtures/data.txt".to_string()));
-    assert!(!block.files.contains(&"custom/drop.txt".to_string()));
-    let diff = block
-        .items
-        .iter()
-        .find(|i| i.id == "git:diff")
-        .expect("diff");
-    assert!(diff.content.contains("src/lib.rs"));
-    assert!(!diff.content.contains("src/gen.generated.ts"));
-    assert!(!diff.content.contains("custom/drop.txt"));
-}
-
-#[cfg(unix)]
-#[test]
-fn escaping_symlink_promptlensignore_is_refused() {
-    let d = TempDir::new("symlink_ignore");
-    d.write("src/main.rs", "fn main() {}\n");
-    let outside = TempDir::new("outside_ignore");
-    outside.write("evil.ignore", "*.rs\n");
-    std::os::unix::fs::symlink(outside.0.join("evil.ignore"), d.0.join(".promptlensignore"))
-        .unwrap();
-
-    let engine = ContextEngine::new();
-    let req = request(&d.0, "main", Level::Standard);
-    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(block.ignore_files.files.is_empty());
-    assert_eq!(block.ignore_files.rule_count, 0);
 }
 
 #[test]
