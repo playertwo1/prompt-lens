@@ -6,8 +6,9 @@ use crate::theme::{
     Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
 };
 use gpui::{
-    App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ParentElement,
-    Pixels, Point, Rgba, SharedString, Stateful, Styled, Window, div, point, prelude::*, px,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Point, Rgba, SharedString, Size, Stateful, Styled, Window,
+    div, point, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -707,6 +708,69 @@ impl Ui {
             .bg(self.p.card())
             .shadow_lg()
             .occlude()
+    }
+
+    /// Casca compartilhada de modal centralizado: clama largura e altura máxima à viewport
+    /// (`MODAL_MARGIN`), fixa cabeçalho e rodapé (`flex_none`) e faz o corpo rolar (`flex_1` +
+    /// `min_h_0` + `overflow_y_scroll`).
+    pub fn modal_shell(
+        &self,
+        body_id: impl Into<gpui::ElementId>,
+        viewport: Size<Pixels>,
+        preferred: (f32, f32),
+        header: impl IntoElement,
+        body: impl IntoElement,
+        footer: impl IntoElement,
+    ) -> Div {
+        let (modal_w, modal_max_h) = promptlens_platform::geometry::clamp_modal_size(
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+            preferred.0,
+            preferred.1,
+            promptlens_platform::geometry::MODAL_MARGIN,
+        );
+        self.popover_surface()
+            .w(px(modal_w))
+            .max_h(px(modal_max_h))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().flex().flex_col().flex_none().child(header))
+            .child(
+                div()
+                    .id(body_id)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
+            .child(div().flex().flex_col().flex_none().child(footer))
+    }
+
+    /// Cabeçalho ou barra de seção responsiva: quebra linha quando a janela estreita, mantendo o
+    /// bloco principal truncável (`min_w_0`) e as ações à direita com quebra própria.
+    pub fn section_header(
+        &self,
+        leading: impl IntoElement,
+        actions: impl IntoIterator<Item = AnyElement>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(div().min_w_0().max_w_full().child(leading))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(actions),
+            )
     }
 
     pub fn scroll_hint(&self) -> Div {

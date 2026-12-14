@@ -17,7 +17,7 @@ use promptlens_core::presets::{
     EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
 };
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
-use promptlens_core::providers::{ApiConfig, ModelInfo, build_client, fetch_models};
+use promptlens_core::providers::{ApiConfig, ModelInfo, fetch_models};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
@@ -632,48 +632,49 @@ pub async fn run_job(
     params.other_files = &prepared.other_files;
     let input = build_enhance_input(&params);
 
-    let (result, updated_telemetry) = match DefaultCompleter::new() {
-        Ok(completer) => {
-            let backend_read = job.backend.clone();
-            let initial_telemetry = promptlens_core::runtime::shared()
-                .spawn_blocking(move || backend_read.storage.telemetry().unwrap_or_default())
-                .await
-                .unwrap_or_default();
-            let telemetry = Mutex::new(initial_telemetry);
-            let opts = ChainOptions {
-                timeout: Duration::from_secs(job.timeout_s.max(5)),
-                total: None,
-                fallback_on: job.fallback_on,
-            };
-            let result = run_enhance(
-                &input,
-                &chain,
-                &completer,
-                &attached,
-                &opts,
-                &cancel,
-                Some(&telemetry),
-                stream.as_ref(),
-            )
-            .await;
-            let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-            let saved = snapshot.clone();
-            let backend_save = job.backend.clone();
-            let _ = promptlens_core::runtime::shared()
-                .spawn_blocking(move || {
-                    let _ = backend_save.storage.save_telemetry(&saved);
-                })
+    let (result, updated_telemetry) =
+        match job.backend.http_client().map(DefaultCompleter::with_client) {
+            Ok(completer) => {
+                let backend_read = job.backend.clone();
+                let initial_telemetry = promptlens_core::runtime::shared()
+                    .spawn_blocking(move || backend_read.storage.telemetry().unwrap_or_default())
+                    .await
+                    .unwrap_or_default();
+                let telemetry = Mutex::new(initial_telemetry);
+                let opts = ChainOptions {
+                    timeout: Duration::from_secs(job.timeout_s.max(5)),
+                    total: None,
+                    fallback_on: job.fallback_on,
+                };
+                let result = run_enhance(
+                    &input,
+                    &chain,
+                    &completer,
+                    &attached,
+                    &opts,
+                    &cancel,
+                    Some(&telemetry),
+                    stream.as_ref(),
+                )
                 .await;
-            (result, Some(snapshot))
-        }
-        Err(error) => (
-            Err(EnhanceError {
-                error,
-                attempts: Vec::new(),
-            }),
-            None,
-        ),
-    };
+                let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
+                let saved = snapshot.clone();
+                let backend_save = job.backend.clone();
+                let _ = promptlens_core::runtime::shared()
+                    .spawn_blocking(move || {
+                        let _ = backend_save.storage.save_telemetry(&saved);
+                    })
+                    .await;
+                (result, Some(snapshot))
+            }
+            Err(error) => (
+                Err(EnhanceError {
+                    error,
+                    attempts: Vec::new(),
+                }),
+                None,
+            ),
+        };
     finish_outcome(result, labels, prepared, updated_telemetry).await
 }
 
@@ -706,13 +707,14 @@ pub async fn test_connection(
     let key = match key_override.filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k),
         None => {
+            let backend_for_key = Arc::clone(&backend);
             let profile_for_key = profile.clone();
             promptlens_core::runtime::shared()
                 .spawn_blocking(move || {
                     let env = EnvKeyFallback::new(allow_env);
                     resolve_key(
                         &profile_for_key,
-                        |k| backend.secrets.get(k).ok().flatten(),
+                        |k| backend_for_key.secrets.get(k).ok().flatten(),
                         |v| env.get(v),
                         allow_env,
                     )
@@ -726,7 +728,7 @@ pub async fn test_connection(
         }
     };
     let cfg = ApiConfig::from_profile(&profile, key);
-    let client = build_client()?;
+    let client = backend.http_client()?;
     let models = fetch_models(&client, &cfg, Duration::from_secs(15)).await?;
     Ok((started.elapsed().as_millis() as u64, models))
 }
