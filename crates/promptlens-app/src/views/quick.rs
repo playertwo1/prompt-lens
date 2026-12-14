@@ -954,24 +954,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (title, text, edit) = match prompt {
@@ -1050,14 +1046,12 @@ impl PromptLens {
     }
 
     pub fn cancel_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         self.quick_edit = None;
@@ -1106,24 +1100,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (name, edit) = match folder {
@@ -1180,14 +1170,12 @@ impl PromptLens {
     }
 
     pub fn cancel_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         self.folder_edit = None;
