@@ -266,6 +266,47 @@ pub fn improve_option_cols(viewport_w: f32) -> u16 {
     if viewport_w < 1180.0 { 2 } else { 4 }
 }
 
+/// Largura responsiva de cada card no modo grade de Quick Prompts.
+///
+/// Calcula quantas colunas cabem com largura mínima `min_card_w` e espaçamento `gap`,
+/// distribuindo a largura disponível (`viewport_w - sidebar_w - horizontal_padding`) em colunas
+/// iguais arredondadas para baixo para evitar quebra acidental por fração de pixel.
+pub fn quick_card_width(
+    viewport_w: f32,
+    sidebar_w: f32,
+    horizontal_padding: f32,
+    gap: f32,
+    min_card_w: f32,
+) -> f32 {
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let sidebar = if sidebar_w.is_finite() {
+        sidebar_w.max(0.0)
+    } else {
+        0.0
+    };
+    let padding = if horizontal_padding.is_finite() {
+        horizontal_padding.max(0.0)
+    } else {
+        0.0
+    };
+    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+    let min_w = if min_card_w.is_finite() {
+        min_card_w.max(1.0)
+    } else {
+        1.0
+    };
+    let avail = (vw - sidebar - padding).max(0.0);
+    if avail <= 0.0 {
+        return 0.0;
+    }
+    let cols = ((avail + gap) / (min_w + gap)).floor().max(1.0);
+    ((avail - gap * (cols - 1.0)) / cols).floor().max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +600,68 @@ mod tests {
         assert_eq!(improve_option_cols(1179.0), 2);
         assert_eq!(improve_option_cols(1180.0), 4);
         assert_eq!(improve_option_cols(1280.0), 4);
+    }
+
+    #[test]
+    fn modal_size_clamps_across_workbench_floating_and_mini() {
+        // Workbench minimum (840x600): single-line & multiline quick forms fit within margins;
+        // provider modal (540x700) clamps vertically to 600 - 32 = 568.
+        assert_eq!(
+            clamp_modal_size(840.0, 600.0, 380.0, 560.0, MODAL_MARGIN),
+            (380.0, 560.0)
+        );
+        assert_eq!(
+            clamp_modal_size(840.0, 600.0, 440.0, 560.0, MODAL_MARGIN),
+            (440.0, 560.0)
+        );
+        assert_eq!(
+            clamp_modal_size(840.0, 600.0, 540.0, 700.0, MODAL_MARGIN),
+            (540.0, 568.0)
+        );
+
+        // Floating (760x460): quick forms keep preferred width and clamp height to 460 - 32 = 428.
+        assert_eq!(
+            clamp_modal_size(760.0, 460.0, 380.0, 560.0, MODAL_MARGIN),
+            (380.0, 428.0)
+        );
+        assert_eq!(
+            clamp_modal_size(760.0, 460.0, 440.0, 560.0, MODAL_MARGIN),
+            (440.0, 428.0)
+        );
+
+        // Mini (380x320): both width and height clamp inside 16px margins (348x288).
+        for (pref_w, pref_h) in [(380.0, 560.0), (440.0, 560.0), (540.0, 700.0)] {
+            let (w, h) = clamp_modal_size(380.0, 320.0, pref_w, pref_h, MODAL_MARGIN);
+            assert_eq!((w, h), (348.0, 288.0));
+            assert!(w <= 380.0 - 2.0 * MODAL_MARGIN);
+            assert!(h <= 320.0 - 2.0 * MODAL_MARGIN);
+        }
+    }
+
+    #[test]
+    fn quick_card_width_adapts_across_workbench_floating_and_mini() {
+        // Workbench minimum (840px, 200px sidebar, 48px horizontal padding => 592px): 2 columns.
+        let wb_min = quick_card_width(840.0, 200.0, 48.0, 10.0, 260.0);
+        assert_eq!(wb_min, 291.0);
+        assert!(2.0 * wb_min + 10.0 <= 840.0 - 200.0 - 48.0);
+
+        // Workbench default (1280px => 1032px): 3 columns.
+        let wb_default = quick_card_width(1280.0, 200.0, 48.0, 10.0, 260.0);
+        assert_eq!(wb_default, 337.0);
+        assert!(3.0 * wb_default + 20.0 <= 1280.0 - 200.0 - 48.0);
+
+        // Floating (760px, no sidebar, 48px horizontal padding => 712px): 2 columns.
+        let floating = quick_card_width(760.0, 0.0, 48.0, 10.0, 260.0);
+        assert_eq!(floating, 351.0);
+        assert!(2.0 * floating + 10.0 <= 760.0 - 48.0);
+
+        // Mini (380px, no sidebar, 48px horizontal padding => 332px): 1 column.
+        let mini = quick_card_width(380.0, 0.0, 48.0, 10.0, 260.0);
+        assert_eq!(mini, 332.0);
+        assert!(mini <= 380.0 - 48.0);
+
+        // Degenerate / non-finite widths never produce negative or NaN values.
+        assert_eq!(quick_card_width(100.0, 200.0, 48.0, 10.0, 260.0), 0.0);
+        assert_eq!(quick_card_width(f32::NAN, 200.0, 48.0, 10.0, 260.0), 0.0);
     }
 }

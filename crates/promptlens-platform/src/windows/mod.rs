@@ -7,6 +7,10 @@ use crate::geometry::{
     scale_factor_from_dpi,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
+use crate::selection::{
+    UiaSelectionOutcome, capture_selection_with_fallback, normalize_selected_text,
+    poll_until_or_cancel,
+};
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
     FileOpener, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher, register_with_fallback,
@@ -18,7 +22,7 @@ use global_hotkey::{
 };
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -27,7 +31,8 @@ use tray_icon::{
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+            CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT,
+            RPC_E_CHANGED_MODE, WPARAM,
         },
         Graphics::Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -35,6 +40,10 @@ use windows::{
         },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
+            },
             DataExchange::{
                 CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
                 GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
@@ -43,9 +52,9 @@ use windows::{
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             ProcessStatus::K32EmptyWorkingSet,
             Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-                REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
-                RegQueryValueExW, RegSetValueExW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
+                REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
+                RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Threading::{
                 AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
@@ -53,6 +62,10 @@ use windows::{
             },
         },
         UI::{
+            Accessibility::{
+                CUIAutomation, IUIAutomation, IUIAutomationTextPattern,
+                SupportedTextSelection_None, UIA_TextPatternId,
+            },
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -387,23 +400,78 @@ impl WindowsPasteBack {
         Ok(())
     }
 
-    /// Captura o texto selecionado na janela anterior (`Ctrl+C` simulado), preservando todos os
-    /// formatos suportados da área de transferência via [`ClipboardSnapshot`]. `None` se não há
-    /// seleção, a janela é elevada (UIPI), o foco já saiu dela ou o clipboard atual contém dados
-    /// acima do limite / não serializáveis com segurança. Deve rodar fora da thread de UI.
-    pub fn capture_selected_text(&self) -> Option<String> {
-        if self.validate_target().is_err() || self.is_target_elevated() {
-            return None;
-        }
-        // Com Ctrl/Shift/Alt do atalho global ainda pressionados, o Ctrl+C viraria outro comando.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(700);
-        while !paste_keys_released() {
-            if std::time::Instant::now() > deadline {
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// Consulta o elemento focado via Windows UI Automation (`TextPattern::GetSelection`)
+    /// sem tocar na área de transferência nem esperar as teclas do atalho subirem.
+    /// Deve rodar em uma thread de trabalho (inicializa COM MTA com escopo nesta thread).
+    fn query_uia_selection(&self) -> UiaSelectionOutcome {
+        let Ok(_com) = ComGuard::init_mta() else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        let Ok(automation): windows::core::Result<IUIAutomation> =
+            (unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
+        else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        let Ok(focused) = (unsafe { automation.GetFocusedElement() }) else {
+            return UiaSelectionOutcome::Unsupported;
+        };
         if !self.is_foreground() {
+            return UiaSelectionOutcome::Empty;
+        }
+        let Ok(pattern) =
+            (unsafe { focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) })
+        else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        match unsafe { pattern.SupportedTextSelection() } {
+            Ok(supported) if supported == SupportedTextSelection_None => {
+                return UiaSelectionOutcome::Unsupported;
+            }
+            Err(_) => return UiaSelectionOutcome::Unsupported,
+            Ok(_) => {}
+        }
+        let Ok(ranges) = (unsafe { pattern.GetSelection() }) else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        let Ok(count) = (unsafe { ranges.Length() }) else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        if count <= 0 {
+            return UiaSelectionOutcome::Empty;
+        }
+        let mut combined = String::new();
+        for index in 0..count {
+            let Ok(range) = (unsafe { ranges.GetElement(index) }) else {
+                return UiaSelectionOutcome::Unsupported;
+            };
+            let Ok(bstr) = (unsafe { range.GetText(-1) }) else {
+                return UiaSelectionOutcome::Unsupported;
+            };
+            let chunk = bstr.to_string();
+            if !chunk.is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(&chunk);
+            }
+        }
+        match normalize_selected_text(&combined) {
+            Some(text) => UiaSelectionOutcome::Selected(text),
+            None => UiaSelectionOutcome::Empty,
+        }
+    }
+
+    /// Fallback limitado via `Ctrl+C` simulado para controles que não expõem UIA `TextPattern`.
+    fn capture_selected_text_ctrl_c_fallback(&self, cancelled: &AtomicBool) -> Option<String> {
+        // Com Ctrl/Shift/Alt do atalho global ainda pressionados, o Ctrl+C viraria outro comando.
+        let keys_released = poll_until_or_cancel(
+            FALLBACK_KEY_RELEASE_TIMEOUT,
+            FALLBACK_POLL_INTERVAL,
+            cancelled,
+            paste_keys_released,
+            std::thread::sleep,
+        );
+        if !keys_released || !self.is_foreground() {
             return None;
         }
         // Snapshot multi-formato antes do Ctrl+C simulado. Se o clipboard contém payload grande
@@ -423,19 +491,83 @@ impl WindowsPasteBack {
         {
             return None;
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
-        while clipboard_sequence_number() == before {
-            if std::time::Instant::now() > deadline {
-                return None; // nada selecionado: o clipboard não mudou
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let updated = poll_until_or_cancel(
+            FALLBACK_CLIPBOARD_TIMEOUT,
+            FALLBACK_POLL_INTERVAL,
+            cancelled,
+            || clipboard_sequence_number() != before,
+            std::thread::sleep,
+        );
+        if !updated {
+            return None; // nada selecionado ou cancelado antes do clipboard mudar
         }
         let after_copy_seq = clipboard_sequence_number();
-        let captured = read_clipboard_text().filter(|t| !t.trim().is_empty());
+        let captured = read_clipboard_text().and_then(|t| normalize_selected_text(&t));
         if !snapshot.is_empty() {
             let _ = restore_clipboard_snapshot_if_unchanged(0, &snapshot, after_copy_seq);
         }
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         captured
+    }
+
+    /// Captura o texto selecionado na janela anterior usando UI Automation primeiro e caindo para
+    /// `Ctrl+C` limitado apenas quando o controle focado não expõe `TextPattern`.
+    /// Pode ser cancelada via `cancelled` se um evento mais novo chegar.
+    /// Deve rodar fora da thread de UI (inicializa COM MTA com escopo na thread de trabalho).
+    pub fn capture_selected_text_cancelable(&self, cancelled: &AtomicBool) -> Option<String> {
+        if cancelled.load(Ordering::Relaxed)
+            || self.validate_target().is_err()
+            || self.is_target_elevated()
+            || !self.is_foreground()
+        {
+            return None;
+        }
+        capture_selection_with_fallback(
+            cancelled,
+            || self.query_uia_selection(),
+            |cancel| self.capture_selected_text_ctrl_c_fallback(cancel),
+        )
+    }
+
+    /// Captura o texto selecionado na janela anterior (atalho sem cancelamento explícito).
+    /// Deve rodar fora da thread de UI.
+    pub fn capture_selected_text(&self) -> Option<String> {
+        let cancelled = AtomicBool::new(false);
+        self.capture_selected_text_cancelable(&cancelled)
+    }
+}
+
+const FALLBACK_KEY_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(700);
+const FALLBACK_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(350);
+const FALLBACK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+struct ComGuard {
+    uninitialize: bool,
+}
+
+impl ComGuard {
+    /// Inicializa COM em modo MTA nesta thread de trabalho. Nunca chamar na thread de UI do GPUI.
+    fn init_mta() -> Result<Self, windows::core::HRESULT> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self { uninitialize: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                uninitialize: false,
+            })
+        } else {
+            Err(hr)
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.uninitialize {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -1211,6 +1343,86 @@ impl FileOpener for WindowsFileOpener {
     }
 }
 
+/// Lê um valor string do Registro do Windows (`REG_SZ` / `REG_EXPAND_SZ`).
+/// Retorna `Ok(None)` quando a subchave ou o valor não existem (`ERROR_FILE_NOT_FOUND`).
+fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Option<String>, String> {
+    let mut key = HKEY::default();
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if open_status.0 == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    open_status.ok().map_err(|e| format!("registro: {e}"))?;
+
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut len = 0u32;
+    let result = unsafe {
+        let probe = RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
+        if probe.0 == 2 {
+            let _ = RegCloseKey(key);
+            return Ok(None);
+        }
+        if let Err(e) = probe.ok() {
+            let _ = RegCloseKey(key);
+            return Err(format!("registro: {e}"));
+        }
+        if len == 0 {
+            let _ = RegCloseKey(key);
+            return Ok(Some(String::new()));
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = RegQueryValueExW(
+            key,
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        );
+        status.ok().map(|()| {
+            let units = (bytes as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..units])
+                .trim_end_matches('\0')
+                .to_string()
+        })
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    result.map(Some).map_err(|e| format!("registro: {e}"))
+}
+
+/// Lê os valores brutos de `Path` do usuário (`HKCU\Environment`) e da máquina
+/// (`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`).
+/// Chaves ausentes, vazias ou inacessíveis são omitidas sem falhar.
+pub fn registry_path_values() -> Vec<String> {
+    const SOURCES: &[(HKEY, &str)] = &[
+        (HKEY_CURRENT_USER, "Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ];
+    SOURCES
+        .iter()
+        .filter_map(|&(root, subkey)| {
+            let wide_subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+            query_registry_string(root, &wide_subkey, "Path")
+                .ok()
+                .flatten()
+        })
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
 /// `RunKeyStore` sobre `HKCU\<subkey>` (por padrão a chave `Run` do Windows).
 pub struct RegistryRunKey {
     subkey: Vec<u16>,
@@ -1269,39 +1481,7 @@ impl RegistryRunKey {
 
 impl RunKeyStore for RegistryRunKey {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else {
-            return Ok(None);
-        };
-        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let mut len = 0u32;
-        let result = unsafe {
-            let probe =
-                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
-            if probe.0 == 2 {
-                let _ = RegCloseKey(key);
-                return Ok(None);
-            }
-            let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
-            let mut bytes = (buf.len() * 2) as u32;
-            let status = RegQueryValueExW(
-                key,
-                PCWSTR(wide.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            );
-            status.ok().map(|()| {
-                let units = (bytes as usize / 2).min(buf.len());
-                String::from_utf16_lossy(&buf[..units])
-                    .trim_end_matches('\0')
-                    .to_string()
-            })
-        };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        result.map(Some).map_err(|e| format!("registro: {e}"))
+        query_registry_string(HKEY_CURRENT_USER, &self.subkey, name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
@@ -1418,6 +1598,17 @@ mod tests {
                 "/f",
             ])
             .output();
+    }
+
+    #[test]
+    #[ignore = "lê as chaves de Path do Registro do Windows"]
+    fn registry_path_values_reads_non_empty_entries() {
+        let values = registry_path_values();
+        assert!(
+            !values.is_empty(),
+            "esperava ao menos um Path no Registro (HKCU ou HKLM)"
+        );
+        assert!(values.iter().all(|v| !v.is_empty()));
     }
 
     #[test]
@@ -1576,5 +1767,22 @@ mod tests {
         assert_eq!(result, Err(OPEN_CLIPBOARD_ATTEMPTS));
         assert_eq!(attempts, OPEN_CLIPBOARD_ATTEMPTS);
         assert_eq!(sleeps, OPEN_CLIPBOARD_ATTEMPTS - 1);
+    }
+
+    #[test]
+    fn capture_selected_text_returns_none_immediately_for_null_or_cancelled() {
+        let before_seq = clipboard_sequence_number();
+        let started = std::time::Instant::now();
+        assert_eq!(WindowsPasteBack::default().capture_selected_text(), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+
+        let cancelled = AtomicBool::new(true);
+        let started_cancel = std::time::Instant::now();
+        assert_eq!(
+            WindowsPasteBack::capture().capture_selected_text_cancelable(&cancelled),
+            None
+        );
+        assert!(started_cancel.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(clipboard_sequence_number(), before_seq);
     }
 }
