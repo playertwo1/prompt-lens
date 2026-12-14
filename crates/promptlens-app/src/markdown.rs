@@ -15,6 +15,7 @@ const MAX_LIST_DEPTH: u8 = 4;
 /// Recuo horizontal por nível de lista (grade de 4px do `DESIGN.md`).
 const LIST_INDENT_STEP_PX: f32 = 16.0;
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Heading {
@@ -52,6 +53,7 @@ fn list_indent_px(depth: u8) -> f32 {
 }
 
 /// Lê o texto linha a linha (sem alocar uma árvore): suficiente para o formato dos prompts.
+#[cfg(test)]
 pub fn parse(text: &str) -> Vec<Block> {
     let mut out = Vec::new();
     let mut code: Option<Vec<String>> = None;
@@ -295,6 +297,7 @@ pub struct ParsedMarkdown {
     pub blocks: Vec<ParsedBlock>,
 }
 
+#[cfg(test)]
 impl ParsedMarkdown {
     pub fn parse(text: &str) -> Self {
         let blocks = parse(text)
