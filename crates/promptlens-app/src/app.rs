@@ -352,6 +352,61 @@ pub fn has_unsaved_draft_edits(
     editing_draft && result_text != Some(draft_text)
 }
 
+/// `true` quando o modo e a aba atuais podem exibir o editor de rascunho do resultado.
+pub fn draft_editor_visible_in(mode: Mode, tab: Tab) -> bool {
+    match mode {
+        Mode::Floating => true,
+        Mode::Workbench => tab == Tab::Improve,
+        Mode::Mini => false,
+    }
+}
+
+/// `true` quando `editing_draft` está efetivamente ativo e visível no modo e na aba atuais.
+pub fn is_draft_editing_active(editing_draft: bool, mode: Mode, tab: Tab) -> bool {
+    editing_draft && draft_editor_visible_in(mode, tab)
+}
+
+/// `true` quando `Ctrl+Enter` (`PasteToPrevious`) pode entregar o texto atual na janela anterior.
+/// No Workbench só se aplica à aba Melhorar, evitando colar ou commitar rascunhos ocultos.
+pub fn can_paste_to_previous(scope: FocusScope, mode: Mode, tab: Tab) -> bool {
+    matches!(scope, FocusScope::Main | FocusScope::EditingDraft)
+        && (mode != Mode::Workbench || tab == Tab::Improve)
+}
+
+/// Ação a tomar sobre o editor de rascunho ao trocar de aba ou modo da janela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftNavigationAction {
+    /// Mantém a edição ativa (ou não havia edição em curso).
+    KeepEditing,
+    /// Sai da edição sem aviso (nenhuma alteração não salva no rascunho).
+    ExitSilently,
+    /// Salva as alterações no resultado atual, sai da edição e exibe aviso não-bloqueante.
+    CommitAndNotify,
+}
+
+/// Decide como encerrar `editing_draft` ao navegar para `(destination_mode, destination_tab)`.
+pub fn draft_action_on_navigation(
+    editing_draft: bool,
+    destination_mode: Mode,
+    destination_tab: Tab,
+    mode_changed: bool,
+    draft_text: &str,
+    result_text: Option<&str>,
+) -> DraftNavigationAction {
+    if !editing_draft {
+        return DraftNavigationAction::KeepEditing;
+    }
+    let should_exit = mode_changed || !draft_editor_visible_in(destination_mode, destination_tab);
+    if !should_exit {
+        return DraftNavigationAction::KeepEditing;
+    }
+    if has_unsaved_draft_edits(true, draft_text, result_text) {
+        DraftNavigationAction::CommitAndNotify
+    } else {
+        DraftNavigationAction::ExitSilently
+    }
+}
+
 /// Snapshot volátil em memória preservado ao fechar sem entrega (`PasteKind::None`)
 /// ou durante o fechamento de `PasteKind::Paste` até a confirmação da colagem.
 #[derive(Debug, Clone)]
@@ -1327,12 +1382,13 @@ impl PromptLens {
 
     pub fn focus_scope(&self, cx: &App) -> FocusScope {
         let s = self.st.read(cx);
+        let editing_draft = is_draft_editing_active(self.editing_draft, s.mode, s.tab);
         resolve_focus_scope(
             self.hotkey_rec.is_some(),
             self.quick_form.is_some(),
             s.draft.is_some(),
             self.pop.is_some(),
-            self.editing_draft,
+            editing_draft,
             s.phase.busy(),
         )
     }
@@ -1461,10 +1517,55 @@ impl PromptLens {
         self.set_mode(next, window, cx);
     }
 
+    /// Encerra a edição de rascunho ao trocar de aba ou modo, salvando automaticamente alterações
+    /// pendentes no resultado (preservando `s.undo` via `set_result_text`) com aviso não-bloqueante.
+    fn exit_draft_on_navigation(
+        &mut self,
+        destination_mode: Mode,
+        destination_tab: Tab,
+        mode_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing_draft {
+            return;
+        }
+        let draft_text = self.inp.draft.read(cx).value().to_string();
+        let (action, lang) = {
+            let s = self.st.read(cx);
+            let result_text = s.result.as_ref().map(|r| r.text.as_str());
+            (
+                draft_action_on_navigation(
+                    self.editing_draft,
+                    destination_mode,
+                    destination_tab,
+                    mode_changed,
+                    &draft_text,
+                    result_text,
+                ),
+                s.lang,
+            )
+        };
+        match action {
+            DraftNavigationAction::KeepEditing => {}
+            DraftNavigationAction::ExitSilently => {
+                self.editing_draft = false;
+            }
+            DraftNavigationAction::CommitAndNotify => {
+                self.commit_draft(cx);
+                let msg = L(lang).t("ui.draft_saved_on_navigation").to_string();
+                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            }
+        }
+    }
+
     /// Troca o modo da janela. Entrar no Mini encaixa no canto e liga o "sempre por cima"; sair
     /// dele cancela o timer de recolhimento e o "sempre por cima" e recentraliza a janela.
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.st.read(cx).mode;
+        let (previous, tab) = {
+            let s = self.st.read(cx);
+            (s.mode, s.tab)
+        };
+        self.exit_draft_on_navigation(mode, tab, mode != previous, cx);
         self.st.update(cx, |s, cx| {
             s.mode = mode;
             s.mini_collapsed = false;
@@ -1491,6 +1592,8 @@ impl PromptLens {
 
     /// Atalho do Modo Flutuante: expande para o Workbench já na aba `tab`.
     pub fn open_workbench_at(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.st.read(cx).mode;
+        self.exit_draft_on_navigation(Mode::Workbench, tab, previous != Mode::Workbench, cx);
         self.st.update(cx, |s, cx| {
             s.tab = tab;
             s.on_tab_entered(tab, cx);
@@ -1728,6 +1831,8 @@ impl PromptLens {
     }
 
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.st.read(cx).mode;
+        self.exit_draft_on_navigation(mode, tab, false, cx);
         self.st.update(cx, |s, cx| {
             s.tab = tab;
             s.on_tab_entered(tab, cx);
@@ -1837,15 +1942,16 @@ impl PromptLens {
         if self.hotkey_rec.is_some() {
             return;
         }
-        let (draft_open, mode, busy, lang) = {
+        let (draft_open, mode, tab, busy, lang) = {
             let s = self.st.read(cx);
-            (s.draft.is_some(), s.mode, s.phase.busy(), s.lang)
+            (s.draft.is_some(), s.mode, s.tab, s.phase.busy(), s.lang)
         };
+        let editing_draft = is_draft_editing_active(self.editing_draft, mode, tab);
         match escape_action(
             self.quick_form.is_some(),
             self.pop.is_some(),
             draft_open,
-            self.editing_draft,
+            editing_draft,
             self.rule_edit.is_some()
                 || self.struct_edit.is_some()
                 || self.quick_edit.is_some()
@@ -2021,7 +2127,8 @@ impl PromptLens {
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
         let result = state.visible_result().map(|r| r.text.as_str());
-        let text = resolve_delivery_source(self.editing_draft, &draft, result, &composer);
+        let editing_draft = is_draft_editing_active(self.editing_draft, state.mode, state.tab);
+        let text = resolve_delivery_source(editing_draft, &draft, result, &composer);
         state.expand_for_delivery(text, cx)
     }
 
@@ -2031,7 +2138,8 @@ impl PromptLens {
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
         let result = state.visible_result().map(|r| r.text.as_str());
-        !resolve_delivery_source(self.editing_draft, &draft, result, &composer)
+        let editing_draft = is_draft_editing_active(self.editing_draft, state.mode, state.tab);
+        !resolve_delivery_source(editing_draft, &draft, result, &composer)
             .trim()
             .is_empty()
     }
@@ -2610,10 +2718,11 @@ impl Render for PromptLens {
                 }
             }))
             .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| {
-                if matches!(
-                    this.focus_scope(cx),
-                    FocusScope::Main | FocusScope::EditingDraft
-                ) {
+                let (mode, tab) = {
+                    let s = this.st.read(cx);
+                    (s.mode, s.tab)
+                };
+                if can_paste_to_previous(this.focus_scope(cx), mode, tab) {
                     this.paste_back(window, cx);
                 }
             }))
@@ -3999,5 +4108,222 @@ mod tests {
         s.phase = Phase::Idle;
         s.prefs.mini_auto_hide = false;
         assert!(!can_auto_collapse_mini(&s, false, false, false));
+    }
+
+    #[test]
+    fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
+        // Visible in Floating and Workbench/Improve.
+        assert!(is_draft_editing_active(true, Mode::Floating, Tab::Settings));
+        assert!(is_draft_editing_active(true, Mode::Workbench, Tab::Improve));
+        assert!(!is_draft_editing_active(
+            false,
+            Mode::Workbench,
+            Tab::Improve
+        ));
+
+        // Hidden on all non-Improve Workbench tabs and in Mini mode.
+        for tab in [
+            Tab::Quick,
+            Tab::Models,
+            Tab::Rules,
+            Tab::History,
+            Tab::Settings,
+        ] {
+            assert!(
+                !is_draft_editing_active(true, Mode::Workbench, tab),
+                "draft editor must not be active on {tab:?}"
+            );
+            let scope = resolve_focus_scope(
+                false,
+                false,
+                false,
+                false,
+                is_draft_editing_active(true, Mode::Workbench, tab),
+                false,
+            );
+            assert_eq!(scope, FocusScope::Main);
+            let esc = escape_action(
+                false,
+                false,
+                false,
+                is_draft_editing_active(true, Mode::Workbench, tab),
+                false,
+                false,
+                Mode::Workbench,
+            );
+            assert_eq!(esc, EscapeAction::None);
+        }
+
+        assert!(!is_draft_editing_active(true, Mode::Mini, Tab::Improve));
+        let mini_scope = resolve_focus_scope(
+            false,
+            false,
+            false,
+            false,
+            is_draft_editing_active(true, Mode::Mini, Tab::Improve),
+            false,
+        );
+        assert_eq!(mini_scope, FocusScope::Main);
+    }
+
+    #[test]
+    fn paste_to_previous_blocks_non_improve_workbench_tabs() {
+        assert!(can_paste_to_previous(
+            FocusScope::Main,
+            Mode::Floating,
+            Tab::Settings
+        ));
+        assert!(can_paste_to_previous(
+            FocusScope::EditingDraft,
+            Mode::Floating,
+            Tab::Improve
+        ));
+        assert!(can_paste_to_previous(
+            FocusScope::Main,
+            Mode::Mini,
+            Tab::Settings
+        ));
+        assert!(can_paste_to_previous(
+            FocusScope::Main,
+            Mode::Workbench,
+            Tab::Improve
+        ));
+        assert!(can_paste_to_previous(
+            FocusScope::EditingDraft,
+            Mode::Workbench,
+            Tab::Improve
+        ));
+
+        for tab in [
+            Tab::Quick,
+            Tab::Models,
+            Tab::Rules,
+            Tab::History,
+            Tab::Settings,
+        ] {
+            assert!(!can_paste_to_previous(
+                FocusScope::Main,
+                Mode::Workbench,
+                tab
+            ));
+            assert!(!can_paste_to_previous(
+                FocusScope::EditingDraft,
+                Mode::Workbench,
+                tab
+            ));
+        }
+
+        assert!(!can_paste_to_previous(
+            FocusScope::Popover,
+            Mode::Workbench,
+            Tab::Improve
+        ));
+        assert!(!can_paste_to_previous(
+            FocusScope::Busy,
+            Mode::Floating,
+            Tab::Improve
+        ));
+    }
+
+    #[test]
+    fn draft_navigation_auto_commits_dirty_edits_and_exits_cleanly() {
+        // Not editing -> no-op.
+        assert_eq!(
+            draft_action_on_navigation(
+                false,
+                Mode::Workbench,
+                Tab::Settings,
+                false,
+                "edited",
+                Some("orig")
+            ),
+            DraftNavigationAction::KeepEditing
+        );
+
+        // Staying on Workbench Improve without mode change -> keep editing.
+        assert_eq!(
+            draft_action_on_navigation(
+                true,
+                Mode::Workbench,
+                Tab::Improve,
+                false,
+                "edited",
+                Some("orig")
+            ),
+            DraftNavigationAction::KeepEditing
+        );
+
+        // Switching to Settings with dirty edits -> commit and notify.
+        assert_eq!(
+            draft_action_on_navigation(
+                true,
+                Mode::Workbench,
+                Tab::Settings,
+                false,
+                "edited",
+                Some("orig")
+            ),
+            DraftNavigationAction::CommitAndNotify
+        );
+
+        // Switching to Settings with unmodified draft -> exit silently without toast.
+        assert_eq!(
+            draft_action_on_navigation(
+                true,
+                Mode::Workbench,
+                Tab::Settings,
+                false,
+                "orig",
+                Some("orig")
+            ),
+            DraftNavigationAction::ExitSilently
+        );
+
+        // Switching mode (e.g. Ctrl+Shift+E Workbench -> Floating) with dirty edits -> commit and notify.
+        assert_eq!(
+            draft_action_on_navigation(
+                true,
+                Mode::Floating,
+                Tab::Improve,
+                true,
+                "edited",
+                Some("orig")
+            ),
+            DraftNavigationAction::CommitAndNotify
+        );
+
+        // Switching mode to Mini with clean draft -> exit silently.
+        assert_eq!(
+            draft_action_on_navigation(true, Mode::Mini, Tab::Improve, true, "orig", Some("orig")),
+            DraftNavigationAction::ExitSilently
+        );
+
+        // Notice string is localized in both PT-BR and EN.
+        let pt = L(Lang::PtBr).t("ui.draft_saved_on_navigation");
+        let en = L(Lang::En).t("ui.draft_saved_on_navigation");
+        assert_ne!(pt, "ui.draft_saved_on_navigation");
+        assert_ne!(en, "ui.draft_saved_on_navigation");
+        assert_ne!(pt, en);
+    }
+
+    #[test]
+    fn set_mode_routes_non_mini_transitions_through_apply_mode_geometry() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("    pub fn set_mode(")
+            .expect("missing set_mode function");
+        let rest = &src[start..];
+        let end = rest
+            .find("\n    /// Atalho do Modo Flutuante")
+            .expect("set_mode delimiter not found");
+        let set_mode_fn = &rest[..end];
+        assert!(
+            set_mode_fn.contains("self.apply_mode_geometry(mode, window, cx);"),
+            "set_mode must route non-Mini transitions through apply_mode_geometry"
+        );
+        assert!(
+            !set_mode_fn.contains("window.resize("),
+            "set_mode must not bypass apply_mode_geometry with direct window.resize"
+        );
     }
 }
