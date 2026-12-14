@@ -144,10 +144,13 @@ impl<B: Clone, S: Clone, E: Clone> WarmCache<B, S, E> {
     }
 }
 
+/// Resultado entregue pelo canal de abertura assíncrona do backend.
+pub type BackendOpenResult = Result<(Arc<Backend>, Snapshot), Arc<StorageError>>;
+
 /// Resultado de `request_backend`: imediato (warm restore) ou assíncrono (cold start / em curso).
 pub enum BackendLoad {
     Warm(Arc<Backend>, Box<Snapshot>),
-    Pending(Receiver<Result<(Arc<Backend>, Snapshot), Arc<StorageError>>>),
+    Pending(Receiver<BackendOpenResult>),
 }
 
 #[derive(Default)]
