@@ -2,7 +2,7 @@
 
 use crate::app::{PromptLens, framed_input, framed_input_state};
 use crate::state::{AppState, Conn, ProviderDraft};
-use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::theme::{RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
 use gpui::{
@@ -15,6 +15,7 @@ use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
     KeySource, Profile, ProviderKind, effective_base_url, effective_model, preset_or_custom,
 };
+use promptlens_core::providers::is_local_url;
 use promptlens_core::storage::new_id;
 
 /// Provedores oferecidos no modal (ordem do Stitch + os que o núcleo já suporta).
@@ -76,55 +77,48 @@ fn cli_section(
 ) -> impl IntoElement {
     let p = ui.p;
     let any_detected = !s.clis.is_empty();
+    let mut cli_actions = vec![
+        ui.btn_ghost(
+            "detect-again",
+            ui.l.t("ui.detect_again"),
+            this.focus.get("detect-again", cx),
+        )
+        .on_activate(cx, |this, _window, cx| {
+            this.st.update(cx, |s, cx| s.detect_clis(cx))
+        })
+        .into_any_element(),
+    ];
+    if any_detected {
+        cli_actions.push(
+            ui.btn_secondary(
+                "add-all-clis",
+                ui.l.t("ui.cli_add_all"),
+                this.focus.get("add-all-clis", cx),
+            )
+            .on_activate(cx, |this, _window, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.add_detected_clis(None, cx);
+                })
+            })
+            .into_any_element(),
+        );
+    }
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(10.))
-                        .child(ui.headline_md(ui.l.t("ui.cli_section")))
-                        .child(ui.micro(ui.l.t("ui.cli_detect_auto")).text_color(p.muted())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(
-                            ui.btn_ghost(
-                                "detect-again",
-                                ui.l.t("ui.detect_again"),
-                                this.focus.get("detect-again", cx),
-                            )
-                            .on_activate(cx, |this, _window, cx| {
-                                this.st.update(cx, |s, cx| s.detect_clis(cx))
-                            }),
-                        )
-                        .when(any_detected, |d| {
-                            d.child(
-                                ui.btn_secondary(
-                                    "add-all-clis",
-                                    ui.l.t("ui.cli_add_all"),
-                                    this.focus.get("add-all-clis", cx),
-                                )
-                                .on_activate(
-                                    cx,
-                                    |this, _window, cx| {
-                                        this.st.update(cx, |s, cx| {
-                                            s.add_detected_clis(None, cx);
-                                        })
-                                    },
-                                ),
-                            )
-                        }),
-                ),
+            ui.section_header(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .min_w_0()
+                    .child(ui.headline_md(ui.l.t("ui.cli_section")))
+                    .child(ui.micro(ui.l.t("ui.cli_detect_auto")).text_color(p.muted())),
+                cli_actions,
+            ),
         )
         .child(
             ui.card()
@@ -846,12 +840,20 @@ fn validate_provider_fields(
     Option<&'static str>,
 ) {
     let api = kind != ProviderKind::Cli;
+    let trimmed_url = url.trim();
+    let effective_url = if trimmed_url.is_empty() {
+        preset_or_custom(preset_id).base_url
+    } else {
+        trimmed_url
+    };
+    let local_openai = kind == ProviderKind::OpenAi && is_local_url(effective_url);
     let key_missing = show_api_key(preset_id, kind)
+        && !local_openai
         && api_key.trim().is_empty()
         && !has_saved_secret
         && !has_active_env_key;
     (
-        (preset_id == "custom" && url.trim().is_empty()).then_some("ui.base_url_required"),
+        (preset_id == "custom" && trimmed_url.is_empty()).then_some("ui.base_url_required"),
         key_missing.then_some("ui.api_key_required"),
         (api && model.trim().is_empty()).then_some("ui.model_required"),
         (preset_id == "custom-cli" && cmd.trim().is_empty()).then_some("ui.command_required"),
@@ -1211,14 +1213,6 @@ pub fn provider_modal(
     tab_order.push(cancel_focus.clone());
     tab_order.push(save_focus.clone());
 
-    let (modal_w, modal_max_h) = promptlens_platform::geometry::clamp_modal_size(
-        viewport.width.as_f32(),
-        viewport.height.as_f32(),
-        540.0,
-        700.0,
-        promptlens_platform::geometry::MODAL_MARGIN,
-    );
-
     let effort_row = if has_effort {
         let options: [(Option<&'static str>, &'static str); 4] = [
             (None, "ui.effort_auto"),
@@ -1256,261 +1250,235 @@ pub fn provider_modal(
         None
     };
 
-    let panel = div()
-        .w(px(modal_w))
-        .max_h(px(modal_max_h))
+    let modal_header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(20.))
+        .py(px(14.))
+        .border_b_1()
+        .border_color(p.border())
+        .child(ui.headline_md(title))
+        .child(
+            ui.icon_btn("modal-x", "✕", ui.l.t("ui.close"), true, close_focus)
+                .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
+        );
+
+    let modal_body = div()
+        .p(px(20.))
         .flex()
         .flex_col()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(p.primary_ring())
-        .bg(p.card())
-        .shadow_lg()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .gap(px(16.))
+        .when(show_chips, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.field_label(ui.l.t("ui.provider")))
+                    .child(chips),
+            )
+        })
         .child(
             div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .px(px(20.))
-                .py(px(14.))
-                .border_b_1()
-                .border_color(p.border())
-                .child(ui.headline_md(title))
-                .child(
-                    ui.icon_btn("modal-x", "✕", ui.l.t("ui.close"), true, close_focus)
-                        .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
-                ),
-        )
-        .child(
-            div()
-                .id("modal-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(20.))
                 .flex()
                 .flex_col()
-                .gap(px(16.))
-                .when(show_chips, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(ui.field_label(ui.l.t("ui.provider")))
-                            .child(chips),
-                    )
-                })
-                .child(
+                .child(ui.field_label(ui.l.t("ui.display_name")))
+                .child(framed_input(ui, &this.inp.prov_label)),
+        )
+        .when(!is_cli, |d| {
+            d.when(show_url, |d| {
+                d.child(
                     div()
                         .flex()
                         .flex_col()
-                        .child(ui.field_label(ui.l.t("ui.display_name")))
-                        .child(framed_input(ui, &this.inp.prov_label)),
-                )
-                .when(!is_cli, |d| {
-                    d.when(show_url, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(ui.field_label(ui.l.t("ui.base_url")))
-                                .child(framed_input_state(
-                                    ui,
-                                    &this.inp.prov_url,
-                                    draft.url_error.is_some(),
-                                ))
-                                .when_some(draft.url_error, |d, key| {
-                                    d.child(ui.field_error(ui.l.t(key)))
-                                }),
-                        )
-                    })
-                    .when(has_api_key, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.))
-                                .child(ui.field_label(
-                                    ui.l.f("ui.api_key_for", &[("name", preset.label)]),
-                                ))
-                                .child(
-                                    ui.field_frame_state(draft.key_error.is_some()).child(
-                                        Input::new(&this.inp.prov_key)
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .mask_toggle(),
-                                    ),
-                                )
-                                .when_some(draft.key_error, |d, key| {
-                                    d.child(ui.field_error(ui.l.t(key)))
-                                })
-                                // O cadeado só aparece quando já existe chave guardada.
-                                .when(editing_key, |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(ui.micro("🔒").text_color(p.success()))
-                                            .child(
-                                                ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()),
-                                            )
-                                            .child(
-                                                ui.micro(ui.l.t("ui.key_saved_hint"))
-                                                    .text_color(p.success()),
-                                            ),
-                                    )
-                                })
-                                .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
-                        )
-                    })
-                })
-                .when(is_cli && preset.id == "custom-cli", |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(ui.field_label(ui.l.t("ui.custom_command")))
-                            .child(framed_input_state(
-                                ui,
-                                &this.inp.prov_cmd,
-                                draft.command_error.is_some(),
-                            ))
-                            .when_some(draft.command_error, |d, key| {
-                                d.child(ui.field_error(ui.l.t(key)))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(ui.field_label(ui.l.t("ui.custom_args")))
-                            .child(framed_input(ui, &this.inp.prov_args)),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(ui.field_label(ui.l.t(if is_cli {
-                            "ui.cli_model_id"
-                        } else {
-                            "ui.default_model"
-                        })))
+                        .child(ui.field_label(ui.l.t("ui.base_url")))
                         .child(framed_input_state(
                             ui,
-                            &this.inp.prov_model,
-                            draft.model_error.is_some(),
+                            &this.inp.prov_url,
+                            draft.url_error.is_some(),
                         ))
-                        .when_some(draft.model_error, |d, key| {
+                        .when_some(draft.url_error, |d, key| {
                             d.child(ui.field_error(ui.l.t(key)))
-                        })
-                        .when(!suggestions.is_empty(), |d| {
-                            d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
-                                suggestions.into_iter().enumerate().map(|(i, m)| {
-                                    let value = m.clone();
-                                    div()
-                                        .id(("suggest", i))
-                                        .px(px(8.))
-                                        .py(px(3.))
-                                        .rounded(px(RADIUS_SM))
-                                        .border_1()
-                                        .border_color(p.border())
-                                        .cursor_pointer()
-                                        .hover(|d| d.bg(p.hover()))
-                                        .focusable_ring(suggest_handles[i].clone(), p)
-                                        .child(ui.mono(m, TEXT_MICRO))
-                                        .on_activate(cx, move |this, window, cx| {
-                                            let value = value.clone();
-                                            this.inp
-                                                .prov_model
-                                                .update(cx, |i, cx| i.set_value(value, window, cx));
-                                        })
-                                }),
-                            ))
                         }),
                 )
-                .children(effort_row)
-                .child({
+            })
+            .when(has_api_key, |d| {
+                d.child(
                     div()
                         .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(12.))
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(ui.field_label(ui.l.f("ui.api_key_for", &[("name", preset.label)])))
                         .child(
-                            ui.btn_secondary_state(
-                                "modal-test",
-                                ui.l.t("ui.test_conn"),
-                                !testing,
-                                test_focus,
-                            )
-                            .flex_none()
-                            .when(!testing, |d| {
-                                d.on_activate(cx, |this, _window, cx| {
-                                    let Some(profile) = this.draft_profile(cx) else {
-                                        return;
-                                    };
-                                    let allow_saved_secret = this
-                                        .st
-                                        .read(cx)
-                                        .draft
-                                        .as_ref()
-                                        .is_some_and(ProviderDraft::keeps_original_preset);
-                                    let key = show_api_key(&profile.preset, profile.provider)
-                                        .then(|| this.inp.prov_key.read(cx).value().to_string());
-                                    this.st.update(cx, |s, cx| {
-                                        s.test_profile(profile, key, true, allow_saved_secret, cx)
-                                    });
-                                })
-                            }),
+                            ui.field_frame_state(draft.key_error.is_some()).child(
+                                Input::new(&this.inp.prov_key)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .mask_toggle(),
+                            ),
                         )
-                        .children(conn_label("modal-conn-status", ui, draft.conn.as_ref()))
+                        .when_some(draft.key_error, |d, key| {
+                            d.child(ui.field_error(ui.l.t(key)))
+                        })
+                        // O cadeado só aparece quando já existe chave guardada.
+                        .when(editing_key, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(ui.micro("🔒").text_color(p.success()))
+                                    .child(ui.micro(ui.l.t("ui.key_ok")).text_color(p.text()))
+                                    .child(
+                                        ui.micro(ui.l.t("ui.key_saved_hint"))
+                                            .text_color(p.success()),
+                                    ),
+                            )
+                        })
+                        .child(ui.micro(ui.l.t("ui.cred_note")).text_color(p.muted())),
+                )
+            })
+        })
+        .when(is_cli && preset.id == "custom-cli", |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.field_label(ui.l.t("ui.custom_command")))
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.prov_cmd,
+                        draft.command_error.is_some(),
+                    ))
+                    .when_some(draft.command_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.field_label(ui.l.t("ui.custom_args")))
+                    .child(framed_input(ui, &this.inp.prov_args)),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(ui.field_label(ui.l.t(if is_cli {
+                    "ui.cli_model_id"
+                } else {
+                    "ui.default_model"
+                })))
+                .child(framed_input_state(
+                    ui,
+                    &this.inp.prov_model,
+                    draft.model_error.is_some(),
+                ))
+                .when_some(draft.model_error, |d, key| {
+                    d.child(ui.field_error(ui.l.t(key)))
+                })
+                .when(!suggestions.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
+                        suggestions.into_iter().enumerate().map(|(i, m)| {
+                            let value = m.clone();
+                            div()
+                                .id(("suggest", i))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .cursor_pointer()
+                                .hover(|d| d.bg(p.hover()))
+                                .focusable_ring(suggest_handles[i].clone(), p)
+                                .child(ui.mono(m, TEXT_MICRO))
+                                .on_activate(cx, move |this, window, cx| {
+                                    let value = value.clone();
+                                    this.inp
+                                        .prov_model
+                                        .update(cx, |i, cx| i.set_value(value, window, cx));
+                                })
+                        }),
+                    ))
                 }),
+        )
+        .children(effort_row)
+        .child({
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(12.))
+                .child(
+                    ui.btn_secondary_state(
+                        "modal-test",
+                        ui.l.t("ui.test_conn"),
+                        !testing,
+                        test_focus,
+                    )
+                    .flex_none()
+                    .when(!testing, |d| {
+                        d.on_activate(cx, |this, _window, cx| {
+                            let Some(profile) = this.draft_profile(cx) else {
+                                return;
+                            };
+                            let allow_saved_secret = this
+                                .st
+                                .read(cx)
+                                .draft
+                                .as_ref()
+                                .is_some_and(ProviderDraft::keeps_original_preset);
+                            let key = show_api_key(&profile.preset, profile.provider)
+                                .then(|| this.inp.prov_key.read(cx).value().to_string());
+                            this.st.update(cx, |s, cx| {
+                                s.test_profile(profile, key, true, allow_saved_secret, cx)
+                            });
+                        })
+                    }),
+                )
+                .children(conn_label("modal-conn-status", ui, draft.conn.as_ref()))
+        });
+
+    let modal_footer = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(20.))
+        .py(px(12.))
+        .border_t_1()
+        .border_color(p.border())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(ui.kbd("Esc"))
+                .child(ui.micro(ui.l.t("ui.cancel"))),
         )
         .child(
             div()
                 .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .px(px(20.))
-                .py(px(12.))
-                .border_t_1()
-                .border_color(p.border())
+                .gap(px(8.))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(ui.kbd("Esc"))
-                        .child(ui.micro(ui.l.t("ui.cancel"))),
+                    ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
+                        .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
-                                .on_activate(cx, |this, window, cx| {
-                                    this.close_provider_modal(window, cx)
-                                }),
-                        )
-                        .child(
-                            ui.btn_primary(
-                                "modal-save",
-                                ui.l.t("ui.save_provider"),
-                                None,
-                                save_focus,
-                            )
-                            .on_activate(cx, |this, window, cx| {
-                                this.save_provider_modal(window, cx)
-                            }),
-                        ),
+                    ui.btn_primary("modal-save", ui.l.t("ui.save_provider"), None, save_focus)
+                        .on_activate(cx, |this, window, cx| this.save_provider_modal(window, cx)),
                 ),
         );
+
+    let panel = ui.modal_shell(
+        "modal-scroll",
+        viewport,
+        (540.0, 700.0),
+        modal_header,
+        modal_body,
+        modal_footer,
+    );
 
     Some(
         div()
@@ -1689,6 +1657,66 @@ mod tests {
                 ""
             ),
             (None, None, None, None)
+        );
+        for local_url in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:8000/v1",
+            "http://[::1]:8080/v1",
+            "  http://localhost:8000/v1  ",
+        ] {
+            assert_eq!(
+                validate_provider_fields(
+                    "custom",
+                    ProviderKind::OpenAi,
+                    local_url,
+                    "",
+                    false,
+                    false,
+                    "local-model",
+                    ""
+                ),
+                (None, None, None, None),
+                "{local_url}"
+            );
+        }
+        assert_eq!(
+            validate_provider_fields(
+                "custom",
+                ProviderKind::OpenAi,
+                "https://example.com/v1",
+                "",
+                false,
+                false,
+                "gpt-4o-mini",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom",
+                ProviderKind::OpenAi,
+                "not a url",
+                "",
+                false,
+                false,
+                "local-model",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "anthropic",
+                ProviderKind::Anthropic,
+                "http://localhost:8080",
+                "",
+                false,
+                false,
+                "claude-haiku-4-5",
+                ""
+            ),
+            (None, Some("ui.api_key_required"), None, None)
         );
     }
 
