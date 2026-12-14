@@ -930,6 +930,22 @@ pub fn contains_redaction_marker(text: &str) -> bool {
 mod zero_copy_tests {
     use super::*;
 
+    fn redact_code_detailed(text: &str) -> RedactionReport {
+        let mut tracker = Tracker::new(true);
+        let out = redact_code_cow(text, &mut tracker);
+        RedactionReport {
+            text: out.into_owned(),
+            count: tracker.count,
+            entries: tracker.entries,
+        }
+    }
+
+    fn redact_code_counted(text: &str) -> (String, usize) {
+        let mut tracker = Tracker::new(false);
+        let out = redact_code_cow(text, &mut tracker);
+        (out.into_owned(), tracker.count)
+    }
+
     #[test]
     fn clean_inputs_borrow_without_allocating() {
         let clean = "fn main() { println!(\"hello world\"); }";
