@@ -640,11 +640,18 @@ fn right_column(
                         }),
                     ),
             )
-            .child(if this.comparing {
-                comparison::panel(this, ui, s, pane_w, cx)
-            } else {
-                result_card(this, ui, s, cx)
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(if stacked { 240. } else { 0. }))
+                    .child(if this.comparing {
+                        comparison::panel(this, ui, s, pane_w, cx)
+                    } else {
+                        result_card(this, ui, s, cx)
+                    }),
+            )
             .into_any_element()
     } else if let Phase::Failed(message) = &s.phase {
         div()
@@ -680,7 +687,7 @@ fn right_column(
         .flex()
         .flex_col()
         .when(!stacked, |d| d.flex_1().h_full().border_l_1())
-        .when(stacked, |d| d.flex_none().h(px(560.)).border_t_1())
+        .when(stacked, |d| d.flex_none().min_h(px(560.)).border_t_1())
         .min_w_0()
         .gap(px(12.))
         .p(px(20.))
