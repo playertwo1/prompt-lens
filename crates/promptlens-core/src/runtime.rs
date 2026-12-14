@@ -17,6 +17,18 @@ pub fn shared() -> &'static Runtime {
     })
 }
 
+/// Executa `fut` até concluir ou até `cancel` ser acionado, derrubando `fut` ao cancelar.
+pub async fn race_cancel<T, F>(cancel: &crate::context::CancellationToken, fut: F) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        value = fut => Some(value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

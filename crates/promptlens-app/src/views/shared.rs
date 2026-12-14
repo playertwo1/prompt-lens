@@ -1624,7 +1624,7 @@ pub fn failure_view(
                         this.focus.get("retry", cx),
                     )
                     .flex_none()
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx)),
                 )
                 .child(
                     ui.btn_secondary(
@@ -1784,9 +1784,7 @@ fn setup_card_inner(
                         None,
                         this.focus.get(format!("{id_prefix}-setup-configure"), cx),
                     )
-                    .on_activate(cx, |this, window, cx| {
-                        this.open_workbench_at(Tab::Models, window, cx)
-                    }),
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx)),
                 )
                 .when(has_clis, |d| {
                     d.child(

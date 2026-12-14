@@ -644,6 +644,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Configure provider",
     ),
     (
+        "ui.setup_required_notice",
+        "Configure um provedor de IA antes de melhorar prompts.",
+        "Configure an AI provider before enhancing prompts.",
+    ),
+    (
         "ui.setup_use_env_keys",
         "Usar chaves do ambiente",
         "Use Env API Keys",
@@ -738,6 +743,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.conn_ok",
         "Conexão validada · {ms}ms",
         "Connection verified · {ms}ms",
+    ),
+    (
+        "ui.conn_ok_models",
+        "Conectado · {ms} ms · {count} modelos encontrados",
+        "Connected · {ms} ms · {count} models found",
+    ),
+    (
+        "ui.live_models_from_provider",
+        "Modelos ao vivo do provedor",
+        "Live models from provider",
     ),
     ("ui.conn_fail", "Falhou: {error}", "Failed: {error}"),
     (

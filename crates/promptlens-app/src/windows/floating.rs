@@ -288,6 +288,12 @@ fn footer_input(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let enter_label = if unconfigured {
+        ui.l.t("ui.setup_configure")
+    } else {
+        ui.l.t("ui.improve")
+    };
     div()
         .flex()
         .flex_none()
@@ -305,8 +311,10 @@ fn footer_input(
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
-                .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
-                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
+                .child(shortcut_hint(ui, "Enter", enter_label))
+                .when(!unconfigured, |d| {
+                    d.child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back")))
+                }),
         )
 }
 

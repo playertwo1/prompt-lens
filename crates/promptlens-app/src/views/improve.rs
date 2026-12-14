@@ -552,6 +552,15 @@ fn left_column(
                         this.st.update(cx, |s, cx| s.cancel_enhance(cx))
                     })
                     .into_any_element()
+                } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+                    ui.btn_primary(
+                        "improve",
+                        ui.l.t("ui.setup_configure"),
+                        Some("Enter"),
+                        this.focus.get("improve", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
+                    .into_any_element()
                 } else {
                     ui.btn_primary(
                         "improve",
@@ -559,7 +568,7 @@ fn left_column(
                         Some("Enter"),
                         this.focus.get("improve", cx),
                     )
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                     .into_any_element()
                 }),
         )

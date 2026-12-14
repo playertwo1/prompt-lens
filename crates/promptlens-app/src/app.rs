@@ -1013,6 +1013,9 @@ impl PromptLens {
                     this.reconcile_mini_collapse(window, cx);
                     this.reconcile_focus(window, cx);
                 }
+                StateEvent::OpenProviderSetup => {
+                    this.open_provider_setup(window, cx);
+                }
             },
         ));
         subs.push(cx.subscribe_in(
@@ -1035,7 +1038,7 @@ impl PromptLens {
                 InputEvent::PressEnter {
                     secondary: false,
                     shift: false,
-                } => this.enhance(cx),
+                } => this.enhance(window, cx),
                 _ => {}
             },
         ));
@@ -1499,6 +1502,12 @@ impl PromptLens {
         self.set_mode(Mode::Workbench, window, cx);
     }
 
+    /// Abre o Workbench na aba Modelos e imediatamente exibe o modal "Adicionar Provedor de IA".
+    pub fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workbench_at(Tab::Models, window, cx);
+        self.open_provider_modal(None, window, cx);
+    }
+
     // ---------------------------------------------------------------------------------------
     // Modo Mini: canto, sempre por cima, recolher/expandir guiado por eventos (zero polling)
     // ---------------------------------------------------------------------------------------
@@ -1957,8 +1966,22 @@ impl PromptLens {
         }
     }
 
-    pub fn enhance(&mut self, cx: &mut Context<Self>) {
+    pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx);
+        let unconfigured = {
+            let s = self.st.read(cx);
+            s.loaded && s.primary_model_line(s.lang).is_none()
+        };
+        if unconfigured {
+            self.pop = None;
+            self.st.update(cx, |s, cx| {
+                s.mini_review_pending = false;
+                let msg = s.l().t("ui.setup_required_notice").to_string();
+                s.notify_user(msg, cx);
+            });
+            self.open_provider_setup(window, cx);
+            return;
+        }
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
@@ -2683,7 +2706,7 @@ impl Render for PromptLens {
                     this.toggle_mode(window, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &RetryEnhance, _window, cx| {
+            .capture_action(cx.listener(|this, _: &RetryEnhance, window, cx| {
                 if !matches!(
                     this.focus_scope(cx),
                     FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
@@ -2696,7 +2719,7 @@ impl Render for PromptLens {
                     if has_visible {
                         this.regenerate(cx);
                     } else {
-                        this.enhance(cx);
+                        this.enhance(window, cx);
                     }
                 }
             }))
