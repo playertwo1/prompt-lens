@@ -290,6 +290,7 @@ pub struct UndoEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderDraft {
     pub editing: Option<String>,
+    pub original_preset: Option<String>,
     pub preset: String,
     pub effort: Option<String>,
     pub conn: Option<Conn>,
@@ -299,6 +300,13 @@ pub struct ProviderDraft {
     pub key_error: Option<&'static str>,
     pub model_error: Option<&'static str>,
     pub command_error: Option<&'static str>,
+}
+
+impl ProviderDraft {
+    /// Só reaproveita segredo/chave do perfil editado enquanto o preset não mudou.
+    pub fn keeps_original_preset(&self) -> bool {
+        self.editing.is_some() && self.original_preset.as_deref() == Some(self.preset.as_str())
+    }
 }
 
 pub struct AppState {
@@ -3265,7 +3273,13 @@ impl AppState {
 
     /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager antes de
     /// recalcular `key_sources` na mesma tarefa de segundo plano (sem corrida de leitura/gravação).
-    pub fn save_provider(&mut self, profile: Profile, key: Option<String>, cx: &mut Context<Self>) {
+    pub fn save_provider(
+        &mut self,
+        profile: Profile,
+        key: Option<String>,
+        clear_saved_secret: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut profiles = self.profiles.clone();
         match profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(existing) => *existing = profile.clone(),
@@ -3278,9 +3292,11 @@ impl AppState {
         self.run_key_sources_refresh(
             cx,
             move |b, profiles| {
+                let name = secret_key_name(&profile_id);
                 if let Some(secret) = secret {
-                    let name = secret_key_name(&profile_id);
                     b.secrets.set(&name, &secret)?;
+                } else if clear_saved_secret {
+                    b.secrets.delete(&name)?;
                 }
                 b.storage
                     .save_profiles(profiles.to_vec())
@@ -3295,6 +3311,7 @@ impl AppState {
         profile: Profile,
         key: Option<String>,
         for_draft: bool,
+        allow_saved_secret: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(backend) = self.backend.clone() else {
@@ -3310,8 +3327,13 @@ impl AppState {
         let lang = self.lang;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let handle = promptlens_core::runtime::shared()
-                .spawn(test_connection(backend, profile, key, allow_env));
+            let handle = promptlens_core::runtime::shared().spawn(test_connection(
+                backend,
+                profile,
+                key,
+                allow_env,
+                allow_saved_secret,
+            ));
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
                 let conn = match &outcome {

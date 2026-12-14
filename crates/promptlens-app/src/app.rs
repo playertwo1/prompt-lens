@@ -458,6 +458,7 @@ pub struct Inputs {
     pub quick_title: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
     pub quick_folder: Entity<InputState>,
+    pub prov_label: Entity<InputState>,
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
     pub prov_url: Entity<InputState>,
@@ -782,6 +783,7 @@ impl PromptLens {
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_text: textarea(window, cx, "", (6, 12)),
             quick_folder: input(window, cx, &lang.t("ui.quick_folder_name")),
+            prov_label: input(window, cx, &lang.t("ui.display_name_placeholder")),
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
             prov_url: input(window, cx, "https://"),
@@ -1076,6 +1078,9 @@ impl PromptLens {
         });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.prov_label.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
