@@ -15,6 +15,13 @@ use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 
+const MINI_COMPOSER_IDLE_MAX_H: f32 = 150.0;
+const MINI_COMPOSER_COMPACT_MAX_H: f32 = 70.0;
+const MINI_STATUS_MIN_H: f32 = 72.0;
+const MINI_BANNERS_MAX_H: f32 = 56.0;
+const MINI_RESULT_MIN_H: f32 = 48.0;
+const MINI_FAILURE_FOOTER_MAX_H: f32 = 64.0;
+
 pub fn render(
     this: &PromptLens,
     ui: &Ui,
@@ -243,6 +250,7 @@ fn body(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let failed = matches!(s.phase, Phase::Failed(_));
     let composer = Textarea::new(&this.inp.composer)
         .appearance(false)
         .bordered(false);
@@ -277,8 +285,6 @@ fn body(
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .max_h(px(120.))
-                .overflow_y_scroll()
                 .rounded(px(RADIUS_SM))
                 .border_1()
                 .border_color(p.danger())
@@ -312,6 +318,20 @@ fn body(
     } else {
         None
     };
+    let result_banners: Vec<AnyElement> = if has_result {
+        [
+            paste_recovery_banner(this, ui, s, cx),
+            truncation_banner(ui, s),
+            dropped_attachments_banner(this, ui, s, cx),
+            secrets_banner_compact(this, ui, s, cx),
+            fallback_log_compact(ui, s),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    } else {
+        Vec::new()
+    };
     div()
         .flex()
         .flex_col()
@@ -331,7 +351,11 @@ fn body(
                 .bg(p.card())
                 .px(px(10.))
                 .py(px(6.))
-                .max_h(px(if has_result { 64. } else { 126. }))
+                .max_h(px(if has_result || failed {
+                    MINI_COMPOSER_COMPACT_MAX_H
+                } else {
+                    MINI_COMPOSER_IDLE_MAX_H
+                }))
                 .overflow_y_scroll()
                 .child(composer),
         )
@@ -345,23 +369,32 @@ fn body(
         .children(status.map(|el| {
             div()
                 .id("mini-status")
-                .when(!has_result, |d| d.flex_1())
-                .min_h_0()
+                .when(!has_result, |d| d.flex_1().min_h(px(MINI_STATUS_MIN_H)))
+                .when(has_result, |d| d.min_h_0())
                 .overflow_y_scroll()
                 .child(el)
         }))
-        .children(paste_recovery_banner(this, ui, s, cx))
-        .when(has_result, |d| {
-            d.children(truncation_banner(ui, s))
-                .children(dropped_attachments_banner(this, ui, s, cx))
-                .children(secrets_banner_compact(this, ui, s, cx))
-                .children(fallback_log_compact(ui, s))
+        .when(!has_result, |d| {
+            d.children(paste_recovery_banner(this, ui, s, cx))
+        })
+        .when(!result_banners.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("mini-result-banners")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(4.))
+                    .max_h(px(MINI_BANNERS_MAX_H))
+                    .overflow_y_scroll()
+                    .children(result_banners),
+            )
         })
         .children(s.result.as_ref().filter(|_| has_result).map(|result| {
             div()
                 .id("mini-result")
                 .flex_1()
-                .min_h_0()
+                .min_h(px(MINI_RESULT_MIN_H))
                 .overflow_y_scroll()
                 .rounded(px(RADIUS_MD))
                 .border_1()
@@ -599,6 +632,9 @@ fn footer(
         };
         return bar
             .flex_wrap()
+            .gap(px(4.))
+            .py(px(6.))
+            .max_h(px(MINI_FAILURE_FOOTER_MAX_H))
             .child(
                 ui.btn_primary(
                     "mini-retry",
@@ -606,7 +642,10 @@ fn footer(
                     None,
                     this.focus.get("mini-retry", cx),
                 )
-                .px(px(10.))
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
                 .flex_none()
                 .on_activate(cx, |this, _window, cx| this.enhance(cx)),
             )
@@ -616,6 +655,10 @@ fn footer(
                     format!("{} ▾", ui.l.t("ui.switch_model")),
                     this.focus.get("mini-switch-model", cx),
                 )
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
                 .flex_none()
                 .on_activate(cx, |this, window, cx| {
                     this.open_pop(crate::app::Pop::Model, window, cx)
@@ -627,6 +670,10 @@ fn footer(
                     dismiss_label,
                     this.focus.get("mini-dismiss-error", cx),
                 )
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
                 .flex_none()
                 .on_activate(cx, |this, window, cx| this.dismiss_error(window, cx)),
             )
@@ -636,7 +683,10 @@ fn footer(
                     ui.l.t("ui.configure_models"),
                     this.focus.get("mini-configure", cx),
                 )
-                .px(px(10.))
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
                 .flex_none()
                 .on_activate(cx, |this, window, cx| {
                     this.open_workbench_at(Tab::Models, window, cx)
@@ -703,4 +753,37 @@ fn footer(
             d.on_activate(cx, |this, window, cx| this.copy_delivery(window, cx))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MINI_BANNERS_MAX_H, MINI_COMPOSER_COMPACT_MAX_H, MINI_FAILURE_FOOTER_MAX_H,
+        MINI_RESULT_MIN_H, MINI_STATUS_MIN_H,
+    };
+    use crate::theme::MINI_SIZE;
+
+    #[test]
+    fn mini_failure_budget_preserves_visible_error_region_at_380x320() {
+        // Outer border (2) + header (35) + body py (16) + model indicator (20) + 2 gaps (16) = 89px
+        let fixed_chrome = 2.0 + 35.0 + 16.0 + 20.0 + 16.0;
+        let remaining_for_status =
+            MINI_SIZE.1 - fixed_chrome - MINI_COMPOSER_COMPACT_MAX_H - MINI_FAILURE_FOOTER_MAX_H;
+        assert!(
+            remaining_for_status >= MINI_STATUS_MIN_H,
+            "mini-status remaining height {remaining_for_status}px < floor {MINI_STATUS_MIN_H}px"
+        );
+    }
+
+    #[test]
+    fn mini_result_budget_preserves_visible_result_with_all_banners_active() {
+        // Outer border (2) + header (35) + body py (16) + model indicator (20) + footer (47) + 3 gaps (24) = 144px
+        let fixed_chrome = 2.0 + 35.0 + 16.0 + 20.0 + 47.0 + 24.0;
+        let remaining_for_result =
+            MINI_SIZE.1 - fixed_chrome - MINI_COMPOSER_COMPACT_MAX_H - MINI_BANNERS_MAX_H;
+        assert!(
+            remaining_for_result >= MINI_RESULT_MIN_H,
+            "mini-result remaining height {remaining_for_result}px < floor {MINI_RESULT_MIN_H}px"
+        );
+    }
 }
