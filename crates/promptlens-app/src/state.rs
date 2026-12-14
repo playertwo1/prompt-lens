@@ -390,6 +390,18 @@ pub struct UndoEntry {
     pub result: Option<Enhanced>,
 }
 
+/// Snapshot inicial dos campos do modal de provedor para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDraftSnapshot {
+    pub preset: String,
+    pub label: String,
+    pub model: String,
+    pub base_url: String,
+    pub command: String,
+    pub custom_args: String,
+    pub effort: Option<String>,
+}
+
 /// Rascunho do modal "Adicionar Provedor de IA" (os campos de texto vivem nas views).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderDraft {
@@ -404,6 +416,29 @@ pub struct ProviderDraft {
     pub key_error: Option<&'static str>,
     pub model_error: Option<&'static str>,
     pub command_error: Option<&'static str>,
+    pub initial: ProviderDraftSnapshot,
+}
+
+impl ProviderDraft {
+    /// Indica se algum campo do modal foi alterado em relação ao estado inicial.
+    pub fn is_dirty(
+        &self,
+        label: &str,
+        model: &str,
+        base_url: &str,
+        api_key: &str,
+        command: &str,
+        custom_args: &str,
+    ) -> bool {
+        !api_key.is_empty()
+            || self.preset != self.initial.preset
+            || self.effort != self.initial.effort
+            || label != self.initial.label
+            || model != self.initial.model
+            || base_url != self.initial.base_url
+            || command != self.initial.command
+            || custom_args != self.initial.custom_args
+    }
 }
 
 impl ProviderDraft {
@@ -2636,6 +2671,12 @@ impl AppState {
             self.apply_enhance_outcome(generation, &outcome, &block, original, quick, self.lang)
         {
             self.save_history_entry(&out, &outcome.sent_prompt, cx);
+            if let Some(summary) = crate::engine::summarize_dropped_attachments(
+                self.lang,
+                &outcome.dropped_attachments,
+            ) {
+                self.notify_user(summary, cx);
+            }
         }
         cx.emit(StateEvent::EnhanceFinished);
         cx.notify();
@@ -5000,6 +5041,56 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_draft_dirty_check_tracks_all_fields() {
+        let initial = ProviderDraftSnapshot {
+            preset: "anthropic".into(),
+            label: "Anthropic".into(),
+            model: "claude-sonnet".into(),
+            base_url: String::new(),
+            command: String::new(),
+            custom_args: String::new(),
+            effort: None,
+        };
+        let mut draft = ProviderDraft {
+            editing: Some("p1".into()),
+            original_preset: Some("anthropic".into()),
+            preset: initial.preset.clone(),
+            effort: initial.effort.clone(),
+            conn: None,
+            models: Vec::new(),
+            url_error: None,
+            key_error: None,
+            model_error: None,
+            command_error: None,
+            initial,
+        };
+        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        assert!(draft.is_dirty("Work Claude", "claude-sonnet", "", "", "", ""));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "sk-new", "", ""));
+        assert!(draft.is_dirty("Anthropic", "claude-opus", "", "", "", ""));
+        assert!(draft.is_dirty(
+            "Anthropic",
+            "claude-sonnet",
+            "https://api.example.com",
+            "",
+            "",
+            ""
+        ));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "claude", ""));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "--verbose"));
+
+        draft.preset = "openai".into();
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        draft.preset = "anthropic".into();
+        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+
+        draft.effort = Some("high".into());
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        draft.effort = None;
+        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
     }
 
     #[test]

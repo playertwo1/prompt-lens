@@ -136,6 +136,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Could not paste automatically — shortcut keys remained pressed. Your prompt is on the clipboard (Ctrl+V).",
     ),
     (
+        "ui.paste_notify_title",
+        "PromptLens — Falha ao colar",
+        "PromptLens — Paste failed",
+    ),
+    (
+        "ui.clipboard_restore_notify_title",
+        "PromptLens — Área de transferência",
+        "PromptLens — Clipboard",
+    ),
+    (
+        "ui.warn_clipboard_restore_failed",
+        "Prompt colado, mas não foi possível restaurar a área de transferência anterior ({error}).",
+        "Prompt pasted, but the previous clipboard could not be restored ({error}).",
+    ),
+    (
         "ui.attach_skipped_one",
         "1 anexo foi ignorado: {name} ({reason})",
         "1 attachment was skipped: {name} ({reason})",
@@ -171,6 +186,51 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.attach_reason_too_many_images",
         "limite de imagens excedido",
         "too many images",
+    ),
+    (
+        "ui.attach_reason_model_no_image",
+        "modelo não suporta imagens",
+        "model does not support images",
+    ),
+    (
+        "ui.attach_hint_not_found",
+        "Verifique se o arquivo ainda existe e anexe-o novamente.",
+        "Check that the file still exists and attach it again.",
+    ),
+    (
+        "ui.attach_hint_permission",
+        "Verifique as permissões de leitura do arquivo e tente novamente.",
+        "Check file read permissions and try again.",
+    ),
+    (
+        "ui.attach_hint_io",
+        "Verifique se o arquivo está acessível e tente novamente.",
+        "Check that the file is accessible and try again.",
+    ),
+    (
+        "ui.attach_hint_empty",
+        "Remova o arquivo vazio ou adicione conteúdo antes de anexar.",
+        "Remove the empty file or add content before attaching.",
+    ),
+    (
+        "ui.attach_hint_too_large",
+        "Reduza o tamanho do arquivo ou anexe apenas o trecho relevante.",
+        "Reduce the file size or attach only the relevant excerpt.",
+    ),
+    (
+        "ui.attach_hint_unsupported",
+        "Converta para um formato de texto ou imagem suportado e anexe novamente.",
+        "Convert to a supported text or image format and attach again.",
+    ),
+    (
+        "ui.attach_hint_too_many_images",
+        "Remova algumas imagens para respeitar o limite por envio.",
+        "Remove some images to stay within the per-request limit.",
+    ),
+    (
+        "ui.attach_hint_model_no_image",
+        "Troque para um modelo com suporte a imagens (ex.: OpenAI, Anthropic, Gemini ou Codex).",
+        "Switch to a vision-capable model (e.g., OpenAI, Anthropic, Gemini, or Codex).",
     ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
@@ -857,6 +917,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.confirm_discard_draft",
         "Alterações não salvas no rascunho. Pressione Esc de novo para descartar.",
         "Unsaved draft edits. Press Esc again to discard.",
+    ),
+    (
+        "ui.confirm_discard_provider",
+        "Alterações não salvas no provedor. Clique ou pressione Esc de novo para descartar.",
+        "Unsaved provider edits. Click or press Esc again to discard.",
+    ),
+    (
+        "ui.confirm_discard_edit",
+        "Alterações não salvas. Clique ou pressione Esc de novo para descartar.",
+        "Unsaved changes. Click or press Esc again to discard.",
+    ),
+    (
+        "ui.confirm_undo_discard_draft",
+        "Alterações não salvas no rascunho. Clique em Desfazer de novo para descartar e restaurar.",
+        "Unsaved draft edits. Click Undo again to discard and restore.",
     ),
     (
         "ui.paste_elevated",

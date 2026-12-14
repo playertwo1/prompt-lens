@@ -3,7 +3,7 @@
 //! Alternar o modo só redimensiona a janela e troca a função de desenho: o composer, os anexos,
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
-use crate::i18n::{L, Lang, tx};
+use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::{self, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
@@ -31,14 +31,16 @@ use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::{
-    HotkeyError, HotkeyParseError, HotkeySpec, PasteError, PasteMode, TerminalLauncher as _,
+    HotkeyError, HotkeyParseError, HotkeySpec, Notifier as _, PasteError, PasteMode,
+    TerminalLauncher as _,
 };
 use promptlens_platform::windows::{
-    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsPasteBack, WindowsTerminalLauncher,
-    activate_editor, active_monitor, capture_clipboard_snapshot, center_window,
-    clipboard_sequence_number, copy_to_clipboard, cursor_pos, logical_to_physical_size,
-    paste_keys_released, position_window_corner, restore_clipboard_snapshot_if_unchanged,
-    set_window_min_size, should_restore_clipboard, trim_working_set, window_rect,
+    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsNotifier, WindowsPasteBack,
+    WindowsTerminalLauncher, activate_editor, active_monitor, capture_clipboard_snapshot,
+    center_window, clipboard_sequence_number, copy_to_clipboard, cursor_pos,
+    logical_to_physical_size, paste_keys_released, position_window_corner,
+    restore_clipboard_snapshot_if_unchanged, set_window_min_size, should_restore_clipboard,
+    trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -411,6 +413,14 @@ pub struct RuleEdit {
     pub id: Option<String>,
     pub project_only: bool,
     pub error: Option<&'static str>,
+    pub initial_text: String,
+    pub initial_project_only: bool,
+}
+
+impl RuleEdit {
+    pub fn is_dirty(&self, text: &str) -> bool {
+        text != self.initial_text || self.project_only != self.initial_project_only
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,6 +428,28 @@ pub struct StructEdit {
     pub id: Option<String>,
     pub label_error: Option<&'static str>,
     pub sections_error: Option<&'static str>,
+    pub initial_label: String,
+    pub initial_sections: String,
+}
+
+impl StructEdit {
+    pub fn is_dirty(&self, label: &str, sections: &str) -> bool {
+        label != self.initial_label || sections != self.initial_sections
+    }
+}
+
+/// Snapshot inicial dos campos de `QuickEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickEditSnapshot {
+    pub title: String,
+    pub text: String,
+    pub folder_id: Option<String>,
+    pub slot: Option<u8>,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
+    pub confirm_2_clicks: bool,
+    pub send: bool,
 }
 
 /// Editor de Quick Prompt aberto (título e texto vivem nos campos de `Inputs`).
@@ -432,6 +464,30 @@ pub struct QuickEdit {
     pub confirm_2_clicks: bool,
     pub send: bool,
     pub error: Option<&'static str>,
+    pub initial: QuickEditSnapshot,
+}
+
+impl QuickEdit {
+    pub fn is_dirty(&self, title: &str, text: &str) -> bool {
+        title != self.initial.title
+            || text != self.initial.text
+            || self.folder_id != self.initial.folder_id
+            || self.slot != self.initial.slot
+            || self.icon != self.initial.icon
+            || self.color != self.initial.color
+            || self.project_only != self.initial.project_only
+            || self.confirm_2_clicks != self.initial.confirm_2_clicks
+            || self.send != self.initial.send
+    }
+}
+
+/// Snapshot inicial dos campos de `FolderEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderEditSnapshot {
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
 }
 
 /// Editor de pasta aberto (o nome vive em `Inputs::quick_folder`).
@@ -442,6 +498,16 @@ pub struct FolderEdit {
     pub color: String,
     pub project_only: bool,
     pub error: Option<&'static str>,
+    pub initial: FolderEditSnapshot,
+}
+
+impl FolderEdit {
+    pub fn is_dirty(&self, name: &str) -> bool {
+        name != self.initial.name
+            || self.icon != self.initial.icon
+            || self.color != self.initial.color
+            || self.project_only != self.initial.project_only
+    }
 }
 
 /// Todos os campos de texto da janela (criados uma vez, com a janela).
@@ -484,6 +550,7 @@ pub enum PasteKind {
     Paste {
         mode: PasteMode,
         window_mode: Mode,
+        lang: Lang,
         backup: Option<ClipboardBackup>,
     },
 }
@@ -614,6 +681,9 @@ pub enum StartupWarning {
     HotkeyFailed {
         error: HotkeyError,
     },
+    ClipboardRestoreFailed {
+        error: String,
+    },
 }
 
 impl StartupWarning {
@@ -628,6 +698,11 @@ impl StartupWarning {
                 error,
             } => crate::i18n::format_startup_hotkey_fallback(lang, requested, active, error),
             Self::HotkeyFailed { error } => crate::i18n::format_startup_hotkey_failed(lang, error),
+            Self::ClipboardRestoreFailed { error } => trx(
+                lang,
+                "ui.warn_clipboard_restore_failed",
+                &[("error", error)],
+            ),
         }
     }
 }
@@ -788,6 +863,8 @@ pub struct PromptLens {
     pub struct_edit: Option<StructEdit>,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
+    pub rules_scroll: ScrollHandle,
+    pub quick_scroll: ScrollHandle,
     /// Resultado da última tentativa de trocar o atalho global (`None` = mostra o que está ativo).
     pub hotkey_status: Option<HotkeyStatus>,
     /// Enquanto existe, o gravador de atalho consome as teclas (ver `views::settings`).
@@ -1077,6 +1154,8 @@ impl PromptLens {
             struct_edit: None,
             quick_edit: None,
             folder_edit: None,
+            rules_scroll: ScrollHandle::new(),
+            quick_scroll: ScrollHandle::new(),
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
@@ -1761,13 +1840,7 @@ impl PromptLens {
                 cx.notify();
             }
             EscapeAction::ClosePop => self.close_pop(window, cx),
-            EscapeAction::CloseDraft => {
-                self.st.update(cx, |s, cx| {
-                    s.draft = None;
-                    cx.notify();
-                });
-                self.refocus(window, cx);
-            }
+            EscapeAction::CloseDraft => self.close_provider_modal(window, cx),
             EscapeAction::StopEditingDraft => {
                 let draft = self.inp.draft.read(cx).value().to_string();
                 let dirty = {
@@ -1789,6 +1862,13 @@ impl PromptLens {
                 cx.notify();
             }
             EscapeAction::CloseInlineEdit => {
+                if let Some(confirm_id) = self.active_dirty_inline_confirm_id(cx)
+                    && !self.confirm_click(confirm_id, cx)
+                {
+                    let msg = L(lang).t("ui.confirm_discard_edit").to_string();
+                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                    return;
+                }
                 self.rule_edit = None;
                 self.struct_edit = None;
                 self.quick_edit = None;
@@ -1988,6 +2068,90 @@ impl PromptLens {
         self.armed.as_deref() == Some(id)
     }
 
+    pub fn is_provider_draft_dirty(&self, cx: &App) -> bool {
+        let s = self.st.read(cx);
+        let Some(draft) = s.draft.as_ref() else {
+            return false;
+        };
+        let label = self.inp.prov_label.read(cx).value();
+        let model = self.inp.prov_model.read(cx).value();
+        let base_url = self.inp.prov_url.read(cx).value();
+        let api_key = self.inp.prov_key.read(cx).value();
+        let command = self.inp.prov_cmd.read(cx).value();
+        let custom_args = self.inp.prov_args.read(cx).value();
+        draft.is_dirty(&label, &model, &base_url, &api_key, &command, &custom_args)
+    }
+
+    pub fn is_rule_edit_dirty(&self, cx: &App) -> bool {
+        self.rule_edit
+            .as_ref()
+            .is_some_and(|edit| edit.is_dirty(&self.inp.rule_body.read(cx).value()))
+    }
+
+    pub fn is_struct_edit_dirty(&self, cx: &App) -> bool {
+        self.struct_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.struct_label.read(cx).value(),
+                &self.inp.struct_sections.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_quick_edit_dirty(&self, cx: &App) -> bool {
+        self.quick_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.quick_title.read(cx).value(),
+                &self.inp.quick_text.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_folder_edit_dirty(&self, cx: &App) -> bool {
+        self.folder_edit
+            .as_ref()
+            .is_some_and(|edit| edit.is_dirty(&self.inp.quick_folder.read(cx).value()))
+    }
+
+    pub fn active_dirty_inline_confirm_id(&self, cx: &App) -> Option<&'static str> {
+        if self.is_rule_edit_dirty(cx) {
+            Some("discard-rule-edit")
+        } else if self.is_struct_edit_dirty(cx) {
+            Some("discard-struct-edit")
+        } else if self.is_quick_edit_dirty(cx) {
+            Some("discard-quick-edit")
+        } else if self.is_folder_edit_dirty(cx) {
+            Some("discard-folder-edit")
+        } else {
+            None
+        }
+    }
+
+    pub fn undo_result(&mut self, cx: &mut Context<Self>) {
+        if self.st.read(cx).undo.is_empty() {
+            return;
+        }
+        if self.editing_draft {
+            let draft = self.inp.draft.read(cx).value().to_string();
+            let dirty = {
+                let s = self.st.read(cx);
+                has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
+            };
+            if dirty && !self.confirm_click("undo-discard-draft", cx) {
+                let msg = self
+                    .st
+                    .read(cx)
+                    .l()
+                    .t("ui.confirm_undo_discard_draft")
+                    .to_string();
+                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                return;
+            }
+        }
+        self.editing_draft = false;
+        self.st.update(cx, |s, cx| s.undo(cx));
+        cx.notify();
+    }
+
     pub fn start_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .st
@@ -2057,11 +2221,12 @@ impl PromptLens {
             return;
         }
         self.commit_draft(cx);
-        let (mode, preserve_clipboard) = {
+        let (mode, preserve_clipboard, lang) = {
             let s = self.st.read(cx);
             (
                 PasteMode::from_pref(&s.prefs.paste_shortcut),
                 s.prefs.preserve_clipboard,
+                s.lang,
             )
         };
         let previous = self.previous;
@@ -2124,6 +2289,7 @@ impl PromptLens {
                             PasteKind::Paste {
                                 mode,
                                 window_mode,
+                                lang,
                                 backup,
                             },
                         );
@@ -2644,10 +2810,21 @@ pub fn focus_editor(window: &Window, cx: &mut App) {
     }
 }
 
+#[cfg(test)]
 fn finalize_paste_outcome(
     outcome: Result<(), PasteFailureReason>,
     window_mode: Mode,
     previous: WindowsPasteBack,
+) -> bool {
+    finalize_paste_outcome_with_notifier(outcome, window_mode, previous, Lang::PtBr, |_, _| {})
+}
+
+fn finalize_paste_outcome_with_notifier(
+    outcome: Result<(), PasteFailureReason>,
+    window_mode: Mode,
+    previous: WindowsPasteBack,
+    lang: Lang,
+    notify: impl FnOnce(String, String),
 ) -> bool {
     match outcome {
         Ok(()) => {
@@ -2655,8 +2832,11 @@ fn finalize_paste_outcome(
             true
         }
         Err(reason) => {
-            eprintln!("PromptLens: paste recovery triggered: {reason:?}");
+            let body = reason.message(lang);
+            let title = tx(lang, "ui.paste_notify_title").to_string();
+            eprintln!("PromptLens: {body}");
             mark_session_snapshot_paste_failure(reason.clone());
+            notify(title, body);
             let _ = request_paste_reopen(PasteReopenRequest {
                 mode: window_mode,
                 previous,
@@ -2665,6 +2845,19 @@ fn finalize_paste_outcome(
             false
         }
     }
+}
+
+fn handle_clipboard_restore_failure_with_notifier(
+    error: String,
+    lang: Lang,
+    notify: impl FnOnce(String, String),
+) {
+    let warning = StartupWarning::ClipboardRestoreFailed { error };
+    let body = warning.format(lang);
+    let title = tx(lang, "ui.clipboard_restore_notify_title").to_string();
+    eprintln!("PromptLens: {body}");
+    push_startup_warning(warning);
+    notify(title, body);
 }
 
 pub fn close_window(
@@ -2684,6 +2877,7 @@ pub fn close_window(
             PasteKind::Paste {
                 mode,
                 window_mode,
+                lang,
                 backup,
             } => {
                 let outcome = cx
@@ -2715,7 +2909,21 @@ pub fn close_window(
                         }
                     })
                     .await;
-                if finalize_paste_outcome(outcome, window_mode, previous) {
+                let bg = cx.background_executor().clone();
+                if finalize_paste_outcome_with_notifier(
+                    outcome,
+                    window_mode,
+                    previous,
+                    lang,
+                    |title, body| {
+                        bg.spawn(async move {
+                            if let Err(error) = WindowsNotifier.notify(&title, &body) {
+                                eprintln!("PromptLens: falha ao enviar notificação: {error}");
+                            }
+                        })
+                        .detach();
+                    },
+                ) {
                     if let Some(backup) = backup {
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
@@ -2725,8 +2933,22 @@ pub fn close_window(
                             .spawn(async move { restore_clipboard_if_unchanged(&backup) })
                             .await;
                         if let Err(error) = restore_result {
-                            eprintln!(
-                                "PromptLens: falha ao restaurar a área de transferência: {error}"
+                            let bg = cx.background_executor().clone();
+                            handle_clipboard_restore_failure_with_notifier(
+                                error.to_string(),
+                                lang,
+                                |title, body| {
+                                    bg.spawn(async move {
+                                        if let Err(notify_err) =
+                                            WindowsNotifier.notify(&title, &body)
+                                        {
+                                            eprintln!(
+                                                "PromptLens: falha ao enviar notificação: {notify_err}"
+                                            );
+                                        }
+                                    })
+                                    .detach();
+                                },
                             );
                         }
                     }
@@ -3267,6 +3489,84 @@ mod tests {
     }
 
     #[test]
+    fn paste_failure_notifies_and_clipboard_restore_failure_queues_warning() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _rx = install_paste_reopen_channel();
+        let _ = take_startup_warnings();
+
+        let mut sent = Vec::new();
+        save_session_snapshot(SessionSnapshot {
+            composer: "draft".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: None,
+            phase: Phase::Idle,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        });
+        assert!(!finalize_paste_outcome_with_notifier(
+            Err(PasteFailureReason::KeysStillPressed),
+            Mode::Floating,
+            WindowsPasteBack::capture(),
+            Lang::En,
+            |title, body| sent.push((title, body)),
+        ));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "PromptLens — Paste failed");
+        assert!(sent[0].1.contains("shortcut keys remained pressed"));
+        assert!(take_session_snapshot().is_some());
+
+        // Success sends no notification and clears snapshot.
+        sent.clear();
+        save_session_snapshot(SessionSnapshot {
+            composer: "draft".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: None,
+            phase: Phase::Idle,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        });
+        assert!(finalize_paste_outcome_with_notifier(
+            Ok(()),
+            Mode::Floating,
+            WindowsPasteBack::capture(),
+            Lang::PtBr,
+            |title, body| sent.push((title, body)),
+        ));
+        assert!(sent.is_empty());
+        assert!(take_session_snapshot().is_none());
+
+        // Clipboard restore failure queues a localized StartupWarning and sends a notification.
+        handle_clipboard_restore_failure_with_notifier(
+            "OpenClipboard: busy".into(),
+            Lang::PtBr,
+            |title, body| sent.push((title, body)),
+        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "PromptLens — Área de transferência");
+        assert!(sent[0].1.contains("OpenClipboard: busy"));
+        let warnings = take_startup_warnings();
+        assert_eq!(
+            warnings,
+            vec![StartupWarning::ClipboardRestoreFailed {
+                error: "OpenClipboard: busy".into()
+            }]
+        );
+        assert!(warnings[0].format(Lang::En).contains("OpenClipboard: busy"));
+    }
+
+    #[test]
     fn clipboard_restore_snapshot_requires_matching_sequence_number() {
         use promptlens_platform::clipboard::{
             CF_UNICODETEXT, CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshotBuilder,
@@ -3486,6 +3786,113 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rule_and_struct_edit_dirty_checks() {
+        let mut rule = RuleEdit {
+            id: Some("r1".into()),
+            project_only: false,
+            error: None,
+            initial_text: "Always explain".into(),
+            initial_project_only: false,
+        };
+        assert!(!rule.is_dirty("Always explain"));
+        assert!(rule.is_dirty("Always explain clearly"));
+        rule.project_only = true;
+        assert!(rule.is_dirty("Always explain"));
+        rule.project_only = false;
+        assert!(!rule.is_dirty("Always explain"));
+
+        let structure = StructEdit {
+            id: Some("s1".into()),
+            label_error: None,
+            sections_error: None,
+            initial_label: "Spec".into(),
+            initial_sections: "Context\nPlan".into(),
+        };
+        assert!(!structure.is_dirty("Spec", "Context\nPlan"));
+        assert!(structure.is_dirty("Spec v2", "Context\nPlan"));
+        assert!(structure.is_dirty("Spec", "Context\nPlan\nRisks"));
+    }
+
+    #[test]
+    fn quick_and_folder_edit_dirty_checks() {
+        let quick_initial = QuickEditSnapshot {
+            title: "Review".into(),
+            text: "Review {{file}}".into(),
+            folder_id: Some("f1".into()),
+            slot: Some(1),
+            icon: "★".into(),
+            color: "blue".into(),
+            project_only: false,
+            confirm_2_clicks: false,
+            send: false,
+        };
+        let mut quick = QuickEdit {
+            id: Some("q1".into()),
+            folder_id: quick_initial.folder_id.clone(),
+            slot: quick_initial.slot,
+            icon: quick_initial.icon.clone(),
+            color: quick_initial.color.clone(),
+            project_only: quick_initial.project_only,
+            confirm_2_clicks: quick_initial.confirm_2_clicks,
+            send: quick_initial.send,
+            error: None,
+            initial: quick_initial,
+        };
+        assert!(!quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review PR", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", "Review {{file}} carefully"));
+        quick.folder_id = None;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.folder_id = Some("f1".into());
+        quick.slot = Some(2);
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.slot = Some(1);
+        quick.icon = "⚡".into();
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.icon = "★".into();
+        quick.color = "green".into();
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.color = "blue".into();
+        quick.project_only = true;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.project_only = false;
+        quick.confirm_2_clicks = true;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.confirm_2_clicks = false;
+        quick.send = true;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.send = false;
+        assert!(!quick.is_dirty("Review", "Review {{file}}"));
+
+        let folder_initial = FolderEditSnapshot {
+            name: "Daily".into(),
+            icon: "▣".into(),
+            color: String::new(),
+            project_only: false,
+        };
+        let mut folder = FolderEdit {
+            id: Some("f1".into()),
+            icon: folder_initial.icon.clone(),
+            color: folder_initial.color.clone(),
+            project_only: folder_initial.project_only,
+            error: None,
+            initial: folder_initial,
+        };
+        assert!(!folder.is_dirty("Daily"));
+        assert!(folder.is_dirty("Daily Ops"));
+        folder.icon = "★".into();
+        assert!(folder.is_dirty("Daily"));
+        folder.icon = "▣".into();
+        folder.color = "amber".into();
+        assert!(folder.is_dirty("Daily"));
+        folder.color = String::new();
+        folder.project_only = true;
+        assert!(folder.is_dirty("Daily"));
+        folder.project_only = false;
+        assert!(!folder.is_dirty("Daily"));
     }
 
     #[test]

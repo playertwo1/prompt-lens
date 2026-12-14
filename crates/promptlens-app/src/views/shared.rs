@@ -773,26 +773,11 @@ pub fn dropped_attachments_banner(
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     let result = s.result.as_ref()?;
-    if result.dropped_attachments.is_empty() {
-        return None;
-    }
-    let p = ui.p;
     let lang = ui.l.lang();
-    let count = result.dropped_attachments.len();
-    let first = &result.dropped_attachments[0];
-    let summary = if count == 1 {
-        let reason = first.reason.label(lang);
-        ui.l.f(
-            "ui.attach_skipped_one",
-            &[("name", &first.name), ("reason", &reason)],
-        )
-    } else {
-        let count_str = count.to_string();
-        ui.l.f(
-            "ui.attach_skipped_many",
-            &[("count", &count_str), ("first", &first.name)],
-        )
-    };
+    let summary = crate::engine::summarize_dropped_attachments(lang, &result.dropped_attachments)?;
+    let p = ui.p;
+    let inline_hint = (result.dropped_attachments.len() == 1)
+        .then(|| result.dropped_attachments[0].reason.hint(lang));
     let detail: Option<AnyElement> = if this.inspect_dropped {
         Some(
             div()
@@ -801,28 +786,36 @@ pub fn dropped_attachments_banner(
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .pt(px(4.))
+                .gap(px(6.))
+                .pt(px(6.))
                 .border_t_1()
                 .border_color(p.border())
                 .children(result.dropped_attachments.iter().map(|item| {
                     let reason = item.reason.label(lang);
+                    let hint = item.reason.hint(lang);
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
+                        .flex_col()
+                        .gap(px(2.))
                         .child(
-                            ui.mono(item.path.clone(), TEXT_MICRO)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(p.text2()),
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    ui.mono(item.path.clone(), TEXT_MICRO)
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(p.text2()),
+                                )
+                                .child(
+                                    ui.mono(reason, TEXT_MICRO)
+                                        .flex_none()
+                                        .text_color(p.warning()),
+                                ),
                         )
-                        .child(
-                            ui.mono(reason, TEXT_MICRO)
-                                .flex_none()
-                                .text_color(p.warning()),
-                        )
+                        .child(ui.micro(hint).text_color(p.muted()))
                 }))
                 .into_any_element(),
         )
@@ -862,7 +855,18 @@ pub fn dropped_attachments_banner(
                                     .text_color(p.warning())
                                     .child("⚠"),
                             )
-                            .child(ui.label(summary).text_color(p.text())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(ui.label(summary).text_color(p.text()))
+                                    .children(
+                                        inline_hint
+                                            .map(|hint| ui.micro(hint).text_color(p.muted())),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -1257,17 +1261,19 @@ pub fn result_card(
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(
-                    ui.btn_ghost(
-                        "undo",
-                        format!("↶ {}", ui.l.t("ui.undo")),
-                        this.focus.get("undo", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.editing_draft = false;
-                        this.st.update(cx, |s, cx| s.undo(cx));
-                    }),
-                )
+                .child({
+                    let can_undo = !s.undo.is_empty();
+                    let undo_label = format!("↶ {}", ui.l.t("ui.undo"));
+                    let undo_focus = this.focus.get("undo", cx);
+                    if can_undo && this.is_armed("undo-discard-draft") {
+                        ui.btn_confirm("undo", undo_label, true, undo_focus)
+                    } else {
+                        ui.btn_ghost_state("undo", undo_label, can_undo, undo_focus)
+                    }
+                    .when(can_undo, |d| {
+                        d.on_activate(cx, |this, _window, cx| this.undo_result(cx))
+                    })
+                })
                 .child(if this.editing_draft {
                     ui.btn_ghost(
                         "edit-draft",

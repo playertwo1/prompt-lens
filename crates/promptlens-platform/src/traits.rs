@@ -677,6 +677,10 @@ pub trait FileOpener {
     fn open(&self, request: &crate::opener::OpenRequest) -> Result<(), FileOpenError>;
 }
 
+pub trait Notifier {
+    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

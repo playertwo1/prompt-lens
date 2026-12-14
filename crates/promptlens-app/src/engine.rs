@@ -89,6 +89,7 @@ pub enum DroppedAttachmentReason {
     TooLarge { limit: usize, actual: usize },
     UnsupportedType,
     TooManyImages,
+    ModelUnsupportedImage,
 }
 
 impl DroppedAttachmentReason {
@@ -126,7 +127,45 @@ impl DroppedAttachmentReason {
             Self::TooManyImages => {
                 crate::i18n::tx(lang, "ui.attach_reason_too_many_images").to_string()
             }
+            Self::ModelUnsupportedImage => {
+                crate::i18n::tx(lang, "ui.attach_reason_model_no_image").to_string()
+            }
         }
+    }
+
+    pub fn hint(&self, lang: crate::i18n::Lang) -> &'static str {
+        match self {
+            Self::NotFound => crate::i18n::tx(lang, "ui.attach_hint_not_found"),
+            Self::PermissionDenied => crate::i18n::tx(lang, "ui.attach_hint_permission"),
+            Self::Io(_) => crate::i18n::tx(lang, "ui.attach_hint_io"),
+            Self::Empty => crate::i18n::tx(lang, "ui.attach_hint_empty"),
+            Self::TooLarge { .. } => crate::i18n::tx(lang, "ui.attach_hint_too_large"),
+            Self::UnsupportedType => crate::i18n::tx(lang, "ui.attach_hint_unsupported"),
+            Self::TooManyImages => crate::i18n::tx(lang, "ui.attach_hint_too_many_images"),
+            Self::ModelUnsupportedImage => crate::i18n::tx(lang, "ui.attach_hint_model_no_image"),
+        }
+    }
+}
+
+pub fn summarize_dropped_attachments(
+    lang: crate::i18n::Lang,
+    dropped: &[DroppedAttachment],
+) -> Option<String> {
+    let first = dropped.first()?;
+    if dropped.len() == 1 {
+        let reason = first.reason.label(lang);
+        Some(crate::i18n::trx(
+            lang,
+            "ui.attach_skipped_one",
+            &[("name", &first.name), ("reason", &reason)],
+        ))
+    } else {
+        let count_str = dropped.len().to_string();
+        Some(crate::i18n::trx(
+            lang,
+            "ui.attach_skipped_many",
+            &[("count", &count_str), ("first", &first.name)],
+        ))
     }
 }
 
@@ -475,7 +514,16 @@ async fn prepare_images(
 
     let runtime = promptlens_core::runtime::shared();
     let mut handles = Vec::new();
+    let mut dropped = Vec::new();
     for a in attachments.iter().filter(|a| a.is_image()) {
+        if !wants_data && !wants_files {
+            dropped.push(DroppedAttachment {
+                name: a.name.clone(),
+                path: a.path.to_string_lossy().into_owned(),
+                reason: DroppedAttachmentReason::ModelUnsupportedImage,
+            });
+            continue;
+        }
         let attachment = a.clone();
         let cancel_clone = cancel.clone();
         let handle = if wants_data {
@@ -506,7 +554,6 @@ async fn prepare_images(
 
     let mut attached = Attachments::default();
     let mut images = Vec::new();
-    let mut dropped = Vec::new();
     let mut iter = handles.into_iter();
     while let Some((a, handle)) = iter.next() {
         if cancel.is_cancelled() {
@@ -981,6 +1028,55 @@ mod tests {
         let built = build_enhance_input(&params);
         assert!(built.user.contains("ok.png"));
         assert!(!built.user.contains("missing.png"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsupported_chain_drops_images_without_phantom_metadata() {
+        use crate::i18n::Lang;
+        use promptlens_core::attachments::ImageType;
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-noimg-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img_path = dir.join("screen.png");
+        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
+        std::fs::write(&img_path, png_bytes).unwrap();
+
+        let attachments = vec![SavedAttachment {
+            path: img_path,
+            name: "screen.png".into(),
+            bytes: png_bytes.len() as u64,
+            kind: AttachmentKind::Image(ImageType::Png),
+        }];
+
+        let cancel = CancellationToken::new();
+        let (attached, images, dropped) = promptlens_core::runtime::shared()
+            .block_on(prepare_images(&attachments, false, false, &cancel))
+            .expect("not cancelled");
+
+        assert!(attached.images.is_empty());
+        assert!(attached.image_paths.is_empty());
+        assert!(images.is_empty());
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].name, "screen.png");
+        assert_eq!(
+            dropped[0].reason,
+            DroppedAttachmentReason::ModelUnsupportedImage
+        );
+
+        let pt = summarize_dropped_attachments(Lang::PtBr, &dropped).unwrap();
+        let en = summarize_dropped_attachments(Lang::En, &dropped).unwrap();
+        assert!(pt.contains("screen.png"));
+        assert!(pt.contains("modelo não suporta imagens"));
+        assert!(en.contains("screen.png"));
+        assert!(en.contains("model does not support images"));
+        assert!(!dropped[0].reason.hint(Lang::PtBr).is_empty());
+        assert!(!dropped[0].reason.hint(Lang::En).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
