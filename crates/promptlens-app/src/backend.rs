@@ -168,6 +168,16 @@ pub fn backfill_project_keys(projects: &mut [Project]) {
 }
 
 impl Backend {
+    #[cfg(test)]
+    pub(crate) fn for_test(storage: Storage) -> Arc<Self> {
+        Arc::new(Self {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        })
+    }
+
     pub fn open() -> Result<(Arc<Backend>, Snapshot, StorageFileStamps), String> {
         prune_redacted_if_due();
         let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
