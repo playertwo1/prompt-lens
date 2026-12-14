@@ -5122,7 +5122,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-normalization",
- "windows 0.62.2",
 ]
 
 [[package]]

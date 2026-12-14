@@ -11,12 +11,13 @@ use crate::app::{
 };
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
-use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
+use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::setup_card;
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, PathPromptOptions, Point, Rgba, Styled, Window, div, prelude::*, px,
+    ParentElement, PathPromptOptions, Pixels, Point, Rgba, Size, Styled, Window, div, prelude::*,
+    px,
 };
 use gpui_component::input::{InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
@@ -166,7 +167,12 @@ fn form_field_header(
         .into_any_element()
 }
 
-pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<AnyElement> {
+pub fn form_overlay(
+    this: &PromptLens,
+    ui: &Ui,
+    viewport: Size<Pixels>,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let form = this.quick_form.as_ref()?;
     let labels = form_labels(ui.l.lang());
     let modal_focus = this.focus.get_non_tab("form-overlay", cx);
@@ -180,13 +186,7 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
         .iter()
         .any(|f| matches!(f, PendingField::Textarea { .. }));
 
-    let mut body = div()
-        .id("quick-fields")
-        .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(8.));
+    let mut body = div().p(px(14.)).flex().flex_col().gap(px(8.));
     for (i, field) in form.fields.iter().enumerate() {
         match field {
             PendingField::Input {
@@ -348,34 +348,41 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
                 }
             }))
             .child(
-                ui.popover_surface()
-                    .w(px(if has_multiline { 440. } else { 380. }))
-                    .max_w_full()
-                    .max_h_full()
-                    .p(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(ui.title_md(header))
-                    .when(!form.title.trim().is_empty(), |d| {
-                        d.child(ui.micro(labels.title).text_color(ui.p.muted()))
-                    })
-                    .child(body)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                ui.btn_secondary("form-cancel", labels.cancel, cancel_focus)
-                                    .on_activate(cx, |this, w, cx| this.close_quick_form(w, cx)),
-                            )
-                            .child(
-                                ui.btn_primary("form-go", labels.continue_label, None, go_focus)
-                                    .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
-                            ),
-                    ),
+                ui.modal_shell(
+                    "quick-fields",
+                    viewport,
+                    (if has_multiline { 440.0 } else { 380.0 }, 560.0),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .px(px(14.))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(ui.p.border())
+                        .child(ui.title_md(header).truncate())
+                        .when(!form.title.trim().is_empty(), |d| {
+                            d.child(ui.micro(labels.title).text_color(ui.p.muted()))
+                        }),
+                    body,
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .border_t_1()
+                        .border_color(ui.p.border())
+                        .child(
+                            ui.btn_secondary("form-cancel", labels.cancel, cancel_focus)
+                                .on_activate(cx, |this, w, cx| this.close_quick_form(w, cx)),
+                        )
+                        .child(
+                            ui.btn_primary("form-go", labels.continue_label, None, go_focus)
+                                .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
+                        ),
+                ),
             )
             .into_any_element(),
     )
@@ -1121,7 +1128,7 @@ fn item_card(
     ui: &Ui,
     q: &QuickPrompt,
     n: usize,
-    grid: bool,
+    card_w: Option<f32>,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1146,6 +1153,11 @@ fn item_card(
         this.run_quick(&run_id, shift, window, cx)
     });
 
+    let has_badges = q.pin_slot.is_some()
+        || q.confirm_2_clicks
+        || q.delivery_mode == DeliveryMode::Send
+        || !q.scope.is_global();
+
     div()
         .flex()
         .flex_col()
@@ -1155,67 +1167,64 @@ fn item_card(
         .border_1()
         .border_color(if armed { p.danger() } else { p.border() })
         .bg(if armed { p.danger_tint() } else { p.card() })
-        .when(grid, |d| d.w(px(260.)).flex_none())
-        .when(!grid, |d| d.w_full())
+        .when_some(card_w, |d, w| d.w(px(w)).min_w_0().flex_none())
+        .when(card_w.is_none(), |d| d.w_full())
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(px(8.))
+                .min_w_0()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(accent)
-                                .child(icon.to_string()),
-                        )
-                        .child(ui.label(q.title.clone()).truncate()),
+                        .flex_none()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(accent)
+                        .child(icon.to_string()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .when_some(q.pin_slot, |d, slot| {
-                            d.child(badge(
-                                ui,
-                                format!("{} {slot}", ui.l.t("ui.quick_slots_bar")),
-                                p.primary(),
-                                p.primary_tint(),
-                            ))
-                        })
-                        .when(q.confirm_2_clicks, |d| {
-                            d.child(badge(
-                                ui,
-                                ui.l.t("ui.quick_confirm_2_badge"),
-                                p.danger(),
-                                p.danger_tint(),
-                            ))
-                        })
-                        .when(q.delivery_mode == DeliveryMode::Send, |d| {
-                            d.child(badge(
-                                ui,
-                                ui.l.t("ui.quick_badge_send"),
-                                p.warning(),
-                                p.warning_tint(),
-                            ))
-                        })
-                        .when(!q.scope.is_global(), |d| {
-                            d.child(badge(
-                                ui,
-                                ui.l.t("ui.quick_scope_badge_project"),
-                                p.text2(),
-                                p.hover(),
-                            ))
-                        }),
-                ),
+                .child(ui.label(q.title.clone()).min_w_0().truncate()),
         )
+        .when(has_badges, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .when_some(q.pin_slot, |d, slot| {
+                        d.child(badge(
+                            ui,
+                            format!("{} {slot}", ui.l.t("ui.quick_slots_bar")),
+                            p.primary(),
+                            p.primary_tint(),
+                        ))
+                    })
+                    .when(q.confirm_2_clicks, |d| {
+                        d.child(badge(
+                            ui,
+                            ui.l.t("ui.quick_confirm_2_badge"),
+                            p.danger(),
+                            p.danger_tint(),
+                        ))
+                    })
+                    .when(q.delivery_mode == DeliveryMode::Send, |d| {
+                        d.child(badge(
+                            ui,
+                            ui.l.t("ui.quick_badge_send"),
+                            p.warning(),
+                            p.warning_tint(),
+                        ))
+                    })
+                    .when(!q.scope.is_global(), |d| {
+                        d.child(badge(
+                            ui,
+                            ui.l.t("ui.quick_scope_badge_project"),
+                            p.text2(),
+                            p.hover(),
+                        ))
+                    }),
+            )
+        })
         .child(
             ui.mono(first_line(&q.text, 90), TEXT_MICRO)
                 .text_color(p.muted())
@@ -1657,12 +1666,27 @@ fn folder_editor(
         .into_any_element()
 }
 
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let key = s.project_key();
     let folders: Vec<&QuickFolder> = visible_folders(&s.quick_lib.folders, key.as_deref());
     let prompts: Vec<&QuickPrompt> = visible_prompts(&s.quick_lib.prompts, key.as_deref());
     let grid = s.quick_grid;
+    let card_w = grid.then(|| {
+        promptlens_platform::geometry::quick_card_width(
+            viewport_w,
+            SIDEBAR_WIDTH,
+            48.0,
+            10.0,
+            260.0,
+        )
+    });
     let query = this.inp.quick_library_search.read(cx).value().to_string();
     let scope = s.quick_library_scope;
     let query_active = !query.trim().is_empty();
@@ -1824,7 +1848,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .iter()
                 .map(|q| {
                     n += 1;
-                    item_card(this, ui, q, n, grid, cx)
+                    item_card(this, ui, q, n, card_w, cx)
                 })
                 .collect()
         };
@@ -1841,125 +1865,117 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         } else {
             folder.icon.as_str()
         };
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                div()
-                    .id(("qf-toggle", fi))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .px(px(4.))
-                    .py(px(2.))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .cursor_pointer()
-                    .focusable_ring(this.focus.get(format!("qf-toggle:{}", folder.id), cx), p)
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(p.text2())
-                            .child(if collapsed { "▸" } else { "▾" }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(p.primary())
-                            .child(icon.to_string()),
-                    )
-                    .child(ui.title_md(folder.name.clone()).truncate())
-                    .child(ui.micro(items.len().to_string()).text_color(p.muted()))
-                    .when(!folder.scope.is_global(), |d| {
-                        d.child(badge(
-                            ui,
-                            ui.l.t("ui.quick_scope_badge_project"),
-                            p.text2(),
-                            p.hover(),
-                        ))
+        let can_up = fi > 0;
+        let can_down = fi < last_folder;
+        let header = ui.section_header(
+            div()
+                .id(("qf-toggle", fi))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w_0()
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_pointer()
+                .focusable_ring(this.focus.get(format!("qf-toggle:{}", folder.id), cx), p)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(12.))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.text2())
+                        .child(if collapsed { "▸" } else { "▾" }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.primary())
+                        .child(icon.to_string()),
+                )
+                .child(ui.title_md(folder.name.clone()).min_w_0().truncate())
+                .child(
+                    ui.micro(items.len().to_string())
+                        .flex_none()
+                        .text_color(p.muted()),
+                )
+                .when(!folder.scope.is_global(), |d| {
+                    d.child(badge(
+                        ui,
+                        ui.l.t("ui.quick_scope_badge_project"),
+                        p.text2(),
+                        p.hover(),
+                    ))
+                })
+                .on_activate(cx, move |this, _w, cx| {
+                    let id = id_toggle.clone();
+                    this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
+                }),
+            [
+                ui.icon_btn(
+                    ("qf-up", fi),
+                    "▲",
+                    ui.l.t("ui.move_up"),
+                    can_up,
+                    this.focus.get(format!("qf-up:{}", folder.id), cx),
+                )
+                .when(can_up, |d| {
+                    d.on_activate(cx, move |this, _w, cx| {
+                        let id = id_up.clone();
+                        this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
                     })
-                    .on_activate(cx, move |this, _w, cx| {
-                        let id = id_toggle.clone();
-                        this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
-                    }),
-            )
-            .child({
-                let can_up = fi > 0;
-                let can_down = fi < last_folder;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        ui.icon_btn(
-                            ("qf-up", fi),
-                            "▲",
-                            ui.l.t("ui.move_up"),
-                            can_up,
-                            this.focus.get(format!("qf-up:{}", folder.id), cx),
-                        )
-                        .when(can_up, |d| {
-                            d.on_activate(cx, move |this, _w, cx| {
-                                let id = id_up.clone();
-                                this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
-                            })
-                        }),
-                    )
-                    .child(
-                        ui.icon_btn(
-                            ("qf-down", fi),
-                            "▼",
-                            ui.l.t("ui.move_down"),
-                            can_down,
-                            this.focus.get(format!("qf-down:{}", folder.id), cx),
-                        )
-                        .when(can_down, |d| {
-                            d.on_activate(cx, move |this, _w, cx| {
-                                let id = id_down.clone();
-                                this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
-                            })
-                        }),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            ("qf-add", fi),
-                            format!("+ {}", ui.l.t("ui.quick_new")),
-                            this.focus.get(format!("qf-add:{}", folder.id), cx),
-                        )
-                        .on_activate(cx, move |this, window, cx| {
-                            this.edit_quick(None, Some(id_new.clone()), window, cx)
-                        }),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            ("qf-edit", fi),
-                            ui.l.t("ui.edit"),
-                            this.focus.get(format!("qf-edit:{}", folder.id), cx),
-                        )
-                        .on_activate(cx, move |this, window, cx| {
-                            this.edit_folder(Some(&edit_folder), window, cx)
-                        }),
-                    )
-                    .child(
-                        ui.btn_confirm(
-                            ("qf-del", fi),
-                            ui.l.t("ui.remove"),
-                            this.is_armed(&format!("qf-del:{id_del}")),
-                            this.focus.get(format!("qf-del:{}", folder.id), cx),
-                        )
-                        .on_activate(cx, move |this, _w, cx| {
-                            if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
-                                let id = id_del.clone();
-                                this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
-                            }
-                        }),
-                    )
-            });
+                })
+                .into_any_element(),
+                ui.icon_btn(
+                    ("qf-down", fi),
+                    "▼",
+                    ui.l.t("ui.move_down"),
+                    can_down,
+                    this.focus.get(format!("qf-down:{}", folder.id), cx),
+                )
+                .when(can_down, |d| {
+                    d.on_activate(cx, move |this, _w, cx| {
+                        let id = id_down.clone();
+                        this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
+                    })
+                })
+                .into_any_element(),
+                ui.btn_ghost(
+                    ("qf-add", fi),
+                    format!("+ {}", ui.l.t("ui.quick_new")),
+                    this.focus.get(format!("qf-add:{}", folder.id), cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.edit_quick(None, Some(id_new.clone()), window, cx)
+                })
+                .into_any_element(),
+                ui.btn_ghost(
+                    ("qf-edit", fi),
+                    ui.l.t("ui.edit"),
+                    this.focus.get(format!("qf-edit:{}", folder.id), cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.edit_folder(Some(&edit_folder), window, cx)
+                })
+                .into_any_element(),
+                ui.btn_confirm(
+                    ("qf-del", fi),
+                    ui.l.t("ui.remove"),
+                    this.is_armed(&format!("qf-del:{id_del}")),
+                    this.focus.get(format!("qf-del:{}", folder.id), cx),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
+                        let id = id_del.clone();
+                        this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
+                    }
+                })
+                .into_any_element(),
+            ],
+        );
         sections.push(
             div()
                 .flex()
@@ -1985,7 +2001,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .iter()
             .map(|q| {
                 n += 1;
-                item_card(this, ui, q, n, grid, cx)
+                item_card(this, ui, q, n, card_w, cx)
             })
             .collect();
         sections.push(
