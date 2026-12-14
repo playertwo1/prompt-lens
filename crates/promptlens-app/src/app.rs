@@ -493,6 +493,64 @@ fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u3
     (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
 }
 
+fn begin_paste_in_flight(in_flight: &mut bool) -> bool {
+    if *in_flight {
+        return false;
+    }
+    *in_flight = true;
+    true
+}
+
+fn prepare_paste_clipboard_with(
+    elevated: bool,
+    preserve_clipboard: bool,
+    read_clipboard: impl FnOnce() -> Option<String>,
+    copy_clipboard: impl FnOnce() -> Result<(), String>,
+    sequence_number: impl FnOnce() -> u32,
+) -> Result<(bool, Option<ClipboardBackup>), String> {
+    let previous_text = (preserve_clipboard && !elevated)
+        .then(read_clipboard)
+        .flatten();
+    copy_clipboard()?;
+    let backup = previous_text.map(|previous_text| ClipboardBackup {
+        previous_text,
+        expected_sequence: sequence_number(),
+    });
+    Ok((elevated, backup))
+}
+
+fn prepare_paste_clipboard(
+    previous: WindowsPasteBack,
+    owner: isize,
+    text: &str,
+    preserve_clipboard: bool,
+) -> Result<(bool, Option<ClipboardBackup>), String> {
+    prepare_paste_clipboard_with(
+        previous.is_target_elevated(),
+        preserve_clipboard,
+        read_clipboard_text,
+        || copy_to_clipboard(owner, text),
+        clipboard_sequence_number,
+    )
+}
+
+fn restore_clipboard_with(
+    backup: &ClipboardBackup,
+    current_sequence: u32,
+    copy_clipboard: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(previous_text) = clipboard_restore_text(Some(backup), current_sequence) {
+        copy_clipboard(previous_text)?;
+    }
+    Ok(())
+}
+
+fn restore_clipboard_if_unchanged(backup: &ClipboardBackup) -> Result<(), String> {
+    restore_clipboard_with(backup, clipboard_sequence_number(), |previous_text| {
+        copy_to_clipboard(0, previous_text)
+    })
+}
+
 /// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
 #[derive(Clone)]
 pub struct PasteReopenRequest {
@@ -718,6 +776,8 @@ pub struct PromptLens {
     last_typed: Option<Instant>,
     /// Última altura aplicada ao Modo Flutuante (evita redimensionamentos repetidos).
     last_floating_height: f32,
+    /// Evita colagens concorrentes enquanto leitura/escrita de clipboard roda em background.
+    paste_in_flight: bool,
     /// Cache do markdown já analisado do resultado atual (independe de tema).
     markdown_cache: MarkdownCache,
     /// Cache do diff LCS do painel de comparação.
@@ -982,6 +1042,7 @@ impl PromptLens {
             mini_collapse_task: None,
             last_typed: None,
             last_floating_height: FLOATING_SIZE.1,
+            paste_in_flight: false,
             markdown_cache: RefCell::new(None),
             diff_cache: RefCell::new(None),
             fonts,
@@ -1916,8 +1977,15 @@ impl PromptLens {
         self.paste_text(text, window, cx);
     }
 
+    fn report_paste_error(&mut self, error: &str, text: String, cx: &mut Context<Self>) {
+        let msg = trx(self.st.read(cx).lang, "ui.paste_error", &[("error", error)]);
+        // O texto continua no composer/resultado; só avisamos e deixamos copiar.
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+    }
+
     pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || !begin_paste_in_flight(&mut self.paste_in_flight) {
             return;
         }
         self.commit_draft(cx);
@@ -1929,65 +1997,71 @@ impl PromptLens {
                 s.prefs.preserve_clipboard,
             )
         };
-        let result = self.previous.validate_target().and_then(|()| {
+        let previous = self.previous;
+        let owner = previous.validate_target().and_then(|()| {
             let handle = window.window_handle().map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
                 return Err(tx(lang, "ui.paste_win32_unavailable").into());
             };
-            let elevated = self.previous.is_target_elevated();
-            let previous_text = (preserve_clipboard && !elevated)
-                .then(read_clipboard_text)
-                .flatten();
-            copy_to_clipboard(handle.hwnd.get(), &text)?;
-            let backup = previous_text.map(|previous_text| ClipboardBackup {
-                previous_text,
-                expected_sequence: clipboard_sequence_number(),
-            });
-            Ok((elevated, backup))
+            Ok(handle.hwnd.get())
         });
-        match result {
-            // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard e a
-            // janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-            Ok((true, _)) => {
-                let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
-                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-            }
-            Ok((false, backup)) => {
-                let (window_mode, guards) = self.st.update(cx, |s, _| {
-                    s.paste_recovery = None;
-                    s.paste_manual_retry_only = false;
-                    let guards = s
-                        .result
-                        .as_ref()
-                        .map(|r| r.redacted_files.clone())
-                        .unwrap_or_default();
-                    (s.mode, guards)
-                });
-                self.save_session(cx);
-                retain_delivered_redacted_files(guards);
-                self.sync_process_cache(cx);
-                close_window(
-                    window,
-                    cx,
-                    self.previous,
-                    PasteKind::Paste {
-                        mode,
-                        window_mode,
-                        backup,
-                    },
-                );
-            }
+        let owner = match owner {
+            Ok(owner) => owner,
             Err(error) => {
-                let msg = trx(
-                    self.st.read(cx).lang,
-                    "ui.paste_error",
-                    &[("error", &error)],
-                );
-                // O texto continua no composer/resultado; só avisamos e deixamos copiar.
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                self.paste_in_flight = false;
+                self.report_paste_error(&error, text, cx);
+                return;
             }
-        }
+        };
+        let paste_payload = text.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    prepare_paste_clipboard(previous, owner, &paste_payload, preserve_clipboard)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.paste_in_flight = false;
+                match result {
+                    // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard
+                    // e a janela do PromptLens continua aberta com o aviso, sem fingir que colou.
+                    Ok((true, _)) => {
+                        let msg = L(this.st.read(cx).lang).t("ui.paste_elevated").to_string();
+                        this.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                    }
+                    Ok((false, backup)) => {
+                        let (window_mode, guards) = this.st.update(cx, |s, _| {
+                            s.paste_recovery = None;
+                            s.paste_manual_retry_only = false;
+                            let guards = s
+                                .result
+                                .as_ref()
+                                .map(|r| r.redacted_files.clone())
+                                .unwrap_or_default();
+                            (s.mode, guards)
+                        });
+                        this.save_session(cx);
+                        retain_delivered_redacted_files(guards);
+                        this.sync_process_cache(cx);
+                        close_window(
+                            window,
+                            cx,
+                            previous,
+                            PasteKind::Paste {
+                                mode,
+                                window_mode,
+                                backup,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        this.report_paste_error(&error, text, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
@@ -2547,10 +2621,11 @@ pub fn close_window(
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
                             .await;
-                        if let Some(previous_text) =
-                            clipboard_restore_text(Some(&backup), clipboard_sequence_number())
-                            && let Err(error) = copy_to_clipboard(0, previous_text)
-                        {
+                        let restore_result = cx
+                            .background_executor()
+                            .spawn(async move { restore_clipboard_if_unchanged(&backup) })
+                            .await;
+                        if let Err(error) = restore_result {
                             eprintln!(
                                 "PromptLens: falha ao restaurar a área de transferência: {error}"
                             );
@@ -3038,6 +3113,134 @@ mod tests {
         );
         assert_eq!(clipboard_restore_text(Some(&backup), 18), None);
         assert_eq!(clipboard_restore_text(None, 17), None);
+    }
+
+    #[test]
+    fn begin_paste_in_flight_blocks_duplicate_concurrent_requests() {
+        let mut in_flight = false;
+        assert!(begin_paste_in_flight(&mut in_flight));
+        assert!(in_flight);
+        assert!(
+            !begin_paste_in_flight(&mut in_flight),
+            "second concurrent paste request must be ignored while first is in flight"
+        );
+        in_flight = false;
+        assert!(begin_paste_in_flight(&mut in_flight));
+    }
+
+    #[test]
+    fn prepare_paste_clipboard_preserves_elevated_and_backup_invariants() {
+        let mut read_called = false;
+        let elevated = prepare_paste_clipboard_with(
+            true,
+            true,
+            || {
+                read_called = true;
+                Some("old".into())
+            },
+            || Ok(()),
+            || 99,
+        );
+        assert_eq!(elevated, Ok((true, None)));
+        assert!(
+            !read_called,
+            "elevated targets must not read previous clipboard for restore"
+        );
+
+        let preserved = prepare_paste_clipboard_with(
+            false,
+            true,
+            || Some("prior clipboard".into()),
+            || Ok(()),
+            || 42,
+        );
+        assert_eq!(
+            preserved,
+            Ok((
+                false,
+                Some(ClipboardBackup {
+                    previous_text: "prior clipboard".into(),
+                    expected_sequence: 42,
+                })
+            ))
+        );
+
+        let mut read_when_disabled = false;
+        let not_preserved = prepare_paste_clipboard_with(
+            false,
+            false,
+            || {
+                read_when_disabled = true;
+                Some("ignored".into())
+            },
+            || Ok(()),
+            || 43,
+        );
+        assert_eq!(not_preserved, Ok((false, None)));
+        assert!(!read_when_disabled);
+    }
+
+    #[test]
+    fn restore_clipboard_with_only_writes_when_sequence_matches() {
+        let backup = ClipboardBackup {
+            previous_text: "saved".into(),
+            expected_sequence: 55,
+        };
+        let mut copied = None;
+        assert_eq!(
+            restore_clipboard_with(&backup, 56, |text| {
+                copied = Some(text.to_string());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(copied, None);
+
+        assert_eq!(
+            restore_clipboard_with(&backup, 55, |text| {
+                copied = Some(text.to_string());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(copied.as_deref(), Some("saved"));
+    }
+
+    #[test]
+    fn paste_text_and_close_window_keep_blocking_clipboard_io_off_ui_thread() {
+        let src = include_str!("app.rs");
+        let extract_fn = |signature: &str| -> &str {
+            let start = src
+                .find(signature)
+                .unwrap_or_else(|| panic!("missing function {signature}"));
+            let rest = &src[start..];
+            let end = rest
+                .find("\n    /// `Disparar CLI`")
+                .or_else(|| rest.find("\npub async fn trim_when_idle"))
+                .expect("function delimiter not found");
+            &rest[..end]
+        };
+
+        let paste_fn = extract_fn("    pub fn paste_text(");
+        assert!(
+            paste_fn.contains("background_executor()"),
+            "paste_text must offload clipboard I/O to background_executor"
+        );
+        assert!(
+            !paste_fn.contains("read_clipboard_text") && !paste_fn.contains("copy_to_clipboard"),
+            "paste_text must not invoke synchronous clipboard retry helpers on the UI thread"
+        );
+
+        let close_fn = extract_fn("pub fn close_window(");
+        assert!(
+            close_fn.contains("background_executor()")
+                && close_fn.contains("restore_clipboard_if_unchanged"),
+            "close_window must offload clipboard restoration to background_executor"
+        );
+        assert!(
+            !close_fn.contains("copy_to_clipboard"),
+            "close_window must not call copy_to_clipboard directly on the foreground executor"
+        );
     }
 
     #[test]
