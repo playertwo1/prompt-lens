@@ -290,6 +290,7 @@ pub struct UndoEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderDraft {
     pub editing: Option<String>,
+    pub original_preset: Option<String>,
     pub preset: String,
     pub effort: Option<String>,
     pub conn: Option<Conn>,
@@ -301,12 +302,21 @@ pub struct ProviderDraft {
     pub command_error: Option<&'static str>,
 }
 
+impl ProviderDraft {
+    /// Só reaproveita segredo/chave do perfil editado enquanto o preset não mudou.
+    pub fn keeps_original_preset(&self) -> bool {
+        self.editing.is_some() && self.original_preset.as_deref() == Some(self.preset.as_str())
+    }
+}
+
 pub struct AppState {
     pub lang: Lang,
     pub theme: ThemePref,
     pub mode: Mode,
     /// Modo Mini: a janela está recolhida na aba do canto (só em runtime).
     pub mini_collapsed: bool,
+    /// Modo Mini: há resultado ou erro recente aguardando revisão do usuário (bloqueia auto-ocultar).
+    pub mini_review_pending: bool,
     pub tab: Tab,
     pub rules_tab: RulesTab,
 
@@ -490,6 +500,8 @@ pub enum StateEvent {
     Appearance,
     /// Configurações lidas do disco (preencher os campos de texto da aba Configurações).
     Loaded,
+    /// Uma melhoria começou: a view raiz reconcilia o foco quando o composer é desmontado.
+    EnhanceStarted,
     /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
     EnhanceFinished,
 }
@@ -509,6 +521,7 @@ impl AppState {
             theme: ThemePref::Dark,
             mode: Mode::Floating,
             mini_collapsed: false,
+            mini_review_pending: false,
             tab: Tab::Improve,
             rules_tab: RulesTab::Rules,
             backend: None,
@@ -596,6 +609,7 @@ impl AppState {
         if !matches!(self.phase, Phase::Failed(_)) {
             return false;
         }
+        self.mini_review_pending = false;
         self.phase = if self.result.is_some() {
             Phase::Done
         } else {
@@ -1727,6 +1741,13 @@ impl AppState {
             .sum()
     }
 
+    pub fn active_context_count(&self) -> usize {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .count()
+    }
+
     // ------------------------------------------------------------------------------------
     // Anexos
     // ------------------------------------------------------------------------------------
@@ -1936,6 +1957,7 @@ impl AppState {
         self.cancel = None;
         self.stream = None;
         self.phase = Phase::Failed(error);
+        self.mini_review_pending = true;
         if let Some(entry) = self.undo.pop() {
             self.result = entry.result;
         }
@@ -1986,6 +2008,7 @@ impl AppState {
         self.stream = None;
         self.paste_recovery = None;
         self.paste_manual_retry_only = false;
+        self.mini_review_pending = false;
         self.phase = Phase::Gathering;
         let request = self.context_request(&prompt);
         let preview = self
@@ -2017,6 +2040,7 @@ impl AppState {
             self.clis.clone(),
             self.attachments.clone(),
         );
+        cx.emit(StateEvent::EnhanceStarted);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let gathered = match preview {
@@ -2224,6 +2248,7 @@ impl AppState {
                 let enhanced = self.build_enhanced(out, block, outcome, original, quick, lang);
                 self.result = Some(enhanced);
                 self.phase = Phase::Done;
+                self.mini_review_pending = true;
                 Some(out.clone())
             }
             Err(error) => {
@@ -2243,6 +2268,7 @@ impl AppState {
                         }
                     }
                     self.phase = Phase::Failed(text);
+                    self.mini_review_pending = true;
                 }
                 if let Some(entry) = self.undo.pop() {
                     self.result = entry.result;
@@ -3045,6 +3071,11 @@ impl AppState {
         self.quick_vars_with_clipboard(clipboard)
     }
 
+    /// Snapshot local das variáveis vivas para pré-visualização do formulário, sem ler o clipboard.
+    pub fn quick_preview_vars(&self) -> Variables {
+        self.quick_vars_with_clipboard(None)
+    }
+
     fn quick_vars_with_clipboard(&self, clipboard: Option<String>) -> Variables {
         let mut vars = self.live_vars.clone().with_now();
         if vars.workspace.is_none() {
@@ -3410,7 +3441,13 @@ impl AppState {
 
     /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager antes de
     /// recalcular `key_sources` na mesma tarefa de segundo plano (sem corrida de leitura/gravação).
-    pub fn save_provider(&mut self, profile: Profile, key: Option<String>, cx: &mut Context<Self>) {
+    pub fn save_provider(
+        &mut self,
+        profile: Profile,
+        key: Option<String>,
+        clear_saved_secret: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut profiles = self.profiles.clone();
         match profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(existing) => *existing = profile.clone(),
@@ -3423,9 +3460,11 @@ impl AppState {
         self.run_key_sources_refresh(
             cx,
             move |b, profiles| {
+                let name = secret_key_name(&profile_id);
                 if let Some(secret) = secret {
-                    let name = secret_key_name(&profile_id);
                     b.secrets.set(&name, &secret)?;
+                } else if clear_saved_secret {
+                    b.secrets.delete(&name)?;
                 }
                 b.storage
                     .save_profiles(profiles.to_vec())
@@ -3440,6 +3479,7 @@ impl AppState {
         profile: Profile,
         key: Option<String>,
         for_draft: bool,
+        allow_saved_secret: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(backend) = self.backend.clone() else {
@@ -3455,8 +3495,13 @@ impl AppState {
         let lang = self.lang;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let handle = promptlens_core::runtime::shared()
-                .spawn(test_connection(backend, profile, key, allow_env));
+            let handle = promptlens_core::runtime::shared().spawn(test_connection(
+                backend,
+                profile,
+                key,
+                allow_env,
+                allow_saved_secret,
+            ));
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
                 let conn = match &outcome {
@@ -4533,6 +4578,112 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
+        use promptlens_core::error::{ErrorCode, LlmError};
+        use promptlens_core::pipeline::EnhanceError;
+
+        let mut state = AppState::new();
+        assert!(!state.mini_review_pending);
+
+        // Cancelled enhancement does not block auto-hide.
+        state.enhance_gen = 1;
+        state.phase = Phase::Calling;
+        let cancelled = RunOutcome {
+            result: Err(EnhanceError {
+                error: LlmError::new(ErrorCode::Cancelled, "cancelled"),
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "orig".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    1,
+                    &cancelled,
+                    &ContextBlock::default(),
+                    "orig".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert!(!state.mini_review_pending);
+
+        // Successful enhancement marks review pending.
+        state.enhance_gen = 2;
+        state.phase = Phase::Calling;
+        let ok = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Improved prompt".into(),
+                truncated: false,
+                profile_id: Some("p1".into()),
+                model: Some("sonnet".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 120,
+            }),
+            labels: HashMap::from([("p1".into(), "Claude".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "orig".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    2,
+                    &ok,
+                    &ContextBlock::default(),
+                    "orig".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        assert_eq!(state.phase, Phase::Done);
+        assert!(state.mini_review_pending);
+
+        // Join error transitions to Failed and marks review pending; dismissing clears it.
+        state.mini_review_pending = false;
+        state.enhance_gen = 3;
+        state.phase = Phase::Calling;
+        assert!(state.apply_join_error_for_gen(3, "task panicked".into()));
+        assert!(matches!(state.phase, Phase::Failed(_)));
+        assert!(state.mini_review_pending);
+        assert!(state.dismiss_error_state());
+        assert!(!state.mini_review_pending);
+    }
+
+    #[test]
+    fn active_context_count_excludes_unchecked_items() {
+        use promptlens_core::context::Item;
+
+        let block = ContextBlock {
+            items: vec![
+                Item::new("git:diff", "git", "Diff", "diff".into()),
+                Item::new("file:a", "file", "a.rs", "fn a() {}".into()),
+            ],
+            ..Default::default()
+        };
+        let mut state = AppState::new();
+        state.apply_block(&block);
+        assert_eq!(state.active_context_count(), 2);
+        state.excluded.insert("git:diff".into());
+        assert_eq!(state.active_context_count(), 1);
+        state.excluded.insert("file:a".into());
+        assert_eq!(state.active_context_count(), 0);
     }
 
     #[test]
