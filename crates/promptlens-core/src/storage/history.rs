@@ -391,10 +391,15 @@ impl History {
     pub fn models(&self) -> Result<Vec<String>> {
         self.distinct("model")
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     /// Verifica o índice FTS contra a tabela de conteúdo (`false` = corrompido).
-    pub fn integrity_ok(&self) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+    fn fts_integrity_ok(history: &History) -> Result<bool> {
+        let conn = history.conn.lock().unwrap();
         Ok(conn
             .execute(
                 "INSERT INTO history_fts(history_fts, rank) VALUES ('integrity-check', 1)",
@@ -402,11 +407,6 @@ impl History {
             )
             .is_ok())
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     fn entry(project: Option<&str>, model: &str, original: &str, enhanced: &str) -> NewEntry {
         NewEntry {
@@ -486,7 +486,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(ids(&r), [1], "acha no texto melhorado também");
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
     }
 
     #[test]
@@ -664,7 +664,7 @@ mod tests {
             .is_empty()
         );
         assert_eq!(h.count().unwrap(), 3);
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
     }
 
     #[test]
@@ -777,7 +777,7 @@ mod tests {
                 .unwrap()),
             [3]
         );
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
 
         // Model-only scoped delete
         let h = seeded();
@@ -787,7 +787,7 @@ mod tests {
         };
         assert_eq!(h.clear_matching(&q).unwrap(), 2);
         assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 2]);
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
 
         // Text + project scoped delete (FTS5)
         let h = seeded();
@@ -808,7 +808,7 @@ mod tests {
                 .unwrap()),
             [4]
         );
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
 
         // Punctuation-only query deletes nothing
         let h = seeded();
@@ -819,12 +819,12 @@ mod tests {
         assert!(q.has_filters());
         assert_eq!(h.clear_matching(&q).unwrap(), 0);
         assert_eq!(h.count().unwrap(), 4);
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
 
         // Unfiltered query clears all and keeps FTS usable for new inserts
         assert_eq!(h.clear_matching(&Query::default()).unwrap(), 4);
         assert_eq!(h.count().unwrap(), 0);
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
         let id = h.add(&entry(None, "m", "after clear", "Works.")).unwrap();
         assert_eq!(
             ids(&h
@@ -835,7 +835,7 @@ mod tests {
                 .unwrap()),
             [id]
         );
-        assert!(h.integrity_ok().unwrap());
+        assert!(fts_integrity_ok(&h).unwrap());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod backend;
+mod cache;
 mod engine;
 mod i18n;
 mod markdown;
@@ -35,12 +36,18 @@ use std::time::{Duration, Instant};
 struct ComponentsInitialized;
 impl gpui::Global for ComponentsInitialized {}
 
+struct BenchProbe {
+    started: Instant,
+    frame: Sender<Option<f64>>,
+    loaded: Sender<Option<f64>>,
+}
+
 fn open_window(
     cx: &mut App,
     mode: Mode,
     previous: WindowsPasteBack,
     selection: Option<String>,
-    benchmark: Option<(Instant, Sender<Option<f64>>)>,
+    benchmark: Option<BenchProbe>,
 ) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
     if !cx.has_global::<ComponentsInitialized>() {
         gpui_component::init(cx);
@@ -63,7 +70,9 @@ fn open_window(
         move |window, cx| {
             window.set_window_title("PromptLens");
             focus_editor(window, cx);
-            if let Some((started, finished)) = benchmark {
+            let bench_loaded = if let Some(probe) = benchmark {
+                let started = probe.started;
+                let finished = probe.frame;
                 // GPUI calls on_next_frame before drawing/presenting. The second
                 // callback runs after the first frame has been submitted to D3D.
                 window.on_next_frame(move |window, _| {
@@ -71,7 +80,10 @@ fn open_window(
                         let _ = finished.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
                     });
                 });
-            }
+                Some((started, probe.loaded))
+            } else {
+                None
+            };
             let view = cx.new(|cx| {
                 let mut view = PromptLens::new(mode, previous, window, cx);
                 if let Some(text) = &selection {
@@ -81,14 +93,34 @@ fn open_window(
                 view.refocus(window, cx);
                 view
             });
+            if let Some((started, loaded_tx)) = bench_loaded {
+                let st = view.read(cx).st.clone();
+                if st.read(cx).loaded {
+                    let _ = loaded_tx.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
+                } else {
+                    cx.observe(&st, move |st, cx| {
+                        if st.read(cx).loaded {
+                            let _ =
+                                loaded_tx.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
+                        }
+                    })
+                    .detach();
+                }
+            }
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 if let Some(view) = editor.upgrade() {
-                    let previous = view.update(cx, |v, cx| {
+                    let (previous, snapshot) = view.update(cx, |v, cx| {
                         v.flush_pending_history_clear(cx);
                         v.save_session(cx);
-                        v.previous
+                        let s = v.st.read(cx);
+                        let snapshot =
+                            (s.loaded && s.backend.is_some()).then(|| s.capture_snapshot());
+                        (v.previous, snapshot)
                     });
+                    if let Some(snapshot) = snapshot {
+                        cache::sync_cached_snapshot(cx, snapshot);
+                    }
                     close_window(window, cx, previous, PasteKind::None);
                 }
                 false
@@ -203,6 +235,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             error: error.clone(),
         });
     }
+    cx.update(cache::warmup_backend);
     if tray_only {
         trim_when_idle(cx).await;
     }
@@ -317,6 +350,10 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             }
         }
     }
+    cx.update(|cx| {
+        cache::clear_process_cache(cx);
+        theme::Fonts::clear_cache(cx);
+    });
     clear_session_snapshot();
     clear_delivered_redacted_files();
     drop(reopen_task);
@@ -329,16 +366,23 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
 
 async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
     let mut samples = Vec::new();
+    let mut loaded_samples = Vec::new();
     for cycle in 1..=5 {
         trim_when_idle(cx).await;
-        let (finished, rendered) = async_channel::bounded(1);
+        let (frame_tx, rendered) = async_channel::bounded(1);
+        let (loaded_tx, loaded_rx) = async_channel::bounded(1);
+        let started = Instant::now();
         let task = cx.update(|cx| {
             open_window(
                 cx,
                 Mode::Floating,
                 WindowsPasteBack::capture(),
                 None,
-                Some((Instant::now(), finished.clone())),
+                Some(BenchProbe {
+                    started,
+                    frame: frame_tx.clone(),
+                    loaded: loaded_tx.clone(),
+                }),
             )
         });
         let window = task.await.map_err(|e| e.to_string())?;
@@ -346,24 +390,36 @@ async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
             let timer = cx.background_executor().timer(Duration::from_secs(5));
             async move {
                 timer.await;
-                let _ = finished.try_send(None);
+                let _ = frame_tx.try_send(None);
+                let _ = loaded_tx.try_send(None);
             }
         });
         let sample = rendered.recv().await.ok().flatten();
+        let loaded_sample = loaded_rx.recv().await.ok().flatten();
         drop(timeout);
         window
             .update(cx, |_, window, _| window.remove_window())
             .map_err(|e| e.to_string())?;
         let ms = sample.ok_or_else(|| format!("ciclo {cycle}: nenhum frame em 5 s"))?;
+        let loaded_ms =
+            loaded_sample.ok_or_else(|| format!("ciclo {cycle}: estado não carregou em 5 s"))?;
         println!("open-{cycle}-ms={ms:.3}");
+        println!("loaded-{cycle}-ms={loaded_ms:.3}");
         samples.push(ms);
+        loaded_samples.push(loaded_ms);
     }
     samples.sort_by(f64::total_cmp);
+    loaded_samples.sort_by(f64::total_cmp);
     println!("median-open-ms={:.3}", samples[2]);
+    println!("median-loaded-ms={:.3}", loaded_samples[2]);
     Ok(())
 }
 
 fn main() -> std::process::ExitCode {
+    promptlens_core::cli_runner::set_registry_path_provider(
+        promptlens_platform::windows::registry_path_values,
+    );
+
     let mut tray_only = false;
     let mut benchmark = false;
     for arg in std::env::args().skip(1) {

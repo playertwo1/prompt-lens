@@ -425,7 +425,7 @@ fn content_scores_ignore_common_words_and_use_idf() {
 fn apply(func: &str, text: &str) -> String {
     match func {
         "redactSecrets" => secrets::redact_secrets(text),
-        "redactCode" => secrets::redact_code(text),
+        "redactCode" => secrets::redact_code_with_entries(text).text,
         other => panic!("função desconhecida {other}"),
     }
 }
@@ -438,11 +438,11 @@ fn secrets_fixture_parity() {
         if func == "redactFile" {
             let input = case["input"].as_str().unwrap();
             assert_eq!(
-                secrets::redact_file(case["configPath"].as_str().unwrap(), input),
+                secrets::redact_file_counted(case["configPath"].as_str().unwrap(), input).0,
                 case["configExpected"].as_str().unwrap()
             );
             assert_eq!(
-                secrets::redact_file(case["codePath"].as_str().unwrap(), input),
+                secrets::redact_file_counted(case["codePath"].as_str().unwrap(), input).0,
                 case["codeExpected"].as_str().unwrap()
             );
             continue;
@@ -536,14 +536,14 @@ fn secrets_zero_leaks_for_common_credentials() {
             "{name}: nada mascarado em {out:?}"
         );
         // Como arquivo `.env` (sensível, mas mascarado mesmo assim por defesa em profundidade).
-        let env = secrets::redact_file(".env", text);
+        let (env, _) = secrets::redact_file_counted(".env", text);
         assert!(
             !env.contains(secret.as_str()),
             "{name} (.env): vazou em {env:?}"
         );
     }
     let dotenv = "OPENAI_API_KEY=sk-abc123def456ghi789jkl012\nDB_PASSWORD=hunter2hunter2\nSECRET_TOKEN=abc123xyz789\nPORT=8080\n";
-    let out = secrets::redact_file(".env", dotenv);
+    let (out, _) = secrets::redact_file_counted(".env", dotenv);
     for leak in ["sk-abc123", "hunter2hunter2", "abc123xyz789"] {
         assert!(!out.contains(leak), "vazou {leak}: {out}");
     }
@@ -558,8 +558,11 @@ fn secrets_are_counted_exactly() {
     assert_eq!(n, 2, "{out}");
     let (_, n) = secrets::redact_secrets_counted("npx tool --max-tokens 4096 --verbose");
     assert_eq!(n, 0);
-    let (out, n) = secrets::redact_code_counted("const apiKey = \"a1b2c3d4e5f6g7h8\";");
-    assert_eq!((out.as_str(), n), ("const apiKey = \"[redacted]\";", 1));
+    let report = secrets::redact_code_with_entries("const apiKey = \"a1b2c3d4e5f6g7h8\";");
+    assert_eq!(
+        (report.text.as_str(), report.count),
+        ("const apiKey = \"[redacted]\";", 1)
+    );
     let (_, n) = secrets::redact_file_counted(
         "src/key.pem.rs",
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
@@ -895,7 +898,10 @@ fn deep_selects_relevant_files_and_never_leaks_secrets() {
         .items
         .iter()
         .find(|i| i.id == "file:src/auth/session.ts")
-        .unwrap_or_else(|| panic!("session.ts deveria ser selecionado: {:?}", b.selectable()));
+        .unwrap_or_else(|| {
+            let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
+            panic!("session.ts deveria ser selecionado: {ids:?}");
+        });
     assert_eq!(file.kind, "file");
     assert!(file.content.contains("validateSession"));
     assert!(file.content.contains("[redacted]"), "{}", file.content);
@@ -931,10 +937,12 @@ fn selectable_items_can_be_toggled_off() {
     let engine = ContextEngine::new();
     let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
     let before = engine.gather(&req, &CancellationToken::new()).unwrap();
-    let sel = before.selectable();
     assert!(
-        sel.iter().any(|s| s.id == "tree")
-            && sel.iter().any(|s| s.id == "file:src/auth/session.ts")
+        before.items.iter().any(|i| i.id == "tree")
+            && before
+                .items
+                .iter()
+                .any(|i| i.id == "file:src/auth/session.ts")
     );
     req.options.exclude_ids.insert("tree".into());
     req.options
@@ -1153,10 +1161,11 @@ fn cancellation_is_respected_everywhere() {
     assert!(git::git_files(&d.0, &cancelled).is_err());
     assert!(git::git_log(&d.0, &cancelled).is_err());
     assert!(
-        ecosystem::discover_capabilities(
+        ecosystem::discover_capabilities_with_mask(
             &d.0,
             &[".claude/skills/tdd/SKILL.md".into()],
             false,
+            true,
             &cancelled
         )
         .is_err()
@@ -1285,13 +1294,13 @@ fn git_diff_short_circuits_clean_and_refused_repos_and_preserves_item_order() {
     let excludes = files::Excludes::compile(&DEFAULT_EXCLUDES.lines().collect::<Vec<_>>());
     let cancel = CancellationToken::new();
 
-    // 1. Repositório limpo: has_tracked_changes == false e git_diff retorna Ok(None).
+    // 1. Repositório limpo: has_tracked_changes == false e git_diff_with_mask retorna Ok(None).
     let status = git::git_status(&d.0, &excludes, &cancel)
         .unwrap()
         .expect("git_status");
     assert!(!status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1314,20 +1323,20 @@ fn git_diff_short_circuits_clean_and_refused_repos_and_preserves_item_order() {
         .expect("git_status");
     assert!(!untracked_status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
 
     // 3. Apenas arquivo sensível rastreado modificado: has_tracked_changes == true
-    //    (definido antes dos filtros), mas git_diff recusa tudo e retorna Ok(None).
+    //    (definido antes dos filtros), mas git_diff_with_mask recusa tudo e retorna Ok(None).
     d.write(".env", "OPENAI_API_KEY=only-sensitive-change-123\n");
     let sensitive_status = git::git_status(&d.0, &excludes, &cancel)
         .unwrap()
         .expect("git_status");
     assert!(sensitive_status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1565,7 +1574,7 @@ fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_onc
 
     // Clean tree -> Ok(None) directly after --name-status.
     assert!(
-        git::git_diff(&d.0, 5000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1574,7 +1583,7 @@ fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_onc
     d.write(".env", "OPENAI_API_KEY=changed-secret-value-123\n");
     d.write("dist/bundle.js", "var validateSession = 2;\n");
     assert!(
-        git::git_diff(&d.0, 5000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1587,7 +1596,7 @@ fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_onc
         big.push_str(&format!("export const line_{i} = {i}; // padding text\n"));
     }
     d.write("src/ui/button.tsx", &big);
-    let diff = git::git_diff(&d.0, 400, &excludes, &cancel)
+    let diff = git::git_diff_with_mask(&d.0, 400, &excludes, true, &cancel)
         .unwrap()
         .expect("diff expected");
     assert_eq!(diff.masked, 1, "secret must be counted once: {}", diff.text);
@@ -1666,14 +1675,14 @@ fn rewritten_regex_edge_cases_match_and_respect_boundaries() {
 
     // 5. SECRET_LITERAL: matching quotes redact, mismatched quotes do NOT
     let matched_lit = "const api_key = \"super_secret_value_12345\";";
-    let (red_lit, n_lit) = secrets::redact_code_counted(matched_lit);
-    assert_eq!(n_lit, 1);
-    assert!(!red_lit.contains("super_secret_value_12345"));
+    let report_lit = secrets::redact_code_with_entries(matched_lit);
+    assert_eq!(report_lit.count, 1);
+    assert!(!report_lit.text.contains("super_secret_value_12345"));
 
     let mismatched_lit = "const api_key = \"super_secret_value_12345';";
-    let (_, n_mis) = secrets::redact_code_counted(mismatched_lit);
+    let report_mis = secrets::redact_code_with_entries(mismatched_lit);
     assert_eq!(
-        n_mis, 0,
+        report_mis.count, 0,
         "mismatched quotes should not match SECRET_LITERAL"
     );
 }
@@ -1688,11 +1697,11 @@ fn large_inputs_191kb_and_478kb_never_panic_and_preserve_newlines() {
             buf.push('\n');
         }
         let expected_newlines = buf.bytes().filter(|&b| b == b'\n').count();
-        let (red_code, _) = secrets::redact_code_counted(&buf);
+        let red_code = secrets::redact_code_with_entries(&buf).text;
         assert_eq!(
             red_code.bytes().filter(|&b| b == b'\n').count(),
             expected_newlines,
-            "redact_code_counted must preserve exact newline count at {target_bytes} bytes"
+            "redact_code_with_entries must preserve exact newline count at {target_bytes} bytes"
         );
         let (red_sec, _) = secrets::redact_secrets_counted(&buf);
         assert_eq!(
@@ -1847,7 +1856,7 @@ fn git_diff_short_circuits_clean_repo_and_redacts_dirty_boundary_secrets() {
         .expect("clean status");
     assert!(!clean_status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 5000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
             .unwrap()
             .is_none(),
         "clean repo must return None"
@@ -1870,7 +1879,7 @@ fn git_diff_short_circuits_clean_repo_and_redacts_dirty_boundary_secrets() {
         .unwrap()
         .expect("dirty status");
     assert!(dirty_status.has_tracked_changes);
-    let diff = git::git_diff(&d.0, 5000, &excludes, &cancel)
+    let diff = git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
         .unwrap()
         .expect("dirty diff");
     assert!(diff.text.contains("session.ts"));
@@ -2049,8 +2058,7 @@ fn bench_secret_redaction_corpus() {
     let start = Instant::now();
     let mut masked_total = 0usize;
     for content in &rs_files {
-        let (_, n) = secrets::redact_code_counted(content);
-        masked_total += n;
+        masked_total += secrets::redact_code_with_entries(content).count;
     }
     let rs_elapsed = start.elapsed();
 
@@ -2150,7 +2158,7 @@ fn partially_masked_values_are_masked_to_the_end() {
         for out in [
             secrets::redact_secrets(text),
             secrets::redact_secrets_detailed(text).text,
-            secrets::redact_file(".env", text),
+            secrets::redact_file_counted(".env", text).0,
         ] {
             assert!(!out.contains("TailOfSecret99"), "vazou: {out}");
         }
@@ -2242,10 +2250,11 @@ fn truncated_diff_still_masks_a_headerless_key_tail() {
     let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n".repeat(200);
     d.write("src/tail.rs", &format!("{body}-----END PRIVATE KEY-----\n"));
     git(&d.0, &["add", "-A"]);
-    let diff = git::git_diff(
+    let diff = git::git_diff_with_mask(
         &d.0,
         1000,
         &files::Excludes::default(),
+        true,
         &CancellationToken::new(),
     )
     .unwrap()
@@ -2331,14 +2340,14 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
             detailed.text
         );
 
-        let code = secrets::redact_code(input);
+        let code = secrets::redact_code_with_entries(input).text;
         assert!(
             !code.contains(secret),
-            "{name}: redact_code vazou em {code:?}"
+            "{name}: redact_code_with_entries vazou em {code:?}"
         );
         assert!(
             code.contains(secrets::REDACTED),
-            "{name}: redact_code não mascarou em {code:?}"
+            "{name}: redact_code_with_entries não mascarou em {code:?}"
         );
 
         for attachment_name in ["notas.txt", "config.env", "snippet.rs"] {
@@ -2356,6 +2365,74 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
             );
         }
     }
+}
+
+#[test]
+fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
+    let val = concat!("Zq8rT2vW", "5yB7nM4k");
+
+    // 1. Repeated keywords in one identifier must match once and never double-count.
+    let repeated_code = format!("const SECRET_API_KEY_TOKEN = \"{val}\";");
+    let code_rep = secrets::redact_attachment_detailed("snippet.rs", &repeated_code);
+    assert_eq!(code_rep.count, 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries.len(), 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries[0].count, 1);
+    assert_eq!(
+        code_rep.text,
+        "const SECRET_API_KEY_TOKEN = \"[REDACTED_SECRET_API_KEY_TOKEN]\";"
+    );
+
+    let repeated_flag = format!("curl --my-token-secret-password {val}");
+    let flag_rep = secrets::redact_secrets_detailed(&repeated_flag);
+    assert_eq!(flag_rep.count, 1, "{flag_rep:?}");
+    assert_eq!(flag_rep.entries.len(), 1, "{flag_rep:?}");
+    assert_eq!(
+        flag_rep.text,
+        "curl --my-token-secret-password [REDACTED_MY_TOKEN_SECRET_PASSWORD]"
+    );
+
+    let repeated_assign = format!("SECRET_API_KEY_TOKEN={val}");
+    let assign_rep = secrets::redact_secrets_detailed(&repeated_assign);
+    assert_eq!(assign_rep.count, 1, "{assign_rep:?}");
+    assert_eq!(
+        assign_rep.text,
+        "SECRET_API_KEY_TOKEN=[REDACTED_SECRET_API_KEY_TOKEN]"
+    );
+
+    // 2. Multiline SECRET_LITERAL assignments (including uppercase `OR` in GIVEN) preserve newlines.
+    let multiline = format!(
+        "const API_TOKEN =\n\n\n\"{val}\";\nlet fallback = get(secret_key) OR\n\"{val}\";\n"
+    );
+    let ml_rep = secrets::redact_attachment_detailed("snippet.rs", &multiline);
+    assert_eq!(ml_rep.count, 2, "{ml_rep:?}");
+    assert!(!ml_rep.text.contains(val), "vazou: {}", ml_rep.text);
+    assert_eq!(
+        ml_rep.text.matches('\n').count(),
+        multiline.matches('\n').count()
+    );
+
+    // 3. Non-ASCII bytes before a keyword: non-word punctuation/emoji matches; Unicode word char does not.
+    for prefix in ["🔑", "“", "—"] {
+        let input = format!("{prefix}API_TOKEN = \"{val}\"");
+        let rep = secrets::redact_attachment_detailed("snippet.rs", &input);
+        assert_eq!(rep.count, 1, "prefix {prefix:?}: {rep:?}");
+        assert_eq!(
+            rep.text,
+            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
+        );
+
+        let sec_rep = secrets::redact_secrets_detailed(&input);
+        assert_eq!(sec_rep.count, 1, "prefix {prefix:?}: {sec_rep:?}");
+        assert_eq!(
+            sec_rep.text,
+            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
+        );
+    }
+
+    // Unicode word character before ASCII identifier (`código_token`): `\b` is not satisfied after `ó`.
+    let non_boundary = format!("código_token = \"{val}\"");
+    assert_eq!(secrets::redact_code_with_entries(&non_boundary).count, 0);
+    assert_eq!(secrets::redact_secrets_counted(&non_boundary).1, 0);
 }
 
 // ---------------------------------------------------------------------------

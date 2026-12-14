@@ -217,6 +217,8 @@ fn filter_button(
         .flex()
         .items_center()
         .gap(px(6.))
+        .max_w(px(180.))
+        .min_w_0()
         .px(px(10.))
         .py(px(6.))
         .rounded(px(RADIUS_SM))
@@ -226,12 +228,14 @@ fn filter_button(
         .cursor_pointer()
         .hover(move |d| d.bg(if active { p.primary_tint() } else { p.hover() }))
         .focusable_ring(this.focus.get(id, cx), p)
-        .child(
-            ui.label(label)
-                .text_color(if active { p.primary() } else { p.text2() }),
-        )
+        .child(ui.label(label).min_w_0().truncate().text_color(if active {
+            p.primary()
+        } else {
+            p.text2()
+        }))
         .child(
             div()
+                .flex_none()
                 .text_size(px(TEXT_MICRO))
                 .text_color(if active { p.primary() } else { p.muted() })
                 .child("▾"),
@@ -545,10 +549,11 @@ pub fn render(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    div().flex_1().child(
+                    div().flex_1().min_w(px(180.)).child(
                         ui.field_frame().child(
                             Input::new(&this.inp.history_search)
                                 .appearance(false)
