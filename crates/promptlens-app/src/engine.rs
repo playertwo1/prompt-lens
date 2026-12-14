@@ -155,6 +155,7 @@ pub struct RunOutcome {
     pub sent_prompt: String,
     pub redactions: Vec<RedactionGroup>,
     pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub telemetry: Option<Telemetry>,
     pub dropped_attachments: Vec<DroppedAttachment>,
 }
 
@@ -496,6 +497,7 @@ async fn cancelled_outcome(
         sent_prompt,
         redactions,
         redacted_files: Vec::new(),
+        telemetry: None,
         dropped_attachments,
     }
 }
@@ -504,6 +506,7 @@ async fn finish_outcome(
     result: Result<EnhanceOutput, EnhanceError>,
     labels: HashMap<String, String>,
     prepared: PreparedInputs,
+    telemetry: Option<Telemetry>,
 ) -> RunOutcome {
     let PreparedInputs {
         prompt: sent_prompt,
@@ -530,6 +533,7 @@ async fn finish_outcome(
         sent_prompt,
         redactions,
         redacted_files,
+        telemetry,
         dropped_attachments,
     }
 }
@@ -628,7 +632,7 @@ pub async fn run_job(
     params.other_files = &prepared.other_files;
     let input = build_enhance_input(&params);
 
-    let result = match job.backend.http_client().map(DefaultCompleter::with_client) {
+    let (result, updated_telemetry) = match job.backend.http_client().map(DefaultCompleter::with_client) {
         Ok(completer) => {
             let backend_read = job.backend.clone();
             let initial_telemetry = promptlens_core::runtime::shared()
@@ -653,20 +657,24 @@ pub async fn run_job(
             )
             .await;
             let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
+            let saved_snapshot = snapshot.clone();
             let backend_save = job.backend.clone();
             let _ = promptlens_core::runtime::shared()
                 .spawn_blocking(move || {
-                    let _ = backend_save.storage.save_telemetry(&snapshot);
+                    let _ = backend_save.storage.save_telemetry(&saved_snapshot);
                 })
                 .await;
-            result
+            (result, Some(snapshot))
         }
-        Err(error) => Err(EnhanceError {
-            error,
-            attempts: Vec::new(),
-        }),
+        Err(error) => (
+            Err(EnhanceError {
+                error,
+                attempts: Vec::new(),
+            }),
+            None,
+        ),
     };
-    finish_outcome(result, labels, prepared).await
+    finish_outcome(result, labels, prepared, updated_telemetry).await
 }
 
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
@@ -784,6 +792,7 @@ mod tests {
             }),
             HashMap::new(),
             prepared,
+            None,
         ));
         assert_eq!(outcome.dropped_attachments.len(), 1);
         assert_eq!(outcome.dropped_attachments[0].name, "gone.txt");
@@ -939,6 +948,7 @@ mod tests {
             }),
             HashMap::new(),
             prepared_ok,
+            None,
         ));
         assert_eq!(outcome_ok.redacted_files.len(), 1);
         assert!(ok_temp.exists());
@@ -955,6 +965,7 @@ mod tests {
             }),
             HashMap::new(),
             prepared_err,
+            None,
         ));
         assert!(outcome_err.redacted_files.is_empty());
         assert!(!err_temp.exists());
