@@ -13,8 +13,8 @@ use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -361,21 +361,22 @@ pub fn expand_env_vars(text: &str, lookup: impl Fn(&str) -> Option<String>) -> S
     out
 }
 
-/// `Path` de usuário e de máquina gravados no Registro: o que um programa aberto pelo Menu Iniciar
-/// ou pelo Explorer deveria enxergar, mesmo com o ambiente herdado desatualizado.
-#[cfg(windows)]
-fn registry_path_dirs() -> Vec<PathBuf> {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    let user = read_registry_path(HKEY_CURRENT_USER, "Environment");
-    let machine = read_registry_path(
-        HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-    );
-    [user, machine]
-        .into_iter()
-        .flatten()
+static REGISTRY_PATH_PROVIDER: OnceLock<fn() -> Vec<String>> = OnceLock::new();
+
+/// Registra o leitor de `Path` do Registro fornecido pela camada de plataforma (Windows).
+/// Chamadas subsequentes são ignoradas (`OnceLock`).
+pub fn set_registry_path_provider(provider: fn() -> Vec<String>) {
+    let _ = REGISTRY_PATH_PROVIDER.set(provider);
+}
+
+fn expand_and_split_path_values(
+    values: &[String],
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
+    values
+        .iter()
         .flat_map(|raw| {
-            let expanded = expand_env_vars(&raw, |v| std::env::var(v).ok());
+            let expanded = expand_env_vars(raw, &lookup);
             std::env::split_paths(&expanded)
                 .filter(|d| !d.as_os_str().is_empty())
                 .collect::<Vec<_>>()
@@ -383,71 +384,14 @@ fn registry_path_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(not(windows))]
+/// `Path` de usuário e de máquina gravados no Registro: o que um programa aberto pelo Menu Iniciar
+/// ou pelo Explorer deveria enxergar, mesmo com o ambiente herdado desatualizado.
 fn registry_path_dirs() -> Vec<PathBuf> {
-    Vec::new()
-}
-
-#[cfg(windows)]
-fn read_registry_path(
-    root: windows::Win32::System::Registry::HKEY,
-    subkey: &str,
-) -> Option<String> {
-    use windows::Win32::System::Registry::{
-        KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    let Some(provider) = REGISTRY_PATH_PROVIDER.get() else {
+        return Vec::new();
     };
-    use windows::core::PCWSTR;
-    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
-    let name: Vec<u16> = "Path".encode_utf16().chain(Some(0)).collect();
-    let mut key = windows::Win32::System::Registry::HKEY::default();
-    unsafe {
-        if RegOpenKeyExW(
-            root,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            KEY_QUERY_VALUE,
-            &mut key,
-        )
-        .is_err()
-        {
-            return None;
-        }
-        let mut bytes = 0u32;
-        let mut value = None;
-        if RegQueryValueExW(
-            key,
-            PCWSTR(name.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut bytes),
-        )
-        .is_ok()
-            && bytes > 0
-        {
-            let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
-            let mut size = (buf.len() * 2) as u32;
-            if RegQueryValueExW(
-                key,
-                PCWSTR(name.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-            .is_ok()
-            {
-                let units = (size as usize / 2).min(buf.len());
-                value = Some(
-                    String::from_utf16_lossy(&buf[..units])
-                        .trim_end_matches('\0')
-                        .to_string(),
-                );
-            }
-        }
-        let _ = RegCloseKey(key);
-        value
-    }
+    let values = provider();
+    expand_and_split_path_values(&values, |v| std::env::var(v).ok())
 }
 
 fn default_pathext() -> String {
@@ -1386,6 +1330,32 @@ mod tests {
         assert_eq!(expand_env_vars(r"%NOPE%\bin", lookup), r"%NOPE%\bin");
         assert_eq!(expand_env_vars("100%", lookup), "100%");
         assert_eq!(expand_env_vars("%%x", lookup), "%%x");
+    }
+
+    #[test]
+    fn expand_and_split_path_values_expands_splits_and_filters_empty_entries() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let lookup = |v: &str| match v {
+            "HOME_DIR" => Some("/users/me".to_string()),
+            "TOOLS_DIR" => Some("/opt/tools".to_string()),
+            _ => None,
+        };
+        let raw = vec![
+            format!("{sep}%HOME_DIR%/bin{sep}{sep}%UNKNOWN%/bin{sep}"),
+            String::new(),
+            format!("%TOOLS_DIR%/bin{sep}/usr/local/bin"),
+        ];
+        let dirs = expand_and_split_path_values(&raw, lookup);
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/users/me/bin"),
+                PathBuf::from("%UNKNOWN%/bin"),
+                PathBuf::from("/opt/tools/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+        assert!(registry_path_dirs().is_empty());
     }
 
     /// Verificação real nesta máquina (depende do que está instalado): `cargo test -p promptlens-core
