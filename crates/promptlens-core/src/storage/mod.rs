@@ -17,9 +17,7 @@ use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::providers::ModelInfo;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt, sanitize_library};
-use crate::rules::{
-    Rule, Structure, applicable_rules, project_scope, sanitize_rules, sanitize_structures,
-};
+use crate::rules::{Rule, Structure, project_scope, sanitize_rules, sanitize_structures};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -330,6 +328,64 @@ struct ProjectsFile {
     projects: Vec<Project>,
 }
 
+/// Filtros de contexto por projeto (salvos em `%APPDATA%\PromptLens`, nunca no repositório).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectFilters {
+    /// Caminhos relativos ou globs fixados (`always_include`).
+    pub always_include: Vec<String>,
+    /// Padrões de exclusão adicionais (além de `DEFAULT_EXCLUDES` quando ativo).
+    pub exclude_patterns: Vec<String>,
+    /// Quando `true` (padrão), inclui `DEFAULT_EXCLUDES`.
+    pub use_default_excludes: bool,
+}
+
+impl Default for ProjectFilters {
+    fn default() -> Self {
+        Self {
+            always_include: Vec::new(),
+            exclude_patterns: Vec::new(),
+            use_default_excludes: true,
+        }
+    }
+}
+
+impl ProjectFilters {
+    pub fn is_default(&self) -> bool {
+        self.always_include.is_empty()
+            && self.exclude_patterns.is_empty()
+            && self.use_default_excludes
+    }
+}
+
+fn sanitize_pattern_list(list: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in list {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let s = trimmed.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+pub fn sanitize_project_filters(filters: ProjectFilters) -> ProjectFilters {
+    ProjectFilters {
+        always_include: sanitize_pattern_list(filters.always_include),
+        exclude_patterns: sanitize_pattern_list(filters.exclude_patterns),
+        use_default_excludes: filters.use_default_excludes,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ProjectFiltersFile {
+    filters: BTreeMap<String, ProjectFilters>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogEntry {
@@ -481,21 +537,6 @@ impl Storage {
         Ok(rule)
     }
 
-    pub fn remove_rule(&self, id: &str) -> Result<bool> {
-        let mut all = self.rules()?;
-        let before = all.len();
-        all.retain(|r| r.id != id);
-        let removed = all.len() != before;
-        self.save_rules(all)?;
-        Ok(removed)
-    }
-
-    /// Textos das regras habilitadas que valem para `project` (globais + as dele).
-    pub fn rules_for(&self, workspace: &str, project: Option<&Path>) -> Result<Vec<String>> {
-        let key = project.map(canonical_project_key);
-        Ok(applicable_rules(&self.rules()?, workspace, key.as_deref()))
-    }
-
     // --- estruturas personalizadas ---------------------------------------------------------
 
     pub fn structures(&self) -> Result<Vec<Structure>> {
@@ -534,19 +575,6 @@ impl Storage {
         Ok(self.quick()?.folders)
     }
 
-    /// Cria ou substitui (pelo `id`) um snippet. Se ele pedir um slot já ocupado no mesmo
-    /// escopo, o ocupante anterior é desafixado (nenhum outro slot muda).
-    pub fn upsert_quick_prompt(&self, prompt: QuickPrompt) -> Result<()> {
-        let mut lib = self.quick()?;
-        let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
-        match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
-            Some(existing) => *existing = prompt,
-            None => lib.prompts.push(prompt),
-        }
-        crate::quick::assign_slot(&mut lib.prompts, &id, slot, now_ms());
-        self.save_quick(lib)
-    }
-
     pub fn delete_quick_prompt(&self, id: &str) -> Result<bool> {
         let mut lib = self.quick()?;
         let before = lib.prompts.len();
@@ -554,15 +582,6 @@ impl Storage {
         let removed = lib.prompts.len() != before;
         self.save_quick(lib)?;
         Ok(removed)
-    }
-
-    pub fn upsert_quick_folder(&self, folder: QuickFolder) -> Result<()> {
-        let mut lib = self.quick()?;
-        match lib.folders.iter_mut().find(|f| f.id == folder.id) {
-            Some(existing) => *existing = folder,
-            None => lib.folders.push(folder),
-        }
-        self.save_quick(lib)
     }
 
     /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
@@ -661,11 +680,37 @@ impl Storage {
         self.save_projects(list)
     }
 
-    pub fn forget_project(&self, path: &Path) -> Result<()> {
-        let key = canonical_project_key(path);
-        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
-        list.retain(|p| p.key != key);
-        self.save_projects(list)
+    // --- filtros de contexto por projeto ---------------------------------------------------
+
+    pub fn all_project_filters(&self) -> Result<BTreeMap<String, ProjectFilters>> {
+        Ok(self
+            .load_json::<ProjectFiltersFile>("project_filters.json")?
+            .filters)
+    }
+
+    pub fn project_filters(&self, project: &Path) -> Result<ProjectFilters> {
+        let key = canonical_project_key(project);
+        self.project_filters_by_key(&key)
+    }
+
+    pub fn project_filters_by_key(&self, key: &str) -> Result<ProjectFilters> {
+        Ok(self.all_project_filters()?.remove(key).unwrap_or_default())
+    }
+
+    pub fn save_project_filters(&self, project: &Path, filters: ProjectFilters) -> Result<()> {
+        let key = canonical_project_key(project);
+        self.save_project_filters_by_key(&key, filters)
+    }
+
+    pub fn save_project_filters_by_key(&self, key: &str, filters: ProjectFilters) -> Result<()> {
+        let clean = sanitize_project_filters(filters);
+        let mut file = self.load_json::<ProjectFiltersFile>("project_filters.json")?;
+        if clean.is_default() {
+            file.filters.remove(key);
+        } else {
+            file.filters.insert(key.to_string(), clean);
+        }
+        self.save_json("project_filters.json", &file, false)
     }
 
     // --- telemetria e catálogo de modelos --------------------------------------------------
@@ -703,7 +748,7 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::presets::Profile;
-    use crate::rules::Structure;
+    use crate::rules::{Structure, applicable_rules};
 
     fn store() -> (tempfile::TempDir, Storage) {
         let dir = tempfile::tempdir().unwrap();
@@ -864,26 +909,22 @@ mod tests {
         s.add_rule("use pnpm", None).unwrap();
         s.add_rule("only app", Some(&app)).unwrap();
         s.add_rule("only other", Some(&other)).unwrap();
-        assert_eq!(
-            s.rules_for("ws", Some(&app)).unwrap(),
-            ["use pnpm", "only app"]
-        );
-        assert_eq!(
-            s.rules_for("ws", Some(&other)).unwrap(),
-            ["use pnpm", "only other"]
-        );
-        assert_eq!(s.rules_for("ws", None).unwrap(), ["use pnpm"]);
+        let active = |ws: &str, proj: Option<&Path>| {
+            let key = proj.map(canonical_project_key);
+            applicable_rules(&s.rules().unwrap(), ws, key.as_deref())
+        };
+        assert_eq!(active("ws", Some(&app)), ["use pnpm", "only app"]);
+        assert_eq!(active("ws", Some(&other)), ["use pnpm", "only other"]);
+        assert_eq!(active("ws", None), ["use pnpm"]);
         // o mesmo projeto por um caminho equivalente (com `..`) acha as mesmas regras
         let alias = app.join("..").join("app");
-        assert_eq!(
-            s.rules_for("ws", Some(&alias)).unwrap(),
-            ["use pnpm", "only app"]
-        );
-        // remover
-        let id = s.rules().unwrap()[0].id.clone();
-        assert!(s.remove_rule(&id).unwrap());
-        assert!(!s.remove_rule(&id).unwrap());
-        assert_eq!(s.rules_for("ws", Some(&app)).unwrap(), ["only app"]);
+        assert_eq!(active("ws", Some(&alias)), ["use pnpm", "only app"]);
+        // remover via save_rules (mesmo caminho usado em produção)
+        let mut all = s.rules().unwrap();
+        let id = all[0].id.clone();
+        all.retain(|r| r.id != id);
+        s.save_rules(all).unwrap();
+        assert_eq!(active("ws", Some(&app)), ["only app"]);
     }
 
     #[test]
@@ -892,7 +933,7 @@ mod tests {
         let mut r = s.add_rule("off", None).unwrap();
         r.enabled = false;
         s.save_rules(vec![r]).unwrap();
-        assert!(s.rules_for("ws", None).unwrap().is_empty());
+        assert!(applicable_rules(&s.rules().unwrap(), "ws", None).is_empty());
     }
 
     #[test]
@@ -937,10 +978,9 @@ mod tests {
         s.touch_project_at(&a, 500).unwrap();
         assert_eq!(s.projects().unwrap().len(), 3);
         assert!(s.projects().unwrap()[0].pinned);
-        s.forget_project(&c).unwrap();
-        assert_eq!(names(&s), ["alpha", "beta"]);
+        let unknown = project(&d, "delta");
         assert!(matches!(
-            s.set_project_pinned(&c, true),
+            s.set_project_pinned(&unknown, true),
             Err(StorageError::NotFound)
         ));
     }
@@ -997,24 +1037,31 @@ mod tests {
 
     #[test]
     fn quick_library_roundtrips_and_keeps_slots_positional() {
-        use crate::quick::{DeliveryMode, QuickFolder, QuickPrompt, QuickScope, resolve_slots};
+        use crate::quick::{
+            DeliveryMode, QuickFolder, QuickPrompt, QuickScope, assign_slot, resolve_slots,
+        };
         let (_d, s) = store();
         assert!(s.quick().unwrap().prompts.is_empty());
-        s.upsert_quick_folder(QuickFolder::new("f", "Git", 1))
-            .unwrap();
+        let mut lib = s.quick().unwrap();
+        lib.folders.push(QuickFolder::new("f", "Git", 1));
         for (id, slot) in [("a", 4u8), ("b", 5)] {
             let mut p = QuickPrompt::new(id, id, format!("texto {id}"), 1);
             p.pin_slot = Some(slot);
             p.folder_id = Some("f".into());
             p.scope = QuickScope::project("c:/app");
             p.delivery_mode = DeliveryMode::Send;
-            s.upsert_quick_prompt(p).unwrap();
+            lib.prompts.push(p);
+            assign_slot(&mut lib.prompts, id, Some(slot), 1);
         }
+        s.save_quick(lib).unwrap();
         // um novo snippet no slot 4 desafixa só o ocupante anterior
+        let mut lib = s.quick().unwrap();
         let mut c = QuickPrompt::new("c", "c", "x", 1);
         c.pin_slot = Some(4);
         c.scope = QuickScope::project("c:/app");
-        s.upsert_quick_prompt(c).unwrap();
+        lib.prompts.push(c);
+        assign_slot(&mut lib.prompts, "c", Some(4), 2);
+        s.save_quick(lib).unwrap();
         let prompts = s.quick_prompts().unwrap();
         let slots = resolve_slots(&prompts, Some("c:/app"));
         assert_eq!(slots[3].unwrap().id, "c");
@@ -1159,5 +1206,48 @@ mod tests {
             Arc::ptr_eq(&h1, &h2),
             "Storage::history deve reutilizar a mesma conexão"
         );
+    }
+
+    #[test]
+    fn project_filters_roundtrip_and_canonical_key() {
+        let (dir, s) = store();
+        let proj = project(&dir, "my-repo");
+        assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
+
+        let filters = ProjectFilters {
+            always_include: vec![
+                " src/auth/*.rs ".into(),
+                "src/auth/*.rs".into(),
+                "  ".into(),
+                "Cargo.toml".into(),
+            ],
+            exclude_patterns: vec![
+                "*.generated.ts".into(),
+                "# comment".into(),
+                "fixtures/".into(),
+                "fixtures/".into(),
+            ],
+            use_default_excludes: false,
+        };
+        s.save_project_filters(&proj, filters).unwrap();
+
+        let loaded = s.project_filters(&proj).unwrap();
+        assert_eq!(
+            loaded,
+            ProjectFilters {
+                always_include: vec!["src/auth/*.rs".into(), "Cargo.toml".into()],
+                exclude_patterns: vec!["*.generated.ts".into(), "fixtures/".into()],
+                use_default_excludes: false,
+            }
+        );
+        // Persisted under Storage::dir(), never inside the project folder
+        assert!(s.dir().join("project_filters.json").is_file());
+        assert!(!proj.join("project_filters.json").exists());
+
+        // Resetting to defaults removes the key from project_filters.json
+        s.save_project_filters(&proj, ProjectFilters::default())
+            .unwrap();
+        assert!(s.all_project_filters().unwrap().is_empty());
+        assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
     }
 }

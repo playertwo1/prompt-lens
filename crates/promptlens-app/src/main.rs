@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod backend;
+mod cache;
 mod engine;
 mod i18n;
 mod markdown;
@@ -12,10 +13,11 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PromptLens, StartupWarning, bind_keys, capture_selection_enabled,
-    clear_delivered_redacted_files, clear_session_snapshot, close_window, focus_editor,
-    install_rebind_channel, install_tray_label_channel, mode_size, push_startup_warning,
-    set_active_hotkey, set_capture_selection, tray_labels, trim_when_idle,
+    PasteKind, PasteReopenRequest, PromptLens, StartupWarning, bind_keys,
+    capture_selection_enabled, clear_delivered_redacted_files, clear_session_snapshot,
+    close_window, focus_editor, install_paste_reopen_channel, install_rebind_channel,
+    install_tray_label_channel, mode_size, push_startup_warning, set_active_hotkey,
+    set_capture_selection, tray_labels, trim_when_idle,
 };
 use async_channel::Sender;
 use gpui::{
@@ -34,12 +36,18 @@ use std::time::{Duration, Instant};
 struct ComponentsInitialized;
 impl gpui::Global for ComponentsInitialized {}
 
+struct BenchProbe {
+    started: Instant,
+    frame: Sender<Option<f64>>,
+    loaded: Sender<Option<f64>>,
+}
+
 fn open_window(
     cx: &mut App,
     mode: Mode,
     previous: WindowsPasteBack,
     selection: Option<String>,
-    benchmark: Option<(Instant, Sender<Option<f64>>)>,
+    benchmark: Option<BenchProbe>,
 ) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
     if !cx.has_global::<ComponentsInitialized>() {
         gpui_component::init(cx);
@@ -62,7 +70,9 @@ fn open_window(
         move |window, cx| {
             window.set_window_title("PromptLens");
             focus_editor(window, cx);
-            if let Some((started, finished)) = benchmark {
+            let bench_loaded = if let Some(probe) = benchmark {
+                let started = probe.started;
+                let finished = probe.frame;
                 // GPUI calls on_next_frame before drawing/presenting. The second
                 // callback runs after the first frame has been submitted to D3D.
                 window.on_next_frame(move |window, _| {
@@ -70,7 +80,10 @@ fn open_window(
                         let _ = finished.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
                     });
                 });
-            }
+                Some((started, probe.loaded))
+            } else {
+                None
+            };
             let view = cx.new(|cx| {
                 let mut view = PromptLens::new(mode, previous, window, cx);
                 if let Some(text) = &selection {
@@ -80,14 +93,34 @@ fn open_window(
                 view.refocus(window, cx);
                 view
             });
+            if let Some((started, loaded_tx)) = bench_loaded {
+                let st = view.read(cx).st.clone();
+                if st.read(cx).loaded {
+                    let _ = loaded_tx.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
+                } else {
+                    cx.observe(&st, move |st, cx| {
+                        if st.read(cx).loaded {
+                            let _ =
+                                loaded_tx.try_send(Some(started.elapsed().as_secs_f64() * 1_000.));
+                        }
+                    })
+                    .detach();
+                }
+            }
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 if let Some(view) = editor.upgrade() {
-                    let previous = {
+                    let (previous, snapshot) = {
                         let v = view.read(cx);
                         v.save_session(cx);
-                        v.previous
+                        let s = v.st.read(cx);
+                        let snapshot =
+                            (s.loaded && s.backend.is_some()).then(|| s.capture_snapshot());
+                        (v.previous, snapshot)
                     };
+                    if let Some(snapshot) = snapshot {
+                        cache::sync_cached_snapshot(cx, snapshot);
+                    }
                     close_window(window, cx, previous, PasteKind::None);
                 }
                 false
@@ -116,8 +149,13 @@ fn configured_hotkey(text: &str) -> HotkeySpec {
     })
 }
 
+enum LoopEvent {
+    Desktop(DesktopEvent),
+    ReopenPasteFailure(PasteReopenRequest),
+}
+
 async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
-    let (send, events) = async_channel::unbounded();
+    let (send, events) = async_channel::unbounded::<LoopEvent>();
     let (initial_prefs, lang) = cx
         .background_executor()
         .spawn(async move {
@@ -131,7 +169,16 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     tray.on_event({
         let send = send.clone();
         move |event| {
-            let _ = send.try_send(event);
+            let _ = send.try_send(LoopEvent::Desktop(event));
+        }
+    });
+    let reopen_rx = install_paste_reopen_channel();
+    let reopen_task = cx.spawn({
+        let send = send.clone();
+        async move |_cx| {
+            while let Ok(request) = reopen_rx.recv().await {
+                let _ = send.try_send(LoopEvent::ReopenPasteFailure(request));
+            }
         }
     });
     let tray_label_rx = install_tray_label_channel();
@@ -147,7 +194,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     let requested = configured_hotkey(&initial_prefs.hotkey);
     let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
         hotkey.on_open(move |event| {
-            let _ = send.try_send(event);
+            let _ = send.try_send(LoopEvent::Desktop(event));
         });
         // Atalho ocupado por outro programa: cai em Ctrl+Alt+P e avisa na janela.
         let outcome = hotkey.register(&requested)?;
@@ -188,6 +235,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
             error: error.clone(),
         });
     }
+    cx.update(cache::warmup_backend);
     if tray_only {
         trim_when_idle(cx).await;
     }
@@ -203,62 +251,103 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     }
 
     while let Ok(event) = events.recv().await {
-        let (target, toggle, mini) = match event {
-            DesktopEvent::Open(target) => (target, false, false),
-            DesktopEvent::ToggleMode(target) => (target, true, false),
-            DesktopEvent::Mini(target) => (target, false, true),
-            DesktopEvent::Exit => break,
-        };
-        // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
-        // Precisa rodar antes de o PromptLens tomar o foco.
-        let selection = if !toggle && !mini && capture_selection_enabled() {
-            cx.background_executor()
-                .spawn(async move { target.capture_selected_text() })
-                .await
-        } else {
-            None
-        };
-        if let Some(open) = handle
-            && open
-                .update(cx, |root, window, cx| {
-                    focus_editor(window, cx);
-                    let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
-                    view.update(cx, |view, cx| {
-                        view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
-                        if target.validate_target().is_ok() {
-                            view.previous = target;
-                        }
-                        if let Some(text) = &selection {
-                            view.set_captured_selection(text, window, cx);
-                        }
-                        if mini {
-                            view.set_mode(Mode::Mini, window, cx);
-                        } else if toggle {
-                            view.toggle_mode(window, cx);
-                        } else {
-                            view.focus_composer(window, cx);
-                        }
-                    });
-                })
-                .is_ok()
-        {
-            continue;
-        }
-        let mode = if mini {
-            Mode::Mini
-        } else if toggle {
-            Mode::Workbench
-        } else {
-            Mode::Floating
-        };
-        let task = cx.update(|cx| open_window(cx, mode, target, selection, None));
-        match task.await {
-            Ok(open) => handle = Some(open),
-            Err(error) => eprintln!("PromptLens: {error}"),
+        match event {
+            LoopEvent::ReopenPasteFailure(request) => {
+                // Não captura seleção (Ctrl+C) para preservar o prompt já copiado no clipboard.
+                let reason = request.reason.clone();
+                if let Some(open) = handle
+                    && open
+                        .update(cx, |root, window, cx| {
+                            focus_editor(window, cx);
+                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
+                            view.update(cx, |view, cx| {
+                                if request.previous.validate_target().is_ok() {
+                                    view.previous = request.previous;
+                                }
+                                view.st.update(cx, |s, cx| {
+                                    s.paste_recovery = Some(reason.clone());
+                                    s.paste_manual_retry_only = true;
+                                    cx.notify();
+                                });
+                                view.refocus(window, cx);
+                            });
+                        })
+                        .is_ok()
+                {
+                    continue;
+                }
+                let task =
+                    cx.update(|cx| open_window(cx, request.mode, request.previous, None, None));
+                match task.await {
+                    Ok(open) => handle = Some(open),
+                    Err(error) => eprintln!("PromptLens: {error}"),
+                }
+                continue;
+            }
+            LoopEvent::Desktop(desktop_event) => {
+                let (target, toggle, mini) = match desktop_event {
+                    DesktopEvent::Open(target) => (target, false, false),
+                    DesktopEvent::ToggleMode(target) => (target, true, false),
+                    DesktopEvent::Mini(target) => (target, false, true),
+                    DesktopEvent::Exit => break,
+                };
+                // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
+                // Precisa rodar antes de o PromptLens tomar o foco.
+                let selection = if !toggle && !mini && capture_selection_enabled() {
+                    cx.background_executor()
+                        .spawn(async move { target.capture_selected_text() })
+                        .await
+                } else {
+                    None
+                };
+                if let Some(open) = handle
+                    && open
+                        .update(cx, |root, window, cx| {
+                            focus_editor(window, cx);
+                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
+                            view.update(cx, |view, cx| {
+                                view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
+                                if target.validate_target().is_ok() {
+                                    view.previous = target;
+                                }
+                                if let Some(text) = &selection {
+                                    view.set_captured_selection(text, window, cx);
+                                }
+                                if mini {
+                                    view.set_mode(Mode::Mini, window, cx);
+                                } else if toggle {
+                                    view.toggle_mode(window, cx);
+                                } else {
+                                    view.focus_composer(window, cx);
+                                }
+                            });
+                        })
+                        .is_ok()
+                {
+                    continue;
+                }
+                let mode = if mini {
+                    Mode::Mini
+                } else if toggle {
+                    Mode::Workbench
+                } else {
+                    Mode::Floating
+                };
+                let task = cx.update(|cx| open_window(cx, mode, target, selection, None));
+                match task.await {
+                    Ok(open) => handle = Some(open),
+                    Err(error) => eprintln!("PromptLens: {error}"),
+                }
+            }
         }
     }
+    cx.update(|cx| {
+        cache::clear_process_cache(cx);
+        theme::Fonts::clear_cache(cx);
+    });
     clear_session_snapshot();
     clear_delivered_redacted_files();
+    drop(reopen_task);
     drop(tray_label_task);
     drop(rebind_task);
     drop(hotkey);
@@ -268,16 +357,23 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
 
 async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
     let mut samples = Vec::new();
+    let mut loaded_samples = Vec::new();
     for cycle in 1..=5 {
         trim_when_idle(cx).await;
-        let (finished, rendered) = async_channel::bounded(1);
+        let (frame_tx, rendered) = async_channel::bounded(1);
+        let (loaded_tx, loaded_rx) = async_channel::bounded(1);
+        let started = Instant::now();
         let task = cx.update(|cx| {
             open_window(
                 cx,
                 Mode::Floating,
                 WindowsPasteBack::capture(),
                 None,
-                Some((Instant::now(), finished.clone())),
+                Some(BenchProbe {
+                    started,
+                    frame: frame_tx.clone(),
+                    loaded: loaded_tx.clone(),
+                }),
             )
         });
         let window = task.await.map_err(|e| e.to_string())?;
@@ -285,24 +381,36 @@ async fn bench_open(cx: &mut AsyncApp) -> Result<(), String> {
             let timer = cx.background_executor().timer(Duration::from_secs(5));
             async move {
                 timer.await;
-                let _ = finished.try_send(None);
+                let _ = frame_tx.try_send(None);
+                let _ = loaded_tx.try_send(None);
             }
         });
         let sample = rendered.recv().await.ok().flatten();
+        let loaded_sample = loaded_rx.recv().await.ok().flatten();
         drop(timeout);
         window
             .update(cx, |_, window, _| window.remove_window())
             .map_err(|e| e.to_string())?;
         let ms = sample.ok_or_else(|| format!("ciclo {cycle}: nenhum frame em 5 s"))?;
+        let loaded_ms =
+            loaded_sample.ok_or_else(|| format!("ciclo {cycle}: estado não carregou em 5 s"))?;
         println!("open-{cycle}-ms={ms:.3}");
+        println!("loaded-{cycle}-ms={loaded_ms:.3}");
         samples.push(ms);
+        loaded_samples.push(loaded_ms);
     }
     samples.sort_by(f64::total_cmp);
+    loaded_samples.sort_by(f64::total_cmp);
     println!("median-open-ms={:.3}", samples[2]);
+    println!("median-loaded-ms={:.3}", loaded_samples[2]);
     Ok(())
 }
 
 fn main() -> std::process::ExitCode {
+    promptlens_core::cli_runner::set_registry_path_provider(
+        promptlens_platform::windows::registry_path_values,
+    );
+
     let mut tray_only = false;
     let mut benchmark = false;
     for arg in std::env::args().skip(1) {

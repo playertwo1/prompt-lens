@@ -6,7 +6,9 @@
 use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::ParsedMarkdown;
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Enhanced, Mode, Phase, QuickSel, StateEvent, Tab, UndoEntry};
+use crate::state::{
+    AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
+};
 use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
@@ -22,10 +24,12 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
+use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
+use promptlens_core::quick::QuickScopeFilter;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
-use promptlens_platform::terminal::{CliAgent, LaunchRequest};
+use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
@@ -110,6 +114,7 @@ actions!(
         PasteToPrevious,
         ToggleSkills,
         ToggleProjects,
+        ToggleQuickPrompts,
         ToggleLevel,
         ToggleStyles,
         AddFolder,
@@ -120,10 +125,27 @@ actions!(
     ]
 );
 
-// Slots fixos 1–8 do Quick Prompts (`Ctrl+1..8`).
+// Slots fixos 1–8 do Quick Prompts (`Ctrl+1..8` e `Ctrl+Shift+1..8` para Append).
 actions!(
     promptlens_quick,
-    [Slot1, Slot2, Slot3, Slot4, Slot5, Slot6, Slot7, Slot8]
+    [
+        Slot1,
+        Slot2,
+        Slot3,
+        Slot4,
+        Slot5,
+        Slot6,
+        Slot7,
+        Slot8,
+        SlotAppend1,
+        SlotAppend2,
+        SlotAppend3,
+        SlotAppend4,
+        SlotAppend5,
+        SlotAppend6,
+        SlotAppend7,
+        SlotAppend8
+    ]
 );
 
 // Abas do Workbench (`Alt+1..6`), sem conflito com `Ctrl+1..8`.
@@ -180,6 +202,9 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if !s.attachments.is_empty() {
         h += 30.0;
     }
+    if s.paste_recovery.is_some() {
+        h += 52.0;
+    }
     if s.context.len() > 3 {
         h += 28.0;
     }
@@ -196,6 +221,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-o", AddFolder, Some(ctx)),
             KeyBinding::new("ctrl-t", OpenTerminal, Some(ctx)),
             KeyBinding::new("ctrl-p", ToggleProjects, Some(ctx)),
+            KeyBinding::new("ctrl-k", ToggleQuickPrompts, Some(ctx)),
             KeyBinding::new("ctrl-shift-s", ToggleStyles, Some(ctx)),
             KeyBinding::new("ctrl-l", ToggleLevel, Some(ctx)),
             KeyBinding::new("ctrl-shift-e", ToggleMode, Some(ctx)),
@@ -209,6 +235,14 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-6", Slot6, Some(ctx)),
             KeyBinding::new("ctrl-7", Slot7, Some(ctx)),
             KeyBinding::new("ctrl-8", Slot8, Some(ctx)),
+            KeyBinding::new("ctrl-shift-1", SlotAppend1, Some(ctx)),
+            KeyBinding::new("ctrl-shift-2", SlotAppend2, Some(ctx)),
+            KeyBinding::new("ctrl-shift-3", SlotAppend3, Some(ctx)),
+            KeyBinding::new("ctrl-shift-4", SlotAppend4, Some(ctx)),
+            KeyBinding::new("ctrl-shift-5", SlotAppend5, Some(ctx)),
+            KeyBinding::new("ctrl-shift-6", SlotAppend6, Some(ctx)),
+            KeyBinding::new("ctrl-shift-7", SlotAppend7, Some(ctx)),
+            KeyBinding::new("ctrl-shift-8", SlotAppend8, Some(ctx)),
             KeyBinding::new("alt-1", Tab1, Some(ctx)),
             KeyBinding::new("alt-2", Tab2, Some(ctx)),
             KeyBinding::new("alt-3", Tab3, Some(ctx)),
@@ -288,7 +322,8 @@ pub fn has_unsaved_draft_edits(
     editing_draft && result_text != Some(draft_text)
 }
 
-/// Snapshot volátil em memória preservado ao fechar sem entrega (`PasteKind::None`).
+/// Snapshot volátil em memória preservado ao fechar sem entrega (`PasteKind::None`)
+/// ou durante o fechamento de `PasteKind::Paste` até a confirmação da colagem.
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub composer: String,
@@ -300,6 +335,8 @@ pub struct SessionSnapshot {
     pub result: Option<Enhanced>,
     pub phase: Phase,
     pub undo: Vec<UndoEntry>,
+    pub paste_recovery: Option<PasteFailureReason>,
+    pub manual_retry_only: bool,
 }
 
 static SESSION_SNAPSHOT: std::sync::Mutex<Option<SessionSnapshot>> = std::sync::Mutex::new(None);
@@ -307,6 +344,15 @@ static SESSION_SNAPSHOT: std::sync::Mutex<Option<SessionSnapshot>> = std::sync::
 pub fn save_session_snapshot(snapshot: SessionSnapshot) {
     if let Ok(mut slot) = SESSION_SNAPSHOT.lock() {
         *slot = Some(snapshot);
+    }
+}
+
+pub fn mark_session_snapshot_paste_failure(reason: PasteFailureReason) {
+    if let Ok(mut slot) = SESSION_SNAPSHOT.lock()
+        && let Some(snap) = slot.as_mut()
+    {
+        snap.paste_recovery = Some(reason);
+        snap.manual_retry_only = true;
     }
 }
 
@@ -339,6 +385,7 @@ pub fn clear_delivered_redacted_files() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pop {
     Projects,
+    QuickPrompts,
     Level,
     Skills,
     Cli,
@@ -347,6 +394,7 @@ pub enum Pop {
     Structure,
     HistoryProject,
     HistoryModel,
+    PinFile,
     Model,
 }
 
@@ -393,6 +441,10 @@ pub struct Inputs {
     pub composer: Entity<TextareaState>,
     pub draft: Entity<TextareaState>,
     pub project_filter: Entity<InputState>,
+    pub pin_file_query: Entity<InputState>,
+    pub exclude_glob: Entity<InputState>,
+    pub quick_search: Entity<InputState>,
+    pub quick_library_search: Entity<InputState>,
     pub history_search: Entity<InputState>,
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
@@ -422,6 +474,7 @@ pub enum PasteKind {
     None,
     Paste {
         mode: PasteMode,
+        window_mode: Mode,
         backup: Option<ClipboardBackup>,
     },
 }
@@ -431,6 +484,35 @@ const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
     let backup = backup?;
     (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
+}
+
+/// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
+#[derive(Clone)]
+pub struct PasteReopenRequest {
+    pub mode: Mode,
+    pub previous: WindowsPasteBack,
+    pub reason: PasteFailureReason,
+}
+
+static PASTE_REOPEN_TX: std::sync::Mutex<Option<async_channel::Sender<PasteReopenRequest>>> =
+    std::sync::Mutex::new(None);
+
+/// Abre o canal de reabertura por falha de colagem; chamado uma vez por `desktop()`.
+pub fn install_paste_reopen_channel() -> async_channel::Receiver<PasteReopenRequest> {
+    let (send, receive) = async_channel::unbounded();
+    if let Ok(mut slot) = PASTE_REOPEN_TX.lock() {
+        *slot = Some(send);
+    }
+    receive
+}
+
+/// Solicita ao loop principal a reabertura da janela com a sessão salva.
+pub fn request_paste_reopen(request: PasteReopenRequest) -> bool {
+    PASTE_REOPEN_TX
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().cloned())
+        .is_some_and(|sender| sender.try_send(request).is_ok())
 }
 
 /// Avisos que nascem fora da janela (antes do idioma salvo carregar) e são formatados após `Loaded`.
@@ -598,15 +680,19 @@ pub struct PromptLens {
     pub pop: Option<Pop>,
     pub pop_anchor: Option<Point<Pixels>>,
     pub style_query: String,
+    pub quick_pop_scope: QuickScopeFilter,
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub compare_previous: bool,
     pub comparing: bool,
+    pub filters_open: bool,
+    pub context_strip_expanded: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
     pub focus: FocusRegistry,
     pub editing_draft: bool,
     pub inspect: bool,
+    pub inspect_dropped: bool,
     pub rule_edit: Option<RuleEdit>,
     pub struct_edit: Option<StructEdit>,
     pub quick_edit: Option<QuickEdit>,
@@ -679,6 +765,10 @@ impl PromptLens {
             composer,
             draft: textarea(window, cx, "", (8, 16)),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
+            pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
+            exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
+            quick_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
+            quick_library_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
             rule_body: textarea(window, cx, &lang.t("rules.placeholder"), (6, 12)),
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
@@ -696,7 +786,7 @@ impl PromptLens {
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
         };
-        let fonts = Fonts::detect(cx);
+        let fonts = Fonts::cached(cx);
         let mut subs = Vec::new();
         subs.push(cx.observe(&st, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
@@ -758,6 +848,56 @@ impl PromptLens {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &inp.pin_file_query,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.quick_search,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.pop_sel = 0;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.exclude_glob,
+            window,
+            |this, state, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    }
+                ) {
+                    let pattern = state.read(cx).value().to_string();
+                    if !pattern.trim().is_empty() {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.add_exclude_pattern(pattern, prompt, cx));
+                        state.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.quick_library_search,
+            window,
+            |_this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         // Digitar em um campo apaga o erro inline dele.
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
@@ -803,15 +943,19 @@ impl PromptLens {
             pop: None,
             pop_anchor: None,
             style_query: String::new(),
+            quick_pop_scope: QuickScopeFilter::All,
             quick_form: None,
             compare_previous: false,
             comparing: false,
+            filters_open: false,
+            context_strip_expanded: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
             focus: FocusRegistry::new(),
             editing_draft: false,
             inspect: false,
+            inspect_dropped: false,
             rule_edit: None,
             struct_edit: None,
             quick_edit: None,
@@ -843,9 +987,16 @@ impl PromptLens {
                 s.result = snap.result;
                 s.phase = snap.phase;
                 s.undo = snap.undo;
+                s.paste_recovery = snap.paste_recovery;
+                s.paste_manual_retry_only = snap.manual_retry_only;
             });
         }
-        st.update(cx, |s, cx| s.load(cx));
+        let initial_prompt = this.composer_text(cx);
+        st.update(cx, |s, cx| s.load(initial_prompt, cx));
+        if st.read(cx).loaded {
+            this.fill_settings_inputs(window, cx);
+            this.sync_placeholders(window, cx);
+        }
         this.sync_theme(window, cx);
         apply_min_size(mode, window);
         if mode == Mode::Mini {
@@ -885,6 +1036,18 @@ impl PromptLens {
         });
         self.inp.project_filter.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_search"), window, cx)
+        });
+        self.inp.pin_file_query.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.pin_file_placeholder"), window, cx)
+        });
+        self.inp.exclude_glob.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.exclude_glob_placeholder"), window, cx)
+        });
+        self.inp.quick_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
+        });
+        self.inp.quick_library_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
         });
         self.inp.history_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.search_history"), window, cx)
@@ -999,11 +1162,23 @@ impl PromptLens {
             result,
             phase,
             undo: s.undo.clone(),
+            paste_recovery: s.paste_recovery.clone(),
+            manual_retry_only: s.paste_manual_retry_only,
         }
     }
 
     pub fn save_session(&self, cx: &App) {
         save_session_snapshot(self.capture_session_snapshot(cx));
+    }
+
+    pub fn sync_process_cache(&self, cx: &mut App) {
+        let snapshot = {
+            let s = self.st.read(cx);
+            (s.loaded && s.backend.is_some()).then(|| s.capture_snapshot())
+        };
+        if let Some(snapshot) = snapshot {
+            crate::cache::sync_cached_snapshot(cx, snapshot);
+        }
     }
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1077,9 +1252,7 @@ impl PromptLens {
     pub fn open_workbench_at(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| {
             s.tab = tab;
-            if tab == Tab::History {
-                s.search_history(cx);
-            }
+            s.on_tab_entered(tab, cx);
             cx.notify();
         });
         self.set_mode(Mode::Workbench, window, cx);
@@ -1305,19 +1478,24 @@ impl PromptLens {
         }
     }
 
-    /// `Ctrl+1..8` só dispara na tela principal (nunca durante uma edição ou melhoria).
-    pub fn run_slot_shortcut(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// `Ctrl+1..8` (`append = false`) e `Ctrl+Shift+1..8` (`append = true`) só disparam na tela
+    /// principal (nunca durante uma edição ou melhoria).
+    pub fn run_slot_shortcut(
+        &mut self,
+        n: usize,
+        append: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.focus_scope(cx) == FocusScope::Main {
-            self.run_slot(n, false, window, cx);
+            self.run_slot(n, append, window, cx);
         }
     }
 
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| {
             s.tab = tab;
-            if tab == Tab::History {
-                s.search_history(cx);
-            }
+            s.on_tab_entered(tab, cx);
             cx.notify();
         });
         self.pop = None;
@@ -1363,14 +1541,50 @@ impl PromptLens {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
-        if pop == Pop::Projects {
+        if pop == Pop::QuickPrompts {
             self.inp
+                .quick_search
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
+        self.focus_pop_container(pop, window, cx);
+        cx.notify();
+    }
+
+    fn focus_pop_container(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
+        if pop == Pop::Projects {
+            if !self
+                .inp
                 .project_filter
-                .update(cx, |input, cx| input.focus(window, cx));
-        } else {
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                self.inp
+                    .project_filter
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        } else if pop == Pop::PinFile {
+            self.st
+                .update(cx, |s, cx| s.load_project_files_if_needed(cx));
+            self.inp.pin_file_query.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+                input.focus(window, cx);
+            });
+        } else if pop == Pop::QuickPrompts {
+            if !self
+                .inp
+                .quick_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                self.inp
+                    .quick_search
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        } else if !self.overlay_focus.is_focused(window) {
             self.overlay_focus.focus(window, cx);
         }
-        cx.notify();
     }
 
     pub fn close_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1451,6 +1665,7 @@ impl PromptLens {
             }
             EscapeAction::CloseWindow => {
                 self.save_session(cx);
+                self.sync_process_cache(cx);
                 close_window(window, cx, self.previous, PasteKind::None)
             }
             EscapeAction::None => {}
@@ -1711,15 +1926,29 @@ impl PromptLens {
                 self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             }
             Ok((false, backup)) => {
-                let guards = self
-                    .st
-                    .read(cx)
-                    .result
-                    .as_ref()
-                    .map(|r| r.redacted_files.clone())
-                    .unwrap_or_default();
+                let (window_mode, guards) = self.st.update(cx, |s, _| {
+                    s.paste_recovery = None;
+                    s.paste_manual_retry_only = false;
+                    let guards = s
+                        .result
+                        .as_ref()
+                        .map(|r| r.redacted_files.clone())
+                        .unwrap_or_default();
+                    (s.mode, guards)
+                });
+                self.save_session(cx);
                 retain_delivered_redacted_files(guards);
-                close_window(window, cx, self.previous, PasteKind::Paste { mode, backup });
+                self.sync_process_cache(cx);
+                close_window(
+                    window,
+                    cx,
+                    self.previous,
+                    PasteKind::Paste {
+                        mode,
+                        window_mode,
+                        backup,
+                    },
+                );
             }
             Err(error) => {
                 let msg = trx(
@@ -1736,7 +1965,7 @@ impl PromptLens {
 
     /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
     /// o agente escolhido. Nunca pressiona Enter por você.
-    pub fn launch_cli(&mut self, binary: Option<String>, cx: &mut Context<Self>) {
+    pub fn launch_cli(&mut self, kind: Option<CliKind>, cx: &mut Context<Self>) {
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1749,15 +1978,21 @@ impl PromptLens {
                 s.prefs.cli_template.clone(),
             )
         };
-        let agent = match binary.as_deref() {
-            Some(name) => CliAgent::from_binary(name),
-            None => None,
-        }
-        .or_else(|| (!template.trim().is_empty()).then(|| CliAgent::Custom(template.clone())));
+        let target = kind
+            .and_then(|k| {
+                k.binary().map(|binary| LaunchTarget::Binary {
+                    binary: binary.to_string(),
+                    prompt_flag: k.interactive_prompt_flag().map(str::to_string),
+                })
+            })
+            .or_else(|| {
+                (!template.trim().is_empty())
+                    .then(|| LaunchTarget::CustomTemplate(template.clone()))
+            });
         // Sem CLI escolhida e sem template: só abre o terminal (o prompt está no clipboard).
         let request = LaunchRequest {
             dir,
-            agent,
+            target,
             terminal,
             prompt: text,
         };
@@ -1866,16 +2101,41 @@ impl PromptLens {
         match key {
             "down" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + 1) % count;
+                self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
             "up" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + count - 1) % count;
+                self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
-            "enter" if no_mods => {
+            "enter"
+                if no_mods
+                    && should_capture_popover_enter(
+                        pop,
+                        self.overlay_focus.is_focused(window),
+                        self.inp
+                            .project_filter
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                        self.inp
+                            .quick_search
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                    ) =>
+            {
                 cx.stop_propagation();
                 if count > 0 {
-                    crate::views::shared::pop_apply(self, pop, self.pop_sel, window, cx);
+                    crate::views::shared::pop_apply_with_shift(
+                        self,
+                        pop,
+                        self.pop_sel,
+                        event.keystroke.modifiers.shift,
+                        window,
+                        cx,
+                    );
                 }
             }
             "1" | "2" | "3" | "4" | "5" if pop == Pop::Level && no_mods => {
@@ -1945,7 +2205,7 @@ impl Render for PromptLens {
             Mode::Workbench => workbench::render(self, &ui, window, cx),
             Mode::Mini => mini::render(self, &ui, window, cx),
         };
-        let quick_form = crate::views::quick::form_overlay(self, &ui, cx);
+        let quick_form = crate::views::quick::form_overlay(self, &ui, window.viewport_size(), cx);
         self.focus.prune();
         div()
             .id("promptlens-root")
@@ -1986,6 +2246,17 @@ impl Render for PromptLens {
                     FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
                 ) {
                     this.open_pop(Pop::Projects, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleQuickPrompts, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    if this.st.read(cx).mini_collapsed {
+                        this.mini_expand(window, cx);
+                    }
+                    this.open_pop(Pop::QuickPrompts, window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| {
@@ -2052,30 +2323,54 @@ impl Render for PromptLens {
                     this.open_pop(Pop::Model, window, cx);
                 }
             }))
-            .capture_action(
-                cx.listener(|this, _: &Slot1, window, cx| this.run_slot_shortcut(1, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot2, window, cx| this.run_slot_shortcut(2, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot3, window, cx| this.run_slot_shortcut(3, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot4, window, cx| this.run_slot_shortcut(4, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot5, window, cx| this.run_slot_shortcut(5, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot6, window, cx| this.run_slot_shortcut(6, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot7, window, cx| this.run_slot_shortcut(7, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &Slot8, window, cx| this.run_slot_shortcut(8, window, cx)),
-            )
+            .capture_action(cx.listener(|this, _: &Slot1, window, cx| {
+                this.run_slot_shortcut(1, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot2, window, cx| {
+                this.run_slot_shortcut(2, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot3, window, cx| {
+                this.run_slot_shortcut(3, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot4, window, cx| {
+                this.run_slot_shortcut(4, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot5, window, cx| {
+                this.run_slot_shortcut(5, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot6, window, cx| {
+                this.run_slot_shortcut(6, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot7, window, cx| {
+                this.run_slot_shortcut(7, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot8, window, cx| {
+                this.run_slot_shortcut(8, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend1, window, cx| {
+                this.run_slot_shortcut(1, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend2, window, cx| {
+                this.run_slot_shortcut(2, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend3, window, cx| {
+                this.run_slot_shortcut(3, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend4, window, cx| {
+                this.run_slot_shortcut(4, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend5, window, cx| {
+                this.run_slot_shortcut(5, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend6, window, cx| {
+                this.run_slot_shortcut(6, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend7, window, cx| {
+                this.run_slot_shortcut(7, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend8, window, cx| {
+                this.run_slot_shortcut(8, true, window, cx)
+            }))
             .capture_action(cx.listener(|this, _: &Tab1, window, cx| {
                 this.switch_workbench_tab(Tab::Improve, window, cx)
             }))
@@ -2150,45 +2445,77 @@ pub fn focus_editor(window: &Window, cx: &mut App) {
     }
 }
 
+fn finalize_paste_outcome(
+    outcome: Result<(), PasteFailureReason>,
+    window_mode: Mode,
+    previous: WindowsPasteBack,
+) -> bool {
+    match outcome {
+        Ok(()) => {
+            clear_session_snapshot();
+            true
+        }
+        Err(reason) => {
+            eprintln!("PromptLens: {}", reason.message(Lang::PtBr));
+            mark_session_snapshot_paste_failure(reason.clone());
+            let _ = request_paste_reopen(PasteReopenRequest {
+                mode: window_mode,
+                previous,
+                reason,
+            });
+            false
+        }
+    }
+}
+
 pub fn close_window(
     window: &mut Window,
     cx: &mut App,
     previous: WindowsPasteBack,
     paste: PasteKind,
 ) {
-    if matches!(paste, PasteKind::Paste { .. }) {
-        clear_session_snapshot();
-    }
     window.remove_window();
     cx.spawn(async move |cx| {
         // Resume after GPUI has removed the native window.
-        if let Err(error) = previous.restore_focus() {
-            if !matches!(paste, PasteKind::None) {
-                eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
+        let mut reopened = false;
+        match paste {
+            PasteKind::None => {
+                let _ = previous.restore_focus();
             }
-        } else if let PasteKind::Paste { mode, backup } = paste {
-            // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !(previous.is_foreground() && paste_keys_released()) && Instant::now() < deadline
-            {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-            }
-            // An external GUI thread can receive WM_SETFOCUS after Win32 reports
-            // its top-level HWND as foreground. Let activation finish before pasting.
-            cx.background_executor()
-                .timer(Duration::from_millis(40))
-                .await;
-            let result = if !previous.is_foreground() {
-                Err("a janela anterior não recebeu foco a tempo".into())
-            } else if paste_keys_released() {
-                previous.paste_clipboard_with(mode)
-            } else {
-                Err("as teclas do atalho permaneceram pressionadas".into())
-            };
-            match result {
-                Ok(()) => {
+            PasteKind::Paste {
+                mode,
+                window_mode,
+                backup,
+            } => {
+                let outcome = match previous.restore_focus() {
+                    Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
+                    Ok(()) => {
+                        // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while !(previous.is_foreground() && paste_keys_released())
+                            && Instant::now() < deadline
+                        {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(10))
+                                .await;
+                        }
+                        // An external GUI thread can receive WM_SETFOCUS after Win32 reports
+                        // its top-level HWND as foreground. Let activation finish before pasting.
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                        if !previous.is_foreground() {
+                            Err(PasteFailureReason::FocusTimeout)
+                        } else if !paste_keys_released() {
+                            Err(PasteFailureReason::KeysStillPressed)
+                        } else {
+                            previous
+                                .paste_clipboard_with(mode)
+                                .map_err(PasteFailureReason::PasteCommand)
+                        }
+                    }
+                };
+                if finalize_paste_outcome(outcome, window_mode, previous) {
                     if let Some(backup) = backup {
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
@@ -2202,13 +2529,14 @@ pub fn close_window(
                             );
                         }
                     }
-                }
-                Err(error) => {
-                    eprintln!("PromptLens: {error}. O texto permanece na área de transferência.");
+                } else {
+                    reopened = true;
                 }
             }
         }
-        trim_when_idle(cx).await;
+        if !reopened {
+            trim_when_idle(cx).await;
+        }
     })
     .detach();
 }
@@ -2286,10 +2614,24 @@ fn escape_action(
     }
 }
 
+fn should_capture_popover_enter(
+    pop: Pop,
+    overlay_focused: bool,
+    project_filter_focused: bool,
+    quick_search_focused: bool,
+) -> bool {
+    overlay_focused
+        || (pop == Pop::Projects && project_filter_focused)
+        || (pop == Pop::QuickPrompts && quick_search_focused)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use promptlens_core::quick::{QuickPrompt, QuickScope};
+
+    // `SESSION_SNAPSHOT` é global. Estes testes correm no mesmo processo.
+    static SNAPSHOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn floating_height_scales_with_content_and_clamps_to_max() {
@@ -2418,6 +2760,8 @@ mod tests {
             redactions: Vec::new(),
             notes: Vec::new(),
             redacted_files: Vec::new(),
+            truncated: false,
+            dropped_attachments: Vec::new(),
         });
         state.phase = Phase::Failed("HTTP 429".into());
         let visible = state.visible_result().map(|r| r.text.as_str());
@@ -2480,6 +2824,9 @@ mod tests {
 
     #[test]
     fn session_snapshot_roundtrip_and_clear() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         clear_session_snapshot();
         assert!(take_session_snapshot().is_none());
         save_session_snapshot(SessionSnapshot {
@@ -2492,11 +2839,153 @@ mod tests {
             result: None,
             phase: Phase::Idle,
             undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
         });
         let taken = take_session_snapshot().expect("snapshot should be stored");
         assert_eq!(taken.composer, "draft idea");
         assert!(taken.excluded.contains("ctx-1"));
+        assert!(taken.paste_recovery.is_none());
+        assert!(!taken.manual_retry_only);
         assert!(take_session_snapshot().is_none());
+    }
+
+    #[test]
+    fn popover_capture_enter_only_runs_for_overlay_or_filter_focus() {
+        assert!(should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            true,
+            false
+        ));
+        assert!(should_capture_popover_enter(
+            Pop::Projects,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            false,
+            true
+        ));
+
+        assert!(should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            false,
+            true
+        ));
+        assert!(should_capture_popover_enter(
+            Pop::QuickPrompts,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            true,
+            false
+        ));
+
+        assert!(should_capture_popover_enter(Pop::Level, true, false, false));
+        assert!(!should_capture_popover_enter(
+            Pop::Level,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Level,
+            false,
+            true,
+            false
+        ));
+
+        assert!(should_capture_popover_enter(Pop::Cli, true, false, false));
+        assert!(!should_capture_popover_enter(Pop::Cli, false, false, false));
+    }
+
+    #[test]
+    fn paste_failure_preserves_snapshot_and_requests_reopen_while_success_clears() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let rx = install_paste_reopen_channel();
+        let sample_snapshot = || SessionSnapshot {
+            composer: "draft idea".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: Some(Enhanced {
+                text: "enhanced output".into(),
+                original: "draft idea".into(),
+                model: "Claude".into(),
+                profile_id: None,
+                ms: 100,
+                bypassed: false,
+                truncated: false,
+                quick: QuickSel::Auto,
+                fell_back: None,
+                secrets: 0,
+                masked_labels: Vec::new(),
+                redactions: Vec::new(),
+                notes: Vec::new(),
+                redacted_files: Vec::new(),
+                dropped_attachments: Vec::new(),
+            }),
+            phase: Phase::Done,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        };
+
+        // Failure path: snapshot stays intact, marked manual_retry_only with reason, and emits reopen.
+        save_session_snapshot(sample_snapshot());
+        assert!(!finalize_paste_outcome(
+            Err(PasteFailureReason::FocusTimeout),
+            Mode::Floating,
+            WindowsPasteBack::capture(),
+        ));
+        let req = rx.try_recv().expect("reopen request should be queued");
+        assert_eq!(req.mode, Mode::Floating);
+        assert_eq!(req.reason, PasteFailureReason::FocusTimeout);
+        let restored = take_session_snapshot().expect("snapshot must remain intact after failure");
+        assert_eq!(
+            restored.paste_recovery,
+            Some(PasteFailureReason::FocusTimeout)
+        );
+        assert!(restored.manual_retry_only);
+        assert_eq!(
+            restored.result.as_ref().map(|r| r.text.as_str()),
+            Some("enhanced output")
+        );
+
+        // Success path: clears snapshot and emits no reopen request.
+        save_session_snapshot(sample_snapshot());
+        assert!(finalize_paste_outcome(
+            Ok(()),
+            Mode::Workbench,
+            WindowsPasteBack::capture(),
+        ));
+        assert!(take_session_snapshot().is_none());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

@@ -3,11 +3,12 @@
 //! O `Completer` é um trait para que a cadeia seja testável sem rede nem processos:
 //! [`DefaultCompleter`] fala HTTP (`providers`) ou executa o CLI (`cli_runner`).
 
-use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable_async, run_cli};
+use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable_async, run_cli_streaming};
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::presets::{Profile, ProviderKind, needs_key};
 use crate::providers::{ApiConfig, ImageData, build_client, complete_cancellable};
+pub use crate::stream::{CompletionOutput, StreamEvent, StreamSender};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -44,19 +45,23 @@ pub trait Completer: Send + Sync {
         req: &'a CompletionRequest,
         limit: Duration,
         cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<String, LlmError>>;
+        stream: Option<&'a StreamSender>,
+    ) -> BoxFuture<'a, Result<CompletionOutput, LlmError>>;
 }
 
 /// HTTP para perfis de API e processo para perfis de CLI.
+#[derive(Clone)]
 pub struct DefaultCompleter {
     client: reqwest::Client,
 }
 
 impl DefaultCompleter {
     pub fn new() -> Result<Self, LlmError> {
-        Ok(Self {
-            client: build_client()?,
-        })
+        Ok(Self::with_client(build_client()?))
+    }
+
+    pub fn with_client(client: reqwest::Client) -> Self {
+        Self { client }
     }
 }
 
@@ -68,7 +73,8 @@ impl Completer for DefaultCompleter {
         req: &'a CompletionRequest,
         limit: Duration,
         cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<String, LlmError>> {
+        stream: Option<&'a StreamSender>,
+    ) -> BoxFuture<'a, Result<CompletionOutput, LlmError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
@@ -95,7 +101,8 @@ impl Completer for DefaultCompleter {
                     image_paths: req.image_paths.clone(),
                     timeout: limit,
                 };
-                return run_cli(&cfg, &req.system, &req.user, cancel).await;
+                let text = run_cli_streaming(&cfg, &req.system, &req.user, cancel, stream).await?;
+                return Ok(CompletionOutput::complete(text));
             }
             let cfg = ApiConfig::from_profile(profile, key.map(str::to_string));
             complete_cancellable(
@@ -106,6 +113,7 @@ impl Completer for DefaultCompleter {
                 &req.images,
                 limit,
                 cancel,
+                stream,
             )
             .await
         })
@@ -246,6 +254,7 @@ pub struct Attempt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainSuccess {
     pub text: String,
+    pub truncated: bool,
     pub profile_id: String,
     pub model: String,
     pub ms: u64,
@@ -274,10 +283,12 @@ pub async fn run_chain(
     opts: &ChainOptions,
     cancel: &CancellationToken,
     telemetry: Option<&Mutex<Telemetry>>,
+    stream: Option<&StreamSender>,
 ) -> ChainOutcome {
     let started = Instant::now();
     let mut attempts: Vec<Attempt> = Vec::new();
     let mut last_error: Option<LlmError> = None;
+    let mut started_any = false;
     let last_to_run = list.iter().rposition(ChainProfile::can_run);
     let record = |id: &str, ms: u64, class: Option<ErrorClass>| {
         if let Some(t) = telemetry {
@@ -316,11 +327,22 @@ pub async fn run_chain(
             Some(r) => opts.timeout.min(r),
             None => opts.timeout,
         };
+        let model = crate::presets::effective_model(profile);
+        if let Some(tx) = stream {
+            if started_any {
+                let _ = tx.send(StreamEvent::Reset);
+            }
+            let _ = tx.send(StreamEvent::Started {
+                profile_id: profile.id.clone(),
+                model: model.clone(),
+            });
+        }
+        started_any = true;
         let t0 = Instant::now();
         let outer_limit = limit.saturating_add(CLEANUP_GRACE);
         let outcome = tokio::time::timeout(
             outer_limit,
-            completer.complete(profile, entry.key.as_deref(), req, limit, cancel),
+            completer.complete(profile, entry.key.as_deref(), req, limit, cancel, stream),
         )
         .await;
         let ms = as_ms(t0.elapsed());
@@ -333,7 +355,7 @@ pub async fn run_chain(
             }
         };
         match result {
-            Ok(text) => {
+            Ok(out) => {
                 attempts.push(Attempt {
                     profile_id: profile.id.clone(),
                     ok: true,
@@ -346,10 +368,10 @@ pub async fn run_chain(
                     ms,
                 });
                 record(&profile.id, ms, None);
-                let model = crate::presets::effective_model(profile);
                 return ChainOutcome {
                     result: Ok(ChainSuccess {
-                        text,
+                        text: out.text,
+                        truncated: out.truncated,
                         profile_id: profile.id.clone(),
                         model,
                         ms,
@@ -446,7 +468,8 @@ mod tests {
             _req: &'a CompletionRequest,
             limit: Duration,
             _cancel: &'a CancellationToken,
-        ) -> BoxFuture<'a, Result<String, LlmError>> {
+            stream: Option<&'a StreamSender>,
+        ) -> BoxFuture<'a, Result<CompletionOutput, LlmError>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push((profile.id.clone(), limit));
                 let step = self
@@ -456,10 +479,16 @@ mod tests {
                     .get_mut(&profile.id)
                     .and_then(VecDeque::pop_front);
                 match step {
-                    Some(Step::Reply(r)) => r,
+                    Some(Step::Reply(Ok(text))) => {
+                        if let Some(tx) = stream {
+                            let _ = tx.send(StreamEvent::Delta(text.clone()));
+                        }
+                        Ok(CompletionOutput::complete(text))
+                    }
+                    Some(Step::Reply(Err(e))) => Err(e),
                     Some(Step::Hang) => {
                         tokio::time::sleep(Duration::from_secs(60)).await;
-                        Ok("late".into())
+                        Ok(CompletionOutput::complete("late"))
                     }
                     None => Err(LlmError::new(ErrorCode::ActionFailed, "error.unscripted")),
                 }
@@ -508,6 +537,7 @@ mod tests {
             &CompletionRequest::default(),
             o,
             &CancellationToken::new(),
+            None,
             None,
         ))
     }
@@ -704,6 +734,7 @@ mod tests {
             &opts(1000),
             &token,
             None,
+            None,
         ));
         assert_eq!(out.result.unwrap_err().code, ErrorCode::Cancelled);
         assert!(script.calls().is_empty());
@@ -725,6 +756,7 @@ mod tests {
             &opts(1000),
             &CancellationToken::new(),
             Some(&t),
+            None,
         ));
         assert!(out.result.is_ok());
         let t = t.lock().unwrap();
@@ -822,6 +854,7 @@ mod tests {
             &req,
             &o,
             &CancellationToken::new(),
+            None,
             None,
         ))
     }
@@ -950,7 +983,16 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 trigger.cancel();
             });
-            run_chain(&list, &completer, &req, &opts(60_000), &token, Some(&t)).await
+            run_chain(
+                &list,
+                &completer,
+                &req,
+                &opts(60_000),
+                &token,
+                Some(&t),
+                None,
+            )
+            .await
         });
         assert_eq!(out.result.unwrap_err().code, ErrorCode::Cancelled);
         assert!(
@@ -1072,6 +1114,40 @@ mod tests {
         });
     }
 
+    #[test]
+    fn fallback_emits_reset_before_starting_next_provider() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let script = Script::with(vec![("a", http_err(500)), ("b", ok("recovered"))]);
+        let list = chain(&[("a", "openai"), ("b", "groq")]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = rt.block_on(run_chain(
+            &list,
+            &script,
+            &CompletionRequest::default(),
+            &opts(1000),
+            &CancellationToken::new(),
+            None,
+            Some(&tx),
+        ));
+        drop(tx);
+        assert_eq!(out.result.unwrap().text, "recovered");
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        assert!(
+            matches!(events[0], StreamEvent::Started { ref profile_id, .. } if profile_id == "a")
+        );
+        assert_eq!(events[1], StreamEvent::Reset);
+        assert!(
+            matches!(events[2], StreamEvent::Started { ref profile_id, .. } if profile_id == "b")
+        );
+        assert_eq!(events[3], StreamEvent::Delta("recovered".into()));
+    }
+
     #[tokio::test]
     async fn run_chain_records_structured_attempt_error_fields() {
         let p = Profile {
@@ -1103,6 +1179,7 @@ mod tests {
             &ChainOptions::default(),
             &CancellationToken::new(),
             None,
+            None,
         )
         .await;
         assert!(out.result.is_err());
@@ -1113,6 +1190,289 @@ mod tests {
         assert_eq!(a.status, Some(429));
         assert_eq!(a.retry_after_secs, Some(15));
         assert_eq!(a.class, Some(ErrorClass::RateLimited));
+    }
+
+    struct KeepAliveReply {
+        status: u16,
+        body: String,
+        location: Option<String>,
+        delay: Duration,
+    }
+
+    impl KeepAliveReply {
+        fn ok(body: &str) -> Self {
+            Self {
+                status: 200,
+                body: body.to_string(),
+                location: None,
+                delay: Duration::ZERO,
+            }
+        }
+
+        fn redirect(location: String) -> Self {
+            Self {
+                status: 302,
+                body: r#"{"error":{"message":"redirected"}}"#.to_string(),
+                location: Some(location),
+                delay: Duration::ZERO,
+            }
+        }
+
+        fn slow(delay: Duration) -> Self {
+            Self {
+                status: 200,
+                body: OK_BODY.to_string(),
+                location: None,
+                delay,
+            }
+        }
+    }
+
+    struct KeepAliveServer {
+        base: String,
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn serve_keep_alive(responses: Vec<KeepAliveReply>) -> KeepAliveServer {
+        use std::collections::VecDeque;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let conn_count = Arc::clone(&connections);
+        let req_log = Arc::clone(&requests);
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                conn_count.fetch_add(1, Ordering::SeqCst);
+                let queue = Arc::clone(&queue);
+                let req_log = Arc::clone(&req_log);
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut acc = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let header_end = loop {
+                            if let Some(p) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(p + 4);
+                            }
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break None,
+                                Ok(n) => acc.extend_from_slice(&buf[..n]),
+                            }
+                        };
+                        let Some(end) = header_end else { break };
+                        let head = String::from_utf8_lossy(&acc[..end]).to_string();
+                        let content_len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        while acc.len() < end + content_len {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => acc.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let raw_req: Vec<u8> = acc.drain(..end + content_len).collect();
+                        req_log
+                            .lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&raw_req).to_string());
+
+                        let reply = {
+                            let mut q = queue.lock().unwrap();
+                            if q.len() > 1 {
+                                q.pop_front().unwrap()
+                            } else {
+                                q.front().map_or_else(
+                                    || KeepAliveReply::ok(OK_BODY),
+                                    |r| KeepAliveReply {
+                                        status: r.status,
+                                        body: r.body.clone(),
+                                        location: r.location.clone(),
+                                        delay: r.delay,
+                                    },
+                                )
+                            }
+                        };
+                        if !reply.delay.is_zero() {
+                            std::thread::sleep(reply.delay);
+                        }
+                        let reason = match reply.status {
+                            200 => "OK",
+                            302 => "Found",
+                            _ => "Error",
+                        };
+                        let location = reply
+                            .location
+                            .as_deref()
+                            .map(|v| format!("location: {v}\r\n"))
+                            .unwrap_or_default();
+                        let raw = format!(
+                            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\n{}content-length: {}\r\nconnection: keep-alive\r\n\r\n{}",
+                            reply.status,
+                            reason,
+                            location,
+                            reply.body.len(),
+                            reply.body
+                        );
+                        if stream.write_all(raw.as_bytes()).is_err() || stream.flush().is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        KeepAliveServer {
+            base,
+            connections,
+            requests,
+        }
+    }
+
+    #[tokio::test]
+    async fn default_completer_with_client_reuses_connection_and_preserves_policy() {
+        use std::sync::atomic::Ordering;
+
+        let server = serve_keep_alive(vec![
+            KeepAliveReply::ok(OK_BODY),
+            KeepAliveReply::ok(OK_BODY),
+            KeepAliveReply::ok(OK_BODY),
+            KeepAliveReply::redirect("http://127.0.0.1:1/never-follow".into()),
+            KeepAliveReply::slow(Duration::from_secs(2)),
+        ]);
+
+        let shared_client = crate::providers::build_client().unwrap();
+        let profile = api_profile("local", "custom", &server.base, "m1").profile;
+        let req = CompletionRequest {
+            system: "sys".into(),
+            user: "usr".into(),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+
+        // Two separately constructed completers sharing the same client, plus a cloned completer.
+        let completer_a = DefaultCompleter::with_client(shared_client.clone());
+        let completer_b = DefaultCompleter::with_client(shared_client);
+        let completer_c = completer_b.clone();
+
+        for completer in [&completer_a, &completer_b, &completer_c] {
+            let out = completer
+                .complete(&profile, None, &req, Duration::from_secs(5), &cancel, None)
+                .await
+                .unwrap();
+            assert_eq!(out.text, "Final prompt.");
+        }
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+
+        // Redirects must not be followed (Policy::none()) and still reuse the same connection.
+        let redirect_err = completer_a
+            .complete(&profile, None, &req, Duration::from_secs(5), &cancel, None)
+            .await
+            .unwrap_err();
+        assert_eq!(redirect_err.status, Some(302));
+        assert_eq!(server.requests.lock().unwrap().len(), 4);
+        assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+
+        // Every request must carry the PromptLens User-Agent header.
+        for seen in server.requests.lock().unwrap().iter() {
+            assert!(
+                seen.to_ascii_lowercase()
+                    .contains("user-agent: promptlens\r\n"),
+                "missing PromptLens user-agent in request:\n{seen}"
+            );
+        }
+
+        // Per-request timeout remains enforced.
+        let timeout_err = completer_a
+            .complete(
+                &profile,
+                None,
+                &req,
+                Duration::from_millis(150),
+                &cancel,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(timeout_err.code, ErrorCode::Timeout);
+        assert_eq!(timeout_err.message, "error.model_timeout");
+    }
+
+    #[tokio::test]
+    async fn shared_client_eliminates_extra_tcp_handshakes_compared_to_new_completer() {
+        use std::sync::atomic::Ordering;
+
+        const ROUNDS: usize = 5;
+        let req = CompletionRequest {
+            system: "sys".into(),
+            user: "usr".into(),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+
+        // Baseline: DefaultCompleter::new() per request.
+        let fresh_server = serve_keep_alive(vec![KeepAliveReply::ok(OK_BODY)]);
+        let fresh_profile = api_profile("local", "custom", &fresh_server.base, "m1").profile;
+        let fresh_started = Instant::now();
+        for _ in 0..ROUNDS {
+            let completer = DefaultCompleter::new().unwrap();
+            let out = completer
+                .complete(
+                    &fresh_profile,
+                    None,
+                    &req,
+                    Duration::from_secs(5),
+                    &cancel,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.text, "Final prompt.");
+        }
+        let fresh_elapsed = fresh_started.elapsed();
+        let fresh_conns = fresh_server.connections.load(Ordering::SeqCst);
+
+        // Shared client: DefaultCompleter::with_client() reusing one HttpClient.
+        let shared_server = serve_keep_alive(vec![KeepAliveReply::ok(OK_BODY)]);
+        let shared_profile = api_profile("local", "custom", &shared_server.base, "m1").profile;
+        let shared_client = crate::providers::build_client().unwrap();
+        let shared_started = Instant::now();
+        for _ in 0..ROUNDS {
+            let completer = DefaultCompleter::with_client(shared_client.clone());
+            let out = completer
+                .complete(
+                    &shared_profile,
+                    None,
+                    &req,
+                    Duration::from_secs(5),
+                    &cancel,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.text, "Final prompt.");
+        }
+        let shared_elapsed = shared_started.elapsed();
+        let shared_conns = shared_server.connections.load(Ordering::SeqCst);
+
+        eprintln!(
+            "sequential {ROUNDS} requests: new_client={fresh_conns} conns ({fresh_elapsed:?}), shared_client={shared_conns} conns ({shared_elapsed:?})"
+        );
+        assert_eq!(fresh_conns, ROUNDS);
+        assert_eq!(shared_conns, 1);
     }
 
     #[allow(dead_code)]

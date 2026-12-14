@@ -143,6 +143,64 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Não foi possível colar: {error}",
         "Could not paste: {error}",
     ),
+    ("ui.paste_retry", "Tentar colar", "Retry paste"),
+    (
+        "ui.paste_recovery_restore_focus",
+        "Não foi possível colar automaticamente — falha ao devolver o foco à janela anterior ({error}). Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — failed to return focus to the previous window ({error}). Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.paste_recovery_focus_timeout",
+        "Não foi possível colar automaticamente — a janela anterior não recuperou o foco. Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — the previous window did not regain focus. Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.paste_recovery_keys_held",
+        "Não foi possível colar automaticamente — as teclas do atalho permaneceram pressionadas. Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — shortcut keys remained pressed. Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.paste_recovery_paste_failed",
+        "Não foi possível colar automaticamente — falha ao enviar o comando de colar ({error}). Seu prompt está na área de transferência (Ctrl+V).",
+        "Could not paste automatically — paste command failed ({error}). Your prompt is on the clipboard (Ctrl+V).",
+    ),
+    (
+        "ui.attach_skipped_one",
+        "1 anexo foi ignorado: {name} ({reason})",
+        "1 attachment was skipped: {name} ({reason})",
+    ),
+    (
+        "ui.attach_skipped_many",
+        "{count} anexos foram ignorados (incluindo {first})",
+        "{count} attachments were skipped (including {first})",
+    ),
+    ("ui.attach_details", "Detalhes", "Details"),
+    (
+        "ui.attach_reason_not_found",
+        "arquivo não encontrado",
+        "file not found",
+    ),
+    (
+        "ui.attach_reason_permission",
+        "sem permissão de leitura",
+        "permission denied",
+    ),
+    ("ui.attach_reason_empty", "arquivo vazio", "empty file"),
+    (
+        "ui.attach_reason_too_large",
+        "arquivo grande demais",
+        "file too large",
+    ),
+    (
+        "ui.attach_reason_unsupported",
+        "tipo não suportado",
+        "unsupported type",
+    ),
+    (
+        "ui.attach_reason_too_many_images",
+        "limite de imagens excedido",
+        "too many images",
+    ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
@@ -172,6 +230,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.improve", "Melhorar", "Enhance"),
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
+    (
+        "ui.streaming",
+        "Transmitindo resposta…",
+        "Streaming response…",
+    ),
+    (
+        "ui.truncated_title",
+        "Limite de tokens atingido",
+        "Token limit reached",
+    ),
+    (
+        "ui.truncated_desc",
+        "A resposta parou no limite de tokens. Todo o texto gerado foi preservado e pode ser copiado ou colado.",
+        "The response stopped at the token limit. All generated text was preserved and can still be copied or pasted.",
+    ),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (
@@ -394,7 +467,57 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Os segredos foram mascarados no pedido ou em itens de contexto.",
         "Secrets were masked in the request or in context items.",
     ),
-    ("ui.n_items", "{count} itens", "{count} items"),
+    ("ui.n_items", "+{count} itens", "+{count} items"),
+    ("ui.show_less", "Mostrar menos", "Show less"),
+    ("ui.pin_file", "+ Fixar arquivo", "+ Pin file"),
+    (
+        "ui.pin_file_title",
+        "Fixar arquivo ou glob",
+        "Pin file or glob",
+    ),
+    (
+        "ui.pin_file_placeholder",
+        "Buscar arquivo ou glob (ex: src/auth/*.rs)…",
+        "Search file or glob (e.g. src/auth/*.rs)…",
+    ),
+    (
+        "ui.pin_pattern_action",
+        "Fixar padrão: {pattern}",
+        "Pin pattern: {pattern}",
+    ),
+    ("ui.pinned_badge", "Fixado", "Pinned"),
+    ("ui.unpin_file", "Desafixar", "Unpin"),
+    (
+        "ui.pin_files_empty",
+        "Nenhum arquivo encontrado.",
+        "No files found.",
+    ),
+    (
+        "ui.pin_file_blocked",
+        "Arquivo sensível ou binário não pode ser fixado.",
+        "Sensitive or binary files cannot be pinned.",
+    ),
+    ("ui.filters", "Filtros", "Filters"),
+    (
+        "ui.exclude_glob_placeholder",
+        "Adicionar glob de exclusão (ex: *.snap)…",
+        "Add exclude glob (e.g. *.snap)…",
+    ),
+    (
+        "ui.restore_defaults",
+        "Restaurar padrões",
+        "Restore defaults",
+    ),
+    (
+        "ui.ignore_file_detected",
+        "{files} detectado ({count} regras ativas)",
+        "{files} detected ({count} active rules)",
+    ),
+    (
+        "ui.ignore_file_detected_one",
+        "{files} detectado (1 regra ativa)",
+        "{files} detected (1 active rule)",
+    ),
     // --- workbench ---
     ("ui.nav_improve", "Melhorar", "Enhance"),
     ("ui.nav_models", "Modelos", "Models"),
@@ -935,6 +1058,31 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.quick_slots_bar", "Slots", "Slots"),
     (
+        "ui.quick_search_placeholder",
+        "Buscar quick prompts por título, texto ou pasta…",
+        "Search quick prompts by title, text, or folder…",
+    ),
+    ("ui.quick_scope_all", "Todos", "All"),
+    ("ui.quick_scope_global", "Global", "Global"),
+    ("ui.quick_badge_insert", "Insere", "Insert"),
+    ("ui.quick_slot_badge", "Slot {n}", "Slot {n}"),
+    ("ui.quick_matches_count", "{n} resultados", "{n} matches"),
+    (
+        "ui.quick_search_empty",
+        "Nenhum quick prompt corresponde ao filtro atual.",
+        "No quick prompts match the current filter.",
+    ),
+    (
+        "ui.quick_open_picker",
+        "Abrir Quick Prompts (Ctrl+K)",
+        "Open Quick Prompts (Ctrl+K)",
+    ),
+    (
+        "ui.quick_confirm_armed",
+        "Pressione Enter ou clique de novo para disparar",
+        "Press Enter or click again to run",
+    ),
+    (
         "ui.quick_no_project",
         "Abra um projeto para criar snippets só dele.",
         "Open a project to create project-only snippets.",
@@ -980,6 +1128,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.style_empty",
         "Nenhum estilo encontrado para \"{query}\".",
         "No styles match \"{query}\".",
+    ),
+    (
+        "ui.projects_empty",
+        "Nenhum projeto encontrado para \"{query}\".",
+        "No projects match \"{query}\".",
     ),
     (
         "ui.base_url_required",
@@ -1090,7 +1243,7 @@ mod tests {
         assert_eq!(tx(Lang::PtBr, "ui.copy"), "Copiar");
         assert_eq!(tx(Lang::En, "ui.copy"), "Copy");
         // cai no dicionário do núcleo
-        assert_eq!(tx(Lang::PtBr, "improve.button"), "Melhorar");
+        assert_eq!(tx(Lang::PtBr, "common.retry"), "Tentar de novo");
         assert_eq!(
             trx(Lang::En, "ui.secrets_n", &[("count", "3")]),
             "3 secrets"

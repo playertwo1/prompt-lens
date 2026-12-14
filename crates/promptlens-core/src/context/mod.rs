@@ -25,6 +25,7 @@ pub mod stack;
 
 pub use cancel::{CancellationToken, Cancelled};
 pub use ecosystem::{CapKind, Capability};
+pub use files::IgnoreFilesInfo;
 pub use format::{
     AttachedImage, as_material, build_user_message, escape_attr, fit_budget, format_project_context,
 };
@@ -165,16 +166,6 @@ impl Item {
     }
 }
 
-/// Resumo de um item para a lista de caixas de seleção da UI.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SelectableItem {
-    pub id: String,
-    pub kind: String,
-    pub label: String,
-    pub note: Option<String>,
-    pub chars: usize,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
     Working,
@@ -309,22 +300,13 @@ pub struct ContextBlock {
     pub secrets_masked: usize,
     /// Nível efetivamente usado (pode ser rebaixado para `Basic`).
     pub level: Option<Level>,
+    /// Arquivos `.promptlensignore` / `.ignore` detectados na raiz do repositório.
+    pub ignore_files: IgnoreFilesInfo,
+    /// Arquivos descobertos no repositório (não sensíveis e não excluídos), para o seletor de fixação.
+    pub files: Vec<String>,
 }
 
 impl ContextBlock {
-    pub fn selectable(&self) -> Vec<SelectableItem> {
-        self.items
-            .iter()
-            .map(|i| SelectableItem {
-                id: i.id.clone(),
-                kind: i.kind.clone(),
-                label: i.label.clone(),
-                note: i.note.clone(),
-                chars: i.chars,
-            })
-            .collect()
-    }
-
     /// `<project_context>…</project_context>` (vazio se não há itens).
     pub fn to_xml(&self) -> String {
         format_project_context(&self.items)
@@ -335,7 +317,7 @@ impl ContextBlock {
 // Índice incremental de trigramas (validado por mtime/len, limite de 32 MB)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
@@ -499,6 +481,7 @@ impl TrigramIndex {
 struct Static {
     is_git: bool,
     excludes: Excludes,
+    ignore_files: IgnoreFilesInfo,
     real_root: Option<PathBuf>,
     files: Vec<String>,
     known: Vec<String>,
@@ -514,7 +497,22 @@ struct Static {
     masked: usize,
 }
 
-type CacheKey = (PathBuf, bool, bool, String);
+type IgnoreStamps = Vec<Option<FileStamp>>;
+type CacheKey = (PathBuf, bool, bool, String, IgnoreStamps);
+
+fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
+    files::IGNORE_FILES
+        .iter()
+        .map(|name| {
+            let meta = std::fs::symlink_metadata(root.join(name)).ok()?;
+            Some(FileStamp {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+                is_symlink: meta.file_type().is_symlink(),
+            })
+        })
+        .collect()
+}
 type TrigramCache = HashMap<PathBuf, (Instant, Arc<Mutex<TrigramIndex>>)>;
 
 /// Mantém o cache das partes estáticas e o índice incremental de trigramas entre coletas.
@@ -607,6 +605,7 @@ impl ContextEngine {
                 opts.exclude_patterns.join("\n"),
                 opts.always_include.join("\n")
             ),
+            ignore_file_stamps(root),
         );
         {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -931,6 +930,10 @@ impl ContextEngine {
 
         items.retain(|i| !opts.exclude_ids.contains(&i.id));
         let items = fit_budget(items, level.budget());
+        let (ignore_files, discovered_files) = match &st {
+            Some(s) => (s.ignore_files.clone(), s.files.clone()),
+            None => (IgnoreFilesInfo::default(), Vec::new()),
+        };
         Ok(ContextBlock {
             items,
             notes,
@@ -939,6 +942,8 @@ impl ContextEngine {
             invoked_capability,
             secrets_masked: masked,
             level: Some(level),
+            ignore_files,
+            files: discovered_files,
         })
     }
 }
@@ -1040,8 +1045,14 @@ fn build_static(
     opts: &Options,
     cancel: &CancellationToken,
 ) -> Result<Static, Cancelled> {
-    let excludes = Excludes::compile(&opts.exclude_patterns);
     let real_root = std::fs::canonicalize(root).ok();
+    let reader = files::Reader::with_real_root(root, real_root.clone());
+    let (ignore_patterns, ignore_files) = files::read_ignore_files(&reader);
+    let mut merged_excludes =
+        Vec::with_capacity(opts.exclude_patterns.len() + ignore_patterns.len());
+    merged_excludes.extend(opts.exclude_patterns.iter().cloned());
+    merged_excludes.extend(ignore_patterns);
+    let excludes = Excludes::compile(&merged_excludes);
     let is_git = opts.allow_git && git::is_git_repo(root, cancel)?;
     let listed = match if is_git {
         git::git_files(root, cancel)?
@@ -1099,6 +1110,7 @@ fn build_static(
     Ok(Static {
         is_git,
         excludes,
+        ignore_files,
         real_root,
         files: file_list,
         known,
