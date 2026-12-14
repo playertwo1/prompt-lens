@@ -63,6 +63,66 @@ pub fn centered_rect(work: Rect, width: i32, height: i32) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+/// DPI padrão do Windows (100% de escala).
+pub const STANDARD_DPI: u32 = 96;
+
+/// Converte um DPI do Windows (`GetDpiForMonitor` / `GetDpiForWindow`) em fator de escala lógico.
+/// Valores `0` caem em `1.0` (96 DPI).
+pub fn scale_factor_from_dpi(dpi: u32) -> f32 {
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / STANDARD_DPI as f32
+    }
+}
+
+/// Converte dimensões lógicas (DIPs) para pixels físicos usando o DPI do monitor de destino.
+pub fn logical_to_physical_size(width_logical: f32, height_logical: f32, dpi: u32) -> (i32, i32) {
+    let scale = scale_factor_from_dpi(dpi);
+    let w = if width_logical.is_finite() && width_logical > 0.0 {
+        (width_logical * scale).round().max(1.0) as i32
+    } else {
+        0
+    };
+    let h = if height_logical.is_finite() && height_logical > 0.0 {
+        (height_logical * scale).round().max(1.0) as i32
+    } else {
+        0
+    };
+    (w, h)
+}
+
+/// Resolve o monitor ativo seguindo a ordem de prioridade:
+/// 1. janela anterior capturada (`MonitorFromWindow`),
+/// 2. posição atual do cursor (`MonitorFromPoint` com `GetCursorPos`),
+/// 3. janela do próprio PromptLens (`MonitorFromWindow`).
+///
+/// Devolve `None` quando nenhum candidato resolve um monitor (o chamador cai em `SPI_GETWORKAREA`).
+pub fn resolve_active_monitor<M>(
+    previous_window: Option<isize>,
+    cursor_point: Option<(i32, i32)>,
+    app_window: Option<isize>,
+    mut monitor_from_window: impl FnMut(isize) -> Option<M>,
+    mut monitor_from_point: impl FnMut((i32, i32)) -> Option<M>,
+) -> Option<M> {
+    if let Some(hwnd) = previous_window.filter(|&h| h != 0)
+        && let Some(monitor) = monitor_from_window(hwnd)
+    {
+        return Some(monitor);
+    }
+    if let Some(point) = cursor_point
+        && let Some(monitor) = monitor_from_point(point)
+    {
+        return Some(monitor);
+    }
+    if let Some(hwnd) = app_window.filter(|&h| h != 0)
+        && let Some(monitor) = monitor_from_window(hwnd)
+    {
+        return Some(monitor);
+    }
+    None
+}
+
 /// `true` se o ponto `(px, py)` está dentro do retângulo (borda esquerda/superior incluídas,
 /// direita/inferior excluídas, como em `RECT` do Win32).
 pub fn point_in_rect(px: i32, py: i32, rect: Rect) -> bool {
@@ -326,6 +386,96 @@ mod tests {
     fn centered_rect_centers_and_never_starts_outside_the_work_area() {
         assert_eq!(centered_rect(WORK, 760, 460), Rect::new(580, 290, 760, 460));
         assert_eq!(centered_rect(WORK, 2400, 1200), Rect::new(0, 0, 2400, 1200));
+    }
+
+    #[test]
+    fn centered_and_corner_rects_handle_negative_secondary_monitor_coordinates() {
+        // Secondary monitor positioned left and above the primary display with its own taskbar.
+        let left_above = Rect::new(-2560, -1440, 2560, 1400);
+        assert_eq!(
+            centered_rect(left_above, 760, 460),
+            Rect::new(-1660, -970, 760, 460)
+        );
+        assert_eq!(
+            corner_rect(left_above, Corner::BottomRight, 608, 512, 0),
+            Rect::new(-608, -552, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(left_above, Corner::TopLeft, 608, 512, 12),
+            Rect::new(-2548, -1428, 608, 512)
+        );
+    }
+
+    #[test]
+    fn monitor_fallback_order_tries_previous_then_cursor_then_app_then_none() {
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_active_monitor(
+            Some(101),
+            Some((10, 20)),
+            Some(202),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 101).then_some("prev-mon")
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("prev-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 101)]);
+
+        // Previous window invalid -> falls back to cursor.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_active_monitor(
+            Some(101),
+            Some((-500, 300)),
+            Some(202),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 202).then_some("app-mon")
+            },
+            |pt| {
+                calls.borrow_mut().push(("pt", pt.0 as isize));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("cursor-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 101), ("pt", -500)]);
+
+        // Previous missing and cursor unavailable -> falls back to PromptLens window.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_active_monitor(
+            Some(0),
+            None,
+            Some(202),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 202).then_some("app-mon")
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("app-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 202)]);
+
+        // All candidates fail -> returns None so caller falls back to SPI_GETWORKAREA.
+        let resolved = resolve_active_monitor::<&str>(None, Some((0, 0)), None, |_| None, |_| None);
+        assert_eq!(resolved, None);
+    }
+
+    #[test]
+    fn mixed_dpi_physical_size_scales_accurately() {
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 96), (760, 460));
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 120), (950, 575));
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 144), (1140, 690));
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 192), (1520, 920));
+        // Zero DPI falls back to 96 DPI (1.0x).
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 0), (760, 460));
     }
 
     #[test]
