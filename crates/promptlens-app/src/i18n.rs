@@ -48,6 +48,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.mini_enhance", "Melhorar", "Enhance"),
     ("ui.mini_paste", "Colar", "Paste"),
     ("ui.mini_working", "Melhorando…", "Enhancing…"),
+    (
+        "ui.mini_project_tip",
+        "Projeto ativo: {name} (clique para trocar)",
+        "Active project: {name} (click to switch)",
+    ),
+    (
+        "ui.mini_context_tip",
+        "Contexto: {level} · {count} itens ativos (clique para alterar)",
+        "Context: {level} · {count} active items (click to change)",
+    ),
+    (
+        "ui.mini_attach_tip",
+        "Anexos: {count} (clique para anexar arquivos)",
+        "Attachments: {count} (click to attach files)",
+    ),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
     (
@@ -738,6 +753,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Edit AI Provider",
     ),
     ("ui.provider", "Provedor", "Provider"),
+    ("ui.display_name", "Nome de exibição", "Display name"),
+    (
+        "ui.display_name_placeholder",
+        "Opcional — usa o nome do provedor",
+        "Optional — uses provider name",
+    ),
     ("ui.api_key_for", "API Key ({name})", "API Key ({name})"),
     (
         "ui.cred_note",
@@ -773,6 +794,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Ainda não há nada aqui.",
         "Nothing here yet.",
     ),
+    (
+        "ui.history_empty_filtered",
+        "Nenhum item corresponde aos filtros atuais.",
+        "No entries match the active filters.",
+    ),
+    (
+        "ui.history_empty_disabled",
+        "O salvamento de histórico está desativado nas Configurações.",
+        "History saving is disabled in Settings.",
+    ),
+    ("ui.open_settings", "Abrir Configurações", "Open Settings"),
+    (
+        "ui.history_error_title",
+        "Não foi possível carregar o histórico.",
+        "Could not load history.",
+    ),
+    (
+        "ui.history_load_more_error",
+        "Não foi possível carregar mais itens do histórico.",
+        "Could not load more history entries.",
+    ),
+    ("ui.retry", "Tentar novamente", "Retry"),
     ("ui.ago_now", "agora", "now"),
     ("ui.ago_min", "há {n} min", "{n} min ago"),
     ("ui.ago_hour", "há {n} h", "{n} h ago"),
@@ -782,6 +825,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.history_title", "Histórico", "History"),
     ("ui.history_count", "{n} itens", "{n} items"),
     ("ui.clear_history", "Limpar histórico", "Clear history"),
+    ("ui.clear_filtered", "Limpar filtrados", "Clear filtered"),
+    (
+        "ui.confirm_clear_all",
+        "Confirmar: apagar tudo ({n})",
+        "Confirm: clear all ({n})",
+    ),
+    (
+        "ui.confirm_clear_scoped",
+        "Confirmar: apagar {scope} ({n})",
+        "Confirm: clear {scope} ({n})",
+    ),
+    ("ui.history_scope_filtered", "filtrados", "filtered"),
+    (
+        "ui.history_cleared_all",
+        "{n} itens removidos do histórico.",
+        "Cleared {n} items from history.",
+    ),
+    (
+        "ui.history_cleared_filtered",
+        "{n} itens filtrados removidos do histórico.",
+        "Cleared {n} filtered items from history.",
+    ),
     // --- configurações ---
     (
         "ui.settings_title",
@@ -1243,7 +1308,7 @@ mod tests {
         assert_eq!(tx(Lang::PtBr, "ui.copy"), "Copiar");
         assert_eq!(tx(Lang::En, "ui.copy"), "Copy");
         // cai no dicionário do núcleo
-        assert_eq!(tx(Lang::PtBr, "improve.button"), "Melhorar");
+        assert_eq!(tx(Lang::PtBr, "common.retry"), "Tentar de novo");
         assert_eq!(
             trx(Lang::En, "ui.secrets_n", &[("count", "3")]),
             "3 secrets"

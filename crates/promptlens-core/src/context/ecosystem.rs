@@ -131,15 +131,6 @@ fn short_description(text: &str) -> String {
 
 /// Descobre skills, comandos e subagentes a partir dos arquivos conhecidos.
 /// `base` é a raiz de onde ler (projeto ou diretório pessoal).
-pub fn discover_capabilities(
-    base: &Path,
-    files: &[String],
-    personal: bool,
-    cancel: &CancellationToken,
-) -> Result<(Vec<Capability>, usize), Cancelled> {
-    discover_capabilities_with_mask(base, files, personal, true, cancel)
-}
-
 pub(super) fn discover_capabilities_with_mask(
     base: &Path,
     files: &[String],
@@ -238,8 +229,33 @@ pub fn personal_files(home: &Path, cancel: &CancellationToken) -> Result<Vec<Str
     Ok(out)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_HOME_DIR: std::cell::RefCell<Option<Option<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_home<R>(home: Option<&Path>, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<Option<PathBuf>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_HOME_DIR.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = TEST_HOME_DIR.with(|slot| slot.borrow_mut().replace(home.map(Path::to_path_buf)));
+    let _reset = Reset(prev);
+    f()
+}
+
 /// Diretório pessoal do usuário (sem depender de crates extras).
 pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(overridden) = TEST_HOME_DIR.with(|slot| slot.borrow().clone()) {
+        return overridden;
+    }
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -305,10 +321,6 @@ pub fn find_invoked<'a>(prompt: &str, caps: &'a [Capability]) -> Option<&'a Capa
 }
 
 /// Corpo completo (progressive disclosure) de uma capacidade invocada.
-pub fn read_capability_body(base: &Path, cap_: &Capability) -> Option<(Item, usize)> {
-    read_capability_body_with_mask(base, cap_, true)
-}
-
 pub(super) fn read_capability_body_with_mask(
     base: &Path,
     cap_: &Capability,
@@ -386,15 +398,6 @@ const SPEC_FILE_PRIORITY: &[&str] = &[
 ];
 
 /// Specs ligadas à branch (`specs/<slug>/spec.md`, `openspec/changes/<slug>/...`).
-pub fn find_branch_specs(
-    root: &Path,
-    branch: &str,
-    known: &[String],
-    max_files: usize,
-) -> (Vec<Item>, usize) {
-    find_branch_specs_with_mask(root, branch, known, max_files, true)
-}
-
 pub(super) fn find_branch_specs_with_mask(
     root: &Path,
     branch: &str,

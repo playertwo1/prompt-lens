@@ -1,6 +1,16 @@
 use crate::autostart::{RUN_KEY_PATH, RunKeyStore};
-use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
+use crate::clipboard::{
+    CF_UNICODETEXT, ClipboardFormatKind, ClipboardSnapshotBuilder, classify_clipboard_format,
+};
+use crate::geometry::{
+    Corner, Rect, STANDARD_DPI, centered_rect, corner_rect, resolve_active_monitor,
+    scale_factor_from_dpi,
+};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
+use crate::selection::{
+    UiaSelectionOutcome, capture_selection_with_fallback, normalize_selected_text,
+    poll_until_or_cancel,
+};
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
     FileOpener, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher, register_with_fallback,
@@ -12,7 +22,7 @@ use global_hotkey::{
 };
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -21,20 +31,30 @@ use tray_icon::{
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+            CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT,
+            RPC_E_CHANGED_MODE, WPARAM,
+        },
+        Graphics::Gdi::{
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+            MonitorFromWindow,
         },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
-            DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-                IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
             },
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+                GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+                SetClipboardData,
+            },
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             ProcessStatus::K32EmptyWorkingSet,
             Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-                REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
-                RegQueryValueExW, RegSetValueExW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
+                REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
+                RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Threading::{
                 AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
@@ -42,7 +62,11 @@ use windows::{
             },
         },
         UI::{
-            HiDpi::GetDpiForWindow,
+            Accessibility::{
+                CUIAutomation, IUIAutomation, IUIAutomationTextPattern,
+                SupportedTextSelection_None, UIA_TextPatternId,
+            },
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
                 SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
@@ -61,6 +85,12 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
+
+pub use crate::clipboard::{
+    CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshot, SnapshotCapture, SnapshotSkipReason,
+    should_restore_clipboard,
+};
+pub use crate::geometry::logical_to_physical_size;
 
 const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
@@ -370,27 +400,87 @@ impl WindowsPasteBack {
         Ok(())
     }
 
-    /// Captura o texto selecionado na janela anterior (`Ctrl+C` simulado), restaurando o texto que
-    /// estava na área de transferência. `None` se não há seleção, a janela é elevada (UIPI) ou o
-    /// foco já saiu dela. Deve rodar fora da thread de UI (espera as teclas do atalho subirem).
-    pub fn capture_selected_text(&self) -> Option<String> {
-        if self.validate_target().is_err() || self.is_target_elevated() {
-            return None;
-        }
-        // Com Ctrl/Shift/Alt do atalho global ainda pressionados, o Ctrl+C viraria outro comando.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(700);
-        while !paste_keys_released() {
-            if std::time::Instant::now() > deadline {
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// Consulta o elemento focado via Windows UI Automation (`TextPattern::GetSelection`)
+    /// sem tocar na área de transferência nem esperar as teclas do atalho subirem.
+    /// Deve rodar em uma thread de trabalho (inicializa COM MTA com escopo nesta thread).
+    fn query_uia_selection(&self) -> UiaSelectionOutcome {
+        let Ok(_com) = ComGuard::init_mta() else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        let Ok(automation): windows::core::Result<IUIAutomation> =
+            (unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
+        else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        let Ok(focused) = (unsafe { automation.GetFocusedElement() }) else {
+            return UiaSelectionOutcome::Unsupported;
+        };
         if !self.is_foreground() {
+            return UiaSelectionOutcome::Empty;
+        }
+        let Ok(pattern) =
+            (unsafe { focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) })
+        else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        match unsafe { pattern.SupportedTextSelection() } {
+            Ok(supported) if supported == SupportedTextSelection_None => {
+                return UiaSelectionOutcome::Unsupported;
+            }
+            Err(_) => return UiaSelectionOutcome::Unsupported,
+            Ok(_) => {}
+        }
+        let Ok(ranges) = (unsafe { pattern.GetSelection() }) else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        let Ok(count) = (unsafe { ranges.Length() }) else {
+            return UiaSelectionOutcome::Unsupported;
+        };
+        if count <= 0 {
+            return UiaSelectionOutcome::Empty;
+        }
+        let mut combined = String::new();
+        for index in 0..count {
+            let Ok(range) = (unsafe { ranges.GetElement(index) }) else {
+                return UiaSelectionOutcome::Unsupported;
+            };
+            let Ok(bstr) = (unsafe { range.GetText(-1) }) else {
+                return UiaSelectionOutcome::Unsupported;
+            };
+            let chunk = bstr.to_string();
+            if !chunk.is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(&chunk);
+            }
+        }
+        match normalize_selected_text(&combined) {
+            Some(text) => UiaSelectionOutcome::Selected(text),
+            None => UiaSelectionOutcome::Empty,
+        }
+    }
+
+    /// Fallback limitado via `Ctrl+C` simulado para controles que não expõem UIA `TextPattern`.
+    fn capture_selected_text_ctrl_c_fallback(&self, cancelled: &AtomicBool) -> Option<String> {
+        // Com Ctrl/Shift/Alt do atalho global ainda pressionados, o Ctrl+C viraria outro comando.
+        let keys_released = poll_until_or_cancel(
+            FALLBACK_KEY_RELEASE_TIMEOUT,
+            FALLBACK_POLL_INTERVAL,
+            cancelled,
+            paste_keys_released,
+            std::thread::sleep,
+        );
+        if !keys_released || !self.is_foreground() {
             return None;
         }
-        let owner = self.previous;
+        // Snapshot multi-formato antes do Ctrl+C simulado. Se o clipboard contém payload grande
+        // demais ou formato não serializável, pulamos a captura destrutiva para não perder dados.
+        let snapshot = match capture_clipboard_snapshot() {
+            SnapshotCapture::Captured(snapshot) => snapshot,
+            SnapshotCapture::Unsafe(_) => return None,
+        };
         let before = clipboard_sequence_number();
-        let previous_text = read_clipboard_text();
         let inputs = [
             key(VK_CONTROL, false),
             key(VK_C, false),
@@ -401,18 +491,83 @@ impl WindowsPasteBack {
         {
             return None;
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(350);
-        while clipboard_sequence_number() == before {
-            if std::time::Instant::now() > deadline {
-                return None; // nada selecionado: o clipboard não mudou
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let updated = poll_until_or_cancel(
+            FALLBACK_CLIPBOARD_TIMEOUT,
+            FALLBACK_POLL_INTERVAL,
+            cancelled,
+            || clipboard_sequence_number() != before,
+            std::thread::sleep,
+        );
+        if !updated {
+            return None; // nada selecionado ou cancelado antes do clipboard mudar
         }
-        let captured = read_clipboard_text().filter(|t| !t.trim().is_empty());
-        if let Some(old) = previous_text {
-            let _ = copy_to_clipboard(owner, &old);
+        let after_copy_seq = clipboard_sequence_number();
+        let captured = read_clipboard_text().and_then(|t| normalize_selected_text(&t));
+        if !snapshot.is_empty() {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snapshot, after_copy_seq);
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
         }
         captured
+    }
+
+    /// Captura o texto selecionado na janela anterior usando UI Automation primeiro e caindo para
+    /// `Ctrl+C` limitado apenas quando o controle focado não expõe `TextPattern`.
+    /// Pode ser cancelada via `cancelled` se um evento mais novo chegar.
+    /// Deve rodar fora da thread de UI (inicializa COM MTA com escopo na thread de trabalho).
+    pub fn capture_selected_text_cancelable(&self, cancelled: &AtomicBool) -> Option<String> {
+        if cancelled.load(Ordering::Relaxed)
+            || self.validate_target().is_err()
+            || self.is_target_elevated()
+            || !self.is_foreground()
+        {
+            return None;
+        }
+        capture_selection_with_fallback(
+            cancelled,
+            || self.query_uia_selection(),
+            |cancel| self.capture_selected_text_ctrl_c_fallback(cancel),
+        )
+    }
+
+    /// Captura o texto selecionado na janela anterior (atalho sem cancelamento explícito).
+    /// Deve rodar fora da thread de UI.
+    pub fn capture_selected_text(&self) -> Option<String> {
+        let cancelled = AtomicBool::new(false);
+        self.capture_selected_text_cancelable(&cancelled)
+    }
+}
+
+const FALLBACK_KEY_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(700);
+const FALLBACK_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(350);
+const FALLBACK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+struct ComGuard {
+    uninitialize: bool,
+}
+
+impl ComGuard {
+    /// Inicializa COM em modo MTA nesta thread de trabalho. Nunca chamar na thread de UI do GPUI.
+    fn init_mta() -> Result<Self, windows::core::HRESULT> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self { uninitialize: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                uninitialize: false,
+            })
+        } else {
+            Err(hr)
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.uninitialize {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -612,10 +767,126 @@ pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
     }
 }
 
+/// Captura todos os formatos memory-backed (HGLOBAL) da área de transferência do Windows até o
+/// limite padrão de [`CLIPBOARD_SNAPSHOT_MAX_BYTES`] (32 MiB).
+pub fn capture_clipboard_snapshot() -> SnapshotCapture {
+    capture_clipboard_snapshot_with_limit(CLIPBOARD_SNAPSHOT_MAX_BYTES)
+}
+
+/// Captura um [`ClipboardSnapshot`] respeitando `max_bytes` no total entre todos os formatos.
+pub fn capture_clipboard_snapshot_with_limit(max_bytes: usize) -> SnapshotCapture {
+    unsafe {
+        if open_clipboard_with_retry(0).is_err() {
+            return SnapshotCapture::Unsafe(SnapshotSkipReason::ClipboardUnavailable);
+        }
+        let outcome = {
+            let mut builder = ClipboardSnapshotBuilder::new(max_bytes);
+            let mut format = 0u32;
+            loop {
+                format = EnumClipboardFormats(format);
+                if format == 0 {
+                    break;
+                }
+                match classify_clipboard_format(format) {
+                    ClipboardFormatKind::SynthesizableNonHGlobal => {
+                        builder.record_synthesizable_non_hglobal();
+                        continue;
+                    }
+                    ClipboardFormatKind::UnsupportedNonHGlobal => {
+                        builder.record_unsupported_non_hglobal();
+                        continue;
+                    }
+                    ClipboardFormatKind::MemoryBacked => {}
+                }
+                let Ok(handle) = GetClipboardData(format) else {
+                    builder.record_unreadable();
+                    continue;
+                };
+                if handle.0.is_null() {
+                    builder.record_unreadable();
+                    continue;
+                }
+                let global = HGLOBAL(handle.0);
+                let size = GlobalSize(global);
+                if size == 0 {
+                    builder.record_unreadable();
+                    continue;
+                }
+                if !builder.can_fit(size) {
+                    builder.record_budget_exceeded();
+                    break;
+                }
+                let ptr = GlobalLock(global);
+                if ptr.is_null() {
+                    builder.record_unreadable();
+                    continue;
+                }
+                let data = std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec();
+                let _ = GlobalUnlock(global);
+                if !builder.push_entry(format, data) {
+                    break;
+                }
+            }
+            builder.finish()
+        };
+        let _ = CloseClipboard();
+        outcome
+    }
+}
+
+/// Restaura todos os formatos de `snapshot` em uma única transação `OpenClipboard`, somente se
+/// `GetClipboardSequenceNumber()` ainda coincidir com `expected_sequence`.
+/// Retorna `Ok(true)` quando restaurou, `Ok(false)` quando pulou por mudança concorrente.
+pub fn restore_clipboard_snapshot_if_unchanged(
+    owner: isize,
+    snapshot: &ClipboardSnapshot,
+    expected_sequence: u32,
+) -> Result<bool, String> {
+    if !should_restore_clipboard(expected_sequence, clipboard_sequence_number()) {
+        return Ok(false);
+    }
+    let (resolved_owner, _owner_guard) = ensure_copy_owner(owner);
+    unsafe {
+        open_clipboard_with_retry(resolved_owner)?;
+        let result = (|| {
+            // Revalida sob o lock do clipboard para eliminar corrida entre a leitura e o OpenClipboard.
+            if !should_restore_clipboard(expected_sequence, GetClipboardSequenceNumber()) {
+                return Ok(false);
+            }
+            EmptyClipboard().map_err(|e| format!("EmptyClipboard: {e}"))?;
+            for entry in snapshot.entries() {
+                let handle = GlobalAlloc(GMEM_MOVEABLE, entry.data.len())
+                    .map_err(|e| format!("GlobalAlloc: {e}"))?;
+                let ptr = GlobalLock(handle);
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(handle));
+                    return Err("GlobalLock: falha ao restaurar formato do clipboard".into());
+                }
+                std::ptr::copy_nonoverlapping(
+                    entry.data.as_ptr(),
+                    ptr.cast::<u8>(),
+                    entry.data.len(),
+                );
+                let _ = GlobalUnlock(handle);
+                if let Err(error) = SetClipboardData(entry.format, Some(HANDLE(handle.0))) {
+                    let _ = GlobalFree(Some(handle));
+                    return Err(format!("SetClipboardData({}): {error}", entry.format));
+                }
+            }
+            Ok(true)
+        })();
+        let close = CloseClipboard().map_err(|e| format!("CloseClipboard: {e}"));
+        match (result, close) {
+            (Ok(restored), Ok(())) => Ok(restored),
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(err)) => Err(err),
+        }
+    }
+}
+
 /// Texto atual da área de transferência (`CF_UNICODETEXT`), com algumas tentativas porque outro
 /// programa pode estar com o clipboard aberto.
 pub fn read_clipboard_text() -> Option<String> {
-    const CF_UNICODETEXT: u32 = 13;
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return None;
@@ -651,6 +922,113 @@ pub fn paste_keys_released() -> bool {
     .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
 }
 
+/// Informações do monitor ativo: handle Win32 (`0` no fallback `SPI_GETWORKAREA`), área de
+/// trabalho útil (`rcWork`, sem a barra de tarefas) em pixels físicos e DPI efetivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveMonitor {
+    pub handle: isize,
+    pub work_area: Rect,
+    pub dpi: u32,
+}
+
+impl ActiveMonitor {
+    pub fn scale_factor(&self) -> f32 {
+        scale_factor_from_dpi(self.dpi)
+    }
+
+    pub fn display_id(&self) -> Option<u64> {
+        (self.handle != 0).then_some(self.handle as usize as u64)
+    }
+}
+
+fn monitor_from_valid_window(hwnd: isize) -> Option<HMONITOR> {
+    if hwnd == 0 {
+        return None;
+    }
+    let window = HWND(hwnd as *mut _);
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() || IsIconic(window).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        (!monitor.is_invalid()).then_some(monitor)
+    }
+}
+
+fn monitor_from_cursor_point((x, y): (i32, i32)) -> Option<HMONITOR> {
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    (!monitor.is_invalid()).then_some(monitor)
+}
+
+fn monitor_work_area(monitor: HMONITOR) -> Option<Rect> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let rc = info.rcWork;
+    Some(Rect::new(
+        rc.left,
+        rc.top,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+    ))
+}
+
+fn monitor_dpi(monitor: HMONITOR, fallback_hwnd: isize) -> u32 {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+        && dpi_x > 0
+    {
+        return dpi_x;
+    }
+    fallback_window_dpi(fallback_hwnd)
+}
+
+fn fallback_window_dpi(hwnd: isize) -> u32 {
+    if hwnd != 0 {
+        let window = HWND(hwnd as *mut _);
+        if unsafe { IsWindow(Some(window)) }.as_bool() {
+            let dpi = unsafe { GetDpiForWindow(window) };
+            if dpi > 0 {
+                return dpi;
+            }
+        }
+    }
+    STANDARD_DPI
+}
+
+/// Resolve o monitor ativo (janela anterior → cursor → janela do PromptLens → `SPI_GETWORKAREA`)
+/// e devolve sua área de trabalho útil (`rcWork`) e DPI efetivo (`GetDpiForMonitor`).
+pub fn active_monitor(previous_hwnd: isize, app_hwnd: isize) -> Result<ActiveMonitor, String> {
+    let resolved = resolve_active_monitor(
+        (previous_hwnd != 0).then_some(previous_hwnd),
+        cursor_pos(),
+        (app_hwnd != 0).then_some(app_hwnd),
+        monitor_from_valid_window,
+        monitor_from_cursor_point,
+    );
+    if let Some(monitor) = resolved
+        && let Some(work_area) = monitor_work_area(monitor)
+    {
+        let dpi = monitor_dpi(monitor, app_hwnd);
+        return Ok(ActiveMonitor {
+            handle: monitor.0 as isize,
+            work_area,
+            dpi,
+        });
+    }
+    let (x, y, w, h) = work_area_rect()?;
+    Ok(ActiveMonitor {
+        handle: 0,
+        work_area: Rect::new(x, y, w, h),
+        dpi: fallback_window_dpi(app_hwnd),
+    })
+}
+
 /// Área de trabalho útil do monitor principal (sem a barra de tarefas), em pixels físicos.
 /// Devolve `(esquerda, topo, largura, altura)`; o app é DPI-aware, então é a mesma unidade de
 /// `GetCursorPos`/`GetWindowRect`.
@@ -684,20 +1062,21 @@ fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), 
     Ok((width + insets_x, height + insets_y))
 }
 
-/// Encaixa a janela `hwnd` no `corner` da área de trabalho com área interna de `width_px × height_px` físicos,
-/// `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`. Não rouba o foco.
+/// Encaixa a janela `hwnd` no `corner` da área de trabalho `work_area` com área interna de
+/// `width_px × height_px` físicos, `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou
+/// `HWND_NOTOPMOST`. Não rouba o foco.
 pub fn position_window_corner(
     hwnd: isize,
+    work_area: Rect,
     corner: Corner,
     width_px: i32,
     height_px: i32,
     margin_px: i32,
     topmost: bool,
 ) -> Result<(), String> {
-    let (x, y, w, h) = work_area_rect()?;
     let window = HWND(hwnd as *mut _);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = corner_rect(Rect::new(x, y, w, h), corner, width, height, margin_px);
+    let rect = corner_rect(work_area, corner, width, height, margin_px);
     unsafe {
         SetWindowPos(
             window,
@@ -718,13 +1097,17 @@ pub fn position_window_corner(
     }
 }
 
-/// Centraliza a janela com área interna de `width_px × height_px` e tira o "sempre por cima"
-/// (saída do Modo Mini para o Flutuante/Workbench).
-pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), String> {
-    let (x, y, w, h) = work_area_rect()?;
+/// Centraliza a janela na área de trabalho `work_area` com área interna de `width_px × height_px`
+/// e tira o "sempre por cima" (saída do Modo Mini para o Flutuante/Workbench).
+pub fn center_window(
+    hwnd: isize,
+    work_area: Rect,
+    width_px: i32,
+    height_px: i32,
+) -> Result<(), String> {
     let window = HWND(hwnd as *mut _);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = centered_rect(Rect::new(x, y, w, h), width, height);
+    let rect = centered_rect(work_area, width, height);
     unsafe {
         SetWindowPos(
             window,
@@ -960,6 +1343,86 @@ impl FileOpener for WindowsFileOpener {
     }
 }
 
+/// Lê um valor string do Registro do Windows (`REG_SZ` / `REG_EXPAND_SZ`).
+/// Retorna `Ok(None)` quando a subchave ou o valor não existem (`ERROR_FILE_NOT_FOUND`).
+fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Option<String>, String> {
+    let mut key = HKEY::default();
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if open_status.0 == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    open_status.ok().map_err(|e| format!("registro: {e}"))?;
+
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut len = 0u32;
+    let result = unsafe {
+        let probe = RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
+        if probe.0 == 2 {
+            let _ = RegCloseKey(key);
+            return Ok(None);
+        }
+        if let Err(e) = probe.ok() {
+            let _ = RegCloseKey(key);
+            return Err(format!("registro: {e}"));
+        }
+        if len == 0 {
+            let _ = RegCloseKey(key);
+            return Ok(Some(String::new()));
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = RegQueryValueExW(
+            key,
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        );
+        status.ok().map(|()| {
+            let units = (bytes as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..units])
+                .trim_end_matches('\0')
+                .to_string()
+        })
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    result.map(Some).map_err(|e| format!("registro: {e}"))
+}
+
+/// Lê os valores brutos de `Path` do usuário (`HKCU\Environment`) e da máquina
+/// (`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`).
+/// Chaves ausentes, vazias ou inacessíveis são omitidas sem falhar.
+pub fn registry_path_values() -> Vec<String> {
+    const SOURCES: &[(HKEY, &str)] = &[
+        (HKEY_CURRENT_USER, "Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ];
+    SOURCES
+        .iter()
+        .filter_map(|&(root, subkey)| {
+            let wide_subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+            query_registry_string(root, &wide_subkey, "Path")
+                .ok()
+                .flatten()
+        })
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
 /// `RunKeyStore` sobre `HKCU\<subkey>` (por padrão a chave `Run` do Windows).
 pub struct RegistryRunKey {
     subkey: Vec<u16>,
@@ -1018,39 +1481,7 @@ impl RegistryRunKey {
 
 impl RunKeyStore for RegistryRunKey {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else {
-            return Ok(None);
-        };
-        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let mut len = 0u32;
-        let result = unsafe {
-            let probe =
-                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
-            if probe.0 == 2 {
-                let _ = RegCloseKey(key);
-                return Ok(None);
-            }
-            let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
-            let mut bytes = (buf.len() * 2) as u32;
-            let status = RegQueryValueExW(
-                key,
-                PCWSTR(wide.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            );
-            status.ok().map(|()| {
-                let units = (bytes as usize / 2).min(buf.len());
-                String::from_utf16_lossy(&buf[..units])
-                    .trim_end_matches('\0')
-                    .to_string()
-            })
-        };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        result.map(Some).map_err(|e| format!("registro: {e}"))
+        query_registry_string(HKEY_CURRENT_USER, &self.subkey, name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
@@ -1132,6 +1563,10 @@ mod tests {
         if let Ok((_, _, w, h)) = work_area_rect() {
             assert!(w > 0 && h > 0);
         }
+        if let Ok(monitor) = active_monitor(0, 0) {
+            assert!(monitor.work_area.width > 0 && monitor.work_area.height > 0);
+            assert!(monitor.dpi >= STANDARD_DPI);
+        }
         // Sem sessão interativa o cursor pode faltar; quando existe, cai numa coordenada finita.
         let _ = cursor_pos();
     }
@@ -1163,6 +1598,17 @@ mod tests {
                 "/f",
             ])
             .output();
+    }
+
+    #[test]
+    #[ignore = "lê as chaves de Path do Registro do Windows"]
+    fn registry_path_values_reads_non_empty_entries() {
+        let values = registry_path_values();
+        assert!(
+            !values.is_empty(),
+            "esperava ao menos um Path no Registro (HKCU ou HKLM)"
+        );
+        assert!(values.iter().all(|v| !v.is_empty()));
     }
 
     #[test]
@@ -1321,5 +1767,22 @@ mod tests {
         assert_eq!(result, Err(OPEN_CLIPBOARD_ATTEMPTS));
         assert_eq!(attempts, OPEN_CLIPBOARD_ATTEMPTS);
         assert_eq!(sleeps, OPEN_CLIPBOARD_ATTEMPTS - 1);
+    }
+
+    #[test]
+    fn capture_selected_text_returns_none_immediately_for_null_or_cancelled() {
+        let before_seq = clipboard_sequence_number();
+        let started = std::time::Instant::now();
+        assert_eq!(WindowsPasteBack::default().capture_selected_text(), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+
+        let cancelled = AtomicBool::new(true);
+        let started_cancel = std::time::Instant::now();
+        assert_eq!(
+            WindowsPasteBack::capture().capture_selected_text_cancelable(&cancelled),
+            None
+        );
+        assert!(started_cancel.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(clipboard_sequence_number(), before_seq);
     }
 }

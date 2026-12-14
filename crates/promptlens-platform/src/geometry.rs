@@ -63,6 +63,66 @@ pub fn centered_rect(work: Rect, width: i32, height: i32) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+/// DPI padrão do Windows (100% de escala).
+pub const STANDARD_DPI: u32 = 96;
+
+/// Converte um DPI do Windows (`GetDpiForMonitor` / `GetDpiForWindow`) em fator de escala lógico.
+/// Valores `0` caem em `1.0` (96 DPI).
+pub fn scale_factor_from_dpi(dpi: u32) -> f32 {
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f32 / STANDARD_DPI as f32
+    }
+}
+
+/// Converte dimensões lógicas (DIPs) para pixels físicos usando o DPI do monitor de destino.
+pub fn logical_to_physical_size(width_logical: f32, height_logical: f32, dpi: u32) -> (i32, i32) {
+    let scale = scale_factor_from_dpi(dpi);
+    let w = if width_logical.is_finite() && width_logical > 0.0 {
+        (width_logical * scale).round().max(1.0) as i32
+    } else {
+        0
+    };
+    let h = if height_logical.is_finite() && height_logical > 0.0 {
+        (height_logical * scale).round().max(1.0) as i32
+    } else {
+        0
+    };
+    (w, h)
+}
+
+/// Resolve o monitor ativo seguindo a ordem de prioridade:
+/// 1. janela anterior capturada (`MonitorFromWindow`),
+/// 2. posição atual do cursor (`MonitorFromPoint` com `GetCursorPos`),
+/// 3. janela do próprio PromptLens (`MonitorFromWindow`).
+///
+/// Devolve `None` quando nenhum candidato resolve um monitor (o chamador cai em `SPI_GETWORKAREA`).
+pub fn resolve_active_monitor<M>(
+    previous_window: Option<isize>,
+    cursor_point: Option<(i32, i32)>,
+    app_window: Option<isize>,
+    mut monitor_from_window: impl FnMut(isize) -> Option<M>,
+    mut monitor_from_point: impl FnMut((i32, i32)) -> Option<M>,
+) -> Option<M> {
+    if let Some(hwnd) = previous_window.filter(|&h| h != 0)
+        && let Some(monitor) = monitor_from_window(hwnd)
+    {
+        return Some(monitor);
+    }
+    if let Some(point) = cursor_point
+        && let Some(monitor) = monitor_from_point(point)
+    {
+        return Some(monitor);
+    }
+    if let Some(hwnd) = app_window.filter(|&h| h != 0)
+        && let Some(monitor) = monitor_from_window(hwnd)
+    {
+        return Some(monitor);
+    }
+    None
+}
+
 /// `true` se o ponto `(px, py)` está dentro do retângulo (borda esquerda/superior incluídas,
 /// direita/inferior excluídas, como em `RECT` do Win32).
 pub fn point_in_rect(px: i32, py: i32, rect: Rect) -> bool {
@@ -206,6 +266,47 @@ pub fn improve_option_cols(viewport_w: f32) -> u16 {
     if viewport_w < 1180.0 { 2 } else { 4 }
 }
 
+/// Largura responsiva de cada card no modo grade de Quick Prompts.
+///
+/// Calcula quantas colunas cabem com largura mínima `min_card_w` e espaçamento `gap`,
+/// distribuindo a largura disponível (`viewport_w - sidebar_w - horizontal_padding`) em colunas
+/// iguais arredondadas para baixo para evitar quebra acidental por fração de pixel.
+pub fn quick_card_width(
+    viewport_w: f32,
+    sidebar_w: f32,
+    horizontal_padding: f32,
+    gap: f32,
+    min_card_w: f32,
+) -> f32 {
+    let vw = if viewport_w.is_finite() {
+        viewport_w.max(0.0)
+    } else {
+        0.0
+    };
+    let sidebar = if sidebar_w.is_finite() {
+        sidebar_w.max(0.0)
+    } else {
+        0.0
+    };
+    let padding = if horizontal_padding.is_finite() {
+        horizontal_padding.max(0.0)
+    } else {
+        0.0
+    };
+    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
+    let min_w = if min_card_w.is_finite() {
+        min_card_w.max(1.0)
+    } else {
+        1.0
+    };
+    let avail = (vw - sidebar - padding).max(0.0);
+    if avail <= 0.0 {
+        return 0.0;
+    }
+    let cols = ((avail + gap) / (min_w + gap)).floor().max(1.0);
+    ((avail - gap * (cols - 1.0)) / cols).floor().max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +386,96 @@ mod tests {
     fn centered_rect_centers_and_never_starts_outside_the_work_area() {
         assert_eq!(centered_rect(WORK, 760, 460), Rect::new(580, 290, 760, 460));
         assert_eq!(centered_rect(WORK, 2400, 1200), Rect::new(0, 0, 2400, 1200));
+    }
+
+    #[test]
+    fn centered_and_corner_rects_handle_negative_secondary_monitor_coordinates() {
+        // Secondary monitor positioned left and above the primary display with its own taskbar.
+        let left_above = Rect::new(-2560, -1440, 2560, 1400);
+        assert_eq!(
+            centered_rect(left_above, 760, 460),
+            Rect::new(-1660, -970, 760, 460)
+        );
+        assert_eq!(
+            corner_rect(left_above, Corner::BottomRight, 608, 512, 0),
+            Rect::new(-608, -552, 608, 512)
+        );
+        assert_eq!(
+            corner_rect(left_above, Corner::TopLeft, 608, 512, 12),
+            Rect::new(-2548, -1428, 608, 512)
+        );
+    }
+
+    #[test]
+    fn monitor_fallback_order_tries_previous_then_cursor_then_app_then_none() {
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_active_monitor(
+            Some(101),
+            Some((10, 20)),
+            Some(202),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 101).then_some("prev-mon")
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("prev-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 101)]);
+
+        // Previous window invalid -> falls back to cursor.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_active_monitor(
+            Some(101),
+            Some((-500, 300)),
+            Some(202),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 202).then_some("app-mon")
+            },
+            |pt| {
+                calls.borrow_mut().push(("pt", pt.0 as isize));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("cursor-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 101), ("pt", -500)]);
+
+        // Previous missing and cursor unavailable -> falls back to PromptLens window.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_active_monitor(
+            Some(0),
+            None,
+            Some(202),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 202).then_some("app-mon")
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("app-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 202)]);
+
+        // All candidates fail -> returns None so caller falls back to SPI_GETWORKAREA.
+        let resolved = resolve_active_monitor::<&str>(None, Some((0, 0)), None, |_| None, |_| None);
+        assert_eq!(resolved, None);
+    }
+
+    #[test]
+    fn mixed_dpi_physical_size_scales_accurately() {
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 96), (760, 460));
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 120), (950, 575));
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 144), (1140, 690));
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 192), (1520, 920));
+        // Zero DPI falls back to 96 DPI (1.0x).
+        assert_eq!(logical_to_physical_size(760.0, 460.0, 0), (760, 460));
     }
 
     #[test]
@@ -409,5 +600,68 @@ mod tests {
         assert_eq!(improve_option_cols(1179.0), 2);
         assert_eq!(improve_option_cols(1180.0), 4);
         assert_eq!(improve_option_cols(1280.0), 4);
+    }
+
+    #[test]
+    fn modal_size_clamps_across_workbench_floating_and_mini() {
+        // Workbench minimum (840x600): single-line & multiline quick forms fit within margins;
+        // provider modal (540x700) clamps vertically to 600 - 32 = 568.
+        assert_eq!(
+            clamp_modal_size(840.0, 600.0, 380.0, 560.0, MODAL_MARGIN),
+            (380.0, 560.0)
+        );
+        assert_eq!(
+            clamp_modal_size(840.0, 600.0, 440.0, 560.0, MODAL_MARGIN),
+            (440.0, 560.0)
+        );
+        assert_eq!(
+            clamp_modal_size(840.0, 600.0, 540.0, 700.0, MODAL_MARGIN),
+            (540.0, 568.0)
+        );
+
+        // Floating (760x460): quick forms keep preferred width and clamp height to 460 - 32 = 428.
+        assert_eq!(
+            clamp_modal_size(760.0, 460.0, 380.0, 560.0, MODAL_MARGIN),
+            (380.0, 428.0)
+        );
+        assert_eq!(
+            clamp_modal_size(760.0, 460.0, 440.0, 560.0, MODAL_MARGIN),
+            (440.0, 428.0)
+        );
+
+        // Mini (380x320): both width and height clamp inside 16px margins (348x288).
+        for (pref_w, pref_h) in [(380.0, 560.0), (440.0, 560.0), (540.0, 700.0)] {
+            let (w, h) = clamp_modal_size(380.0, 320.0, pref_w, pref_h, MODAL_MARGIN);
+            assert_eq!((w, h), (348.0, 288.0));
+            assert!(w <= 380.0 - 2.0 * MODAL_MARGIN);
+            assert!(h <= 320.0 - 2.0 * MODAL_MARGIN);
+        }
+    }
+
+    #[test]
+    fn quick_card_width_adapts_across_workbench_floating_and_mini() {
+        // Workbench minimum (840px, 200px sidebar, 48px horizontal padding => 592px): 2 columns.
+        let wb_min = quick_card_width(840.0, 200.0, 48.0, 10.0, 260.0);
+        assert_eq!(wb_min, 291.0);
+        assert!(2.0 * wb_min + 10.0 <= 840.0 - 200.0 - 48.0);
+
+        // Workbench default (1280px => 1032px): 3 columns.
+        let wb_default = quick_card_width(1280.0, 200.0, 48.0, 10.0, 260.0);
+        assert_eq!(wb_default, 337.0);
+        assert!(3.0 * wb_default + 20.0 <= 1280.0 - 200.0 - 48.0);
+
+        // Floating (760px, no sidebar, 48px horizontal padding => 712px): 2 columns.
+        let floating = quick_card_width(760.0, 0.0, 48.0, 10.0, 260.0);
+        assert_eq!(floating, 351.0);
+        assert!(2.0 * floating + 10.0 <= 760.0 - 48.0);
+
+        // Mini (380px, no sidebar, 48px horizontal padding => 332px): 1 column.
+        let mini = quick_card_width(380.0, 0.0, 48.0, 10.0, 260.0);
+        assert_eq!(mini, 332.0);
+        assert!(mini <= 380.0 - 48.0);
+
+        // Degenerate / non-finite widths never produce negative or NaN values.
+        assert_eq!(quick_card_width(100.0, 200.0, 48.0, 10.0, 260.0), 0.0);
+        assert_eq!(quick_card_width(f32::NAN, 200.0, 48.0, 10.0, 260.0), 0.0);
     }
 }

@@ -12,21 +12,20 @@
 pub mod history;
 pub mod sync;
 
-use crate::context::secrets::redact_secrets_counted;
+use crate::context::secrets::contains_secret;
 use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::providers::ModelInfo;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt, sanitize_library};
-use crate::rules::{
-    Rule, Structure, applicable_rules, project_scope, sanitize_rules, sanitize_structures,
-};
+use crate::rules::{Rule, Structure, project_scope, sanitize_rules, sanitize_structures};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const MAX_RECENT_PROJECTS: usize = 20;
 
@@ -113,7 +112,64 @@ pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>>
     }
 }
 
-/// Grava JSON de forma atômica (`.tmp` + `rename`), criando diretórios pai quando necessário.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|c| c.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+fn normalized_write_lock_key(path: &Path) -> String {
+    let resolved = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => {
+            let parent_dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            std::fs::canonicalize(parent_dir)
+                .map(|real_parent| real_parent.join(name))
+                .unwrap_or_else(|_| absolutize_path(path))
+        }
+        _ => std::fs::canonicalize(path).unwrap_or_else(|_| absolutize_path(path)),
+    };
+    normalize_project_key(&resolved)
+}
+
+fn atomic_write_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = normalized_write_lock_key(path);
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
+fn create_unique_tmp_file(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let pid = std::process::id();
+    loop {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{pid}.{seq}.tmp"));
+        let tmp = PathBuf::from(tmp);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Grava JSON de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
+/// diretórios pai quando necessário e serializando gravações concorrentes no mesmo caminho.
 /// Quando `secret_guard` é `Some(label)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
 pub fn write_json_atomic<T: Serialize>(
     path: &Path,
@@ -122,18 +178,31 @@ pub fn write_json_atomic<T: Serialize>(
 ) -> Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     if let Some(label) = secret_guard
-        && redact_secrets_counted(&text).1 > 0
+        && contains_secret(&text)
     {
         return Err(StorageError::SecretDetected(label));
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    let path_lock = atomic_write_lock(path);
+    let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let (tmp, mut file) = create_unique_tmp_file(path)?;
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -407,6 +476,7 @@ struct CatalogFile {
 pub struct Storage {
     dir: PathBuf,
     history: Mutex<Option<Arc<history::History>>>,
+    json_lock: Mutex<()>,
 }
 
 impl Storage {
@@ -432,6 +502,7 @@ impl Storage {
         Ok(Self {
             dir,
             history: Mutex::new(None),
+            json_lock: Mutex::new(()),
         })
     }
 
@@ -458,6 +529,10 @@ impl Storage {
         Ok(opened)
     }
 
+    fn lock_json(&self) -> MutexGuard<'_, ()> {
+        self.json_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
@@ -466,7 +541,7 @@ impl Storage {
         Ok(read_json_optional(&self.path(name))?.unwrap_or_default())
     }
 
-    /// Grava atomicamente (`.tmp` + rename). Com `guard_secrets`, recusa conteúdo com cara de segredo.
+    /// Grava atomicamente (arquivo temporário único + rename). Com `guard_secrets`, recusa conteúdo com cara de segredo.
     fn save_json<T: Serialize>(
         &self,
         name: &'static str,
@@ -483,6 +558,7 @@ impl Storage {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        let _guard = self.lock_json();
         self.save_json("settings.json", settings, true)
     }
 
@@ -493,6 +569,7 @@ impl Storage {
     }
 
     pub fn save_profiles(&self, profiles: Vec<Profile>) -> Result<()> {
+        let _guard = self.lock_json();
         let mut seen: Vec<String> = Vec::new();
         let mut clean = Vec::new();
         for p in profiles {
@@ -508,11 +585,11 @@ impl Storage {
 
     // --- regras ----------------------------------------------------------------------------
 
-    pub fn rules(&self) -> Result<Vec<Rule>> {
+    fn rules_unlocked(&self) -> Result<Vec<Rule>> {
         Ok(self.load_json::<RulesFile>("rules.json")?.rules)
     }
 
-    pub fn save_rules(&self, rules: Vec<Rule>) -> Result<()> {
+    fn save_rules_unlocked(&self, rules: Vec<Rule>) -> Result<()> {
         self.save_json(
             "rules.json",
             &RulesFile {
@@ -522,9 +599,19 @@ impl Storage {
         )
     }
 
+    pub fn rules(&self) -> Result<Vec<Rule>> {
+        self.rules_unlocked()
+    }
+
+    pub fn save_rules(&self, rules: Vec<Rule>) -> Result<()> {
+        let _guard = self.lock_json();
+        self.save_rules_unlocked(rules)
+    }
+
     /// Cadastra uma regra. `project = None` = global; `Some(pasta)` = só nesse projeto
     /// (indexada pelo caminho canônico).
     pub fn add_rule(&self, text: &str, project: Option<&Path>) -> Result<Rule> {
+        let _guard = self.lock_json();
         let rule = Rule {
             id: new_id(),
             text: text.to_string(),
@@ -533,36 +620,21 @@ impl Storage {
                 .unwrap_or_default(),
             enabled: true,
         };
-        let mut all = self.rules()?;
+        let mut all = self.rules_unlocked()?;
         all.push(rule.clone());
-        self.save_rules(all)?;
+        self.save_rules_unlocked(all)?;
         Ok(rule)
-    }
-
-    pub fn remove_rule(&self, id: &str) -> Result<bool> {
-        let mut all = self.rules()?;
-        let before = all.len();
-        all.retain(|r| r.id != id);
-        let removed = all.len() != before;
-        self.save_rules(all)?;
-        Ok(removed)
-    }
-
-    /// Textos das regras habilitadas que valem para `project` (globais + as dele).
-    pub fn rules_for(&self, workspace: &str, project: Option<&Path>) -> Result<Vec<String>> {
-        let key = project.map(canonical_project_key);
-        Ok(applicable_rules(&self.rules()?, workspace, key.as_deref()))
     }
 
     // --- estruturas personalizadas ---------------------------------------------------------
 
-    pub fn structures(&self) -> Result<Vec<Structure>> {
+    fn structures_unlocked(&self) -> Result<Vec<Structure>> {
         Ok(self
             .load_json::<StructuresFile>("structures.json")?
             .structures)
     }
 
-    pub fn save_structures(&self, list: Vec<Structure>) -> Result<()> {
+    fn save_structures_unlocked(&self, list: Vec<Structure>) -> Result<()> {
         self.save_json(
             "structures.json",
             &StructuresFile {
@@ -572,16 +644,34 @@ impl Storage {
         )
     }
 
+    pub fn structures(&self) -> Result<Vec<Structure>> {
+        self.structures_unlocked()
+    }
+
+    pub fn save_structures(&self, list: Vec<Structure>) -> Result<()> {
+        let _guard = self.lock_json();
+        self.save_structures_unlocked(list)
+    }
+
     // --- Quick Prompts e pastas (P5.1) -----------------------------------------------------
 
-    pub fn quick(&self) -> Result<QuickLibrary> {
+    fn quick_unlocked(&self) -> Result<QuickLibrary> {
         self.load_json("quick.json")
+    }
+
+    fn save_quick_unlocked(&self, lib: QuickLibrary) -> Result<()> {
+        self.save_json("quick.json", &sanitize_library(lib), false)
+    }
+
+    pub fn quick(&self) -> Result<QuickLibrary> {
+        self.quick_unlocked()
     }
 
     /// Grava a biblioteca já sanitizada (limites, slots `1..=8` únicos por escopo). Sem guarda de
     /// segredos aqui (como nas regras): o Sync é quem nunca deixa um segredo sair da máquina.
     pub fn save_quick(&self, lib: QuickLibrary) -> Result<()> {
-        self.save_json("quick.json", &sanitize_library(lib), false)
+        let _guard = self.lock_json();
+        self.save_quick_unlocked(lib)
     }
 
     pub fn quick_prompts(&self) -> Result<Vec<QuickPrompt>> {
@@ -592,40 +682,20 @@ impl Storage {
         Ok(self.quick()?.folders)
     }
 
-    /// Cria ou substitui (pelo `id`) um snippet. Se ele pedir um slot já ocupado no mesmo
-    /// escopo, o ocupante anterior é desafixado (nenhum outro slot muda).
-    pub fn upsert_quick_prompt(&self, prompt: QuickPrompt) -> Result<()> {
-        let mut lib = self.quick()?;
-        let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
-        match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
-            Some(existing) => *existing = prompt,
-            None => lib.prompts.push(prompt),
-        }
-        crate::quick::assign_slot(&mut lib.prompts, &id, slot, now_ms());
-        self.save_quick(lib)
-    }
-
     pub fn delete_quick_prompt(&self, id: &str) -> Result<bool> {
-        let mut lib = self.quick()?;
+        let _guard = self.lock_json();
+        let mut lib = self.quick_unlocked()?;
         let before = lib.prompts.len();
         lib.prompts.retain(|p| p.id != id);
         let removed = lib.prompts.len() != before;
-        self.save_quick(lib)?;
+        self.save_quick_unlocked(lib)?;
         Ok(removed)
-    }
-
-    pub fn upsert_quick_folder(&self, folder: QuickFolder) -> Result<()> {
-        let mut lib = self.quick()?;
-        match lib.folders.iter_mut().find(|f| f.id == folder.id) {
-            Some(existing) => *existing = folder,
-            None => lib.folders.push(folder),
-        }
-        self.save_quick(lib)
     }
 
     /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
     pub fn delete_quick_folder(&self, id: &str) -> Result<bool> {
-        let mut lib = self.quick()?;
+        let _guard = self.lock_json();
+        let mut lib = self.quick_unlocked()?;
         let before = lib.folders.len();
         lib.folders.retain(|f| f.id != id);
         let removed = lib.folders.len() != before;
@@ -638,7 +708,7 @@ impl Storage {
             p.folder_id = None;
             p.updated_at = now;
         }
-        self.save_quick(lib)?;
+        self.save_quick_unlocked(lib)?;
         Ok(removed)
     }
 
@@ -655,7 +725,7 @@ impl Storage {
         Ok(list)
     }
 
-    fn save_projects(&self, mut list: Vec<Project>) -> Result<()> {
+    fn save_projects_unlocked(&self, mut list: Vec<Project>) -> Result<()> {
         list.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
@@ -678,6 +748,7 @@ impl Storage {
     }
 
     pub fn touch_project_at(&self, path: &Path, at_ms: i64) -> Result<Project> {
+        let _guard = self.lock_json();
         let key = canonical_project_key(path);
         let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let display = real
@@ -705,25 +776,19 @@ impl Storage {
                 p
             }
         };
-        self.save_projects(list)?;
+        self.save_projects_unlocked(list)?;
         Ok(project)
     }
 
     pub fn set_project_pinned(&self, path: &Path, pinned: bool) -> Result<()> {
+        let _guard = self.lock_json();
         let key = canonical_project_key(path);
         let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
         list.iter_mut()
             .find(|p| p.key == key)
             .ok_or(StorageError::NotFound)?
             .pinned = pinned;
-        self.save_projects(list)
-    }
-
-    pub fn forget_project(&self, path: &Path) -> Result<()> {
-        let key = canonical_project_key(path);
-        let mut list = self.load_json::<ProjectsFile>("projects.json")?.projects;
-        list.retain(|p| p.key != key);
-        self.save_projects(list)
+        self.save_projects_unlocked(list)
     }
 
     // --- filtros de contexto por projeto ---------------------------------------------------
@@ -749,6 +814,7 @@ impl Storage {
     }
 
     pub fn save_project_filters_by_key(&self, key: &str, filters: ProjectFilters) -> Result<()> {
+        let _guard = self.lock_json();
         let clean = sanitize_project_filters(filters);
         let mut file = self.load_json::<ProjectFiltersFile>("project_filters.json")?;
         if clean.is_default() {
@@ -766,6 +832,7 @@ impl Storage {
     }
 
     pub fn save_telemetry(&self, t: &Telemetry) -> Result<()> {
+        let _guard = self.lock_json();
         self.save_json("telemetry.json", t, false)
     }
 
@@ -778,6 +845,7 @@ impl Storage {
     }
 
     pub fn save_catalog(&self, profile_id: &str, models: Vec<ModelInfo>) -> Result<()> {
+        let _guard = self.lock_json();
         let mut file = self.load_json::<CatalogFile>("catalog.json")?;
         file.catalogs.insert(
             profile_id.to_string(),
@@ -794,7 +862,7 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::presets::Profile;
-    use crate::rules::Structure;
+    use crate::rules::{Structure, applicable_rules};
 
     fn store() -> (tempfile::TempDir, Storage) {
         let dir = tempfile::tempdir().unwrap();
@@ -955,26 +1023,22 @@ mod tests {
         s.add_rule("use pnpm", None).unwrap();
         s.add_rule("only app", Some(&app)).unwrap();
         s.add_rule("only other", Some(&other)).unwrap();
-        assert_eq!(
-            s.rules_for("ws", Some(&app)).unwrap(),
-            ["use pnpm", "only app"]
-        );
-        assert_eq!(
-            s.rules_for("ws", Some(&other)).unwrap(),
-            ["use pnpm", "only other"]
-        );
-        assert_eq!(s.rules_for("ws", None).unwrap(), ["use pnpm"]);
+        let active = |ws: &str, proj: Option<&Path>| {
+            let key = proj.map(canonical_project_key);
+            applicable_rules(&s.rules().unwrap(), ws, key.as_deref())
+        };
+        assert_eq!(active("ws", Some(&app)), ["use pnpm", "only app"]);
+        assert_eq!(active("ws", Some(&other)), ["use pnpm", "only other"]);
+        assert_eq!(active("ws", None), ["use pnpm"]);
         // o mesmo projeto por um caminho equivalente (com `..`) acha as mesmas regras
         let alias = app.join("..").join("app");
-        assert_eq!(
-            s.rules_for("ws", Some(&alias)).unwrap(),
-            ["use pnpm", "only app"]
-        );
-        // remover
-        let id = s.rules().unwrap()[0].id.clone();
-        assert!(s.remove_rule(&id).unwrap());
-        assert!(!s.remove_rule(&id).unwrap());
-        assert_eq!(s.rules_for("ws", Some(&app)).unwrap(), ["only app"]);
+        assert_eq!(active("ws", Some(&alias)), ["use pnpm", "only app"]);
+        // remover via save_rules (mesmo caminho usado em produção)
+        let mut all = s.rules().unwrap();
+        let id = all[0].id.clone();
+        all.retain(|r| r.id != id);
+        s.save_rules(all).unwrap();
+        assert_eq!(active("ws", Some(&app)), ["only app"]);
     }
 
     #[test]
@@ -983,7 +1047,7 @@ mod tests {
         let mut r = s.add_rule("off", None).unwrap();
         r.enabled = false;
         s.save_rules(vec![r]).unwrap();
-        assert!(s.rules_for("ws", None).unwrap().is_empty());
+        assert!(applicable_rules(&s.rules().unwrap(), "ws", None).is_empty());
     }
 
     #[test]
@@ -1028,10 +1092,9 @@ mod tests {
         s.touch_project_at(&a, 500).unwrap();
         assert_eq!(s.projects().unwrap().len(), 3);
         assert!(s.projects().unwrap()[0].pinned);
-        s.forget_project(&c).unwrap();
-        assert_eq!(names(&s), ["alpha", "beta"]);
+        let unknown = project(&d, "delta");
         assert!(matches!(
-            s.set_project_pinned(&c, true),
+            s.set_project_pinned(&unknown, true),
             Err(StorageError::NotFound)
         ));
     }
@@ -1088,24 +1151,31 @@ mod tests {
 
     #[test]
     fn quick_library_roundtrips_and_keeps_slots_positional() {
-        use crate::quick::{DeliveryMode, QuickFolder, QuickPrompt, QuickScope, resolve_slots};
+        use crate::quick::{
+            DeliveryMode, QuickFolder, QuickPrompt, QuickScope, assign_slot, resolve_slots,
+        };
         let (_d, s) = store();
         assert!(s.quick().unwrap().prompts.is_empty());
-        s.upsert_quick_folder(QuickFolder::new("f", "Git", 1))
-            .unwrap();
+        let mut lib = s.quick().unwrap();
+        lib.folders.push(QuickFolder::new("f", "Git", 1));
         for (id, slot) in [("a", 4u8), ("b", 5)] {
             let mut p = QuickPrompt::new(id, id, format!("texto {id}"), 1);
             p.pin_slot = Some(slot);
             p.folder_id = Some("f".into());
             p.scope = QuickScope::project("c:/app");
             p.delivery_mode = DeliveryMode::Send;
-            s.upsert_quick_prompt(p).unwrap();
+            lib.prompts.push(p);
+            assign_slot(&mut lib.prompts, id, Some(slot), 1);
         }
+        s.save_quick(lib).unwrap();
         // um novo snippet no slot 4 desafixa só o ocupante anterior
+        let mut lib = s.quick().unwrap();
         let mut c = QuickPrompt::new("c", "c", "x", 1);
         c.pin_slot = Some(4);
         c.scope = QuickScope::project("c:/app");
-        s.upsert_quick_prompt(c).unwrap();
+        lib.prompts.push(c);
+        assign_slot(&mut lib.prompts, "c", Some(4), 2);
+        s.save_quick(lib).unwrap();
         let prompts = s.quick_prompts().unwrap();
         let slots = resolve_slots(&prompts, Some("c:/app"));
         assert_eq!(slots[3].unwrap().id, "c");
@@ -1293,5 +1363,155 @@ mod tests {
             .unwrap();
         assert!(s.all_project_filters().unwrap().is_empty());
         assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
+    }
+
+    #[test]
+    fn write_json_atomic_cleans_up_tmp_file_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // A target path that is an existing directory forces rename() to fail on Unix and Windows.
+        let target_dir = dir.path().join("target.json");
+        std::fs::create_dir_all(&target_dir).unwrap();
+
+        let err = write_json_atomic(&target_dir, &Settings::default(), Some("target.json"));
+        assert!(err.is_err());
+
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover tmp files after rename failure: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn concurrent_write_json_atomic_succeeds_with_valid_json_and_no_tmp_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Arc::new(dir.path().join("concurrent.json"));
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let target = Arc::clone(&target);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for i in 0..20 {
+                        let settings = Settings {
+                            style: format!("thread-{t}-iter-{i}"),
+                            timeout_seconds: (t * 100 + i) as u64,
+                            ..Settings::default()
+                        };
+                        write_json_atomic(&target, &settings, Some("concurrent.json")).unwrap();
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let loaded = read_json_optional::<Settings>(&target)
+            .unwrap()
+            .expect("target file must exist and parse as valid Settings JSON");
+        assert!(loaded.style.starts_with("thread-"));
+
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn concurrent_storage_read_modify_write_preserves_all_updates() {
+        let (dir, storage) = store();
+        let storage = Arc::new(storage);
+        let threads = 6usize;
+        let per_thread = 5usize;
+        let barrier = Arc::new(std::sync::Barrier::new(threads));
+
+        // Pre-seed quick prompts so each thread concurrently deletes its own subset via RMW.
+        let mut initial_quick = QuickLibrary::default();
+        for t in 0..threads {
+            for i in 0..per_thread {
+                initial_quick.prompts.push(QuickPrompt::new(
+                    format!("qp-{t}-{i}"),
+                    format!("Title {t}-{i}"),
+                    format!("Body {t}-{i}"),
+                    1,
+                ));
+            }
+        }
+        initial_quick
+            .prompts
+            .push(QuickPrompt::new("qp-keep", "Keep", "Survivor", 1));
+        storage.save_quick(initial_quick).unwrap();
+
+        // Pre-create project dirs so touch_project_at canonicalizes real paths.
+        let project_dirs: Vec<PathBuf> = (0..threads)
+            .map(|t| project(&dir, &format!("proj-{t}")))
+            .collect();
+
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let storage = Arc::clone(&storage);
+                let barrier = Arc::clone(&barrier);
+                let proj_dir = project_dirs[t].clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for i in 0..per_thread {
+                        storage.add_rule(&format!("rule-{t}-{i}"), None).unwrap();
+                        assert!(storage.delete_quick_prompt(&format!("qp-{t}-{i}")).unwrap());
+                    }
+                    storage
+                        .touch_project_at(&proj_dir, 1_000 + t as i64)
+                        .unwrap();
+                    storage
+                        .save_project_filters_by_key(
+                            &format!("key-{t}"),
+                            ProjectFilters {
+                                always_include: vec![format!("file-{t}.rs")],
+                                ..ProjectFilters::default()
+                            },
+                        )
+                        .unwrap();
+                    storage
+                        .save_catalog(
+                            &format!("prof-{t}"),
+                            vec![ModelInfo {
+                                id: format!("m-{t}"),
+                                name: format!("m-{t}"),
+                            }],
+                        )
+                        .unwrap();
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        assert_eq!(storage.rules().unwrap().len(), threads * per_thread);
+        let remaining_quick = storage.quick_prompts().unwrap();
+        assert_eq!(remaining_quick.len(), 1);
+        assert_eq!(remaining_quick[0].id, "qp-keep");
+        assert_eq!(storage.projects().unwrap().len(), threads);
+        assert_eq!(storage.all_project_filters().unwrap().len(), threads);
+        for t in 0..threads {
+            assert!(storage.catalog(&format!("prof-{t}")).unwrap().is_some());
+        }
+
+        let leftovers: Vec<String> = std::fs::read_dir(storage.dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
     }
 }

@@ -8,6 +8,7 @@ use gpui_component::{Theme, ThemeMode};
 /// Menor tamanho de texto funcional permitido pelo design (`label-sm`).
 #[cfg(test)]
 pub const MIN_TEXT_PX: f32 = 11.0;
+pub const TEXT_HEADLINE_MD: f32 = 15.0;
 pub const TEXT_BODY: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 pub const TEXT_MICRO: f32 = 11.0;
@@ -204,6 +205,9 @@ pub struct Fonts {
     pub mono: SharedString,
 }
 
+struct CachedFonts(Fonts);
+impl gpui::Global for CachedFonts {}
+
 impl Fonts {
     pub fn detect(cx: &App) -> Self {
         let installed = cx.text_system().all_font_names();
@@ -217,6 +221,23 @@ impl Fonts {
         Self {
             ui: pick(&["Inter", "Segoe UI Variable Text", "Segoe UI"], "Segoe UI"),
             mono: pick(&["JetBrains Mono", "Cascadia Mono", "Consolas"], "Consolas"),
+        }
+    }
+
+    /// Resolve as fontes uma única vez por processo e reutiliza o cache nas reaberturas da bandeja.
+    pub fn cached(cx: &mut App) -> Self {
+        if let Some(cached) = cx.try_global::<CachedFonts>() {
+            return cached.0.clone();
+        }
+        let fonts = Self::detect(cx);
+        cx.set_global(CachedFonts(fonts.clone()));
+        fonts
+    }
+
+    /// Limpa o cache de fontes na saída definitiva do processo.
+    pub fn clear_cache(cx: &mut App) {
+        if cx.has_global::<CachedFonts>() {
+            cx.remove_global::<CachedFonts>();
         }
     }
 }
@@ -440,7 +461,7 @@ mod tests {
         const {
             assert!(MIN_TEXT_PX >= 11.0);
         }
-        for size in [TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
+        for size in [TEXT_HEADLINE_MD, TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
             assert!(size >= MIN_TEXT_PX);
         }
     }
