@@ -6,8 +6,14 @@
 //! sempre com `CancellationToken`, e a UI nunca espera por eles.
 
 use crate::app::set_capture_selection;
-use crate::backend::{Backend, Snapshot, SyncedDomains, level_from_str};
-use crate::cache::{BackendLoad, mutate_cached_snapshot, request_backend, sync_cached_snapshot};
+use crate::backend::{
+    Backend, FileStamp, RevalidationDelta, Snapshot, StorageFileStamps, SyncedDomains,
+    level_from_str,
+};
+use crate::cache::{
+    BackendLoad, cached_file_stamps, mutate_cached_snapshot, mutate_cached_stamps, request_backend,
+    sync_cached_snapshot, sync_cached_stamps,
+};
 use crate::engine::{
     DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
     test_connection,
@@ -457,6 +463,9 @@ pub struct AppState {
     projects_gen: u64,
     synced_gen: u64,
     profiles_gen: u64,
+    settings_gen: u64,
+    prefs_gen: u64,
+    project_filters_gen: u64,
 
     pub conn: HashMap<String, Conn>,
     pub draft: Option<ProviderDraft>,
@@ -541,6 +550,25 @@ pub enum StateEvent {
     EnhanceFinished,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RevalidationEffects {
+    changed: bool,
+    appearance_changed: bool,
+    inputs_changed: bool,
+    clis_changed: bool,
+    context_filters_changed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct RevalidationGens {
+    settings: u64,
+    prefs: u64,
+    projects: u64,
+    project_filters: u64,
+    profiles: u64,
+    synced: u64,
+}
+
 impl EventEmitter<StateEvent> for AppState {}
 
 impl Default for AppState {
@@ -619,6 +647,9 @@ impl AppState {
             projects_gen: 0,
             synced_gen: 0,
             profiles_gen: 0,
+            settings_gen: 0,
+            prefs_gen: 0,
+            project_filters_gen: 0,
             conn: HashMap::new(),
             draft: None,
             live_vars: Variables::default(),
@@ -741,10 +772,20 @@ impl AppState {
     }
 
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
+        self.synced_gen += 1;
         self.rules = domains.rules;
         self.structures = domains.structures;
         self.quick_lib = domains.quick;
+        self.sync_process_cache(cx);
         self.notify_warnings(&domains.warnings, cx);
+    }
+
+    fn sync_warm_stamps(
+        &self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut StorageFileStamps),
+    ) {
+        mutate_cached_stamps(cx, update);
     }
 
     /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
@@ -765,14 +806,20 @@ impl AppState {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let (saved, sync, domains) = cx
+            let (saved, sync, domains, (rules_s, structures_s, quick_s)) = cx
                 .background_executor()
                 .spawn(async move {
                     let saved = save(&backend);
                     let sync = backend.auto_sync();
                     let domains =
                         (saved.is_err() || sync.is_some()).then(|| backend.synced_domains());
-                    (saved, sync, domains)
+                    let dir = backend.storage.dir();
+                    let stamps = (
+                        FileStamp::read(&dir.join("rules.json")),
+                        FileStamp::read(&dir.join("structures.json")),
+                        FileStamp::read(&dir.join("quick.json")),
+                    );
+                    (saved, sync, domains, stamps)
                 })
                 .await;
             let updated = this.update(cx, |state, cx| {
@@ -783,23 +830,32 @@ impl AppState {
                     let text = trx(lang, "ui.sync_error", &[("error", &err)]);
                     state.notify_user(text, cx);
                 }
+                state.sync_warm_stamps(cx, |stamps| {
+                    stamps.rules = rules_s;
+                    stamps.structures = structures_s;
+                    stamps.quick = quick_s;
+                });
                 if state.synced_gen == generation
                     && let Some(domains) = domains.clone()
                 {
                     state.apply_synced_domains(domains, cx);
-                    state.sync_process_cache(cx);
                 }
                 cx.notify();
             });
-            if updated.is_err()
-                && let Some(domains) = domains
-            {
+            if updated.is_err() {
                 cx.update(|cx| {
-                    mutate_cached_snapshot(cx, |snap| {
-                        snap.rules = domains.rules;
-                        snap.structures = domains.structures;
-                        snap.quick = domains.quick;
+                    mutate_cached_stamps(cx, |stamps| {
+                        stamps.rules = rules_s;
+                        stamps.structures = structures_s;
+                        stamps.quick = quick_s;
                     });
+                    if let Some(domains) = domains {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.rules = domains.rules;
+                            snap.structures = domains.structures;
+                            snap.quick = domains.quick;
+                        });
+                    }
                 });
             }
         })
@@ -846,7 +902,11 @@ impl AppState {
     pub fn load(&mut self, initial_prompt: String, cx: &mut Context<Self>) {
         match request_backend(cx) {
             BackendLoad::Warm(backend, snapshot) => {
+                let file_stamps = cached_file_stamps(cx);
                 self.hydrate_loaded(backend, *snapshot, initial_prompt, cx);
+                if let Some(stamps) = file_stamps {
+                    self.revalidate_warm(stamps, cx);
+                }
             }
             BackendLoad::Pending(rx) => {
                 cx.spawn(async move |this, cx| {
@@ -965,6 +1025,158 @@ impl AppState {
         );
     }
 
+    fn revalidation_gens(&self) -> RevalidationGens {
+        RevalidationGens {
+            settings: self.settings_gen,
+            prefs: self.prefs_gen,
+            projects: self.projects_gen,
+            project_filters: self.project_filters_gen,
+            profiles: self.profiles_gen,
+            synced: self.synced_gen,
+        }
+    }
+
+    /// Revalida em segundo plano o estado de autostart, CLIs instaladas e arquivos JSON alterados
+    /// externamente, sem atrasar a primeira pintura da reabertura quente.
+    fn revalidate_warm(&mut self, prev_stamps: StorageFileStamps, cx: &mut Context<Self>) {
+        let gens = self.revalidation_gens();
+        let current_settings = self.settings.clone();
+        let current_profiles = self.profiles.clone();
+        self.run_bg(
+            cx,
+            move |b| b.revalidate(&prev_stamps, &current_settings, &current_profiles),
+            move |state, delta, cx| {
+                let (effects, warnings, new_stamps) = state.apply_revalidation_delta(gens, delta);
+                state.sync_process_cache(cx);
+                sync_cached_stamps(cx, new_stamps);
+                state.notify_warnings(&warnings, cx);
+                if effects.appearance_changed {
+                    crate::app::update_tray_labels(state.lang);
+                    cx.emit(StateEvent::Appearance);
+                }
+                if effects.inputs_changed {
+                    set_capture_selection(state.prefs.capture_selection);
+                    cx.emit(StateEvent::Loaded);
+                }
+                if effects.clis_changed {
+                    state.seed_chain_from_clis(cx);
+                }
+                if effects.context_filters_changed {
+                    state.refresh_context(String::new(), cx);
+                }
+                if effects.changed {
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    fn apply_revalidation_delta(
+        &mut self,
+        gens: RevalidationGens,
+        delta: RevalidationDelta,
+    ) -> (RevalidationEffects, Vec<String>, StorageFileStamps) {
+        let mut effects = RevalidationEffects::default();
+        if let Some(settings) = delta.settings
+            && self.settings_gen == gens.settings
+            && settings != self.settings
+        {
+            if settings.ui_language != self.settings.ui_language {
+                self.lang = Lang::from_tag(&settings.ui_language);
+                effects.appearance_changed = true;
+            }
+            self.settings = settings;
+            effects.inputs_changed = true;
+            effects.changed = true;
+        }
+        if let Some(prefs) = delta.prefs {
+            if self.prefs_gen == gens.prefs && prefs != self.prefs {
+                if prefs.theme != self.prefs.theme {
+                    self.theme = ThemePref::parse(&prefs.theme);
+                    effects.appearance_changed = true;
+                }
+                self.prefs = prefs;
+                effects.inputs_changed = true;
+                effects.changed = true;
+            }
+        } else if let Some(on) = delta.autostart
+            && self.prefs_gen == gens.prefs
+            && self.prefs.start_with_windows != on
+        {
+            self.prefs.start_with_windows = on;
+            effects.changed = true;
+        }
+        if let Some(projects) = delta.projects
+            && self.projects_gen == gens.projects
+            && projects != self.projects
+        {
+            self.projects = projects;
+            effects.changed = true;
+        }
+        if let Some(project_filters) = delta.project_filters
+            && self.project_filters_gen == gens.project_filters
+        {
+            let filters: HashMap<String, ProjectFilters> = project_filters.into_iter().collect();
+            if filters != self.project_filters {
+                self.project_filters = filters;
+                effects.context_filters_changed = true;
+                effects.changed = true;
+            }
+        }
+        if let Some(profiles) = delta.profiles
+            && self.profiles_gen == gens.profiles
+            && profiles != self.profiles
+        {
+            self.profiles = profiles;
+            effects.changed = true;
+        }
+        if let Some(key_sources) = delta.key_sources
+            && self.profiles_gen == gens.profiles
+            && key_sources != self.key_sources
+        {
+            self.key_sources = key_sources;
+            effects.changed = true;
+        }
+        if let Some(env_vars) = delta.detected_env_vars
+            && env_vars != self.detected_env_vars
+        {
+            self.detected_env_vars = env_vars;
+            effects.changed = true;
+        }
+        if self.synced_gen == gens.synced {
+            if let Some(rules) = delta.rules
+                && rules != self.rules
+            {
+                self.rules = rules;
+                effects.changed = true;
+            }
+            if let Some(structures) = delta.structures
+                && structures != self.structures
+            {
+                self.structures = structures;
+                effects.changed = true;
+            }
+            if let Some(quick) = delta.quick
+                && quick != self.quick_lib
+            {
+                self.quick_lib = quick;
+                effects.changed = true;
+            }
+        }
+        if let Some(telemetry) = delta.telemetry
+            && telemetry != self.telemetry
+        {
+            self.telemetry = telemetry;
+            effects.changed = true;
+        }
+        if delta.clis != self.clis {
+            self.clis = delta.clis;
+            effects.clis_changed = true;
+            effects.changed = true;
+        }
+        (effects, delta.warnings, delta.file_stamps)
+    }
+
     fn apply_snapshot_fields(&mut self, snap: Snapshot) -> Vec<String> {
         self.lang = Lang::from_tag(&snap.settings.ui_language);
         self.theme = ThemePref::parse(&snap.prefs.theme);
@@ -1041,27 +1253,42 @@ impl AppState {
     }
 
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_gen += 1;
         self.sync_process_cache(cx);
         let settings = self.settings.clone();
         self.run_bg(
             cx,
             move |b| {
-                b.storage
+                let res = b
+                    .storage
                     .save_settings(&settings)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
+                let stamp = FileStamp::read(&b.storage.dir().join("settings.json"));
+                (res, stamp)
             },
-            |state, result, cx| state.report_save(result, cx),
+            |state, (result, stamp), cx| {
+                state.sync_warm_stamps(cx, |stamps| stamps.settings = stamp);
+                state.report_save(result, cx);
+            },
         );
     }
 
     pub fn save_prefs(&mut self, cx: &mut Context<Self>) {
+        self.prefs_gen += 1;
         set_capture_selection(self.prefs.capture_selection);
         self.sync_process_cache(cx);
         let prefs = self.prefs.clone();
         self.run_bg(
             cx,
-            move |b| prefs.save(b.storage.dir()),
-            |state, result, cx| state.report_save(result, cx),
+            move |b| {
+                let res = prefs.save(b.storage.dir());
+                let stamp = FileStamp::read(&b.storage.dir().join(Prefs::FILE));
+                (res, stamp)
+            },
+            |state, (result, stamp), cx| {
+                state.sync_warm_stamps(cx, |stamps| stamps.prefs = stamp);
+                state.report_save(result, cx);
+            },
         );
     }
 
@@ -1310,9 +1537,11 @@ impl AppState {
                 move |b| {
                     let touched = b.storage.touch_project(&path).ok();
                     let list = b.storage.projects().map_err(|e| e.to_string());
-                    (touched, list)
+                    let stamp = FileStamp::read(&b.storage.dir().join("projects.json"));
+                    (touched, list, stamp)
                 },
-                move |state, (touched, list), cx| {
+                move |state, (touched, list, stamp), cx| {
+                    state.sync_warm_stamps(cx, |stamps| stamps.projects = stamp);
                     if state.projects_gen != generation {
                         return;
                     }
@@ -1345,6 +1574,7 @@ impl AppState {
                 Ok(project) => {
                     if !state.projects.iter().any(|p| p.key == project.key) {
                         state.projects.push(project.clone());
+                        state.sync_process_cache(cx);
                     }
                     state.select_project(Some(project), prompt, cx);
                 }
@@ -1365,12 +1595,16 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage
+                let res = b
+                    .storage
                     .set_project_pinned(&path, pinned)
-                    .map_err(|e| e.to_string())?;
-                b.storage.projects().map_err(|e| e.to_string())
+                    .and_then(|()| b.storage.projects())
+                    .map_err(|e| e.to_string());
+                let stamp = FileStamp::read(&b.storage.dir().join("projects.json"));
+                (res, stamp)
             },
-            move |state, result, cx| {
+            move |state, (result, stamp), cx| {
+                state.sync_warm_stamps(cx, |stamps| stamps.projects = stamp);
                 match result {
                     Ok(projects) if state.projects_gen == generation => {
                         state.projects = projects;
@@ -1480,6 +1714,7 @@ impl AppState {
         let Some(key) = self.project_key() else {
             return;
         };
+        self.project_filters_gen += 1;
         let clean = sanitize_project_filters(filters);
         if clean.is_default() {
             self.project_filters.remove(&key);
@@ -1490,11 +1725,17 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                b.storage
+                let res = b
+                    .storage
                     .save_project_filters_by_key(&key, clean)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
+                let stamp = FileStamp::read(&b.storage.dir().join("project_filters.json"));
+                (res, stamp)
             },
-            |state, result, cx| state.report_save(result, cx),
+            |state, (result, stamp), cx| {
+                state.sync_warm_stamps(cx, |stamps| stamps.project_filters = stamp);
+                state.report_save(result, cx);
+            },
         );
         self.refresh_context(prompt, cx);
         cx.notify();
@@ -3584,6 +3825,8 @@ impl AppState {
     fn run_key_sources_refresh(
         &mut self,
         cx: &mut Context<Self>,
+        save_settings: bool,
+        save_profiles: bool,
         persist: impl FnOnce(&Backend, &[Profile]) -> Result<(), String> + Send + 'static,
         on_applied: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
@@ -3594,10 +3837,25 @@ impl AppState {
         self.run_bg(
             cx,
             move |b| {
-                persist(&b, &profiles)?;
-                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+                let res = persist(&b, &profiles).map(|()| b.key_sources(&profiles, allow_env));
+                let dir = b.storage.dir();
+                let settings_stamp =
+                    save_settings.then(|| FileStamp::read(&dir.join("settings.json")));
+                let profiles_stamp =
+                    save_profiles.then(|| FileStamp::read(&dir.join("profiles.json")));
+                (res, settings_stamp, profiles_stamp)
             },
-            move |state, result, cx| {
+            move |state, (result, settings_stamp, profiles_stamp), cx| {
+                if settings_stamp.is_some() || profiles_stamp.is_some() {
+                    state.sync_warm_stamps(cx, |stamps| {
+                        if let Some(s) = settings_stamp {
+                            stamps.settings = s;
+                        }
+                        if let Some(p) = profiles_stamp {
+                            stamps.profiles = p;
+                        }
+                    });
+                }
                 match result {
                     Ok(sources) => {
                         if state.apply_key_sources(generation, sources) {
@@ -3617,6 +3875,8 @@ impl AppState {
         self.set_profiles_and_sync_emptied(profiles, cx);
         self.run_key_sources_refresh(
             cx,
+            false,
+            true,
             |b, profiles| {
                 b.storage
                     .save_profiles(profiles.to_vec())
@@ -3646,6 +3906,8 @@ impl AppState {
         let profile_id = profile.id;
         self.run_key_sources_refresh(
             cx,
+            false,
+            true,
             move |b, profiles| {
                 let name = secret_key_name(&profile_id);
                 if let Some(secret) = secret {
@@ -3733,9 +3995,13 @@ impl AppState {
 
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
+        self.settings_gen += 1;
+        self.sync_process_cache(cx);
         let settings = self.settings.clone();
         self.run_key_sources_refresh(
             cx,
+            true,
+            false,
             move |b, _| {
                 b.storage
                     .save_settings(&settings)
@@ -3749,6 +4015,7 @@ impl AppState {
     /// correspondentes às variáveis de ambiente detectadas que ainda não estejam na cadeia.
     pub fn enable_env_keys_and_seed_profiles(&mut self, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = true;
+        self.settings_gen += 1;
         let mut profiles = self.profiles.clone();
         for preset in PRESETS.iter().filter(|p| !p.env.is_empty()) {
             if self.detected_env_vars.contains(&preset.env)
@@ -3762,6 +4029,8 @@ impl AppState {
         let lang = self.lang;
         self.run_key_sources_refresh(
             cx,
+            true,
+            true,
             move |b, profiles| {
                 b.storage
                     .save_settings(&settings)
@@ -4853,6 +5122,55 @@ mod tests {
         let remaining = h.search(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
+    }
+
+    #[test]
+    fn revalidation_applies_external_updates_and_respects_user_generations() {
+        let mut state = AppState::new();
+        let gens = state.revalidation_gens();
+
+        // Simulate a concurrent user edit to rules before revalidation returns.
+        state.rules.push(Rule {
+            id: "user-rule".into(),
+            text: "User edit".into(),
+            scope: String::new(),
+            enabled: true,
+        });
+        state.synced_gen += 1;
+
+        let ext_settings = Settings {
+            ui_language: "en".into(),
+            ..Settings::default()
+        };
+        let delta = RevalidationDelta {
+            settings: Some(ext_settings),
+            autostart: Some(true),
+            rules: Some(vec![Rule {
+                id: "stale-ext-rule".into(),
+                text: "Should be skipped".into(),
+                scope: String::new(),
+                enabled: true,
+            }]),
+            clis: vec![DetectedCli {
+                kind: CliKind::ClaudeCode,
+                binary: "claude".into(),
+                path: "C:/bin/claude.exe".into(),
+            }],
+            ..Default::default()
+        };
+
+        let (effects, warnings, _) = state.apply_revalidation_delta(gens, delta);
+        assert!(effects.changed);
+        assert!(effects.appearance_changed);
+        assert!(effects.inputs_changed);
+        assert!(effects.clis_changed);
+        assert!(warnings.is_empty());
+        assert_eq!(state.lang, Lang::En);
+        assert!(state.prefs.start_with_windows);
+        assert_eq!(state.clis.len(), 1);
+        // User's concurrent rule edit was NOT clobbered by stale revalidation.
+        assert_eq!(state.rules.len(), 1);
+        assert_eq!(state.rules[0].id, "user-rule");
     }
 
     #[test]

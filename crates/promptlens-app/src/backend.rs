@@ -24,14 +24,83 @@ use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-static REDACTED_TEMP_PRUNED: std::sync::Once = std::sync::Once::new();
 
-fn prune_redacted_once_with(guard: &std::sync::Once, prune: impl FnOnce()) {
-    guard.call_once(prune);
+static LAST_REDACTED_PRUNE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn should_prune_redacted_at(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|prev| now.saturating_duration_since(prev) >= REDACTED_TEMP_MAX_AGE)
+}
+
+/// Limpa anexos temporários mascarados no máximo uma vez por processo / a cada 24 h.
+pub fn prune_redacted_if_due() -> bool {
+    let now = Instant::now();
+    let due = {
+        let mut slot = LAST_REDACTED_PRUNE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if should_prune_redacted_at(*slot, now) {
+            *slot = Some(now);
+            true
+        } else {
+            false
+        }
+    };
+    if due {
+        let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
+    }
+    due
+}
+
+/// Metadados mínimos de um arquivo JSON para detectar alterações externas sem reler o disco inteiro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+impl FileStamp {
+    pub fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+}
+
+/// Carimbos de todos os arquivos JSON gerenciados pelo `Backend`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorageFileStamps {
+    pub settings: Option<FileStamp>,
+    pub prefs: Option<FileStamp>,
+    pub projects: Option<FileStamp>,
+    pub project_filters: Option<FileStamp>,
+    pub profiles: Option<FileStamp>,
+    pub rules: Option<FileStamp>,
+    pub structures: Option<FileStamp>,
+    pub quick: Option<FileStamp>,
+    pub telemetry: Option<FileStamp>,
+}
+
+impl StorageFileStamps {
+    pub fn capture(dir: &Path) -> Self {
+        Self {
+            settings: FileStamp::read(&dir.join("settings.json")),
+            prefs: FileStamp::read(&dir.join(Prefs::FILE)),
+            projects: FileStamp::read(&dir.join("projects.json")),
+            project_filters: FileStamp::read(&dir.join("project_filters.json")),
+            profiles: FileStamp::read(&dir.join("profiles.json")),
+            rules: FileStamp::read(&dir.join("rules.json")),
+            structures: FileStamp::read(&dir.join("structures.json")),
+            quick: FileStamp::read(&dir.join("quick.json")),
+            telemetry: FileStamp::read(&dir.join("telemetry.json")),
+        }
+    }
 }
 
 pub struct Backend {
@@ -60,6 +129,26 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
 }
 
+/// Alterações externas detectadas em segundo plano após uma reabertura quente.
+#[derive(Default)]
+pub struct RevalidationDelta {
+    pub settings: Option<Settings>,
+    pub prefs: Option<Prefs>,
+    pub autostart: Option<bool>,
+    pub projects: Option<Vec<Project>>,
+    pub project_filters: Option<BTreeMap<String, ProjectFilters>>,
+    pub profiles: Option<Vec<Profile>>,
+    pub key_sources: Option<HashMap<String, KeySource>>,
+    pub detected_env_vars: Option<Vec<&'static str>>,
+    pub rules: Option<Vec<Rule>>,
+    pub structures: Option<Vec<Structure>>,
+    pub quick: Option<QuickLibrary>,
+    pub telemetry: Option<Telemetry>,
+    pub clis: Vec<DetectedCli>,
+    pub file_stamps: StorageFileStamps,
+    pub warnings: Vec<String>,
+}
+
 /// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`).
 #[derive(Clone)]
 pub struct SyncedDomains {
@@ -79,10 +168,8 @@ pub fn backfill_project_keys(projects: &mut [Project]) {
 }
 
 impl Backend {
-    pub fn open() -> Result<(Arc<Backend>, Snapshot), String> {
-        prune_redacted_once_with(&REDACTED_TEMP_PRUNED, || {
-            let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
-        });
+    pub fn open() -> Result<(Arc<Backend>, Snapshot, StorageFileStamps), String> {
+        prune_redacted_if_due();
         let storage = Storage::open(Storage::default_dir()).map_err(|e| e.to_string())?;
         let backend = Arc::new(Backend {
             storage,
@@ -90,8 +177,111 @@ impl Backend {
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
         });
+        let file_stamps = StorageFileStamps::capture(backend.storage.dir());
         let snapshot = backend.snapshot();
-        Ok((backend, snapshot))
+        Ok((backend, snapshot, file_stamps))
+    }
+
+    /// Revalida em segundo plano o registro de autostart, as CLIs instaladas e apenas os JSONs
+    /// cujo carimbo mudou desde o último snapshot. Mantém o backup `.corrupt.bak` e os avisos.
+    pub fn revalidate(
+        &self,
+        prev_stamps: &StorageFileStamps,
+        current_settings: &Settings,
+        current_profiles: &[Profile],
+    ) -> RevalidationDelta {
+        prune_redacted_if_due();
+        let file_stamps = StorageFileStamps::capture(self.storage.dir());
+        let mut delta = RevalidationDelta {
+            clis: detect_installed_clis(),
+            file_stamps: file_stamps.clone(),
+            ..Default::default()
+        };
+        if let Ok(exe) = std::env::current_exe()
+            && let Ok(on) = is_autostart_enabled(&RegistryRunKey::default(), &exe)
+        {
+            delta.autostart = Some(on);
+        }
+        if file_stamps.settings != prev_stamps.settings {
+            delta.settings = Some(self.load_store(
+                Some("settings.json"),
+                "settings",
+                || self.storage.settings(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.prefs != prev_stamps.prefs {
+            let mut prefs = Prefs::load(self.storage.dir());
+            if let Some(on) = delta.autostart {
+                prefs.start_with_windows = on;
+            }
+            delta.prefs = Some(prefs);
+        }
+        if file_stamps.projects != prev_stamps.projects {
+            let mut projects = self.load_store(
+                Some("projects.json"),
+                "projects",
+                || self.storage.projects(),
+                &mut delta.warnings,
+            );
+            backfill_project_keys(&mut projects);
+            delta.projects = Some(projects);
+        }
+        if file_stamps.project_filters != prev_stamps.project_filters {
+            delta.project_filters = Some(self.load_store(
+                Some("project_filters.json"),
+                "project_filters",
+                || self.storage.all_project_filters(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.profiles != prev_stamps.profiles {
+            delta.profiles = Some(self.load_store(
+                Some("profiles.json"),
+                "profiles",
+                || self.storage.profiles(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.rules != prev_stamps.rules {
+            delta.rules = Some(self.load_store(
+                Some("rules.json"),
+                "rules",
+                || self.storage.rules(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.structures != prev_stamps.structures {
+            delta.structures = Some(self.load_store(
+                Some("structures.json"),
+                "structures",
+                || self.storage.structures(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.quick != prev_stamps.quick {
+            delta.quick = Some(self.load_store(
+                Some("quick.json"),
+                "quick",
+                || self.storage.quick(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.telemetry != prev_stamps.telemetry {
+            delta.telemetry = Some(self.load_store(
+                Some("telemetry.json"),
+                "telemetry",
+                || self.storage.telemetry(),
+                &mut delta.warnings,
+            ));
+        }
+        if delta.profiles.is_some() || delta.settings.is_some() {
+            let eff_settings = delta.settings.as_ref().unwrap_or(current_settings);
+            let eff_profiles = delta.profiles.as_deref().unwrap_or(current_profiles);
+            delta.key_sources = Some(self.key_sources(eff_profiles, eff_settings.allow_env_keys));
+            delta.detected_env_vars = Some(detect_present_env_vars());
+        }
+        delta
     }
 
     /// Retorna o cliente HTTP compartilhado deste `Backend`, inicializado sob demanda.
@@ -390,13 +580,74 @@ mod tests {
     }
 
     #[test]
-    fn prune_redacted_once_runs_only_once() {
-        let once = std::sync::Once::new();
-        let mut calls = 0usize;
-        for _ in 0..5 {
-            prune_redacted_once_with(&once, || calls += 1);
-        }
-        assert_eq!(calls, 1);
+    fn redacted_prune_runs_once_then_waits_24_hours() {
+        let now = Instant::now();
+        assert!(should_prune_redacted_at(None, now));
+        assert!(!should_prune_redacted_at(Some(now), now));
+        assert!(!should_prune_redacted_at(
+            Some(now),
+            now + Duration::from_secs(23 * 60 * 60)
+        ));
+        assert!(should_prune_redacted_at(
+            Some(now),
+            now + REDACTED_TEMP_MAX_AGE
+        ));
+    }
+
+    #[test]
+    fn revalidate_reloads_only_modified_json_and_backs_up_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-revalidate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        };
+        let initial_settings = Settings::default();
+        backend.storage.save_settings(&initial_settings).unwrap();
+        let stamps = StorageFileStamps::capture(backend.storage.dir());
+
+        // No external changes -> JSON fields in delta remain None.
+        let clean = backend.revalidate(&stamps, &initial_settings, &[]);
+        assert!(clean.settings.is_none());
+        assert!(clean.rules.is_none());
+        assert!(clean.quick.is_none());
+        assert!(clean.warnings.is_empty());
+
+        // Externally edit rules.json and corrupt quick.json.
+        backend
+            .storage
+            .save_rules(vec![Rule {
+                id: "r-ext".into(),
+                text: "Always add regression tests".into(),
+                scope: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        std::fs::write(backend.storage.dir().join("quick.json"), "{broken").unwrap();
+
+        let delta = backend.revalidate(&stamps, &initial_settings, &[]);
+        assert!(delta.settings.is_none());
+        assert_eq!(delta.rules.as_ref().map(Vec::len), Some(1));
+        assert_eq!(delta.rules.as_ref().unwrap()[0].id, "r-ext");
+        assert!(delta.quick.is_some());
+        assert!(
+            delta.warnings.iter().any(|w| w.starts_with("quick:")),
+            "{:?}",
+            delta.warnings
+        );
+        let backups: Vec<_> = std::fs::read_dir(backend.storage.dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -792,6 +792,30 @@ impl ContextEngine {
             .clear();
     }
 
+    /// Remove entradas expiradas do cache estático e do índice incremental de trigramas
+    /// (útil quando o app fica ocioso na bandeja sem janelas abertas).
+    pub fn prune_expired(&self) -> usize {
+        self.prune_older_than(STATIC_KEEP)
+    }
+
+    /// Remove entradas cujo timestamp atingiu ou excedeu `max_age` e devolve quantas foram removidas.
+    pub fn prune_older_than(&self, max_age: Duration) -> usize {
+        let mut removed = 0;
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let before = cache.len();
+            cache.retain(|_, (at, _)| at.elapsed() < max_age);
+            removed += before - cache.len();
+        }
+        {
+            let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
+            let before = map.len();
+            map.retain(|_, (at, _)| at.elapsed() < max_age);
+            removed += before - map.len();
+        }
+        removed
+    }
+
     /// Coleta o contexto de forma bloqueante. Respeita `cancel` em toda etapa
     /// (walk, git e leitura de arquivos) e devolve `Err(Cancelled)`.
     pub fn gather(
