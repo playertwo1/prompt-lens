@@ -7,8 +7,8 @@ use crate::selection::{
 };
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
-    FileOpener, GlobalHotkey, HotkeyOutcome, HotkeySpec, PasteBack, PasteMode, SystemTray,
-    TerminalLauncher, register_with_fallback, swap_registration, uipi_blocks,
+    FileOpener, HotkeyOutcome, HotkeySpec, PasteMode, TerminalLauncher, register_with_fallback,
+    swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -41,9 +41,9 @@ use windows::{
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             ProcessStatus::K32EmptyWorkingSet,
             Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-                REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
-                RegQueryValueExW, RegSetValueExW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
+                REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
+                RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Threading::{
                 AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
@@ -66,17 +66,14 @@ use windows::{
                 CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
                 GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
                 HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, MINMAXINFO, SPI_GETWORKAREA,
-                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
-                SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
-                WM_NCDESTROY,
+                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SetForegroundWindow,
+                SetWindowPos, ShowWindowAsync, SystemParametersInfoW, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WM_GETMINMAXINFO, WM_NCDESTROY,
             },
         },
     },
     core::{PCWSTR, w},
 };
-
-pub use crate::geometry::{Corner as MiniCorner, point_in_rect};
 
 const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
@@ -183,12 +180,6 @@ impl WindowsHotkey {
     }
 }
 
-impl GlobalHotkey for WindowsHotkey {
-    fn register_prompt_lens(&self) -> Result<(), String> {
-        self.register(&HotkeySpec::default_hotkey()).map(|_| ())
-    }
-}
-
 /// Localized labels for the Windows system tray context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayLabels {
@@ -292,12 +283,6 @@ impl WindowsTray {
     }
 }
 
-impl SystemTray for WindowsTray {
-    fn create(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 pub struct WindowsPasteBack {
     // HWNDs identify windows across threads. Keep the numeric value in events.
@@ -350,10 +335,6 @@ impl WindowsPasteBack {
 
     pub fn is_foreground(&self) -> bool {
         (unsafe { GetForegroundWindow() }) == self.previous()
-    }
-
-    pub fn paste_clipboard(&self) -> Result<(), String> {
-        self.paste_clipboard_with(PasteMode::CtrlV)
     }
 
     /// A janela de destino roda como administrador e o PromptLens não: o Windows (UIPI) descarta
@@ -612,15 +593,6 @@ pub fn is_window_elevated(hwnd: HWND) -> bool {
             }
             Err(_) => true,
         }
-    }
-}
-
-impl PasteBack for WindowsPasteBack {
-    fn paste_text(&self, text: &str) -> Result<(), String> {
-        self.validate_target()?;
-        copy_to_clipboard(unsafe { GetForegroundWindow().0 as isize }, text)?;
-        self.restore_focus()?;
-        self.paste_clipboard()
     }
 }
 
@@ -900,26 +872,6 @@ pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), S
     }
 }
 
-/// Liga/desliga "sempre por cima" sem mover nem redimensionar (volta ao Flutuante/Workbench).
-pub fn set_window_topmost(hwnd: isize, topmost: bool) -> Result<(), String> {
-    unsafe {
-        SetWindowPos(
-            HWND(hwnd as *mut _),
-            Some(if topmost {
-                HWND_TOPMOST
-            } else {
-                HWND_NOTOPMOST
-            }),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        .map_err(|e| format!("não foi possível alterar o z-order: {e}"))
-    }
-}
-
 const MIN_SIZE_SUBCLASS_ID: usize = 1;
 
 /// Define o tamanho mínimo da área cliente (pixels lógicos) para o redimensionamento; `(0, 0)`
@@ -1141,6 +1093,86 @@ impl FileOpener for WindowsFileOpener {
     }
 }
 
+/// Lê um valor string do Registro do Windows (`REG_SZ` / `REG_EXPAND_SZ`).
+/// Retorna `Ok(None)` quando a subchave ou o valor não existem (`ERROR_FILE_NOT_FOUND`).
+fn query_registry_string(root: HKEY, subkey: &[u16], name: &str) -> Result<Option<String>, String> {
+    let mut key = HKEY::default();
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if open_status.0 == 2 {
+        return Ok(None); // ERROR_FILE_NOT_FOUND
+    }
+    open_status.ok().map_err(|e| format!("registro: {e}"))?;
+
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut len = 0u32;
+    let result = unsafe {
+        let probe = RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
+        if probe.0 == 2 {
+            let _ = RegCloseKey(key);
+            return Ok(None);
+        }
+        if let Err(e) = probe.ok() {
+            let _ = RegCloseKey(key);
+            return Err(format!("registro: {e}"));
+        }
+        if len == 0 {
+            let _ = RegCloseKey(key);
+            return Ok(Some(String::new()));
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = RegQueryValueExW(
+            key,
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        );
+        status.ok().map(|()| {
+            let units = (bytes as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..units])
+                .trim_end_matches('\0')
+                .to_string()
+        })
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    result.map(Some).map_err(|e| format!("registro: {e}"))
+}
+
+/// Lê os valores brutos de `Path` do usuário (`HKCU\Environment`) e da máquina
+/// (`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`).
+/// Chaves ausentes, vazias ou inacessíveis são omitidas sem falhar.
+pub fn registry_path_values() -> Vec<String> {
+    const SOURCES: &[(HKEY, &str)] = &[
+        (HKEY_CURRENT_USER, "Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ];
+    SOURCES
+        .iter()
+        .filter_map(|&(root, subkey)| {
+            let wide_subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+            query_registry_string(root, &wide_subkey, "Path")
+                .ok()
+                .flatten()
+        })
+        .filter(|v| !v.is_empty())
+        .collect()
+}
+
 /// `RunKeyStore` sobre `HKCU\<subkey>` (por padrão a chave `Run` do Windows).
 pub struct RegistryRunKey {
     subkey: Vec<u16>,
@@ -1199,39 +1231,7 @@ impl RegistryRunKey {
 
 impl RunKeyStore for RegistryRunKey {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
-        let Some(key) = self.open(KEY_QUERY_VALUE, false)? else {
-            return Ok(None);
-        };
-        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let mut len = 0u32;
-        let result = unsafe {
-            let probe =
-                RegQueryValueExW(key, PCWSTR(wide.as_ptr()), None, None, None, Some(&mut len));
-            if probe.0 == 2 {
-                let _ = RegCloseKey(key);
-                return Ok(None);
-            }
-            let mut buf = vec![0u16; (len as usize).div_ceil(2) + 1];
-            let mut bytes = (buf.len() * 2) as u32;
-            let status = RegQueryValueExW(
-                key,
-                PCWSTR(wide.as_ptr()),
-                None,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            );
-            status.ok().map(|()| {
-                let units = (bytes as usize / 2).min(buf.len());
-                String::from_utf16_lossy(&buf[..units])
-                    .trim_end_matches('\0')
-                    .to_string()
-            })
-        };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        result.map(Some).map_err(|e| format!("registro: {e}"))
+        query_registry_string(HKEY_CURRENT_USER, &self.subkey, name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
@@ -1273,7 +1273,8 @@ mod tests {
     #[test]
     fn min_size_floor_follows_the_latest_call_and_can_be_removed() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, SWP_NOZORDER, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            CreateWindowExW, DestroyWindow, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE,
+            WS_OVERLAPPEDWINDOW,
         };
 
         let window = unsafe {
@@ -1343,6 +1344,17 @@ mod tests {
                 "/f",
             ])
             .output();
+    }
+
+    #[test]
+    #[ignore = "lê as chaves de Path do Registro do Windows"]
+    fn registry_path_values_reads_non_empty_entries() {
+        let values = registry_path_values();
+        assert!(
+            !values.is_empty(),
+            "esperava ao menos um Path no Registro (HKCU ou HKLM)"
+        );
+        assert!(values.iter().all(|v| !v.is_empty()));
     }
 
     #[test]
@@ -1436,14 +1448,16 @@ mod tests {
 
     #[test]
     fn rejects_null_window_handle_before_touching_clipboard() {
-        let err = WindowsPasteBack::default().paste_text("test").unwrap_err();
+        let err = WindowsPasteBack::default()
+            .paste_clipboard_with(PasteMode::CtrlV)
+            .unwrap_err();
         assert!(err.contains("nenhuma janela"));
     }
 
     #[test]
     fn rejects_invalid_window_handle_before_touching_clipboard() {
         let err = WindowsPasteBack::from_hwnd(HWND(std::ptr::dangling_mut()))
-            .paste_text("test")
+            .paste_clipboard_with(PasteMode::CtrlV)
             .unwrap_err();
         assert!(err.contains("inválida"));
     }

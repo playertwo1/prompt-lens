@@ -227,17 +227,53 @@ fn decode_text(bytes: &[u8]) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub struct RedactedFileGuard {
     path: PathBuf,
+    removed: bool,
 }
 
 impl RedactedFileGuard {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Remove a cópia temporária no pool bloqueante do Tokio e desarma o `Drop`.
+    pub async fn remove_async(mut self) {
+        if self.removed {
+            return;
+        }
+        self.removed = true;
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = handle
+                .spawn_blocking(move || {
+                    let _ = std::fs::remove_file(path);
+                })
+                .await;
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl Drop for RedactedFileGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if self.removed {
+            return;
+        }
+        self.removed = true;
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            drop(handle.spawn_blocking(move || {
+                let _ = std::fs::remove_file(path);
+            }));
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -286,8 +322,23 @@ impl RedactedAttachment {
         Ok(Self {
             path: temp_path.clone(),
             report,
-            guard: Some(RedactedFileGuard { path: temp_path }),
+            guard: Some(RedactedFileGuard {
+                path: temp_path,
+                removed: false,
+            }),
         })
+    }
+
+    /// Versão assíncrona de [`prepare`](Self::prepare): executa leitura, redação e escrita da
+    /// cópia temporária no pool bloqueante do Tokio para não travar os workers de I/O.
+    pub async fn prepare_async(attachment: &SavedAttachment) -> Result<Self, AttachmentError> {
+        if attachment.is_image() {
+            return Self::prepare(attachment);
+        }
+        let attachment = attachment.clone();
+        tokio::task::spawn_blocking(move || Self::prepare(&attachment))
+            .await
+            .map_err(|e| AttachmentError::Io(std::io::Error::other(e.to_string())))?
     }
 
     /// Transfere a posse da cópia temporária sem reter o texto do relatório em memória.
@@ -650,7 +701,7 @@ mod tests {
 
         // Código-fonte segue com a máscara conservadora de sempre.
         let sent = send("main.rs");
-        let current = crate::context::secrets::redact_file_detailed("main.rs", &raw);
+        let current = crate::context::secrets::redact_attachment_detailed("main.rs", &raw);
         assert_eq!(sent, current.text);
         assert!(sent.contains("password=hunter2abc"), "{sent}");
         assert!(!sent.contains(key), "{sent}");
@@ -740,5 +791,146 @@ mod tests {
         let _guard = prepared.into_guard().unwrap();
         let _ = RedactedAttachment::prune_older_than(std::time::Duration::from_secs(3600));
         assert!(_guard.path().exists());
+    }
+
+    #[tokio::test]
+    async fn prepare_async_masks_secrets_and_remove_async_cleans_file() {
+        let (_d, s) = store();
+        let raw = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        let saved = s.save("async-notes.txt", raw.as_bytes()).unwrap();
+
+        let prepared = RedactedAttachment::prepare_async(&saved).await.unwrap();
+        assert_eq!(prepared.report.count, 1);
+        assert_ne!(prepared.path, saved.path);
+        let on_disk = std::fs::read_to_string(&prepared.path).unwrap();
+        assert!(on_disk.contains("[REDACTED_OPENAI_API_KEY]"), "{on_disk}");
+        assert!(!on_disk.contains("abcdef1234567890"));
+
+        let guard = prepared
+            .into_guard()
+            .expect("redacted file should have guard");
+        let temp_path = guard.path().to_path_buf();
+        assert!(temp_path.exists());
+
+        guard.remove_async().await;
+        assert!(
+            !temp_path.exists(),
+            "remove_async should delete the temporary file before returning"
+        );
+
+        // Clean text and image attachments reuse the original path without creating a guard.
+        let clean = s.save("clean-async.txt", b"hello async").unwrap();
+        let clean_prepared = RedactedAttachment::prepare_async(&clean).await.unwrap();
+        assert_eq!(clean_prepared.report.count, 0);
+        assert_eq!(clean_prepared.path, clean.path);
+        assert!(clean_prepared.into_guard().is_none());
+
+        let img = s.save("pic-async.png", PNG).unwrap();
+        let img_prepared = RedactedAttachment::prepare_async(&img).await.unwrap();
+        assert_eq!(img_prepared.report.count, 0);
+        assert_eq!(img_prepared.path, img.path);
+        assert!(img_prepared.into_guard().is_none());
+
+        // Missing file surfaces as an IO error.
+        let missing = SavedAttachment {
+            path: s.dir().join("missing-async.txt"),
+            name: "missing-async.txt".into(),
+            bytes: 1,
+            kind: AttachmentKind::Text,
+        };
+        assert!(matches!(
+            RedactedAttachment::prepare_async(&missing).await,
+            Err(AttachmentError::Io(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn guard_drop_inside_tokio_removes_file_without_blocking() {
+        let (_d, s) = store();
+        let raw = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        let saved = s.save("drop-async.txt", raw.as_bytes()).unwrap();
+
+        let prepared = RedactedAttachment::prepare_async(&saved).await.unwrap();
+        let temp_path = prepared.path.clone();
+        assert!(temp_path.exists());
+
+        drop(prepared);
+
+        // Drop offloads deletion to the blocking pool; wait briefly for it to complete.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while temp_path.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            !temp_path.exists(),
+            "dropping RedactedFileGuard inside Tokio should delete the temp file via spawn_blocking"
+        );
+    }
+
+    #[test]
+    fn prepare_async_does_not_starve_two_worker_runtime_during_large_redaction() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let (_d, s) = store();
+        let mut payload = "line of benign log output without secrets\n".repeat(230_000);
+        payload.push_str("OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456\n");
+        payload.truncate(MAX_ATTACHMENT_BYTES);
+        let saved = s.save("large-10mb.log", payload.as_bytes()).unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async move {
+            let max_jitter = Arc::new(Mutex::new(Duration::ZERO));
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let jitter_ref = Arc::clone(&max_jitter);
+            let done_ref = Arc::clone(&done);
+
+            let timer = tokio::spawn(async move {
+                let mut ticks = 0usize;
+                while !done_ref.load(std::sync::atomic::Ordering::Relaxed) || ticks < 5 {
+                    let t0 = Instant::now();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    let jitter = t0.elapsed().saturating_sub(Duration::from_millis(10));
+                    let mut peak = jitter_ref.lock().unwrap();
+                    if jitter > *peak {
+                        *peak = jitter;
+                    }
+                    ticks += 1;
+                    if ticks > 200 {
+                        break;
+                    }
+                }
+            });
+
+            let mut jobs = Vec::new();
+            for _ in 0..2 {
+                let a = saved.clone();
+                jobs.push(tokio::spawn(async move {
+                    let prepared = RedactedAttachment::prepare_async(&a).await.unwrap();
+                    assert_eq!(prepared.report.count, 1);
+                    let guard = prepared.into_guard().expect("expected redacted temp file");
+                    let path = guard.path().to_path_buf();
+                    guard.remove_async().await;
+                    assert!(!path.exists());
+                }));
+            }
+
+            for j in jobs {
+                j.await.unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            timer.await.unwrap();
+
+            let peak = *max_jitter.lock().unwrap();
+            assert!(
+                peak < Duration::from_millis(150),
+                "2-worker Tokio runtime starved during 10 MB attachment redaction: peak jitter {peak:?}"
+            );
+        });
     }
 }
