@@ -48,6 +48,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.mini_enhance", "Melhorar", "Enhance"),
     ("ui.mini_paste", "Colar", "Paste"),
     ("ui.mini_working", "Melhorando…", "Enhancing…"),
+    (
+        "ui.mini_project_tip",
+        "Projeto ativo: {name} (clique para trocar)",
+        "Active project: {name} (click to switch)",
+    ),
+    (
+        "ui.mini_context_tip",
+        "Contexto: {level} · {count} itens ativos (clique para alterar)",
+        "Context: {level} · {count} active items (click to change)",
+    ),
+    (
+        "ui.mini_attach_tip",
+        "Anexos: {count} (clique para anexar arquivos)",
+        "Attachments: {count} (click to attach files)",
+    ),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
     (

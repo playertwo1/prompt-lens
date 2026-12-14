@@ -882,6 +882,11 @@ impl PromptLens {
                 }
                 StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
                 StateEvent::EnhanceFinished => {
+                    this.st.update(cx, |s, _| {
+                        if matches!(s.phase, Phase::Done | Phase::Failed(_)) {
+                            s.mini_review_pending = true;
+                        }
+                    });
                     this.reconcile_mini_collapse(window, cx);
                     this.reconcile_focus(window, cx);
                 }
@@ -894,7 +899,12 @@ impl PromptLens {
                 InputEvent::Change => {
                     this.last_typed = Some(Instant::now());
                     let text = this.composer_text(cx);
-                    this.st.update(cx, |s, cx| s.refresh_context(text, cx));
+                    this.st.update(cx, |s, cx| {
+                        if !s.phase.busy() {
+                            s.mini_review_pending = false;
+                        }
+                        s.refresh_context(text, cx);
+                    });
                     if !this.mini_hovered {
                         this.reconcile_mini_collapse(window, cx);
                     }
@@ -1467,23 +1477,12 @@ impl PromptLens {
         const HOVER_EXIT_DELAY: Duration = Duration::from_millis(400);
         const TYPING_GRACE: Duration = Duration::from_millis(1500);
 
-        let (mode, collapsed, auto_hide, busy) = {
-            let s = self.st.read(cx);
-            (
-                s.mode,
-                s.mini_collapsed,
-                s.prefs.mini_auto_hide,
-                s.phase.busy(),
-            )
-        };
-        if mode != Mode::Mini
-            || collapsed
-            || !auto_hide
-            || busy
-            || self.mini_hovered
-            || self.pop.is_some()
-            || self.quick_form.is_some()
-        {
+        if !can_auto_collapse_mini(
+            self.st.read(cx),
+            self.mini_hovered,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             self.mini_collapse_task = None;
             return;
         }
@@ -1497,23 +1496,12 @@ impl PromptLens {
         self.mini_collapse_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let (mode, collapsed, auto_hide, busy) = {
-                    let s = this.st.read(cx);
-                    (
-                        s.mode,
-                        s.mini_collapsed,
-                        s.prefs.mini_auto_hide,
-                        s.phase.busy(),
-                    )
-                };
-                if mode != Mode::Mini
-                    || collapsed
-                    || !auto_hide
-                    || busy
-                    || this.mini_hovered
-                    || this.pop.is_some()
-                    || this.quick_form.is_some()
-                {
+                if !can_auto_collapse_mini(
+                    this.st.read(cx),
+                    this.mini_hovered,
+                    this.pop.is_some(),
+                    this.quick_form.is_some(),
+                ) {
                     this.mini_collapse_task = None;
                     return;
                 }
@@ -1639,6 +1627,7 @@ impl PromptLens {
         self.pop = Some(pop);
         self.pop_anchor = anchor;
         self.pop_sel = 0;
+        self.mini_collapse_task = None;
         if pop == Pop::Level {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
@@ -1812,9 +1801,13 @@ impl PromptLens {
         self.st.update(cx, |s, _| {
             s.result = None;
             s.phase = Phase::Idle;
+            s.mini_review_pending = false;
             s.captured_selection = (!text.is_empty()).then(|| text.to_string());
         });
         self.set_composer(text, window, cx);
+        if !self.mini_hovered {
+            self.reconcile_mini_collapse(window, cx);
+        }
     }
 
     pub fn enhance(&mut self, cx: &mut Context<Self>) {
@@ -1822,7 +1815,10 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
-        self.st.update(cx, |s, cx| s.enhance(text, cx));
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.enhance(text, cx);
+        });
     }
 
     pub fn enhance_with_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
@@ -1839,8 +1835,10 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
-        self.st
-            .update(cx, |s, cx| s.enhance_with_profile(text, profile_id, cx));
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.enhance_with_profile(text, profile_id, cx);
+        });
     }
 
     pub fn copy_error(&mut self, message: String, cx: &mut Context<Self>) {
@@ -1850,6 +1848,7 @@ impl PromptLens {
     pub fn dismiss_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| s.dismiss_error(cx));
         self.refocus(window, cx);
+        self.reconcile_mini_collapse(window, cx);
     }
 
     pub fn regenerate(&mut self, cx: &mut Context<Self>) {
@@ -1863,6 +1862,7 @@ impl PromptLens {
         self.pop = None;
         self.comparing = false;
         self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
             // `enhance` empilha o resultado atual no desfazer: regenerar também pode ser desfeito.
             s.enhance(text, cx);
         });
@@ -1981,16 +1981,20 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
     }
 
-    pub fn copy_delivery(&mut self, cx: &mut Context<Self>) {
+    pub fn copy_delivery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         self.copy_text(text, cx);
+        self.reconcile_mini_collapse(window, cx);
     }
 
     pub fn paste_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         self.paste_text(text, window, cx);
+        self.reconcile_mini_collapse(window, cx);
     }
 
     fn report_paste_error(&mut self, error: &str, text: String, cx: &mut Context<Self>) {
@@ -2753,6 +2757,24 @@ fn escape_action(
     }
 }
 
+/// `true` quando o Modo Mini pode agendar/executar o auto-ocultar sem esconder trabalho ativo,
+/// resultados/erros ainda não revisados ou popovers abertos.
+fn can_auto_collapse_mini(
+    state: &AppState,
+    hovered: bool,
+    pop_open: bool,
+    quick_form_open: bool,
+) -> bool {
+    state.mode == Mode::Mini
+        && !state.mini_collapsed
+        && state.prefs.mini_auto_hide
+        && !state.phase.busy()
+        && !state.mini_review_pending
+        && !hovered
+        && !pop_open
+        && !quick_form_open
+}
+
 fn should_capture_popover_enter(
     pop: Pop,
     overlay_focused: bool,
@@ -3326,5 +3348,39 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mini_auto_collapse_blocks_unread_outcomes_and_open_popovers() {
+        let mut s = AppState::new();
+        s.mode = Mode::Mini;
+        s.prefs.mini_auto_hide = true;
+
+        // Idle Mini Mode with cursor outside allows auto-collapse.
+        assert!(can_auto_collapse_mini(&s, false, false, false));
+
+        // Unread result blocks auto-collapse until the user acts.
+        s.phase = Phase::Done;
+        s.mini_review_pending = true;
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
+
+        // Unread error also blocks auto-collapse until dismissed/retried/edited.
+        s.phase = Phase::Failed("HTTP 429".into());
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
+
+        // Dismissing the error clears the pending flag and resumes idle auto-collapse.
+        assert!(s.dismiss_error_state());
+        assert!(!s.mini_review_pending);
+        assert!(can_auto_collapse_mini(&s, false, false, false));
+
+        // Open Pop::Projects or Pop::Level overlay keeps Mini Mode expanded until closed.
+        assert!(!can_auto_collapse_mini(&s, false, true, false));
+        // Hovering, auto-hide disabled, busy, or non-Mini mode also block auto-collapse.
+        assert!(!can_auto_collapse_mini(&s, true, false, false));
+        s.phase = Phase::Calling;
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
+        s.phase = Phase::Idle;
+        s.prefs.mini_auto_hide = false;
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
     }
 }
