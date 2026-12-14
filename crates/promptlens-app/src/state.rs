@@ -2908,6 +2908,11 @@ impl AppState {
         self.quick_vars_with_clipboard(clipboard)
     }
 
+    /// Snapshot local das variáveis vivas para pré-visualização do formulário, sem ler o clipboard.
+    pub fn quick_preview_vars(&self) -> Variables {
+        self.quick_vars_with_clipboard(None)
+    }
+
     fn quick_vars_with_clipboard(&self, clipboard: Option<String>) -> Variables {
         let mut vars = self.live_vars.clone().with_now();
         if vars.workspace.is_none() {
