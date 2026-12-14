@@ -1402,11 +1402,12 @@ impl PromptLens {
     }
 
     pub fn flush_pending_history_clear(&self, cx: &mut Context<Self>) {
-        self.st.update(cx, |s, _| {
-            if let Err(error) = s.flush_pending_history_clear() {
-                eprintln!("PromptLens: failed to flush pending history clear: {error}");
-            }
-        });
+        let task = self
+            .st
+            .update(cx, |s, cx| s.flush_pending_history_clear_async(cx));
+        if let Some(task) = task {
+            crate::cache::track_history_clear_flush(cx, task);
+        }
     }
 
     pub fn sync_process_cache(&self, cx: &mut App) {
