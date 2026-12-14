@@ -2609,6 +2609,12 @@ impl AppState {
             self.apply_enhance_outcome(generation, &outcome, &block, original, quick, self.lang)
         {
             self.save_history_entry(&out, &outcome.sent_prompt, cx);
+            if let Some(summary) = crate::engine::summarize_dropped_attachments(
+                self.lang,
+                &outcome.dropped_attachments,
+            ) {
+                self.notify_user(summary, cx);
+            }
         }
         cx.emit(StateEvent::EnhanceFinished);
         cx.notify();

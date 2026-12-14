@@ -31,13 +31,14 @@ use promptlens_core::storage::Project;
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::HotkeySpec;
-use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
+use promptlens_platform::traits::{Notifier as _, PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
-    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsPasteBack, WindowsTerminalLauncher,
-    activate_editor, active_monitor, capture_clipboard_snapshot, center_window,
-    clipboard_sequence_number, copy_to_clipboard, cursor_pos, logical_to_physical_size,
-    paste_keys_released, position_window_corner, restore_clipboard_snapshot_if_unchanged,
-    set_window_min_size, should_restore_clipboard, trim_working_set, window_rect,
+    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsNotifier, WindowsPasteBack,
+    WindowsTerminalLauncher, activate_editor, active_monitor, capture_clipboard_snapshot,
+    center_window, clipboard_sequence_number, copy_to_clipboard, cursor_pos,
+    logical_to_physical_size, paste_keys_released, position_window_corner,
+    restore_clipboard_snapshot_if_unchanged, set_window_min_size, should_restore_clipboard,
+    trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -547,6 +548,7 @@ pub enum PasteKind {
     Paste {
         mode: PasteMode,
         window_mode: Mode,
+        lang: Lang,
         backup: Option<ClipboardBackup>,
     },
 }
@@ -671,6 +673,9 @@ pub enum StartupWarning {
     HotkeyFailed {
         error: String,
     },
+    ClipboardRestoreFailed {
+        error: String,
+    },
 }
 
 impl StartupWarning {
@@ -695,6 +700,11 @@ impl StartupWarning {
                 ],
             ),
             Self::HotkeyFailed { error } => trx(lang, "ui.warn_hotkey_failed", &[("error", error)]),
+            Self::ClipboardRestoreFailed { error } => trx(
+                lang,
+                "ui.warn_clipboard_restore_failed",
+                &[("error", error)],
+            ),
         }
     }
 }
@@ -2258,6 +2268,7 @@ impl PromptLens {
                             PasteKind::Paste {
                                 mode,
                                 window_mode,
+                                lang,
                                 backup,
                             },
                         );
@@ -2774,10 +2785,21 @@ pub fn focus_editor(window: &Window, cx: &mut App) {
     }
 }
 
+#[cfg(test)]
 fn finalize_paste_outcome(
     outcome: Result<(), PasteFailureReason>,
     window_mode: Mode,
     previous: WindowsPasteBack,
+) -> bool {
+    finalize_paste_outcome_with_notifier(outcome, window_mode, previous, Lang::PtBr, |_, _| {})
+}
+
+fn finalize_paste_outcome_with_notifier(
+    outcome: Result<(), PasteFailureReason>,
+    window_mode: Mode,
+    previous: WindowsPasteBack,
+    lang: Lang,
+    notify: impl FnOnce(String, String),
 ) -> bool {
     match outcome {
         Ok(()) => {
@@ -2785,8 +2807,11 @@ fn finalize_paste_outcome(
             true
         }
         Err(reason) => {
-            eprintln!("PromptLens: {}", reason.message(Lang::PtBr));
+            let body = reason.message(lang);
+            let title = tx(lang, "ui.paste_notify_title").to_string();
+            eprintln!("PromptLens: {body}");
             mark_session_snapshot_paste_failure(reason.clone());
+            notify(title, body);
             let _ = request_paste_reopen(PasteReopenRequest {
                 mode: window_mode,
                 previous,
@@ -2795,6 +2820,19 @@ fn finalize_paste_outcome(
             false
         }
     }
+}
+
+fn handle_clipboard_restore_failure_with_notifier(
+    error: String,
+    lang: Lang,
+    notify: impl FnOnce(String, String),
+) {
+    let warning = StartupWarning::ClipboardRestoreFailed { error };
+    let body = warning.format(lang);
+    let title = tx(lang, "ui.clipboard_restore_notify_title").to_string();
+    eprintln!("PromptLens: {body}");
+    push_startup_warning(warning);
+    notify(title, body);
 }
 
 pub fn close_window(
@@ -2814,6 +2852,7 @@ pub fn close_window(
             PasteKind::Paste {
                 mode,
                 window_mode,
+                lang,
                 backup,
             } => {
                 let outcome = cx
@@ -2845,7 +2884,21 @@ pub fn close_window(
                         }
                     })
                     .await;
-                if finalize_paste_outcome(outcome, window_mode, previous) {
+                let bg = cx.background_executor().clone();
+                if finalize_paste_outcome_with_notifier(
+                    outcome,
+                    window_mode,
+                    previous,
+                    lang,
+                    |title, body| {
+                        bg.spawn(async move {
+                            if let Err(error) = WindowsNotifier.notify(&title, &body) {
+                                eprintln!("PromptLens: falha ao enviar notificação: {error}");
+                            }
+                        })
+                        .detach();
+                    },
+                ) {
                     if let Some(backup) = backup {
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
@@ -2855,8 +2908,22 @@ pub fn close_window(
                             .spawn(async move { restore_clipboard_if_unchanged(&backup) })
                             .await;
                         if let Err(error) = restore_result {
-                            eprintln!(
-                                "PromptLens: falha ao restaurar a área de transferência: {error}"
+                            let bg = cx.background_executor().clone();
+                            handle_clipboard_restore_failure_with_notifier(
+                                error,
+                                lang,
+                                |title, body| {
+                                    bg.spawn(async move {
+                                        if let Err(notify_err) =
+                                            WindowsNotifier.notify(&title, &body)
+                                        {
+                                            eprintln!(
+                                                "PromptLens: falha ao enviar notificação: {notify_err}"
+                                            );
+                                        }
+                                    })
+                                    .detach();
+                                },
                             );
                         }
                     }
@@ -3392,6 +3459,84 @@ mod tests {
         ));
         assert!(take_session_snapshot().is_none());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn paste_failure_notifies_and_clipboard_restore_failure_queues_warning() {
+        let _guard = SNAPSHOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _rx = install_paste_reopen_channel();
+        let _ = take_startup_warnings();
+
+        let mut sent = Vec::new();
+        save_session_snapshot(SessionSnapshot {
+            composer: "draft".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: None,
+            phase: Phase::Idle,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        });
+        assert!(!finalize_paste_outcome_with_notifier(
+            Err(PasteFailureReason::KeysStillPressed),
+            Mode::Floating,
+            WindowsPasteBack::capture(),
+            Lang::En,
+            |title, body| sent.push((title, body)),
+        ));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "PromptLens — Paste failed");
+        assert!(sent[0].1.contains("shortcut keys remained pressed"));
+        assert!(take_session_snapshot().is_some());
+
+        // Success sends no notification and clears snapshot.
+        sent.clear();
+        save_session_snapshot(SessionSnapshot {
+            composer: "draft".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: None,
+            phase: Phase::Idle,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        });
+        assert!(finalize_paste_outcome_with_notifier(
+            Ok(()),
+            Mode::Floating,
+            WindowsPasteBack::capture(),
+            Lang::PtBr,
+            |title, body| sent.push((title, body)),
+        ));
+        assert!(sent.is_empty());
+        assert!(take_session_snapshot().is_none());
+
+        // Clipboard restore failure queues a localized StartupWarning and sends a notification.
+        handle_clipboard_restore_failure_with_notifier(
+            "OpenClipboard: busy".into(),
+            Lang::PtBr,
+            |title, body| sent.push((title, body)),
+        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "PromptLens — Área de transferência");
+        assert!(sent[0].1.contains("OpenClipboard: busy"));
+        let warnings = take_startup_warnings();
+        assert_eq!(
+            warnings,
+            vec![StartupWarning::ClipboardRestoreFailed {
+                error: "OpenClipboard: busy".into()
+            }]
+        );
+        assert!(warnings[0].format(Lang::En).contains("OpenClipboard: busy"));
     }
 
     #[test]
