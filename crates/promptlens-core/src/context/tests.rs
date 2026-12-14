@@ -3802,6 +3802,28 @@ fn clear_cache_clears_trigrams_text_cache_and_readers() {
     assert!(engine.readers.lock().unwrap().is_empty());
 }
 
+fn build_static_for_test(root: &Path, opts: &Options, cancel: &CancellationToken) -> Arc<Static> {
+    let (real_root, ignore_files, excludes) = prepare_static_excludes(root, opts);
+    let git_listed = if opts.allow_git && git::has_git_marker(root) {
+        git::git_files(root, cancel).unwrap()
+    } else {
+        None
+    };
+    Arc::new(
+        finish_build_static(
+            root,
+            opts,
+            git_listed.is_some(),
+            git_listed,
+            real_root,
+            ignore_files,
+            excludes,
+            cancel,
+        )
+        .unwrap(),
+    )
+}
+
 #[test]
 fn cancellation_stops_warm_metadata_and_read_phases() {
     let d = TempDir::new("cancel_warm_phases");
@@ -3819,7 +3841,7 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
     req.options.allow_personal_skills = false;
 
     let ok_cancel = CancellationToken::new();
-    let st = engine.static_parts(&d.0, &req.options, &ok_cancel).unwrap();
+    let st = build_static_for_test(&d.0, &req.options, &ok_cancel);
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
         contents: engine.content_cache(&d.0),
