@@ -2373,7 +2373,7 @@ fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
 
     // 1. Repeated keywords in one identifier must match once and never double-count.
     let repeated_code = format!("const SECRET_API_KEY_TOKEN = \"{val}\";");
-    let code_rep = secrets::redact_code_detailed(&repeated_code);
+    let code_rep = secrets::redact_attachment_detailed("snippet.rs", &repeated_code);
     assert_eq!(code_rep.count, 1, "{code_rep:?}");
     assert_eq!(code_rep.entries.len(), 1, "{code_rep:?}");
     assert_eq!(code_rep.entries[0].count, 1);
@@ -2403,7 +2403,7 @@ fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
     let multiline = format!(
         "const API_TOKEN =\n\n\n\"{val}\";\nlet fallback = get(secret_key) OR\n\"{val}\";\n"
     );
-    let ml_rep = secrets::redact_code_detailed(&multiline);
+    let ml_rep = secrets::redact_attachment_detailed("snippet.rs", &multiline);
     assert_eq!(ml_rep.count, 2, "{ml_rep:?}");
     assert!(!ml_rep.text.contains(val), "vazou: {}", ml_rep.text);
     assert_eq!(
@@ -2414,7 +2414,7 @@ fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
     // 3. Non-ASCII bytes before a keyword: non-word punctuation/emoji matches; Unicode word char does not.
     for prefix in ["🔑", "“", "—"] {
         let input = format!("{prefix}API_TOKEN = \"{val}\"");
-        let rep = secrets::redact_code_detailed(&input);
+        let rep = secrets::redact_attachment_detailed("snippet.rs", &input);
         assert_eq!(rep.count, 1, "prefix {prefix:?}: {rep:?}");
         assert_eq!(
             rep.text,
@@ -2431,7 +2431,7 @@ fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
 
     // Unicode word character before ASCII identifier (`código_token`): `\b` is not satisfied after `ó`.
     let non_boundary = format!("código_token = \"{val}\"");
-    assert_eq!(secrets::redact_code_counted(&non_boundary).1, 0);
+    assert_eq!(secrets::redact_code_with_entries(&non_boundary).count, 0);
     assert_eq!(secrets::redact_secrets_counted(&non_boundary).1, 0);
 }
 
