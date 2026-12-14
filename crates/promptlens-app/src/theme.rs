@@ -8,6 +8,7 @@ use gpui_component::{Theme, ThemeMode};
 /// Menor tamanho de texto funcional permitido pelo design (`label-sm`).
 #[cfg(test)]
 pub const MIN_TEXT_PX: f32 = 11.0;
+pub const TEXT_HEADLINE_MD: f32 = 15.0;
 pub const TEXT_BODY: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 pub const TEXT_MICRO: f32 = 11.0;
@@ -460,7 +461,7 @@ mod tests {
         const {
             assert!(MIN_TEXT_PX >= 11.0);
         }
-        for size in [TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
+        for size in [TEXT_HEADLINE_MD, TEXT_BODY, TEXT_SMALL, TEXT_MICRO] {
             assert!(size >= MIN_TEXT_PX);
         }
     }
