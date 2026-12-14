@@ -13,14 +13,15 @@
 use super::{
     Result, SecretGuardTarget, Storage, StorageError, now_ms, read_json_optional, write_json_atomic,
 };
-use crate::context::secrets::redact_secrets_counted;
+use crate::context::secrets::contains_secret;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};
 use crate::rules::{Rule, Structure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub const SYNC_VERSION: u32 = 1;
+pub const TOMBSTONE_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
 const META_FILE: &str = "sync-meta.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,8 +97,15 @@ fn json_of<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-fn has_secret<T: Serialize>(value: &T) -> bool {
-    redact_secrets_counted(&json_of(value)).1 > 0
+fn is_expired_tombstone(updated_at: i64, now: i64) -> bool {
+    now.saturating_sub(updated_at) > TOMBSTONE_TTL_MS
+}
+
+struct CachedEntry<T> {
+    entry: SyncEntry<T>,
+    json: Option<String>,
+    hash: String,
+    has_secret: Option<bool>,
 }
 
 /// Resultado do merge de uma coleção.
@@ -107,6 +115,8 @@ struct Merged<T> {
     pulled: usize,
     pushed: usize,
     skipped: usize,
+    meta_changed: bool,
+    compacted_remote: bool,
 }
 
 fn merge<T>(
@@ -120,29 +130,48 @@ where
     T: Clone + Serialize,
 {
     let mut skipped = 0;
+    let mut meta_changed = false;
+    let mut compacted_remote = false;
+
     // 1. Estado local: atualiza os carimbos (alterado => agora; sumiu => tombstone).
-    let mut order: Vec<String> = Vec::new();
-    let mut local_map: HashMap<String, SyncEntry<T>> = HashMap::new();
+    let mut order: Vec<String> = Vec::with_capacity(local.len());
+    let mut order_seen: HashSet<String> = HashSet::with_capacity(local.len());
+    let mut local_map: HashMap<String, CachedEntry<T>> =
+        HashMap::with_capacity(local.len() + meta.len());
     for item in local {
         let id = id_of(&item);
-        let hash = fnv(&json_of(&item));
-        let stamp = match meta.get(&id) {
-            Some(s) if s.hash == hash && !s.deleted => s.clone(),
-            _ => Stamp {
-                hash,
-                updated_at: now,
-                deleted: false,
-            },
+        let json = json_of(&item);
+        let hash = fnv(&json);
+        let (stamp, changed) = match meta.get(&id) {
+            Some(s) if s.hash == hash && !s.deleted => (s.clone(), false),
+            _ => (
+                Stamp {
+                    hash: hash.clone(),
+                    updated_at: now,
+                    deleted: false,
+                },
+                true,
+            ),
         };
-        meta.insert(id.clone(), stamp.clone());
-        order.push(id.clone());
+        if changed {
+            meta.insert(id.clone(), stamp.clone());
+            meta_changed = true;
+        }
+        if order_seen.insert(id.clone()) {
+            order.push(id.clone());
+        }
         local_map.insert(
             id.clone(),
-            SyncEntry {
-                id,
-                updated_at: stamp.updated_at,
-                deleted: false,
-                value: Some(item),
+            CachedEntry {
+                entry: SyncEntry {
+                    id,
+                    updated_at: stamp.updated_at,
+                    deleted: false,
+                    value: Some(item),
+                },
+                json: Some(json),
+                hash,
+                has_secret: None,
             },
         );
     }
@@ -156,93 +185,117 @@ where
                 updated_at: now,
                 deleted: true,
             };
+            meta_changed = true;
         }
         local_map.insert(
             id.clone(),
-            SyncEntry {
-                id: id.clone(),
-                updated_at: stamp.updated_at,
-                deleted: true,
-                value: None,
+            CachedEntry {
+                entry: SyncEntry {
+                    id: id.clone(),
+                    updated_at: stamp.updated_at,
+                    deleted: true,
+                    value: None,
+                },
+                json: None,
+                hash: String::new(),
+                has_secret: Some(false),
             },
         );
     }
 
     // 2. Remoto: vence o mais novo; segredos nunca entram.
     let mut pulled = 0;
-    let mut remote_ids: HashMap<String, i64> = HashMap::new();
+    let mut remote_ids: HashMap<String, i64> = HashMap::with_capacity(remote.len());
     for entry in remote {
-        if entry.value.as_ref().is_some_and(has_secret) {
+        let entry_json = entry.value.as_ref().map(json_of);
+        if entry_json.as_deref().is_some_and(contains_secret) {
             skipped += 1;
+            continue;
+        }
+        if entry.deleted && is_expired_tombstone(entry.updated_at, now) {
+            compacted_remote = true;
             continue;
         }
         remote_ids.insert(entry.id.clone(), entry.updated_at);
         let take = match local_map.get(&entry.id) {
             None => true,
-            Some(mine) => entry.updated_at > mine.updated_at,
+            Some(mine) => entry.updated_at > mine.entry.updated_at,
         };
         if !take {
             continue;
         }
-        let entry = if entry.deleted {
-            SyncEntry {
-                value: None,
-                ..entry
-            }
+        let (entry, entry_json) = if entry.deleted {
+            (
+                SyncEntry {
+                    value: None,
+                    ..entry
+                },
+                None,
+            )
         } else {
-            entry
+            (entry, entry_json)
         };
-        if entry.deleted == local_map.get(&entry.id).is_some_and(|m| m.deleted)
-            && entry.value.as_ref().map(json_of)
-                == local_map
-                    .get(&entry.id)
-                    .and_then(|m| m.value.as_ref().map(json_of))
-        {
-            // Mesmo conteúdo, só o carimbo mudou: adota o carimbo sem contar como mudança.
-        } else {
+        let same_state = match local_map.get(&entry.id) {
+            Some(mine) => entry.deleted == mine.entry.deleted && entry_json == mine.json,
+            None => !entry.deleted && entry_json.is_none(),
+        };
+        if !same_state {
             pulled += 1;
         }
-        if !order.contains(&entry.id) {
+        if order_seen.insert(entry.id.clone()) {
             order.push(entry.id.clone());
         }
-        local_map.insert(entry.id.clone(), entry);
+        let hash = entry_json.as_deref().map(fnv).unwrap_or_default();
+        local_map.insert(
+            entry.id.clone(),
+            CachedEntry {
+                entry,
+                json: entry_json,
+                hash,
+                has_secret: Some(false),
+            },
+        );
     }
 
     // 3. Monta o resultado na ordem local (novos do arquivo no fim).
-    let mut order_seen = std::collections::HashSet::new();
-    let mut items = Vec::new();
-    let mut entries = Vec::new();
-    let mut pushed = 0;
-    let mut ids: Vec<String> = order
-        .into_iter()
-        .filter(|id| order_seen.insert(id.clone()))
-        .collect();
     for id in local_map.keys() {
         if order_seen.insert(id.clone()) {
-            ids.push(id.clone());
+            order.push(id.clone());
         }
     }
-    for id in ids {
-        let Some(entry) = local_map.remove(&id) else {
+    let mut items = Vec::new();
+    let mut entries = Vec::with_capacity(order.len());
+    let mut pushed = 0;
+    for id in order {
+        let Some(cached) = local_map.remove(&id) else {
             continue;
         };
-        let leaky = entry.value.as_ref().is_some_and(has_secret);
+        let entry = cached.entry;
+        if entry.deleted && is_expired_tombstone(entry.updated_at, now) {
+            if meta.remove(&id).is_some() {
+                meta_changed = true;
+            }
+            if remote_ids.contains_key(&id) {
+                compacted_remote = true;
+            }
+            continue;
+        }
+        let leaky = cached
+            .has_secret
+            .unwrap_or_else(|| cached.json.as_deref().is_some_and(contains_secret));
         if leaky {
             // Fica na máquina de origem, mas nunca vai para o arquivo compartilhado.
             skipped += 1;
         }
-        meta.insert(
-            id.clone(),
-            Stamp {
-                hash: entry
-                    .value
-                    .as_ref()
-                    .map(|v| fnv(&json_of(v)))
-                    .unwrap_or_default(),
-                updated_at: entry.updated_at,
-                deleted: entry.deleted,
-            },
-        );
+        let new_stamp = Stamp {
+            hash: cached.hash,
+            updated_at: entry.updated_at,
+            deleted: entry.deleted,
+        };
+        if meta.get(&id) != Some(&new_stamp) {
+            meta.insert(id.clone(), new_stamp);
+            meta_changed = true;
+        }
         if let Some(v) = &entry.value {
             items.push(v.clone());
         }
@@ -260,6 +313,8 @@ where
         pulled,
         pushed,
         skipped,
+        meta_changed,
+        compacted_remote,
     }
 }
 
@@ -285,6 +340,11 @@ struct PreparedSync {
     meta: SyncMeta,
     file: SyncFile,
     report: SyncReport,
+    rules_pulled: usize,
+    structures_pulled: usize,
+    quick_pulled: usize,
+    meta_changed: bool,
+    write_remote: bool,
 }
 
 impl Storage {
@@ -295,6 +355,8 @@ impl Storage {
     /// Mescla `remote` com o estado local apenas em memória (sem gravar nada em disco).
     fn prepare_merge(&self, remote: Option<SyncFile>, now: i64) -> Result<PreparedSync> {
         let mut meta = self.sync_meta();
+        let remote_missing = remote.is_none();
+        let remote_version_differs = remote.as_ref().is_some_and(|r| r.version != SYNC_VERSION);
         let remote = remote.unwrap_or(SyncFile {
             version: SYNC_VERSION,
             exported_at: now,
@@ -337,6 +399,16 @@ impl Storage {
             pushed: rules.pushed + structures.pushed + folders.pushed + prompts.pushed,
             skipped_secrets: rules.skipped + structures.skipped + folders.skipped + prompts.skipped,
         };
+        let meta_changed = rules.meta_changed
+            || structures.meta_changed
+            || folders.meta_changed
+            || prompts.meta_changed;
+        let compacted_remote = rules.compacted_remote
+            || structures.compacted_remote
+            || folders.compacted_remote
+            || prompts.compacted_remote;
+        let write_remote =
+            remote_missing || remote_version_differs || report.pushed > 0 || compacted_remote;
         let file = SyncFile {
             version: SYNC_VERSION,
             exported_at: now,
@@ -355,15 +427,28 @@ impl Storage {
             meta,
             file,
             report,
+            rules_pulled: rules.pulled,
+            structures_pulled: structures.pulled,
+            quick_pulled: folders.pulled + prompts.pulled,
+            meta_changed,
+            write_remote,
         })
     }
 
     /// Persiste no disco local o resultado de um merge já preparado.
     fn commit_merge(&self, prepared: &PreparedSync) -> Result<()> {
-        self.save_rules(prepared.rules.clone())?;
-        self.save_structures(prepared.structures.clone())?;
-        self.save_quick(prepared.quick.clone())?;
-        self.save_json(META_FILE, &prepared.meta, None)?;
+        if prepared.rules_pulled > 0 {
+            self.save_rules(prepared.rules.clone())?;
+        }
+        if prepared.structures_pulled > 0 {
+            self.save_structures(prepared.structures.clone())?;
+        }
+        if prepared.quick_pulled > 0 {
+            self.save_quick(prepared.quick.clone())?;
+        }
+        if prepared.meta_changed {
+            self.save_json(META_FILE, &prepared.meta, None)?;
+        }
         Ok(())
     }
 
@@ -375,7 +460,9 @@ impl Storage {
     pub fn sync_with_file_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
         let remote = read_sync_file(path)?;
         let prepared = self.prepare_merge(remote, now)?;
-        write_sync_file(path, &prepared.file)?;
+        if prepared.write_remote {
+            write_sync_file(path, &prepared.file)?;
+        }
         self.commit_merge(&prepared)?;
         Ok(prepared.report)
     }
@@ -426,7 +513,7 @@ mod tests {
     #[test]
     fn test_key_is_really_detected_as_a_secret() {
         assert!(
-            redact_secrets_counted(KEY).1 > 0,
+            contains_secret(KEY),
             "o padrão do teste precisa ser reconhecido"
         );
     }
@@ -707,6 +794,366 @@ mod tests {
         assert!(
             !a.dir().join(META_FILE).exists(),
             "sync-meta.json must not be created on remote failure"
+        );
+    }
+
+    fn backdate_mtime(path: &Path) -> std::time::SystemTime {
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(past).unwrap();
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn noop_sync_leaves_all_five_file_mtimes_unchanged() {
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+
+        a.save_rules(vec![rule("r1", "usar pnpm")]).unwrap();
+        a.save_structures(vec![Structure {
+            id: "s1".into(),
+            label: "Custom".into(),
+            sections: vec!["Goal".into()],
+        }])
+        .unwrap();
+        a.save_quick(QuickLibrary {
+            folders: vec![QuickFolder::new("f1", "Git", 1_000)],
+            prompts: vec![QuickPrompt::new("p1", "Review", "Revise", 1_000)],
+        })
+        .unwrap();
+
+        let first = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(first.pushed, 4);
+
+        let rules_path = a.dir().join("rules.json");
+        let structures_path = a.dir().join("structures.json");
+        let quick_path = a.dir().join("quick.json");
+        let meta_path = a.dir().join(META_FILE);
+
+        let before_remote = backdate_mtime(&file);
+        let before_rules = backdate_mtime(&rules_path);
+        let before_structures = backdate_mtime(&structures_path);
+        let before_quick = backdate_mtime(&quick_path);
+        let before_meta = backdate_mtime(&meta_path);
+
+        let second = a.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(second, SyncReport::default());
+
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before_remote
+        );
+        assert_eq!(
+            std::fs::metadata(&rules_path).unwrap().modified().unwrap(),
+            before_rules
+        );
+        assert_eq!(
+            std::fs::metadata(&structures_path)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            before_structures
+        );
+        assert_eq!(
+            std::fs::metadata(&quick_path).unwrap().modified().unwrap(),
+            before_quick
+        );
+        assert_eq!(
+            std::fs::metadata(&meta_path).unwrap().modified().unwrap(),
+            before_meta
+        );
+    }
+
+    #[test]
+    fn partial_pull_only_writes_changed_collection_and_meta() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("sync.json");
+
+        a.save_rules(vec![rule("r1", "v1")]).unwrap();
+        a.save_structures(vec![Structure {
+            id: "s1".into(),
+            label: "S1".into(),
+            sections: vec!["A".into()],
+        }])
+        .unwrap();
+        a.save_quick(QuickLibrary {
+            folders: vec![QuickFolder::new("f1", "Git", 1_000)],
+            prompts: vec![QuickPrompt::new("p1", "Review", "Revise", 1_000)],
+        })
+        .unwrap();
+        a.sync_with_file_at(&file, 1_000).unwrap();
+        b.sync_with_file_at(&file, 2_000).unwrap();
+
+        // A edits only rules; structures and quick stay unchanged.
+        a.save_rules(vec![rule("r1", "v2")]).unwrap();
+        a.sync_with_file_at(&file, 3_000).unwrap();
+
+        let b_rules = b.dir().join("rules.json");
+        let b_structures = b.dir().join("structures.json");
+        let b_quick = b.dir().join("quick.json");
+        let b_meta = b.dir().join(META_FILE);
+
+        let before_remote = backdate_mtime(&file);
+        let before_rules = backdate_mtime(&b_rules);
+        let before_structures = backdate_mtime(&b_structures);
+        let before_quick = backdate_mtime(&b_quick);
+        let before_meta = backdate_mtime(&b_meta);
+
+        let report = b.sync_with_file_at(&file, 4_000).unwrap();
+        assert_eq!(report.pulled, 1);
+        assert_eq!(report.pushed, 0);
+
+        assert!(std::fs::metadata(&b_rules).unwrap().modified().unwrap() > before_rules);
+        assert!(std::fs::metadata(&b_meta).unwrap().modified().unwrap() > before_meta);
+        assert_eq!(
+            std::fs::metadata(&b_structures)
+                .unwrap()
+                .modified()
+                .unwrap(),
+            before_structures
+        );
+        assert_eq!(
+            std::fs::metadata(&b_quick).unwrap().modified().unwrap(),
+            before_quick
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before_remote
+        );
+        assert_eq!(b.rules().unwrap(), vec![rule("r1", "v2")]);
+    }
+
+    #[test]
+    fn timestamp_only_adoption_updates_meta_without_rewriting_collections() {
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+
+        a.save_rules(vec![rule("r1", "same")]).unwrap();
+        a.sync_with_file_at(&file, 1_000).unwrap();
+
+        // Remote has identical content with a newer timestamp.
+        let mut remote: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        remote.rules[0].updated_at = 5_000;
+        std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
+
+        let rules_path = a.dir().join("rules.json");
+        let meta_path = a.dir().join(META_FILE);
+        let before_rules = backdate_mtime(&rules_path);
+        let before_meta = backdate_mtime(&meta_path);
+
+        let report = a.sync_with_file_at(&file, 6_000).unwrap();
+        assert_eq!(report, SyncReport::default());
+        assert_eq!(
+            std::fs::metadata(&rules_path).unwrap().modified().unwrap(),
+            before_rules
+        );
+        assert!(std::fs::metadata(&meta_path).unwrap().modified().unwrap() > before_meta);
+        assert_eq!(a.sync_meta().rules["r1"].updated_at, 5_000);
+    }
+
+    #[test]
+    fn tombstones_expire_after_ttl_and_compact_remote_and_meta() {
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+
+        a.save_rules(vec![rule("keep", "stay"), rule("gone", "bye")])
+            .unwrap();
+        a.sync_with_file_at(&file, 1_000).unwrap();
+
+        // Delete "gone" at t = 2_000.
+        a.save_rules(vec![rule("keep", "stay")]).unwrap();
+        a.sync_with_file_at(&file, 2_000).unwrap();
+
+        // Exactly at TTL boundary: tombstone is still retained.
+        let at_boundary = 2_000 + TOMBSTONE_TTL_MS;
+        let report = a.sync_with_file_at(&file, at_boundary).unwrap();
+        assert_eq!(report, SyncReport::default());
+        let remote_at_boundary: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(
+            remote_at_boundary
+                .rules
+                .iter()
+                .any(|e| e.id == "gone" && e.deleted)
+        );
+        assert!(a.sync_meta().rules.contains_key("gone"));
+
+        // Past TTL: tombstone is pruned from both remote file and sync-meta.json.
+        let past_ttl = at_boundary + 1;
+        let report = a.sync_with_file_at(&file, past_ttl).unwrap();
+        assert_eq!(report, SyncReport::default());
+        let remote_after: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(remote_after.rules.iter().all(|e| e.id != "gone"));
+        assert!(!a.sync_meta().rules.contains_key("gone"));
+
+        // Subsequent sync is a pure no-op and touches neither remote nor meta.
+        let meta_path = a.dir().join(META_FILE);
+        let before_remote = backdate_mtime(&file);
+        let before_meta = backdate_mtime(&meta_path);
+        a.sync_with_file_at(&file, past_ttl + 1_000).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before_remote
+        );
+        assert_eq!(
+            std::fs::metadata(&meta_path).unwrap().modified().unwrap(),
+            before_meta
+        );
+    }
+
+    #[test]
+    fn legacy_lower_version_remote_file_is_upgraded_on_sync() {
+        let (dir, a) = store();
+        let file = dir.path().join("legacy.json");
+        std::fs::write(
+            &file,
+            r#"{"version":0,"exportedAt":0,"rules":[],"structures":[]}"#,
+        )
+        .unwrap();
+        let before = backdate_mtime(&file);
+        a.sync_with_file_at(&file, 1_000).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().modified().unwrap() > before);
+        let upgraded: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(upgraded.version, SYNC_VERSION);
+    }
+
+    #[test]
+    fn merge_preserves_local_order_and_appends_new_remote_items() {
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+
+        a.save_rules(vec![
+            rule("r1", "one"),
+            rule("r2", "two"),
+            rule("r3", "three"),
+        ])
+        .unwrap();
+        let remote = SyncFile {
+            version: SYNC_VERSION,
+            exported_at: 2_000,
+            rules: vec![
+                SyncEntry {
+                    id: "r2".into(),
+                    updated_at: 2_000,
+                    deleted: false,
+                    value: Some(rule("r2", "two-updated")),
+                },
+                SyncEntry {
+                    id: "r4".into(),
+                    updated_at: 2_000,
+                    deleted: false,
+                    value: Some(rule("r4", "four")),
+                },
+                SyncEntry {
+                    id: "r5".into(),
+                    updated_at: 2_000,
+                    deleted: false,
+                    value: Some(rule("r5", "five")),
+                },
+            ],
+            structures: vec![],
+            quick_folders: vec![],
+            quick_prompts: vec![],
+        };
+        std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
+
+        let report = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(report.pulled, 3);
+        let ids: Vec<String> = a.rules().unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["r1", "r2", "r3", "r4", "r5"]);
+        assert_eq!(a.rules().unwrap()[1].text, "two-updated");
+    }
+
+    #[test]
+    fn sync_scale_latency_1000_rules_500_prompts_1000_tombstones() {
+        use std::time::{Duration, Instant};
+        let (dir, a) = store();
+        let file = dir.path().join("sync.json");
+
+        let rules: Vec<Rule> = (0..1_000)
+            .map(|i| {
+                rule(
+                    &format!("r-{i}"),
+                    &format!("Rule text number {i} for workspace"),
+                )
+            })
+            .collect();
+        let prompts: Vec<QuickPrompt> = (0..500)
+            .map(|i| {
+                QuickPrompt::new(
+                    format!("p-{i}"),
+                    format!("Prompt {i}"),
+                    format!("Expand {{{{branch}}}} for task {i}"),
+                    1_000,
+                )
+            })
+            .collect();
+        a.save_rules(rules).unwrap();
+        a.save_quick(QuickLibrary {
+            folders: vec![],
+            prompts,
+        })
+        .unwrap();
+
+        // Remote has 1,000 tombstones + 1,000 updated rules.
+        let mut remote_rules: Vec<SyncEntry<Rule>> = (0..1_000)
+            .map(|i| SyncEntry {
+                id: format!("dead-{i}"),
+                updated_at: 500,
+                deleted: true,
+                value: None,
+            })
+            .collect();
+        remote_rules.extend((0..1_000).map(|i| SyncEntry {
+            id: format!("r-{i}"),
+            updated_at: 2_000,
+            deleted: false,
+            value: Some(rule(
+                &format!("r-{i}"),
+                &format!("Rule text number {i} for workspace (remote)"),
+            )),
+        }));
+        let remote = SyncFile {
+            version: SYNC_VERSION,
+            exported_at: 2_000,
+            rules: remote_rules,
+            structures: vec![],
+            quick_folders: vec![],
+            quick_prompts: vec![],
+        };
+        std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
+
+        let t0 = Instant::now();
+        let report = a.sync_with_file_at(&file, 1_000).unwrap();
+        let merge_elapsed = t0.elapsed();
+        assert_eq!(report.pulled, 2_000);
+        assert_eq!(report.pushed, 500);
+
+        let t1 = Instant::now();
+        let noop_report = a.sync_with_file_at(&file, 3_000).unwrap();
+        let noop_elapsed = t1.elapsed();
+        assert_eq!(noop_report, SyncReport::default());
+
+        eprintln!(
+            "merge: {:?} (pulled={}, pushed={}), noop: {:?} (pulled={}, pushed={})",
+            merge_elapsed,
+            report.pulled,
+            report.pushed,
+            noop_elapsed,
+            noop_report.pulled,
+            noop_report.pushed,
+        );
+        assert!(
+            merge_elapsed < Duration::from_secs(2),
+            "full merge took too long: {merge_elapsed:?}"
+        );
+        assert!(
+            noop_elapsed < Duration::from_secs(2),
+            "no-op sync took too long: {noop_elapsed:?}"
         );
     }
 }

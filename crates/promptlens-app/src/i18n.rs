@@ -1211,6 +1211,15 @@ pub fn format_storage_warning(lang: Lang, warning: StorageLoadWarning) -> String
     }
 }
 
+pub fn format_storage_open_cancelled(lang: Lang) -> String {
+    pick(
+        lang,
+        "A inicialização da pasta de dados foi cancelada. Tente reabrir o PromptLens.",
+        "Data folder initialization was cancelled. Try reopening PromptLens.",
+    )
+    .to_string()
+}
+
 pub fn format_storage_open_error(lang: Lang, error: &StorageError) -> String {
     match error {
         StorageError::InsideRepository(_) => pick(

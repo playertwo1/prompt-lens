@@ -7,10 +7,12 @@ use crate::prefs::Prefs;
 use promptlens_core::attachments::RedactedAttachment;
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
+use promptlens_core::error::LlmError;
 use promptlens_core::fallback::Telemetry;
 use promptlens_core::presets::{
     EnvKeyFallback, KeySource, Profile, detect_present_env_vars, resolve_key,
 };
+use promptlens_core::providers::{HttpClient, build_client};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
@@ -23,15 +25,21 @@ use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+static REDACTED_TEMP_PRUNED: std::sync::Once = std::sync::Once::new();
+
+fn prune_redacted_once_with(guard: &std::sync::Once, prune: impl FnOnce()) {
+    guard.call_once(prune);
+}
 
 pub struct Backend {
     pub storage: Storage,
     pub secrets: WindowsSecretStore,
     pub engine: Arc<ContextEngine>,
+    http_client: Mutex<Option<HttpClient>>,
 }
 
 /// Domínio de armazenamento local cuja leitura falhou e caiu nos valores padrão.
@@ -118,15 +126,29 @@ pub fn backfill_project_keys(projects: &mut [Project]) {
 
 impl Backend {
     pub fn open() -> Result<(Arc<Backend>, Snapshot), StorageError> {
-        let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
+        prune_redacted_once_with(&REDACTED_TEMP_PRUNED, || {
+            let _ = RedactedAttachment::prune_older_than(REDACTED_TEMP_MAX_AGE);
+        });
         let storage = Storage::open(Storage::default_dir())?;
         let backend = Arc::new(Backend {
             storage,
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
         });
         let snapshot = backend.snapshot();
         Ok((backend, snapshot))
+    }
+
+    /// Retorna o cliente HTTP compartilhado deste `Backend`, inicializado sob demanda.
+    pub fn http_client(&self) -> Result<HttpClient, LlmError> {
+        let mut guard = self.http_client.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = guard.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = build_client()?;
+        *guard = Some(client.clone());
+        Ok(client)
     }
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
@@ -391,6 +413,7 @@ mod tests {
             storage,
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
         };
         let snap = backend.snapshot();
         assert!(
@@ -413,6 +436,209 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
             .collect();
         assert_eq!(backups.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_redacted_once_runs_only_once() {
+        let once = std::sync::Once::new();
+        let mut calls = 0usize;
+        for _ in 0..5 {
+            prune_redacted_once_with(&once, || calls += 1);
+        }
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn http_client_reuses_keep_alive_connection_and_preserves_policy() {
+        use promptlens_core::context::CancellationToken;
+        use promptlens_core::error::ErrorCode;
+        use promptlens_core::fallback::{Completer, CompletionRequest, DefaultCompleter};
+        use promptlens_core::presets::ProviderKind;
+        use promptlens_core::providers::{ApiConfig, fetch_models};
+        use std::collections::VecDeque;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Reply {
+            status: u16,
+            body: &'static str,
+            location: Option<&'static str>,
+            delay: Duration,
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let queue = Arc::new(Mutex::new(VecDeque::from([
+            Reply {
+                status: 200,
+                body: r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                location: None,
+                delay: Duration::ZERO,
+            },
+            Reply {
+                status: 200,
+                body: r#"{"data":[{"id":"local-model"}]}"#,
+                location: None,
+                delay: Duration::ZERO,
+            },
+            Reply {
+                status: 302,
+                body: r#"{"error":{"message":"redirect"}}"#,
+                location: Some("http://127.0.0.1:1/never-follow"),
+                delay: Duration::ZERO,
+            },
+            Reply {
+                status: 200,
+                body: r#"{"data":[]}"#,
+                location: None,
+                delay: Duration::from_secs(2),
+            },
+        ])));
+
+        let conn_count = Arc::clone(&connections);
+        let req_log = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                conn_count.fetch_add(1, Ordering::SeqCst);
+                let queue = Arc::clone(&queue);
+                let req_log = Arc::clone(&req_log);
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut acc = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let header_end = loop {
+                            if let Some(p) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(p + 4);
+                            }
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break None,
+                                Ok(n) => acc.extend_from_slice(&buf[..n]),
+                            }
+                        };
+                        let Some(end) = header_end else { break };
+                        let head = String::from_utf8_lossy(&acc[..end]).to_string();
+                        let content_len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        while acc.len() < end + content_len {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => acc.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let raw_req: Vec<u8> = acc.drain(..end + content_len).collect();
+                        req_log
+                            .lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&raw_req).to_string());
+
+                        let Some(reply) = queue.lock().unwrap().pop_front() else {
+                            break;
+                        };
+                        if !reply.delay.is_zero() {
+                            std::thread::sleep(reply.delay);
+                        }
+                        let reason = match reply.status {
+                            200 => "OK",
+                            302 => "Found",
+                            _ => "Error",
+                        };
+                        let location = reply
+                            .location
+                            .map(|v| format!("location: {v}\r\n"))
+                            .unwrap_or_default();
+                        let raw = format!(
+                            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\n{}content-length: {}\r\nconnection: keep-alive\r\n\r\n{}",
+                            reply.status,
+                            reason,
+                            location,
+                            reply.body.len(),
+                            reply.body
+                        );
+                        if stream.write_all(raw.as_bytes()).is_err() || stream.flush().is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-http-client-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        };
+        assert!(backend.http_client.lock().unwrap().is_none());
+
+        let mut profile = Profile::from_preset("local", "custom");
+        profile.provider = ProviderKind::OpenAi;
+        profile.base_url = base;
+        profile.model = "local-model".into();
+
+        promptlens_core::runtime::shared().block_on(async {
+            let completer = DefaultCompleter::with_client(backend.http_client().unwrap());
+            let req = CompletionRequest {
+                system: "sys".into(),
+                user: "usr".into(),
+                ..Default::default()
+            };
+            let cancel = CancellationToken::new();
+            let out = completer
+                .complete(&profile, None, &req, Duration::from_secs(5), &cancel, None)
+                .await
+                .unwrap();
+            assert_eq!(out.text, "ok");
+
+            let cfg = ApiConfig::from_profile(&profile, None);
+            let client = backend.http_client().unwrap();
+            let models = fetch_models(&client, &cfg, Duration::from_secs(5))
+                .await
+                .unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0].id, "local-model");
+            assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+            let redirect_err = fetch_models(&client, &cfg, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert_eq!(redirect_err.status, Some(302));
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+            for seen in requests.lock().unwrap().iter() {
+                assert!(
+                    seen.to_ascii_lowercase()
+                        .contains("user-agent: promptlens\r\n"),
+                    "missing PromptLens user-agent in request:\n{seen}"
+                );
+            }
+
+            let timeout_err = fetch_models(&client, &cfg, Duration::from_millis(150))
+                .await
+                .unwrap_err();
+            assert_eq!(timeout_err.code, ErrorCode::Timeout);
+            assert_eq!(timeout_err.message, "error.model_timeout");
+        });
+
+        assert!(backend.http_client.lock().unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
