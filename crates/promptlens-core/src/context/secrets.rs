@@ -756,28 +756,7 @@ pub fn redact_secrets_with_entries(text: &str) -> RedactionReport {
 }
 
 /// Para código-fonte: bem mais conservadora, para não destruir identificadores.
-pub fn redact_code(text: &str) -> String {
-    redact_code_counted(text).0
-}
-
-pub fn redact_code_counted(text: &str) -> (String, usize) {
-    let mut tracker = Tracker::new(false);
-    let out = redact_code_cow(text, &mut tracker);
-    (out.into_owned(), tracker.count)
-}
-
-/// Como [`redact_code_counted`], mas com placeholders tipados `[REDACTED_*]` e metadados.
-pub fn redact_code_detailed(text: &str) -> RedactionReport {
-    let mut tracker = Tracker::new(true);
-    let out = redact_code_cow(text, &mut tracker);
-    RedactionReport {
-        text: out.into_owned(),
-        count: tracker.count,
-        entries: tracker.entries,
-    }
-}
-
-/// Como [`redact_code_counted`], mantendo `[redacted]` no texto e devolvendo entradas nomeadas.
+/// Mantém `[redacted]` no texto e devolve entradas nomeadas.
 pub fn redact_code_with_entries(text: &str) -> RedactionReport {
     let mut tracker = Tracker::new(false);
     let out = redact_code_cow(text, &mut tracker);
@@ -797,27 +776,12 @@ pub fn is_config_file(path: &str) -> bool {
     CONFIG_ENDING.is_match(name) || CONFIG_NAME.is_match(name)
 }
 
-/// Escolhe a máscara pelo tipo do arquivo: código recebe `redact_code`;
+/// Escolhe a máscara pelo tipo do arquivo: código recebe a máscara conservadora;
 /// arquivos de configuração recebem também `redact_secrets`.
-pub fn redact_file(path: &str, text: &str) -> String {
-    redact_file_counted(path, text).0
-}
-
 pub fn redact_file_counted(path: &str, text: &str) -> (String, usize) {
     let mut tracker = Tracker::new(false);
     let out = redact_file_cow(path, text, &mut tracker);
     (out.into_owned(), tracker.count)
-}
-
-/// Como [`redact_file_counted`], mas com placeholders tipados `[REDACTED_*]` e metadados.
-pub fn redact_file_detailed(path: &str, text: &str) -> RedactionReport {
-    let mut tracker = Tracker::new(true);
-    let out = redact_file_cow(path, text, &mut tracker);
-    RedactionReport {
-        text: out.into_owned(),
-        count: tracker.count,
-        entries: tracker.entries,
-    }
 }
 
 /// Máscara para anexos de texto: só código-fonte reconhecido fica com a máscara conservadora;
