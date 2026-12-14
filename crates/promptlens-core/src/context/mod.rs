@@ -35,10 +35,12 @@ use files::Excludes;
 use instructions::ScopedRule;
 use regex::{Regex, RegexBuilder};
 use secrets::{redact_file_with_entries, redact_secrets_with_entries};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
@@ -52,6 +54,8 @@ pub const RULES_BUDGET: usize = 9000;
 pub const DEFAULT_EXCLUDES: &str = "dist/\nbuild/\nout/\ncoverage/\n*.lock\npackage-lock.json\npnpm-lock.yaml\n*.min.js\n*.map\n*.snap";
 /// Limite de memória aproximado para o índice incremental de trigramas (32 MB).
 const MAX_TRIGRAM_INDEX_BYTES: usize = 32 * 1024 * 1024;
+/// Limite de memória aproximado para o cache de conteúdo e redação por workspace (32 MB).
+const MAX_CONTENT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Níveis
@@ -164,16 +168,6 @@ impl Item {
         self.masked_secrets = entries;
         self
     }
-}
-
-/// Resumo de um item para a lista de caixas de seleção da UI.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SelectableItem {
-    pub id: String,
-    pub kind: String,
-    pub label: String,
-    pub note: Option<String>,
-    pub chars: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,19 +311,6 @@ pub struct ContextBlock {
 }
 
 impl ContextBlock {
-    pub fn selectable(&self) -> Vec<SelectableItem> {
-        self.items
-            .iter()
-            .map(|i| SelectableItem {
-                id: i.id.clone(),
-                kind: i.kind.clone(),
-                label: i.label.clone(),
-                note: i.note.clone(),
-                chars: i.chars,
-            })
-            .collect()
-    }
-
     /// `<project_context>…</project_context>` (vazio se não há itens).
     pub fn to_xml(&self) -> String {
         format_project_context(&self.items)
@@ -345,6 +326,211 @@ struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
     is_symlink: bool,
+}
+
+fn file_stamp(full: &Path) -> Option<FileStamp> {
+    let meta = std::fs::symlink_metadata(full).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        is_symlink: meta.file_type().is_symlink(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Cache de conteúdo e redação por workspace (validado por FileStamp, 32 MB)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct RedactedContent {
+    text: Arc<str>,
+    count: usize,
+    entries: Arc<[RedactionEntry]>,
+}
+
+struct ContentEntry {
+    stamp: FileStamp,
+    raw: Arc<str>,
+    redacted: Option<RedactedContent>,
+    approx_bytes: usize,
+    seq: u64,
+}
+
+struct ContentCache {
+    max_bytes: usize,
+    next_seq: u64,
+    approx_bytes: usize,
+    entries: HashMap<String, ContentEntry>,
+    order: BTreeMap<u64, String>,
+}
+
+impl Default for ContentCache {
+    fn default() -> Self {
+        Self::with_max_bytes(MAX_CONTENT_CACHE_BYTES)
+    }
+}
+
+fn estimate_redacted_bytes(redacted: &RedactedContent) -> usize {
+    let entries_bytes: usize = redacted
+        .entries
+        .iter()
+        .map(|e| e.label.len() + e.placeholder.len() + std::mem::size_of::<RedactionEntry>())
+        .sum();
+    redacted.text.len() + entries_bytes + 32
+}
+
+impl ContentCache {
+    fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            next_seq: 0,
+            approx_bytes: 0,
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+        }
+    }
+
+    fn alloc_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        seq
+    }
+
+    fn remove_path(&mut self, path: &str) {
+        let Some(entry) = self.entries.remove(path) else {
+            return;
+        };
+        self.order.remove(&entry.seq);
+        self.approx_bytes = self.approx_bytes.saturating_sub(entry.approx_bytes);
+    }
+
+    fn evict_to_fit(&mut self, needed: usize) {
+        while self.approx_bytes.saturating_add(needed) > self.max_bytes {
+            let Some((_, oldest_path)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&oldest_path) {
+                self.approx_bytes = self.approx_bytes.saturating_sub(old.approx_bytes);
+            }
+        }
+    }
+
+    fn get_raw(&mut self, path: &str, stamp: FileStamp) -> Option<Arc<str>> {
+        if stamp.is_symlink {
+            self.remove_path(path);
+            return None;
+        }
+        let matches = self.entries.get(path).is_some_and(|e| e.stamp == stamp);
+        if matches {
+            self.entries.get(path).map(|e| Arc::clone(&e.raw))
+        } else {
+            self.remove_path(path);
+            None
+        }
+    }
+
+    fn get_redacted(&mut self, path: &str, stamp: FileStamp) -> Option<RedactedContent> {
+        if stamp.is_symlink {
+            self.remove_path(path);
+            return None;
+        }
+        let matches = self.entries.get(path).is_some_and(|e| e.stamp == stamp);
+        if matches {
+            self.entries.get(path).and_then(|e| e.redacted.clone())
+        } else {
+            self.remove_path(path);
+            None
+        }
+    }
+
+    fn insert_raw(&mut self, path: String, stamp: FileStamp, raw: Arc<str>) -> bool {
+        if stamp.is_symlink {
+            self.remove_path(&path);
+            return false;
+        }
+        if self.entries.get(&path).is_some_and(|e| e.stamp == stamp) {
+            return true;
+        }
+        self.remove_path(&path);
+        let est_bytes = path.len() + raw.len() + 64;
+        if est_bytes > self.max_bytes {
+            return false;
+        }
+        self.evict_to_fit(est_bytes);
+        let seq = self.alloc_seq();
+        self.approx_bytes += est_bytes;
+        self.order.insert(seq, path.clone());
+        self.entries.insert(
+            path,
+            ContentEntry {
+                stamp,
+                raw,
+                redacted: None,
+                approx_bytes: est_bytes,
+                seq,
+            },
+        );
+        true
+    }
+
+    fn upsert_redacted(
+        &mut self,
+        path: String,
+        stamp: FileStamp,
+        raw: Arc<str>,
+        redacted: RedactedContent,
+    ) -> bool {
+        if stamp.is_symlink {
+            self.remove_path(&path);
+            return false;
+        }
+        let red_bytes = estimate_redacted_bytes(&redacted);
+        if let Some(existing) = self.entries.get(&path)
+            && existing.stamp == stamp
+        {
+            if existing.redacted.is_some() {
+                return true;
+            }
+            let total_entry_bytes = existing.approx_bytes.saturating_add(red_bytes);
+            if total_entry_bytes > self.max_bytes {
+                return false;
+            }
+            let old_seq = existing.seq;
+            self.order.remove(&old_seq);
+            self.evict_to_fit(red_bytes);
+            let new_seq = self.alloc_seq();
+            if let Some(entry) = self.entries.get_mut(&path) {
+                entry.redacted = Some(redacted);
+                entry.approx_bytes = total_entry_bytes;
+                entry.seq = new_seq;
+                self.approx_bytes += red_bytes;
+                self.order.insert(new_seq, path);
+                return true;
+            }
+            return false;
+        }
+
+        self.remove_path(&path);
+        let est_bytes = path.len() + raw.len() + red_bytes + 64;
+        if est_bytes > self.max_bytes {
+            return false;
+        }
+        self.evict_to_fit(est_bytes);
+        let seq = self.alloc_seq();
+        self.approx_bytes += est_bytes;
+        self.order.insert(seq, path.clone());
+        self.entries.insert(
+            path,
+            ContentEntry {
+                stamp,
+                raw,
+                redacted: Some(redacted),
+                approx_bytes: est_bytes,
+                seq,
+            },
+        );
+        true
+    }
 }
 
 struct DocEntry {
@@ -537,12 +723,23 @@ fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
         .collect()
 }
 type TrigramCache = HashMap<PathBuf, (Instant, Arc<Mutex<TrigramIndex>>)>;
+type ContentCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<ContentCache>>)>;
 
-/// Mantém o cache das partes estáticas e o índice incremental de trigramas entre coletas.
+#[cfg(test)]
+#[derive(Default)]
+struct RelevantStats {
+    disk_reads: AtomicUsize,
+    redactions: AtomicUsize,
+}
+
+/// Mantém o cache das partes estáticas, o índice incremental de trigramas e o cache de conteúdo/redação entre coletas.
 #[derive(Default)]
 pub struct ContextEngine {
     cache: Mutex<HashMap<CacheKey, (Instant, Arc<Static>)>>,
     trigrams: Mutex<TrigramCache>,
+    contents: Mutex<ContentCacheMap>,
+    #[cfg(test)]
+    stats: Arc<RelevantStats>,
 }
 
 fn split_lines(s: &str, n: usize) -> String {
@@ -574,6 +771,10 @@ impl ContextEngine {
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.trigrams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.contents
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -678,6 +879,19 @@ impl ContextEngine {
             (
                 Instant::now(),
                 Arc::new(Mutex::new(TrigramIndex::default())),
+            )
+        });
+        entry.0 = Instant::now();
+        Arc::clone(&entry.1)
+    }
+
+    fn content_cache(&self, root: &Path) -> Arc<Mutex<ContentCache>> {
+        let mut map = self.contents.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        let entry = map.entry(root.to_path_buf()).or_insert_with(|| {
+            (
+                Instant::now(),
+                Arc::new(Mutex::new(ContentCache::default())),
             )
         });
         entry.0 = Instant::now();
@@ -946,7 +1160,19 @@ impl ContextEngine {
                 }
 
                 let index = self.trigram_index(root);
-                let (picked, m) = relevant_files(root, st, &index, req, level, &changed, cancel)?;
+                let contents = self.content_cache(root);
+                let (picked, m) = relevant_files(
+                    root,
+                    st,
+                    &index,
+                    &contents,
+                    #[cfg(test)]
+                    &self.stats,
+                    req,
+                    level,
+                    &changed,
+                    cancel,
+                )?;
                 masked += m;
                 let picked_paths: Vec<String> = picked
                     .iter()
@@ -1174,21 +1400,11 @@ fn build_static(
     })
 }
 
-/// Mascara o arquivo INTEIRO antes de recortar o trecho: uma janela isolada perde o
-/// contexto (nome da variável linhas acima, cauda de chave privada sem cabeçalho).
-fn redacted_snippet(
-    path: &str,
-    raw: &str,
-    hit_regex: Option<&Regex>,
-    max_chars: usize,
-    mask_secrets: bool,
-) -> (String, usize, Vec<RedactionEntry>) {
-    let (text, masked, entries) = if mask_secrets {
-        let report = redact_file_with_entries(path, raw);
-        (report.text, report.count, report.entries)
-    } else {
-        (raw.to_string(), 0, Vec::new())
-    };
+/// Recorta o trecho a partir do texto já mascarado (ou bruto quando `mask_secrets == false`).
+/// O chamador garante o invariante de mascarar o arquivo INTEIRO antes de recortar o trecho:
+/// uma janela isolada perde o contexto (nome da variável linhas acima, cauda de chave privada
+/// sem cabeçalho).
+fn snippet_from_text(text: &str, hit_regex: Option<&Regex>, max_chars: usize) -> String {
     let hits: Vec<usize> = hit_regex.map_or_else(Vec::new, |re| {
         text.lines()
             .enumerate()
@@ -1197,7 +1413,7 @@ fn redacted_snippet(
             .take(6)
             .collect()
     });
-    (files::snippet(&text, &hits, max_chars), masked, entries)
+    files::snippet(text, &hits, max_chars)
 }
 
 fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
@@ -1227,11 +1443,17 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
 }
 
 /// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
-/// trigramas e trecho já mascarado.
+/// trigramas, cache de conteúdo/redação validado por `FileStamp` e redação paralela limitada.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "interno do motor; recebe caches e contadores de teste"
+)]
 fn relevant_files(
     root: &Path,
     st: &Static,
     index_arc: &Arc<Mutex<TrigramIndex>>,
+    content_arc: &Arc<Mutex<ContentCache>>,
+    #[cfg(test)] stats: &RelevantStats,
     req: &Request,
     level: Level,
     changed: &HashSet<String>,
@@ -1265,8 +1487,9 @@ fn relevant_files(
         .map(|t| (t.clone(), HashMap::new()))
         .collect();
 
-    // Textos já lidos nesta coleta (evita releitura na extração de snippets).
-    let mut read_cache: HashMap<String, String> = HashMap::new();
+    // Textos já carregados nesta coleta (reaproveitados do ContentCache ou lidos do disco).
+    let mut read_cache: HashMap<String, Arc<str>> = HashMap::new();
+    let mut stamps: HashMap<String, FileStamp> = HashMap::new();
 
     if !targets.is_empty() {
         let mut overflow_paths: Vec<String> = Vec::new();
@@ -1275,31 +1498,28 @@ fn relevant_files(
         // 1. Verifica `symlink_metadata` e descobre apenas arquivos novos, alterados ou symlinks.
         let mut dirty: Vec<(String, FileStamp)> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
+        let stale: Vec<String>;
         {
             let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
             let pool_set: HashSet<&str> = pool.iter().map(String::as_str).collect();
-            let stale: Vec<String> = idx
+            stale = idx
                 .path_to_id
                 .keys()
                 .filter(|p| !pool_set.contains(p.as_str()))
                 .cloned()
                 .collect();
-            for p in stale {
-                idx.remove_path(&p);
+            for p in &stale {
+                idx.remove_path(p);
             }
 
             for path in &pool {
                 cancel.check()?;
                 let full = root.join(path);
-                let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                let Some(stamp) = file_stamp(&full) else {
                     missing.push(path.clone());
                     continue;
                 };
-                let stamp = FileStamp {
-                    modified: meta.modified().ok(),
-                    len: meta.len(),
-                    is_symlink: meta.file_type().is_symlink(),
-                };
+                stamps.insert(path.clone(), stamp);
                 let unchanged = !stamp.is_symlink
                     && idx
                         .path_to_id
@@ -1310,22 +1530,33 @@ fn relevant_files(
                     dirty.push((path.clone(), stamp));
                 }
             }
-            for p in missing {
-                idx.remove_path(&p);
+            for p in &missing {
+                idx.remove_path(p);
+            }
+        }
+        if !stale.is_empty() || !missing.is_empty() {
+            let mut cc = content_arc.lock().unwrap_or_else(|e| e.into_inner());
+            for p in &stale {
+                cc.remove_path(p);
+            }
+            for p in &missing {
+                cc.remove_path(p);
             }
         }
 
         // 2. Lê e extrai trigramas dos arquivos alterados em paralelo fora do lock.
         if !dirty.is_empty() {
-            type IndexedChunk = Vec<(String, FileStamp, Option<(String, Vec<u64>)>)>;
+            type IndexedChunk = Vec<(String, FileStamp, Option<(Arc<str>, Vec<u64>)>)>;
             let process_chunk = |chunk: &[(String, FileStamp)]| -> Result<IndexedChunk, Cancelled> {
                 let mut out = Vec::with_capacity(chunk.len());
                 for (path, stamp) in chunk {
                     cancel.check()?;
+                    #[cfg(test)]
+                    stats.disk_reads.fetch_add(1, Ordering::Relaxed);
                     match reader.read_text(path, 200_000) {
                         Some(text) => {
                             let tris = extract_trigrams(&text);
-                            out.push((path.clone(), *stamp, Some((text, tris))));
+                            out.push((path.clone(), *stamp, Some((Arc::from(text), tris))));
                         }
                         None => out.push((path.clone(), *stamp, None)),
                     }
@@ -1336,7 +1567,7 @@ fn relevant_files(
             let threads = std::thread::available_parallelism()
                 .map_or(2, |n| n.get())
                 .min(8);
-            let batches: Vec<Result<Vec<_>, Cancelled>> = if dirty.len() < 32 || threads < 2 {
+            let batches: Vec<Result<IndexedChunk, Cancelled>> = if dirty.len() < 32 || threads < 2 {
                 vec![process_chunk(&dirty)]
             } else {
                 let chunk_size = dirty.len().div_ceil(threads);
@@ -1352,17 +1583,33 @@ fn relevant_files(
                 })
             };
 
-            let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut loaded_items = Vec::with_capacity(dirty.len());
             for batch in batches {
-                for (path, stamp, loaded) in batch? {
+                loaded_items.extend(batch?);
+            }
+
+            {
+                let mut idx = index_arc.lock().unwrap_or_else(|e| e.into_inner());
+                for (path, stamp, loaded) in &loaded_items {
                     match loaded {
-                        Some((text, tris)) => {
-                            if !idx.upsert_trigrams(path.clone(), stamp, tris) {
+                        Some((_, tris)) => {
+                            if !idx.upsert_trigrams(path.clone(), *stamp, tris.clone()) {
                                 overflow_paths.push(path.clone());
                             }
+                        }
+                        None => idx.remove_path(path),
+                    }
+                }
+            }
+            {
+                let mut cc = content_arc.lock().unwrap_or_else(|e| e.into_inner());
+                for (path, stamp, loaded) in loaded_items {
+                    match loaded {
+                        Some((text, _)) => {
+                            cc.insert_raw(path.clone(), stamp, Arc::clone(&text));
                             read_cache.insert(path, text);
                         }
-                        None => idx.remove_path(&path),
+                        None => cc.remove_path(&path),
                     }
                 }
             }
@@ -1415,26 +1662,42 @@ fn relevant_files(
             let mut candidates: Vec<String> = candidate_set.into_iter().collect();
             candidates.sort();
 
-            // Lê quaisquer candidatos que não estavam no `read_cache` (warm refresh).
-            let missing_reads: Vec<String> = candidates
-                .iter()
-                .filter(|p| !read_cache.contains_key(*p))
-                .cloned()
-                .collect();
+            // Reaproveita textos do ContentCache validados por FileStamp antes de ler do disco.
+            let mut missing_reads: Vec<(String, Option<FileStamp>)> = Vec::new();
+            {
+                let mut cc = content_arc.lock().unwrap_or_else(|e| e.into_inner());
+                for path in &candidates {
+                    if read_cache.contains_key(path) {
+                        continue;
+                    }
+                    let stamp = stamps.get(path).copied();
+                    if let Some(st) = stamp
+                        && let Some(cached) = cc.get_raw(path, st)
+                    {
+                        read_cache.insert(path.clone(), cached);
+                    } else {
+                        missing_reads.push((path.clone(), stamp));
+                    }
+                }
+            }
             if !missing_reads.is_empty() {
+                type LoadedBatch = Vec<(String, Option<FileStamp>, Arc<str>)>;
                 let threads = std::thread::available_parallelism()
                     .map_or(2, |n| n.get())
                     .min(8);
-                let load_chunk = |part: &[String]| -> Result<Vec<(String, String)>, Cancelled> {
-                    let mut loaded = Vec::new();
-                    for path in part {
-                        cancel.check()?;
-                        if let Some(text) = reader.read_text(path, 200_000) {
-                            loaded.push((path.clone(), text));
+                let load_chunk =
+                    |part: &[(String, Option<FileStamp>)]| -> Result<LoadedBatch, Cancelled> {
+                        let mut loaded = Vec::new();
+                        for (path, stamp) in part {
+                            cancel.check()?;
+                            #[cfg(test)]
+                            stats.disk_reads.fetch_add(1, Ordering::Relaxed);
+                            if let Some(text) = reader.read_text(path, 200_000) {
+                                loaded.push((path.clone(), *stamp, Arc::from(text)));
+                            }
                         }
-                    }
-                    Ok(loaded)
-                };
+                        Ok(loaded)
+                    };
                 let batches = if missing_reads.len() < 32 || threads < 2 {
                     vec![load_chunk(&missing_reads)]
                 } else {
@@ -1450,8 +1713,16 @@ fn relevant_files(
                             .collect()
                     })
                 };
+                let mut freshly_loaded = Vec::new();
                 for b in batches {
-                    for (p, t) in b? {
+                    freshly_loaded.extend(b?);
+                }
+                {
+                    let mut cc = content_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    for (p, stamp, t) in freshly_loaded {
+                        if let Some(st) = stamp {
+                            cc.insert_raw(p.clone(), st, Arc::clone(&t));
+                        }
                         read_cache.insert(p, t);
                     }
                 }
@@ -1519,8 +1790,6 @@ fn relevant_files(
         changed,
         relevance::prompt_mentions_tests(&req.prompt),
     );
-    let mut items = Vec::new();
-    let mut masked = 0usize;
     let hit_patterns: Vec<String> = keywords
         .iter()
         .filter(|k| !k.word.contains('/'))
@@ -1535,22 +1804,182 @@ fn relevant_files(
             .ok()
     };
 
-    for s in scored.into_iter().take(cap_n) {
+    let top: Vec<_> = scored.into_iter().take(cap_n).collect();
+    let mask_secrets = req.options.mask_secrets;
+
+    // Coleta stamps fora do lock para arquivos que ainda não tiveram metadata consultada (ex.: targets vazios).
+    let mut top_stamps: Vec<Option<FileStamp>> = Vec::with_capacity(top.len());
+    for s in &top {
         cancel.check()?;
-        let raw = match read_cache.remove(&s.path) {
-            Some(cached) => cached,
-            None => match reader.read_text(&s.path, 200_000) {
-                Some(t) => t,
-                None => continue,
-            },
+        let st = match stamps.get(&s.path).copied() {
+            Some(st) => Some(st),
+            None => file_stamp(&root.join(&s.path)),
         };
-        let (body, m, entries) = redacted_snippet(
-            &s.path,
-            &raw,
-            hit_regex.as_ref(),
-            level.snippet_chars(),
-            req.options.mask_secrets,
-        );
+        top_stamps.push(st);
+    }
+
+    enum PreparedFile {
+        Raw(Arc<str>),
+        Redacted(RedactedContent),
+    }
+
+    struct MissWork {
+        slot_idx: usize,
+        path: String,
+        stamp: Option<FileStamp>,
+        raw: Option<Arc<str>>,
+    }
+
+    let mut slots: Vec<Option<PreparedFile>> = (0..top.len()).map(|_| None).collect();
+    let mut misses: Vec<MissWork> = Vec::new();
+    {
+        let mut cc = content_arc.lock().unwrap_or_else(|e| e.into_inner());
+        for (slot_idx, (s, &stamp)) in top.iter().zip(&top_stamps).enumerate() {
+            if mask_secrets {
+                if let Some(st) = stamp
+                    && let Some(red) = cc.get_redacted(&s.path, st)
+                {
+                    slots[slot_idx] = Some(PreparedFile::Redacted(red));
+                    continue;
+                }
+                let raw = read_cache
+                    .remove(&s.path)
+                    .or_else(|| stamp.and_then(|st| cc.get_raw(&s.path, st)));
+                misses.push(MissWork {
+                    slot_idx,
+                    path: s.path.clone(),
+                    stamp,
+                    raw,
+                });
+            } else {
+                let raw = read_cache
+                    .remove(&s.path)
+                    .or_else(|| stamp.and_then(|st| cc.get_raw(&s.path, st)));
+                match raw {
+                    Some(text) => slots[slot_idx] = Some(PreparedFile::Raw(text)),
+                    None => misses.push(MissWork {
+                        slot_idx,
+                        path: s.path.clone(),
+                        stamp,
+                        raw: None,
+                    }),
+                }
+            }
+        }
+    }
+
+    if !misses.is_empty() {
+        struct MissResult {
+            slot_idx: usize,
+            path: String,
+            stamp: Option<FileStamp>,
+            raw: Arc<str>,
+            redacted: Option<RedactedContent>,
+        }
+
+        let process_miss_chunk = |chunk: &[MissWork]| -> Result<Vec<MissResult>, Cancelled> {
+            let mut out = Vec::with_capacity(chunk.len());
+            for work in chunk {
+                cancel.check()?;
+                let raw = match &work.raw {
+                    Some(text) => Arc::clone(text),
+                    None => {
+                        #[cfg(test)]
+                        stats.disk_reads.fetch_add(1, Ordering::Relaxed);
+                        match reader.read_text(&work.path, 200_000) {
+                            Some(t) => Arc::from(t),
+                            None => continue,
+                        }
+                    }
+                };
+                let redacted = if mask_secrets {
+                    #[cfg(test)]
+                    stats.redactions.fetch_add(1, Ordering::Relaxed);
+                    let report = redact_file_with_entries(&work.path, &raw);
+                    Some(RedactedContent {
+                        text: Arc::from(report.text),
+                        count: report.count,
+                        entries: Arc::from(report.entries),
+                    })
+                } else {
+                    None
+                };
+                out.push(MissResult {
+                    slot_idx: work.slot_idx,
+                    path: work.path.clone(),
+                    stamp: work.stamp,
+                    raw,
+                    redacted,
+                });
+            }
+            Ok(out)
+        };
+
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .min(8)
+            .min(misses.len());
+        let batches: Vec<Result<Vec<MissResult>, Cancelled>> = if misses.len() <= 1 || threads < 2 {
+            vec![process_miss_chunk(&misses)]
+        } else {
+            let chunk_size = misses.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = misses
+                    .chunks(chunk_size)
+                    .map(|part| scope.spawn(|| process_miss_chunk(part)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                    .collect()
+            })
+        };
+
+        let mut resolved = Vec::with_capacity(misses.len());
+        for batch in batches {
+            resolved.extend(batch?);
+        }
+
+        {
+            let mut cc = content_arc.lock().unwrap_or_else(|e| e.into_inner());
+            for res in resolved {
+                if let Some(st) = res.stamp {
+                    match &res.redacted {
+                        Some(red) => {
+                            cc.upsert_redacted(res.path, st, Arc::clone(&res.raw), red.clone());
+                        }
+                        None => {
+                            cc.insert_raw(res.path, st, Arc::clone(&res.raw));
+                        }
+                    }
+                }
+                slots[res.slot_idx] = Some(match res.redacted {
+                    Some(red) => PreparedFile::Redacted(red),
+                    None => PreparedFile::Raw(res.raw),
+                });
+            }
+        }
+    }
+
+    let mut items = Vec::new();
+    let mut masked = 0usize;
+    for (s, prepared) in top.into_iter().zip(slots) {
+        cancel.check()?;
+        let Some(prepared) = prepared else {
+            continue;
+        };
+        let (body, m, entries) = match prepared {
+            PreparedFile::Redacted(red) => (
+                snippet_from_text(&red.text, hit_regex.as_ref(), level.snippet_chars()),
+                red.count,
+                red.entries.to_vec(),
+            ),
+            PreparedFile::Raw(raw) => (
+                snippet_from_text(&raw, hit_regex.as_ref(), level.snippet_chars()),
+                0,
+                Vec::new(),
+            ),
+        };
         masked += m;
         let note = if changed.contains(&s.path) {
             "changed file"

@@ -110,19 +110,6 @@ pub struct Backend {
     http_client: Mutex<Option<HttpClient>>,
 }
 
-/// Cache em processo do `Backend` e do último `Snapshot` sincronizado.
-///
-/// Mantido como global do GPUI para sobreviver ao fechamento da janela (`window.remove_window()`),
-/// evitando reabrir SQLite, reler JSONs/Credential Manager/Registro e descartar os caches quentes
-/// do `ContextEngine` ao reabrir pela bandeja. Não retém janelas nem widgets GPUI.
-pub struct WarmBackend {
-    pub backend: Arc<Backend>,
-    pub snapshot: Snapshot,
-    pub file_stamps: StorageFileStamps,
-}
-
-impl gpui::Global for WarmBackend {}
-
 /// Fotografia de tudo o que a UI mostra, lida do disco de uma vez.
 #[derive(Clone)]
 pub struct Snapshot {

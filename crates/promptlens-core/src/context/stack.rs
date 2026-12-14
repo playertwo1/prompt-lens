@@ -40,10 +40,6 @@ pub struct Stack {
 }
 
 /// `known` = arquivos conhecidos do projeto; `mcp` = nomes de servidores MCP.
-pub fn detect_stack(root: &Path, known: &[String], mcp: &[String]) -> Stack {
-    detect_stack_with_mask(root, known, mcp, true)
-}
-
 pub(super) fn detect_stack_with_mask(
     root: &Path,
     known: &[String],

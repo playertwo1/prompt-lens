@@ -7,8 +7,12 @@
 
 use crate::app::set_capture_selection;
 use crate::backend::{
-    Backend, FileStamp, RevalidationDelta, Snapshot, StorageFileStamps, SyncedDomains, WarmBackend,
+    Backend, FileStamp, RevalidationDelta, Snapshot, StorageFileStamps, SyncedDomains,
     level_from_str,
+};
+use crate::cache::{
+    BackendLoad, cached_file_stamps, mutate_cached_snapshot, mutate_cached_stamps, request_backend,
+    sync_cached_snapshot, sync_cached_stamps,
 };
 use crate::engine::{
     DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
@@ -26,7 +30,9 @@ use promptlens_core::context::{
 };
 use promptlens_core::fallback::{Attempt, FallbackOn, StreamEvent, Telemetry};
 use promptlens_core::pipeline::EnhanceOutput;
-use promptlens_core::presets::{KeySource, PRESETS, Profile, secret_key_name};
+use promptlens_core::presets::{
+    KeySource, PRESETS, Profile, detect_present_env_vars, secret_key_name,
+};
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
@@ -42,7 +48,7 @@ use promptlens_core::storage::{
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
-use promptlens_platform::autostart::set_autostart;
+use promptlens_platform::autostart::{is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
 use promptlens_platform::traits::{FileOpener as _, SecretStore};
 use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
@@ -680,18 +686,8 @@ impl AppState {
         self.rules = domains.rules;
         self.structures = domains.structures;
         self.quick_lib = domains.quick;
-        self.sync_warm_snapshot(cx, |snap| {
-            snap.rules = self.rules.clone();
-            snap.structures = self.structures.clone();
-            snap.quick = self.quick_lib.clone();
-        });
+        self.sync_process_cache(cx);
         self.notify_warnings(&domains.warnings, cx);
-    }
-
-    fn sync_warm_snapshot(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut Snapshot)) {
-        if cx.has_global::<WarmBackend>() {
-            update(&mut cx.global_mut::<WarmBackend>().snapshot);
-        }
     }
 
     fn sync_warm_stamps(
@@ -699,33 +695,7 @@ impl AppState {
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut StorageFileStamps),
     ) {
-        if cx.has_global::<WarmBackend>() {
-            update(&mut cx.global_mut::<WarmBackend>().file_stamps);
-        }
-    }
-
-    /// Captura um `Snapshot` atualizado a partir do estado atual em memória (sem I/O).
-    pub fn to_snapshot(&self) -> Snapshot {
-        Snapshot {
-            settings: self.settings.clone(),
-            prefs: self.prefs.clone(),
-            projects: self.projects.clone(),
-            project_filters: self
-                .project_filters
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-            profiles: self.profiles.clone(),
-            rules: self.rules.clone(),
-            structures: self.structures.clone(),
-            quick: self.quick_lib.clone(),
-            clis: self.clis.clone(),
-            telemetry: self.telemetry.clone(),
-            key_sources: self.key_sources.clone(),
-            detected_env_vars: self.detected_env_vars.clone(),
-            history_count: self.history_count,
-            warnings: Vec::new(),
-        }
+        mutate_cached_stamps(cx, update);
     }
 
     /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
@@ -737,24 +707,32 @@ impl AppState {
         cx: &mut Context<Self>,
         save: impl FnOnce(&Backend) -> Result<(), String> + Send + 'static,
     ) {
+        self.sync_process_cache(cx);
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let lang = self.lang;
-        self.run_bg(
-            cx,
-            move |b| {
-                let saved = save(&b);
-                let sync = b.auto_sync();
-                let domains = (saved.is_err() || sync.is_some()).then(|| b.synced_domains());
-                let dir = b.storage.dir();
-                let stamps = (
-                    FileStamp::read(&dir.join("rules.json")),
-                    FileStamp::read(&dir.join("structures.json")),
-                    FileStamp::read(&dir.join("quick.json")),
-                );
-                (saved, sync, domains, stamps)
-            },
-            move |state, (saved, sync, domains, (rules_s, structures_s, quick_s)), cx| {
+        let Some(backend) = self.backend.clone() else {
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let (saved, sync, domains, (rules_s, structures_s, quick_s)) = cx
+                .background_executor()
+                .spawn(async move {
+                    let saved = save(&backend);
+                    let sync = backend.auto_sync();
+                    let domains =
+                        (saved.is_err() || sync.is_some()).then(|| backend.synced_domains());
+                    let dir = backend.storage.dir();
+                    let stamps = (
+                        FileStamp::read(&dir.join("rules.json")),
+                        FileStamp::read(&dir.join("structures.json")),
+                        FileStamp::read(&dir.join("quick.json")),
+                    );
+                    (saved, sync, domains, stamps)
+                })
+                .await;
+            let updated = this.update(cx, |state, cx| {
                 if let Err(err) = saved {
                     state.report_save(Err(err), cx);
                 }
@@ -768,71 +746,103 @@ impl AppState {
                     stamps.quick = quick_s;
                 });
                 if state.synced_gen == generation
-                    && let Some(domains) = domains
+                    && let Some(domains) = domains.clone()
                 {
                     state.apply_synced_domains(domains, cx);
                 }
                 cx.notify();
-            },
-        );
+            });
+            if updated.is_err() {
+                cx.update(|cx| {
+                    mutate_cached_stamps(cx, |stamps| {
+                        stamps.rules = rules_s;
+                        stamps.structures = structures_s;
+                        stamps.quick = quick_s;
+                    });
+                    if let Some(domains) = domains {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.rules = domains.rules;
+                            snap.structures = domains.structures;
+                            snap.quick = domains.quick;
+                        });
+                    }
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     // ------------------------------------------------------------------------------------
-    // Carga inicial
+    // Carga inicial e cache de processo
     // ------------------------------------------------------------------------------------
 
-    pub fn load(&mut self, cx: &mut Context<Self>) {
-        if let Some((backend, snapshot, file_stamps)) = cx
-            .try_global::<WarmBackend>()
-            .map(|w| (w.backend.clone(), w.snapshot.clone(), w.file_stamps.clone()))
-        {
-            self.hydrate_from_backend(backend, snapshot, cx);
-            self.revalidate_warm(file_stamps, cx);
-            return;
+    /// Monta um `Snapshot` atualizado a partir do estado atual em memória (sem avisos antigos).
+    pub fn capture_snapshot(&self) -> Snapshot {
+        Snapshot {
+            settings: self.settings.clone(),
+            prefs: self.prefs.clone(),
+            projects: self.projects.clone(),
+            profiles: self.profiles.clone(),
+            rules: self.rules.clone(),
+            structures: self.structures.clone(),
+            quick: self.quick_lib.clone(),
+            clis: self.clis.clone(),
+            telemetry: self.telemetry.clone(),
+            project_filters: self
+                .project_filters
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            key_sources: self.key_sources.clone(),
+            detected_env_vars: self.detected_env_vars.clone(),
+            history_count: self.history_count,
+            warnings: Vec::new(),
         }
-        cx.spawn(async move |this, cx| {
-            let opened = cx
-                .background_executor()
-                .spawn(async move { Backend::open() })
-                .await;
-            match opened {
-                Ok((backend, snapshot, file_stamps)) => {
-                    let mut cached = snapshot.clone();
-                    cached.warnings.clear();
-                    cx.update(|cx| {
-                        if !cx.has_global::<WarmBackend>() {
-                            cx.set_global(WarmBackend {
-                                backend: backend.clone(),
-                                snapshot: cached,
-                                file_stamps,
-                            });
-                        }
-                    });
-                    let _ = this.update(cx, |state, cx| {
-                        state.hydrate_from_backend(backend, snapshot, cx);
-                    });
-                }
-                Err(error) => {
-                    let _ = this.update(cx, |state, cx| {
-                        state.loaded = true;
-                        let mut parts =
-                            vec![trx(state.lang, "ui.storage_error", &[("error", &error)])];
-                        for warning in crate::app::take_startup_warnings() {
-                            parts.push(warning.format(state.lang));
-                        }
-                        state.notify_user(parts.join(" "), cx);
-                    });
-                }
-            }
-        })
-        .detach();
     }
 
-    fn hydrate_from_backend(
+    /// Grava o `Snapshot` mais recente no cache de processo para que a próxima reabertura da
+    /// bandeja reflita todas as mutações feitas nesta janela.
+    pub fn sync_process_cache(&self, cx: &mut gpui::App) {
+        if self.loaded && self.backend.is_some() {
+            sync_cached_snapshot(cx, self.capture_snapshot());
+        }
+    }
+
+    pub fn load(&mut self, initial_prompt: String, cx: &mut Context<Self>) {
+        match request_backend(cx) {
+            BackendLoad::Warm(backend, snapshot) => {
+                let file_stamps = cached_file_stamps(cx);
+                self.hydrate_loaded(backend, *snapshot, initial_prompt, cx);
+                if let Some(stamps) = file_stamps {
+                    self.revalidate_warm(stamps, cx);
+                }
+            }
+            BackendLoad::Pending(rx) => {
+                cx.spawn(async move |this, cx| {
+                    let opened = rx
+                        .recv()
+                        .await
+                        .unwrap_or_else(|_| Err("backend warmup cancelled".into()));
+                    let _ = this.update(cx, |state, cx| match opened {
+                        Ok((backend, snapshot)) => {
+                            state.hydrate_loaded(backend, snapshot, initial_prompt, cx);
+                        }
+                        Err(error) => {
+                            state.apply_load_error(&error, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn hydrate_loaded(
         &mut self,
         backend: Arc<Backend>,
         snapshot: Snapshot,
+        initial_prompt: String,
         cx: &mut Context<Self>,
     ) {
         self.backend = Some(backend);
@@ -840,10 +850,89 @@ impl AppState {
         self.loaded = true;
         self.seed_chain_from_clis(cx);
         self.seed_quick_starters(cx);
-        self.refresh_context(String::new(), cx);
+        self.sync_process_cache(cx);
+        self.refresh_context(initial_prompt, cx);
         self.refresh_live_vars(cx);
         self.startup_sync(cx);
         cx.notify();
+    }
+
+    fn apply_load_error(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.loaded = true;
+        let mut parts = vec![trx(self.lang, "ui.storage_error", &[("error", error)])];
+        for warning in crate::app::take_startup_warnings() {
+            parts.push(warning.format(self.lang));
+        }
+        self.notify_user(parts.join(" "), cx);
+    }
+
+    /// Reage à entrada em uma aba do Workbench (sondas externas rodam sob demanda, fora da UI).
+    pub fn on_tab_entered(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        match tab {
+            Tab::History => self.search_history(cx),
+            Tab::Settings => self.refresh_autostart_status(cx),
+            Tab::Models => self.refresh_provider_probes(cx),
+            _ => {}
+        }
+    }
+
+    /// Revalida o estado de "Iniciar com o Windows" no Registro fora da thread de UI.
+    pub fn refresh_autostart_status(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let enabled = cx
+                .background_executor()
+                .spawn(async move {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| is_autostart_enabled(&RegistryRunKey::default(), &exe).ok())
+                })
+                .await;
+            if let Some(on) = enabled {
+                let _ = this.update(cx, |state, cx| {
+                    if state.prefs.start_with_windows != on {
+                        state.prefs.start_with_windows = on;
+                        state.sync_process_cache(cx);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Revalida CLIs instaladas, origens das chaves e variáveis de ambiente fora da thread de UI.
+    pub fn refresh_provider_probes(&mut self, cx: &mut Context<Self>) {
+        let profiles = self.profiles.clone();
+        let allow_env = self.settings.allow_env_keys;
+        let generation = self.profiles_gen;
+        self.run_bg(
+            cx,
+            move |b| {
+                let clis = promptlens_core::cli_runner::detect_installed_clis();
+                let key_sources = b.key_sources(&profiles, allow_env);
+                let detected_env_vars = detect_present_env_vars();
+                (clis, key_sources, detected_env_vars)
+            },
+            move |state, (clis, key_sources, detected_env_vars), cx| {
+                let mut changed = false;
+                if state.clis != clis {
+                    state.clis = clis;
+                    changed = true;
+                }
+                if state.profiles_gen == generation && state.key_sources != key_sources {
+                    state.key_sources = key_sources;
+                    changed = true;
+                }
+                if state.detected_env_vars != detected_env_vars {
+                    state.detected_env_vars = detected_env_vars;
+                    changed = true;
+                }
+                if changed {
+                    state.sync_process_cache(cx);
+                    cx.notify();
+                }
+            },
+        );
     }
 
     fn revalidation_gens(&self) -> RevalidationGens {
@@ -868,11 +957,8 @@ impl AppState {
             move |b| b.revalidate(&prev_stamps, &current_settings, &current_profiles),
             move |state, delta, cx| {
                 let (effects, warnings, new_stamps) = state.apply_revalidation_delta(gens, delta);
-                if cx.has_global::<WarmBackend>() {
-                    let warm = cx.global_mut::<WarmBackend>();
-                    warm.snapshot = state.to_snapshot();
-                    warm.file_stamps = new_stamps;
-                }
+                state.sync_process_cache(cx);
+                sync_cached_stamps(cx, new_stamps);
                 state.notify_warnings(&warnings, cx);
                 if effects.appearance_changed {
                     crate::app::update_tray_labels(state.lang);
@@ -1001,7 +1087,7 @@ impl AppState {
         (effects, delta.warnings, delta.file_stamps)
     }
 
-    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+    fn apply_snapshot_fields(&mut self, snap: Snapshot) -> Vec<String> {
         self.lang = Lang::from_tag(&snap.settings.ui_language);
         self.theme = ThemePref::parse(&snap.prefs.theme);
         if !self.session_hydrated {
@@ -1037,13 +1123,18 @@ impl AppState {
         self.structures = snap.structures;
         self.quick_lib = snap.quick;
         self.history_count = snap.history_count;
+        snap.warnings
+    }
+
+    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        let snap_warnings = self.apply_snapshot_fields(snap);
         crate::app::update_tray_labels(self.lang);
         set_capture_selection(self.prefs.capture_selection);
         let mut warnings: Vec<String> = crate::app::take_startup_warnings()
             .into_iter()
             .map(|w| w.format(self.lang))
             .collect();
-        warnings.extend(snap.warnings.iter().cloned());
+        warnings.extend(snap_warnings);
         self.notify_warnings(&warnings, cx);
         cx.emit(StateEvent::Appearance);
         cx.emit(StateEvent::Loaded);
@@ -1072,8 +1163,8 @@ impl AppState {
 
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_gen += 1;
+        self.sync_process_cache(cx);
         let settings = self.settings.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.settings = settings.clone());
         self.run_bg(
             cx,
             move |b| {
@@ -1094,8 +1185,8 @@ impl AppState {
     pub fn save_prefs(&mut self, cx: &mut Context<Self>) {
         self.prefs_gen += 1;
         set_capture_selection(self.prefs.capture_selection);
+        self.sync_process_cache(cx);
         let prefs = self.prefs.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.prefs = prefs.clone());
         self.run_bg(
             cx,
             move |b| {
@@ -1224,21 +1315,30 @@ impl AppState {
         let lang = self.lang;
         self.synced_gen += 1;
         let generation = self.synced_gen;
-        self.run_bg(
-            cx,
-            move |b| {
-                let is_export = matches!(&action, SyncAction::Export(_));
-                let result = match (&action, &configured) {
-                    (SyncAction::Now, Some(path)) => b.storage.sync_with_file(Path::new(path)),
-                    (SyncAction::Export(path), _) => b.storage.export_json(path),
-                    (SyncAction::Import(path), _) => b.storage.import_json(path),
-                    (SyncAction::Now, None) => return Err(String::new()),
-                };
-                let report = result.map_err(|e| e.to_string())?;
-                let domains = (!is_export && report.pulled > 0).then(|| b.synced_domains());
-                Ok::<_, String>((report, domains))
-            },
-            move |state, result, cx| match result {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let is_export = matches!(&action, SyncAction::Export(_));
+                    let result = match (&action, &configured) {
+                        (SyncAction::Now, Some(path)) => {
+                            backend.storage.sync_with_file(Path::new(path))
+                        }
+                        (SyncAction::Export(path), _) => backend.storage.export_json(path),
+                        (SyncAction::Import(path), _) => backend.storage.import_json(path),
+                        (SyncAction::Now, None) => return Err(String::new()),
+                    };
+                    let report = result.map_err(|e| e.to_string())?;
+                    let domains =
+                        (!is_export && report.pulled > 0).then(|| backend.synced_domains());
+                    Ok::<_, String>((report, domains))
+                })
+                .await;
+            let cached_domains = result.as_ref().ok().and_then(|(_, d)| d.clone());
+            let updated = this.update(cx, |state, cx| match result {
                 Ok((report, domains)) => {
                     if announce || report.pulled > 0 {
                         let text = trx(
@@ -1256,6 +1356,7 @@ impl AppState {
                         && let Some(domains) = domains
                     {
                         state.apply_synced_domains(domains, cx);
+                        state.sync_process_cache(cx);
                     }
                     cx.notify();
                 }
@@ -1263,8 +1364,20 @@ impl AppState {
                     let text = trx(lang, "ui.sync_error", &[("error", &error)]);
                     state.notify_user(text, cx);
                 }
-            },
-        );
+            });
+            if updated.is_err()
+                && let Some(domains) = cached_domains
+            {
+                cx.update(|cx| {
+                    mutate_cached_snapshot(cx, |snap| {
+                        snap.rules = domains.rules;
+                        snap.structures = domains.structures;
+                        snap.quick = domains.quick;
+                    });
+                });
+            }
+        })
+        .detach();
     }
 
     /// Abre um arquivo do contexto (caminho relativo ao projeto) no editor configurado.
@@ -1350,8 +1463,8 @@ impl AppState {
                         state.project = Some(refreshed);
                     }
                     if let Ok(projects) = list {
-                        state.projects = projects.clone();
-                        state.sync_warm_snapshot(cx, |snap| snap.projects = projects);
+                        state.projects = projects;
+                        state.sync_process_cache(cx);
                     }
                     cx.notify();
                 },
@@ -1370,9 +1483,7 @@ impl AppState {
                 Ok(project) => {
                     if !state.projects.iter().any(|p| p.key == project.key) {
                         state.projects.push(project.clone());
-                        state.sync_warm_snapshot(cx, |snap| {
-                            snap.projects = state.projects.clone();
-                        });
+                        state.sync_process_cache(cx);
                     }
                     state.select_project(Some(project), prompt, cx);
                 }
@@ -1387,7 +1498,7 @@ impl AppState {
         if let Some(p) = self.projects.iter_mut().find(|p| p.key == project.key) {
             p.pinned = pinned;
         }
-        self.sync_warm_snapshot(cx, |snap| snap.projects = self.projects.clone());
+        self.sync_process_cache(cx);
         self.projects_gen += 1;
         let generation = self.projects_gen;
         self.run_bg(
@@ -1405,8 +1516,8 @@ impl AppState {
                 state.sync_warm_stamps(cx, |stamps| stamps.projects = stamp);
                 match result {
                     Ok(projects) if state.projects_gen == generation => {
-                        state.projects = projects.clone();
-                        state.sync_warm_snapshot(cx, |snap| snap.projects = projects);
+                        state.projects = projects;
+                        state.sync_process_cache(cx);
                     }
                     Ok(_) => {}
                     Err(error) => state.report_save(Err(error), cx),
@@ -1519,13 +1630,7 @@ impl AppState {
         } else {
             self.project_filters.insert(key.clone(), clean.clone());
         }
-        self.sync_warm_snapshot(cx, |snap| {
-            snap.project_filters = self
-                .project_filters
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-        });
+        self.sync_process_cache(cx);
         self.run_bg(
             cx,
             move |b| {
@@ -2359,8 +2464,8 @@ impl AppState {
             return;
         }
         if let Some(telemetry) = outcome.telemetry.clone() {
-            self.telemetry = telemetry.clone();
-            self.sync_warm_snapshot(cx, |snap| snap.telemetry = telemetry);
+            self.telemetry = telemetry;
+            self.sync_process_cache(cx);
         }
         if let Some(out) =
             self.apply_enhance_outcome(generation, &outcome, &block, original, quick, self.lang)
@@ -2455,25 +2560,38 @@ impl AppState {
             enhanced: out.text.clone(),
             duration_ms: i64::try_from(out.ms).unwrap_or(i64::MAX),
         };
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.add(&entry))
-                    .map_err(|e| e.to_string())
-            },
-            |state, result, cx| match result {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    backend
+                        .storage
+                        .history()
+                        .and_then(|h| h.add(&entry))
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let added = result.is_ok();
+            let updated = this.update(cx, |state, cx| match result {
                 Ok(_) => {
                     state.history_count += 1;
-                    state.sync_warm_snapshot(cx, |snap| snap.history_count = state.history_count);
                     state.history_filters_dirty = true;
                     state.history_filters_gen += 1;
+                    state.sync_process_cache(cx);
                     cx.notify();
                 }
                 Err(error) => state.report_save(Err(error), cx),
-            },
-        );
+            });
+            if updated.is_err() && added {
+                cx.update(|cx| {
+                    mutate_cached_snapshot(cx, |snap| snap.history_count += 1);
+                });
+            }
+        })
+        .detach();
     }
 
     /// `Desfazer`: volta ao texto e ao resultado anteriores ao último "Melhorar".
@@ -2780,23 +2898,29 @@ impl AppState {
             self.history_detail = None;
             self.history_detail_gen += 1;
         }
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.delete(id))
-                    .map_err(|e| e.to_string())
-            },
-            move |state, result, cx| {
+        let Some(backend) = self.backend.clone() else {
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    backend
+                        .storage
+                        .history()
+                        .and_then(|h| h.delete(id))
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let deleted = matches!(result, Ok(true));
+            let updated = this.update(cx, |state, cx| {
                 match result {
                     Ok(true) => {
                         state.history_count = (state.history_count - 1).max(0);
-                        state.sync_warm_snapshot(cx, |snap| {
-                            snap.history_count = state.history_count;
-                        });
                         state.history_filters_dirty = true;
                         state.history_filters_gen += 1;
+                        state.sync_process_cache(cx);
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -2816,8 +2940,16 @@ impl AppState {
                     }
                 }
                 cx.notify();
-            },
-        );
+            });
+            if updated.is_err() && deleted {
+                cx.update(|cx| {
+                    mutate_cached_snapshot(cx, |snap| {
+                        snap.history_count = (snap.history_count - 1).max(0);
+                    });
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2828,9 +2960,9 @@ impl AppState {
         self.history_detail_gen += 1;
         let prev_count = self.history_count;
         self.history_count = 0;
-        self.sync_warm_snapshot(cx, |snap| snap.history_count = 0);
         self.history_has_more = false;
         self.history_loading_more = false;
+        self.sync_process_cache(cx);
         self.run_bg(
             cx,
             |b| {
@@ -2851,7 +2983,7 @@ impl AppState {
                         state.history_detail = prev_detail;
                         state.history_detail_gen += 1;
                         state.history_count = prev_count;
-                        state.sync_warm_snapshot(cx, |snap| snap.history_count = prev_count);
+                        state.sync_process_cache(cx);
                         state.report_save(Err(error), cx);
                     }
                 }
@@ -2914,7 +3046,6 @@ impl AppState {
 
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.rules = rules.clone());
         self.persist_and_sync(cx, move |b| {
             b.storage.save_rules(rules).map_err(|e| e.to_string())
         });
@@ -2962,7 +3093,6 @@ impl AppState {
 
     fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
         self.structures = list.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.structures = list.clone());
         self.persist_and_sync(cx, move |b| {
             b.storage.save_structures(list).map_err(|e| e.to_string())
         });
@@ -3071,12 +3201,17 @@ impl AppState {
     }
 
     pub fn toggle_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {
-        let mut lib = self.quick_lib.clone();
-        if let Some(f) = lib.folders.iter_mut().find(|f| f.id == id) {
-            f.collapsed = !f.collapsed;
-            f.updated_at = now_ms();
-        }
-        self.persist_quick(lib, cx);
+        let Some(folder) = self.quick_lib.folders.iter_mut().find(|f| f.id == id) else {
+            return;
+        };
+        folder.collapsed = !folder.collapsed;
+        let lib = self.quick_lib.clone();
+        self.run_bg(
+            cx,
+            move |b| b.storage.save_quick(lib).map_err(|e| e.to_string()),
+            |state, result, cx| state.report_save(result, cx),
+        );
+        cx.notify();
     }
 
     /// Reordena uma pasta (`delta` = -1 sobe, +1 desce) entre as pastas.
@@ -3101,7 +3236,6 @@ impl AppState {
             self.save_prefs(cx);
         }
         self.quick_lib = lib.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.quick = lib.clone());
         self.persist_and_sync(cx, move |b| {
             b.storage.save_quick(lib).map_err(|e| e.to_string())
         });
@@ -3185,8 +3319,8 @@ impl AppState {
             cx,
             |_| promptlens_core::cli_runner::detect_installed_clis(),
             |state, clis, cx| {
-                state.clis = clis.clone();
-                state.sync_warm_snapshot(cx, |snap| snap.clis = clis);
+                state.clis = clis;
+                state.sync_process_cache(cx);
                 cx.notify();
             },
         );
@@ -3310,8 +3444,8 @@ impl AppState {
         if self.sync_chain_user_emptied(profiles.is_empty()) {
             self.save_prefs(cx);
         }
-        self.profiles = profiles.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.profiles = profiles);
+        self.profiles = profiles;
+        self.sync_process_cache(cx);
     }
 
     fn apply_key_sources(&mut self, generation: u64, sources: HashMap<String, KeySource>) -> bool {
@@ -3359,8 +3493,7 @@ impl AppState {
                 match result {
                     Ok(sources) => {
                         if state.apply_key_sources(generation, sources) {
-                            let sources = state.key_sources.clone();
-                            state.sync_warm_snapshot(cx, |snap| snap.key_sources = sources);
+                            state.sync_process_cache(cx);
                             on_applied(state, cx);
                         }
                     }
@@ -3483,8 +3616,8 @@ impl AppState {
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
         self.settings_gen += 1;
+        self.sync_process_cache(cx);
         let settings = self.settings.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.settings = settings.clone());
         self.run_key_sources_refresh(
             cx,
             true,
@@ -3513,7 +3646,6 @@ impl AppState {
         }
         self.set_profiles_and_sync_emptied(profiles, cx);
         let settings = self.settings.clone();
-        self.sync_warm_snapshot(cx, |snap| snap.settings = settings.clone());
         let lang = self.lang;
         self.run_key_sources_refresh(
             cx,
@@ -3804,8 +3936,8 @@ mod tests {
             sent_prompt: "first".into(),
             redactions: Vec::new(),
             redacted_files: Vec::new(),
-            dropped_attachments: Vec::new(),
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -3840,8 +3972,8 @@ mod tests {
             sent_prompt: "second".into(),
             redactions: Vec::new(),
             redacted_files: Vec::new(),
-            dropped_attachments: Vec::new(),
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         let out = state.apply_enhance_outcome(
             3,
@@ -4375,8 +4507,8 @@ mod tests {
             sent_prompt: "stale".into(),
             redactions: Vec::new(),
             redacted_files: vec![stale_guard],
-            dropped_attachments: Vec::new(),
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -4413,8 +4545,8 @@ mod tests {
             sent_prompt: "fresh".into(),
             redactions: Vec::new(),
             redacted_files: vec![live_guard],
-            dropped_attachments: Vec::new(),
             telemetry: None,
+            dropped_attachments: Vec::new(),
         };
         assert!(
             state
@@ -4450,59 +4582,6 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn to_snapshot_captures_all_persisted_state_domains() {
-        let mut state = AppState::new();
-        state.settings.ui_language = "en".into();
-        state.prefs.theme = "light".into();
-        state.projects.push(Project {
-            key: "c:/work/app".into(),
-            name: "app".into(),
-            path: "C:/Work/app".into(),
-            pinned: true,
-            last_used_ms: 42,
-        });
-        state.project_filters.insert(
-            "c:/work/app".into(),
-            ProjectFilters {
-                use_default_excludes: true,
-                exclude_patterns: vec!["*.tmp".into()],
-                always_include: vec!["README.md".into()],
-            },
-        );
-        state.profiles.push(Profile::from_preset("p1", "openai"));
-        state.key_sources.insert("p1".into(), KeySource::Secret);
-        state.rules.push(Rule {
-            id: "r1".into(),
-            text: "Use strict types".into(),
-            scope: String::new(),
-            enabled: true,
-        });
-        state.structures.push(Structure {
-            id: "custom-1".into(),
-            label: "Audit".into(),
-            sections: vec!["Summary".into()],
-        });
-        state
-            .quick_lib
-            .prompts
-            .push(QuickPrompt::new("q1", "Fix", "Fix this bug", 1));
-        state.history_count = 7;
-
-        let snap = state.to_snapshot();
-        assert_eq!(snap.settings.ui_language, "en");
-        assert_eq!(snap.prefs.theme, "light");
-        assert_eq!(snap.projects.len(), 1);
-        assert_eq!(snap.project_filters.len(), 1);
-        assert_eq!(snap.profiles.len(), 1);
-        assert_eq!(snap.key_sources.get("p1"), Some(&KeySource::Secret));
-        assert_eq!(snap.rules.len(), 1);
-        assert_eq!(snap.structures.len(), 1);
-        assert_eq!(snap.quick.prompts.len(), 1);
-        assert_eq!(snap.history_count, 7);
-        assert!(snap.warnings.is_empty());
     }
 
     #[test]
@@ -4552,6 +4631,78 @@ mod tests {
         // User's concurrent rule edit was NOT clobbered by stale revalidation.
         assert_eq!(state.rules.len(), 1);
         assert_eq!(state.rules[0].id, "user-rule");
+    }
+
+    #[test]
+    fn capture_snapshot_and_apply_snapshot_fields_round_trip_mutations() {
+        let mut state = AppState::new();
+        state.settings.ui_language = "en".into();
+        state.settings.context_level = "deep".into();
+        state.prefs.theme = "light".into();
+        state.prefs.last_project = Some("C:/Work/Demo".into());
+        state.projects = vec![Project {
+            key: "c:/work/demo".into(),
+            name: "Demo".into(),
+            path: "C:/Work/Demo".into(),
+            pinned: true,
+            last_used_ms: 42,
+        }];
+        state.profiles = vec![Profile::from_preset("p1", "claude-code")];
+        state.rules = vec![Rule {
+            id: "r1".into(),
+            text: "Always add tests".into(),
+            scope: String::new(),
+            enabled: true,
+        }];
+        state.structures = vec![Structure {
+            id: "custom-1".into(),
+            label: "Custom".into(),
+            sections: vec!["Goal".into()],
+        }];
+        state
+            .quick_lib
+            .prompts
+            .push(QuickPrompt::new("q1", "Fix", "Fix bug", 1));
+        state.history_count = 17;
+
+        let captured = state.capture_snapshot();
+        assert!(
+            captured.warnings.is_empty(),
+            "captured snapshot must not carry stale startup warnings"
+        );
+
+        let mut restored = AppState::new();
+        let warnings = restored.apply_snapshot_fields(captured);
+        assert!(warnings.is_empty());
+        assert_eq!(restored.lang, Lang::En);
+        assert_eq!(restored.theme, ThemePref::Light);
+        assert_eq!(restored.level, Level::Deep);
+        assert_eq!(
+            restored.project.as_ref().map(|p| p.path.as_str()),
+            Some("C:/Work/Demo")
+        );
+        assert_eq!(restored.projects.len(), 1);
+        assert_eq!(restored.profiles.len(), 1);
+        assert_eq!(restored.rules.len(), 1);
+        assert_eq!(restored.structures.len(), 1);
+        assert_eq!(restored.quick_lib.prompts.len(), 1);
+        assert_eq!(restored.history_count, 17);
+    }
+
+    #[test]
+    fn apply_snapshot_fields_preserves_session_hydrated_fields() {
+        let mut state = AppState::new();
+        state.settings.context_level = "basic".into();
+        let snap = state.capture_snapshot();
+
+        let mut restored = AppState::new();
+        restored.session_hydrated = true;
+        restored.level = Level::Max;
+        restored.quick = QuickSel::Style(Style::Review);
+        restored.apply_snapshot_fields(snap);
+
+        assert_eq!(restored.level, Level::Max);
+        assert_eq!(restored.quick, QuickSel::Style(Style::Review));
     }
 }
 

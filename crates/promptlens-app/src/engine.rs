@@ -155,8 +155,8 @@ pub struct RunOutcome {
     pub sent_prompt: String,
     pub redactions: Vec<RedactionGroup>,
     pub redacted_files: Vec<Arc<RedactedFileGuard>>,
-    pub dropped_attachments: Vec<DroppedAttachment>,
     pub telemetry: Option<Telemetry>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
 }
 
 fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>) {
@@ -497,8 +497,8 @@ async fn cancelled_outcome(
         sent_prompt,
         redactions,
         redacted_files: Vec::new(),
-        dropped_attachments,
         telemetry: None,
+        dropped_attachments,
     }
 }
 
@@ -533,8 +533,8 @@ async fn finish_outcome(
         sent_prompt,
         redactions,
         redacted_files,
-        dropped_attachments,
         telemetry,
+        dropped_attachments,
     }
 }
 
@@ -658,11 +658,11 @@ pub async fn run_job(
                 )
                 .await;
                 let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-                let saved = snapshot.clone();
+                let saved_snapshot = snapshot.clone();
                 let backend_save = job.backend.clone();
                 let _ = promptlens_core::runtime::shared()
                     .spawn_blocking(move || {
-                        let _ = backend_save.storage.save_telemetry(&saved);
+                        let _ = backend_save.storage.save_telemetry(&saved_snapshot);
                     })
                     .await;
                 (result, Some(snapshot))
