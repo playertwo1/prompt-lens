@@ -3860,6 +3860,7 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
             &req,
             Level::Deep,
             &HashSet::new(),
+            None,
             &cancelled
         )
         .is_err()
@@ -3873,6 +3874,7 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
         &req,
         Level::Deep,
         &HashSet::new(),
+        None,
         &ok_cancel,
     )
     .unwrap();
@@ -3884,8 +3886,455 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
             &req,
             Level::Deep,
             &HashSet::new(),
+            None,
             &cancelled
         )
         .is_err()
     );
+}
+
+fn init_git_repo_with_files(tag: &str, count: usize) -> TempDir {
+    let d = TempDir::new(tag);
+    git(&d.0, &["init", "-b", "main"]);
+    for i in 0..count {
+        let marker = if i == 0 {
+            "alpha_target_symbol"
+        } else {
+            "background_filler"
+        };
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"{marker}\"; }}\n"),
+        );
+    }
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-m", "initial"]);
+    d
+}
+
+#[test]
+fn warm_git_gather_clean_does_zero_stats() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_git_clean_zero_stats", 80);
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "fix alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(cold.items.iter().any(|i| i.id == "file:src/mod_000.rs"));
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 80,
+        "cold gather must stat the full pool"
+    );
+
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "clean warm Git gather must perform zero symlink_metadata calls"
+    );
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "clean warm Git gather must serve candidates from ContentCache"
+    );
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    let warm_ids: Vec<&str> = warm.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(warm_ids, cold_ids);
+}
+
+#[test]
+fn warm_git_gather_tracks_dirty_edit_and_revert_to_head() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_git_dirty_and_revert", 80);
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "investigate unique_edited_token", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:src/mod_042.rs"));
+
+    // Edit one tracked file: warm gather should stat only that dirty file.
+    d.write(
+        "src/mod_042.rs",
+        "pub fn f_42() { let _ = \"unique_edited_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "warm Git gather should stat only the single dirty file"
+    );
+    assert!(
+        after_edit
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_042.rs"),
+        "edited file must be discovered by keyword search"
+    );
+
+    // Revert the file in-place back to its HEAD content (simulating editor undo):
+    // `.git/index` and `HEAD` stay unchanged while `git status` becomes clean,
+    // so `last_dirty_paths` must trigger a single stat to restore clean indexed text.
+    d.write(
+        "src/mod_042.rs",
+        "pub fn f_42() { let _ = \"background_filler\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_revert = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "reverted file must be statted once via last_dirty_paths"
+    );
+    assert!(
+        !after_revert
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_042.rs"),
+        "reverted file must no longer match removed token"
+    );
+
+    // Subsequent clean gather must drop back to zero stats.
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let _clean = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "subsequent clean gather after revert must do zero stats"
+    );
+}
+
+#[test]
+fn warm_git_gather_handles_untracked_directory_collapse_and_removal() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_git_untracked_dir", 80);
+    // Create an untracked directory before cold gather so its files are in Static::files,
+    // while `git status --untracked-files=normal` collapses it to `scratch/`.
+    d.write(
+        "scratch/a.rs",
+        "pub fn a() { let _ = \"zebra_initial_content\"; }\n",
+    );
+    d.write(
+        "scratch/b.rs",
+        "pub fn b() { let _ = \"other_sibling_content\"; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "find quasar_updated_token", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:scratch/a.rs"));
+
+    // Edit inside collapsed untracked directory: only files under `scratch/` are statted.
+    d.write(
+        "scratch/a.rs",
+        "pub fn a() { let _ = \"quasar_updated_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        2,
+        "only files under collapsed untracked directory `scratch/` should be statted"
+    );
+    assert!(
+        after_edit.items.iter().any(|i| i.id == "file:scratch/a.rs"),
+        "edit inside collapsed untracked directory must be indexed"
+    );
+
+    // Delete the untracked directory: `prev_dirty_prefixes` stats the 2 paths once and evicts them.
+    fs::remove_dir_all(d.0.join("scratch")).unwrap();
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_delete = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        2,
+        "deleted untracked directory paths must be statted once via prev_dirty_prefixes"
+    );
+    assert!(
+        !after_delete
+            .items
+            .iter()
+            .any(|i| i.id == "file:scratch/a.rs")
+    );
+
+    // While Static::files is still cached, only the 2 unindexed deleted paths are checked (never the 80 clean tracked files).
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let _clean = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.stat_calls.load(Ordering::Relaxed), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_git_gather_detects_symlink_swap() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_git_symlink_swap", 80);
+    let outside = TempDir::new("warm_git_symlink_outside");
+    outside.write(
+        "secret.rs",
+        "pub fn leaked() { let _ = \"escaped_symlink_token\"; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(cold.items.iter().any(|i| i.id == "file:src/mod_000.rs"));
+
+    // Replace tracked regular file with a symlink pointing outside the workspace.
+    let target_file = d.0.join("src/mod_000.rs");
+    fs::remove_file(&target_file).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("secret.rs"), &target_file).unwrap();
+
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_swap = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "symlink swap on tracked file must be statted on fast path"
+    );
+    assert!(
+        !after_swap
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_000.rs"),
+        "escaping symlink must be evicted from index and excluded from results"
+    );
+}
+
+#[test]
+fn warm_git_gather_resyncs_on_commit_and_checkout() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_git_commit_checkout", 80);
+    git(&d.0, &["checkout", "-b", "feature"]);
+    d.write(
+        "src/mod_010.rs",
+        "pub fn f_10() { let _ = \"branch_feature_token\"; }\n",
+    );
+    git(&d.0, &["add", "src/mod_010.rs"]);
+    git(&d.0, &["commit", "-m", "feature commit"]);
+    git(&d.0, &["checkout", "main"]);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "check branch_feature_token", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let on_main = engine.gather(&req, &cancel).unwrap();
+    assert!(!on_main.items.iter().any(|i| i.id == "file:src/mod_010.rs"));
+
+    // Switch branch: HEAD changes -> fingerprint mismatch -> full resync.
+    git(&d.0, &["checkout", "feature"]);
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let on_feature = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 80,
+        "branch switch must trigger a full-pool resync"
+    );
+    assert!(
+        on_feature
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_010.rs"),
+        "branch switch must index content from the checked-out branch"
+    );
+
+    // Next clean warm gather on feature does 0 stats.
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let _warm_feature = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.stat_calls.load(Ordering::Relaxed), 0);
+
+    // New commit on feature: resolved ref changes -> fingerprint mismatch -> full resync.
+    d.write(
+        "src/mod_011.rs",
+        "pub fn f_11() { let _ = \"committed_new_token\"; }\n",
+    );
+    git(&d.0, &["add", "src/mod_011.rs"]);
+    git(&d.0, &["commit", "-m", "second feature commit"]);
+
+    let mut req2 = request(&d.0, "check committed_new_token", Level::Deep);
+    req2.options.mask_secrets = false;
+    req2.options.allow_personal_skills = false;
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_commit = engine.gather(&req2, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 80,
+        "git commit must invalidate fingerprint and trigger a full-pool resync"
+    );
+    assert!(
+        after_commit
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_011.rs")
+    );
+}
+
+#[test]
+fn non_git_workspace_keeps_full_pool_stat_invalidation() {
+    let d = TempDir::new("non_git_full_stat");
+    for i in 0..80 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"baseline_word\"; }}\n"),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "find non_git_edited_word", Level::Deep);
+    req.options.allow_git = true;
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:src/mod_005.rs"));
+
+    d.write(
+        "src/mod_005.rs",
+        "pub fn f_5() { let _ = \"non_git_edited_word\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 80,
+        "non-Git workspace must continue performing full-pool metadata checks"
+    );
+    assert!(warm.items.iter().any(|i| i.id == "file:src/mod_005.rs"));
+}
+
+#[test]
+fn concurrent_warm_git_refreshes_do_not_block_on_trigram_read_lock() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("concurrent_warm_git_rwlock", 80);
+    let engine = Arc::new(ContextEngine::new());
+    let mut req = request(&d.0, "fix alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(cold.items.iter().any(|i| i.id == "file:src/mod_000.rs"));
+
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let index_arc = engine.trigram_index(&d.0);
+    let _read_guard = index_arc.read().unwrap();
+
+    let (b1, b2) = std::thread::scope(|s| {
+        let e1 = Arc::clone(&engine);
+        let e2 = Arc::clone(&engine);
+        let r1 = req.clone();
+        let r2 = req.clone();
+        let h1 = s.spawn(move || e1.gather(&r1, &CancellationToken::new()).unwrap());
+        let h2 = s.spawn(move || e2.gather(&r2, &CancellationToken::new()).unwrap());
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+
+    drop(_read_guard);
+
+    assert_eq!(engine.stats.stat_calls.load(Ordering::Relaxed), 0);
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    let b1_ids: Vec<&str> = b1.items.iter().map(|i| i.id.as_str()).collect();
+    let b2_ids: Vec<&str> = b2.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(b1_ids, cold_ids);
+    assert_eq!(b2_ids, cold_ids);
+}
+
+#[test]
+#[ignore = "synthetic 10k-file benchmark; run with --release --ignored --nocapture"]
+fn bench_warm_git_gather_10k_files() {
+    if !git_available() {
+        return;
+    }
+    const TOTAL_FILES: usize = 10_000;
+    const ITERS: usize = 15;
+    let d = TempDir::new("bench_warm_git_10k");
+    git(&d.0, &["init", "-b", "main"]);
+    for dir_idx in 0..50 {
+        let dir = d.0.join(format!("src/pkg_{dir_idx:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        for file_idx in 0..200 {
+            let n = dir_idx * 200 + file_idx;
+            let marker = if n % 1000 == 0 {
+                "bench_target_symbol"
+            } else {
+                "ordinary_module_body"
+            };
+            fs::write(
+                dir.join(format!("mod_{file_idx:03}.rs")),
+                format!("pub fn fn_{n}() {{ let _ = \"{marker}\"; }}\n"),
+            )
+            .unwrap();
+        }
+    }
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-m", "initial 10k files"]);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "refactor bench_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    req.options.allow_personal_skills = false;
+    let cancel = CancellationToken::new();
+
+    // Cold gather to warm Static, TrigramIndex, and ContentCache.
+    let _cold = engine.gather(&req, &cancel).unwrap();
+
+    let measure = |label: &str| {
+        let mut samples = Vec::with_capacity(ITERS);
+        let mut stats = Vec::with_capacity(ITERS);
+        for _ in 0..ITERS {
+            engine.stats.stat_calls.store(0, Ordering::Relaxed);
+            let t0 = Instant::now();
+            let block = engine.gather(&req, &cancel).unwrap();
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert!(block.items.iter().any(|i| i.id.starts_with("file:src/")));
+            samples.push(elapsed_ms);
+            stats.push(engine.stats.stat_calls.load(Ordering::Relaxed));
+        }
+        samples.sort_by(f64::total_cmp);
+        let p50 = samples[samples.len() / 2];
+        let p95 = samples[(samples.len() * 95) / 100];
+        let avg_stats = stats.iter().sum::<usize>() as f64 / stats.len() as f64;
+        eprintln!(
+            "[bench_10k] {label}: files={TOTAL_FILES} iters={ITERS} p50={p50:.2}ms p95={p95:.2}ms stat_calls_avg={avg_stats:.1}"
+        );
+    };
+
+    measure("0_dirty");
+
+    for k in 0..5 {
+        d.write(
+            &format!("src/pkg_00/mod_{k:03}.rs"),
+            &format!("pub fn fn_{k}() {{ let _ = \"bench_target_symbol dirty_{k}\"; }}\n"),
+        );
+    }
+    // One warm-up gather after editing so dirty files are indexed and we measure steady-state warm gathers.
+    let _ = engine.gather(&req, &cancel).unwrap();
+    measure("5_dirty");
 }
