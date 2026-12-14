@@ -1668,7 +1668,6 @@ fn relevant_files(
 
     if !targets.is_empty() {
         let mut overflow_paths: Vec<String> = Vec::new();
-        let mut candidate_set: HashSet<String> = HashSet::new();
         let threads = std::thread::available_parallelism()
             .map_or(2, |n| n.get())
             .min(8);
@@ -1854,19 +1853,24 @@ fn relevant_files(
             }
         }
 
-        {
+        let mut per_target_candidates: Vec<Vec<String>> = {
             let idx = caches.index.read().unwrap_or_else(|e| e.into_inner());
-            for t in &targets {
-                for cand in idx.query_candidates(&t.word) {
-                    candidate_set.insert(cand);
-                }
+            targets
+                .iter()
+                .map(|t| idx.query_candidates(&t.word))
+                .collect()
+        };
+        for cands in &mut per_target_candidates {
+            if !overflow_paths.is_empty() {
+                cands.extend(overflow_paths.iter().cloned());
             }
-        }
-        for p in overflow_paths {
-            candidate_set.insert(p);
+            cands.sort();
+            cands.dedup();
         }
 
-        if !candidate_set.is_empty() {
+        if per_target_candidates.iter().any(|c| !c.is_empty()) {
+            debug_assert!(targets.len() <= 8);
+
             enum LineMatcher {
                 Ascii(Vec<u8>),
                 Unicode(Regex),
@@ -1898,76 +1902,216 @@ fn relevant_files(
 
             let matchers: Vec<LineMatcher> =
                 targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
-            let mut candidates: Vec<String> = candidate_set.into_iter().collect();
-            candidates.sort();
+            let max_df = relevance::max_content_df(st.files.len());
 
-            // Reaproveita textos do ContentCache validados por FileStamp antes de ler do disco.
-            let mut missing_reads: Vec<(String, Option<usize>)> = Vec::new();
-            {
-                let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
-                for path in &candidates {
-                    if read_cache.contains_key(path) {
-                        continue;
+            type LoadedChunk = Vec<(String, Option<FileStamp>, Arc<str>)>;
+            let load_chunk = |part: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
+                let mut loaded = Vec::with_capacity(part.len());
+                for (path, idx_opt) in part {
+                    cancel.check()?;
+                    #[cfg(test)]
+                    caches.stats.disk_reads.fetch_add(1, Ordering::Relaxed);
+                    let meta_entry =
+                        idx_opt.and_then(|i| pool_meta.get(i).and_then(Option::as_ref));
+                    let (stamp_opt, text_opt) = match meta_entry {
+                        Some((stamp, meta)) => (
+                            Some(*stamp),
+                            caches.reader.read_text_with_meta(path, meta, 200_000),
+                        ),
+                        None => (
+                            idx_opt.and_then(|i| pool_stamps.get(i).copied().flatten()),
+                            caches.reader.read_text(path, 200_000),
+                        ),
+                    };
+                    if let Some(text) = text_opt {
+                        loaded.push((path.clone(), stamp_opt, Arc::<str>::from(text)));
                     }
-                    let idx_opt = pool_pos.get(path.as_str()).copied();
-                    if let Some(i) = idx_opt
-                        && let Some(stamp) = pool_stamps.get(i).copied().flatten()
-                        && let Some(cached) = cc.get_raw(path, stamp)
+                }
+                Ok(loaded)
+            };
+            let load_missing =
+                |missing: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
+                    if missing.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let batches = if missing.len() < 32 || threads < 2 {
+                        vec![load_chunk(missing)]
+                    } else {
+                        let chunk = missing.len().div_ceil(threads);
+                        std::thread::scope(|scope| {
+                            let handles: Vec<_> = missing
+                                .chunks(chunk)
+                                .map(|part| scope.spawn(|| load_chunk(part)))
+                                .collect();
+                            handles
+                                .into_iter()
+                                .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                                .collect()
+                        })
+                    };
+                    let mut out = Vec::with_capacity(missing.len());
+                    for b in batches {
+                        out.extend(b?);
+                    }
+                    Ok(out)
+                };
+
+            // Cache efêmero apenas para sondagem de alvos com alta DF, sem tocar no ContentCache.
+            const PROBE_BATCH_SIZE: usize = 64;
+            const MAX_PROBE_CACHE_BYTES: usize = 4 * 1024 * 1024;
+            let mut probe_cache: HashMap<String, (Option<FileStamp>, Arc<str>)> = HashMap::new();
+            let mut probe_cache_bytes: usize = 0;
+
+            let mut candidate_masks: BTreeMap<String, u8> = BTreeMap::new();
+            for (ti, cands) in per_target_candidates.into_iter().enumerate() {
+                if cands.is_empty() {
+                    continue;
+                }
+                let bit = 1u8 << ti;
+                if cands.len() <= max_df {
+                    for path in cands {
+                        *candidate_masks.entry(path).or_insert(0) |= bit;
+                    }
+                    continue;
+                }
+
+                // Alvo acima de `max_df`: sonda em lotes limitados usando apenas seu matcher.
+                let matcher = &matchers[ti];
+                let mut verified: Vec<String> = Vec::new();
+                let mut probe_hits: Vec<(String, Option<FileStamp>, Arc<str>, bool)> = Vec::new();
+                let mut cursor = 0usize;
+                let mut exceeded = false;
+
+                while cursor < cands.len() {
+                    let remaining_needed = (max_df + 1).saturating_sub(verified.len());
+                    if remaining_needed == 0 {
+                        exceeded = true;
+                        break;
+                    }
+                    let batch_end =
+                        (cursor + remaining_needed.min(PROBE_BATCH_SIZE)).min(cands.len());
+                    let batch = &cands[cursor..batch_end];
+                    cursor = batch_end;
+
+                    let mut in_memory: Vec<(String, Option<FileStamp>, Arc<str>, bool)> =
+                        Vec::new();
+                    let mut batch_misses: Vec<(String, Option<usize>)> = Vec::new();
                     {
-                        read_cache.insert(path.clone(), cached);
-                        continue;
+                        let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
+                        for path in batch {
+                            cancel.check()?;
+                            if let Some(text) = read_cache.get(path) {
+                                in_memory.push((path.clone(), None, Arc::clone(text), false));
+                                continue;
+                            }
+                            if let Some((stamp_opt, text)) = probe_cache.get(path) {
+                                in_memory.push((path.clone(), *stamp_opt, Arc::clone(text), true));
+                                continue;
+                            }
+                            let idx_opt = pool_pos.get(path.as_str()).copied();
+                            if let Some(i) = idx_opt
+                                && let Some(stamp) = pool_stamps.get(i).copied().flatten()
+                                && let Some(cached) = cc.get_raw(path, stamp)
+                            {
+                                in_memory.push((path.clone(), Some(stamp), cached, false));
+                                continue;
+                            }
+                            batch_misses.push((path.clone(), idx_opt));
+                        }
                     }
-                    missing_reads.push((path.clone(), idx_opt));
+
+                    for (path, stamp_opt, text, from_disk) in in_memory {
+                        cancel.check()?;
+                        if matcher.matches(&text) {
+                            verified.push(path.clone());
+                            probe_hits.push((path, stamp_opt, text, from_disk));
+                            if verified.len() > max_df {
+                                exceeded = true;
+                                break;
+                            }
+                        }
+                    }
+                    if exceeded {
+                        break;
+                    }
+
+                    if !batch_misses.is_empty() {
+                        let loaded = load_missing(&batch_misses)?;
+                        for (path, stamp_opt, text) in loaded {
+                            cancel.check()?;
+                            if probe_cache_bytes.saturating_add(text.len()) <= MAX_PROBE_CACHE_BYTES
+                                && !probe_cache.contains_key(&path)
+                            {
+                                probe_cache_bytes += text.len();
+                                probe_cache.insert(path.clone(), (stamp_opt, Arc::clone(&text)));
+                            }
+                            if matcher.matches(&text) {
+                                verified.push(path.clone());
+                                probe_hits.push((path, stamp_opt, text, true));
+                                if verified.len() > max_df {
+                                    exceeded = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if exceeded {
+                            break;
+                        }
+                    }
+                }
+
+                if !exceeded && !verified.is_empty() {
+                    let mut disk_survivors: Vec<(String, FileStamp, Arc<str>)> = Vec::new();
+                    for (path, stamp_opt, text, from_disk) in probe_hits {
+                        if from_disk && let Some(stamp) = stamp_opt {
+                            disk_survivors.push((path.clone(), stamp, Arc::clone(&text)));
+                        }
+                        read_cache.entry(path).or_insert(text);
+                    }
+                    if !disk_survivors.is_empty() {
+                        let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
+                        for (path, stamp, text) in disk_survivors {
+                            cc.insert_raw(path, stamp, text);
+                        }
+                    }
+                    for path in verified {
+                        *candidate_masks.entry(path).or_insert(0) |= bit;
+                    }
                 }
             }
 
-            if !missing_reads.is_empty() {
-                type LoadedChunk = Vec<(String, Option<FileStamp>, Arc<str>)>;
-                let load_chunk =
-                    |part: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
-                        let mut loaded = Vec::new();
-                        for (path, idx_opt) in part {
-                            cancel.check()?;
-                            #[cfg(test)]
-                            caches.stats.disk_reads.fetch_add(1, Ordering::Relaxed);
-                            let meta_entry =
-                                idx_opt.and_then(|i| pool_meta.get(i).and_then(Option::as_ref));
-                            let (stamp_opt, text_opt) = match meta_entry {
-                                Some((stamp, meta)) => (
-                                    Some(*stamp),
-                                    caches.reader.read_text_with_meta(path, meta, 200_000),
-                                ),
-                                None => (
-                                    idx_opt.and_then(|i| pool_stamps.get(i).copied().flatten()),
-                                    caches.reader.read_text(path, 200_000),
-                                ),
-                            };
-                            if let Some(text) = text_opt {
-                                loaded.push((path.clone(), stamp_opt, Arc::<str>::from(text)));
-                            }
-                        }
-                        Ok(loaded)
-                    };
-                let batches = if missing_reads.len() < 32 || threads < 2 {
-                    vec![load_chunk(&missing_reads)]
-                } else {
-                    let chunk = missing_reads.len().div_ceil(threads);
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = missing_reads
-                            .chunks(chunk)
-                            .map(|part| scope.spawn(|| load_chunk(part)))
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|h| h.join().unwrap_or(Err(Cancelled)))
-                            .collect()
-                    })
-                };
-                let mut freshly_loaded = Vec::new();
-                for b in batches {
-                    freshly_loaded.extend(b?);
-                }
+            if !candidate_masks.is_empty() {
+                let candidates: Vec<(String, u8)> = candidate_masks.into_iter().collect();
+
+                // Reaproveita textos do ContentCache validados por FileStamp antes de ler do disco.
+                let mut missing_reads: Vec<(String, Option<usize>)> = Vec::new();
                 {
+                    let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
+                    for (path, _) in &candidates {
+                        if read_cache.contains_key(path) {
+                            continue;
+                        }
+                        if let Some((stamp_opt, text)) = probe_cache.remove(path) {
+                            if let Some(st) = stamp_opt {
+                                cc.insert_raw(path.clone(), st, Arc::clone(&text));
+                            }
+                            read_cache.insert(path.clone(), text);
+                            continue;
+                        }
+                        let idx_opt = pool_pos.get(path.as_str()).copied();
+                        if let Some(i) = idx_opt
+                            && let Some(stamp) = pool_stamps.get(i).copied().flatten()
+                            && let Some(cached) = cc.get_raw(path, stamp)
+                        {
+                            read_cache.insert(path.clone(), cached);
+                            continue;
+                        }
+                        missing_reads.push((path.clone(), idx_opt));
+                    }
+                }
+
+                if !missing_reads.is_empty() {
+                    let freshly_loaded = load_missing(&missing_reads)?;
                     let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
                     for (p, stamp_opt, t) in freshly_loaded {
                         if let Some(st) = stamp_opt {
@@ -1976,52 +2120,55 @@ fn relevant_files(
                         read_cache.insert(p, t);
                     }
                 }
-            }
 
-            let count_chunk = |part: &[String]| -> Result<Vec<(String, Vec<usize>)>, Cancelled> {
-                let mut out = Vec::new();
-                for path in part {
-                    cancel.check()?;
-                    let Some(text) = read_cache.get(path) else {
-                        continue;
-                    };
-                    let counts: Vec<usize> = matchers
-                        .iter()
-                        .map(|m| {
-                            if !m.matches(text) {
-                                return 0;
+                type FileHitCounts = (String, Vec<(usize, usize)>);
+                let count_chunk = |part: &[(String, u8)]| -> Result<Vec<FileHitCounts>, Cancelled> {
+                    let mut out = Vec::new();
+                    for (path, mask) in part {
+                        cancel.check()?;
+                        let Some(text) = read_cache.get(path) else {
+                            continue;
+                        };
+                        let mut hits = Vec::new();
+                        for (ti, m) in matchers.iter().enumerate() {
+                            if (*mask & (1u8 << ti)) == 0 {
+                                continue;
                             }
-                            text.lines().filter(|l| m.matches(l)).count()
-                        })
-                        .collect();
-                    if counts.iter().any(|&n| n > 0) {
-                        out.push((path.clone(), counts));
+                            if !m.matches(text) {
+                                continue;
+                            }
+                            let count = text.lines().filter(|l| m.matches(l)).count();
+                            if count > 0 {
+                                hits.push((ti, count));
+                            }
+                        }
+                        if !hits.is_empty() {
+                            out.push((path.clone(), hits));
+                        }
                     }
-                }
-                Ok(out)
-            };
+                    Ok(out)
+                };
 
-            let results = if candidates.len() < 64 || threads < 2 {
-                vec![count_chunk(&candidates)]
-            } else {
-                let chunk = candidates.len().div_ceil(threads);
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = candidates
-                        .chunks(chunk)
-                        .map(|part| scope.spawn(|| count_chunk(part)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or(Err(Cancelled)))
-                        .collect()
-                })
-            };
+                let results = if candidates.len() < 64 || threads < 2 {
+                    vec![count_chunk(&candidates)]
+                } else {
+                    let chunk = candidates.len().div_ceil(threads);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = candidates
+                            .chunks(chunk)
+                            .map(|part| scope.spawn(|| count_chunk(part)))
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                            .collect()
+                    })
+                };
 
-            for r in results {
-                for (path, counts) in r? {
-                    for (i, n) in counts.into_iter().enumerate() {
-                        if n > 0 {
-                            per_word[i].1.insert(path.clone(), n);
+                for r in results {
+                    for (path, hits) in r? {
+                        for (ti, n) in hits {
+                            per_word[ti].1.insert(path.clone(), n);
                         }
                     }
                 }
