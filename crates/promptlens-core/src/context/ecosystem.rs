@@ -131,15 +131,6 @@ fn short_description(text: &str) -> String {
 
 /// Descobre skills, comandos e subagentes a partir dos arquivos conhecidos.
 /// `base` é a raiz de onde ler (projeto ou diretório pessoal).
-pub fn discover_capabilities(
-    base: &Path,
-    files: &[String],
-    personal: bool,
-    cancel: &CancellationToken,
-) -> Result<(Vec<Capability>, usize), Cancelled> {
-    discover_capabilities_with_mask(base, files, personal, true, cancel)
-}
-
 pub(super) fn discover_capabilities_with_mask(
     base: &Path,
     files: &[String],
@@ -330,10 +321,6 @@ pub fn find_invoked<'a>(prompt: &str, caps: &'a [Capability]) -> Option<&'a Capa
 }
 
 /// Corpo completo (progressive disclosure) de uma capacidade invocada.
-pub fn read_capability_body(base: &Path, cap_: &Capability) -> Option<(Item, usize)> {
-    read_capability_body_with_mask(base, cap_, true)
-}
-
 pub(super) fn read_capability_body_with_mask(
     base: &Path,
     cap_: &Capability,
@@ -411,15 +398,6 @@ const SPEC_FILE_PRIORITY: &[&str] = &[
 ];
 
 /// Specs ligadas à branch (`specs/<slug>/spec.md`, `openspec/changes/<slug>/...`).
-pub fn find_branch_specs(
-    root: &Path,
-    branch: &str,
-    known: &[String],
-    max_files: usize,
-) -> (Vec<Item>, usize) {
-    find_branch_specs_with_mask(root, branch, known, max_files, true)
-}
-
 pub(super) fn find_branch_specs_with_mask(
     root: &Path,
     branch: &str,

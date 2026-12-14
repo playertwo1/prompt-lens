@@ -23,7 +23,7 @@ prompt-lens/
 │   │   └── i18n/               # Dicionários PT-BR e EN (compilados no binário)
 │   │
 │   ├── promptlens-platform/    # Traits de SO + implementação Windows (Win32)
-│   │   ├── traits.rs           # GlobalHotkey, SystemTray, PasteBack, SecretStore, TerminalLauncher, FileOpener, Notifier
+│   │   ├── traits.rs           # SecretStore, TerminalLauncher, FileOpener
 │   │   └── windows/            # Implementações Win32 (RegisterHotKey, tray-icon, SendInput + clipboard, keyring/CredMan, WT/PowerShell)
 │   │
 │   └── promptlens-app/         # Binário desktop GPUI + gpui-component

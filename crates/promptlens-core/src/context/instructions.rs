@@ -262,18 +262,6 @@ fn read_masked(
     }
 }
 
-/// Lê regras, specs, arquivos "Always include" e o README dentro de `budget`.
-/// Mascara SEMPRE antes de truncar (quando `mask_secrets` está ativo).
-pub fn read_project_rules(
-    root: &Path,
-    known: &[String],
-    extra_files: &[String],
-    budget: usize,
-    cancel: &CancellationToken,
-) -> Result<Rules, Cancelled> {
-    read_project_rules_with_mask(root, known, extra_files, budget, true, cancel)
-}
-
 fn normalize_extra_pattern(raw: &str) -> Option<String> {
     let mut s = raw.trim().replace('\\', "/");
     while let Some(rest) = s.strip_prefix("./") {
@@ -334,6 +322,8 @@ pub(super) fn resolve_extra_files(extra_files: &[String], known: &[String]) -> V
     resolved
 }
 
+/// Lê regras, specs, arquivos "Always include" e o README dentro de `budget`.
+/// Mascara SEMPRE antes de truncar (quando `mask_secrets` está ativo).
 pub(super) fn read_project_rules_with_mask(
     root: &Path,
     known: &[String],
