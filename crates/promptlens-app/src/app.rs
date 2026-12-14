@@ -4,7 +4,7 @@
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
 use crate::i18n::{L, Lang, trx, tx};
-use crate::markdown::ParsedMarkdown;
+use crate::markdown::{self, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
     AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
@@ -19,8 +19,8 @@ use crate::windows::{floating, mini, workbench};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
     FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, SharedString, Size, Styled, Subscription, Task,
-    Window, actions, div, prelude::*, px, size,
+    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size, Styled,
+    Subscription, Task, Window, actions, div, point, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
@@ -270,6 +270,12 @@ impl FocusScope {
     pub fn allows_window_shortcuts(self) -> bool {
         matches!(self, Self::Main | Self::EditingDraft | Self::Busy)
     }
+
+    /// `true` quando eventos de ciclo de vida podem reconciliar o foco sem roubá-lo de overlays
+    /// ou da edição de rascunho.
+    pub fn allows_focus_reconciliation(self) -> bool {
+        matches!(self, Self::Main | Self::Busy)
+    }
 }
 
 pub fn resolve_focus_scope(
@@ -452,6 +458,7 @@ pub struct Inputs {
     pub quick_title: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
     pub quick_folder: Entity<InputState>,
+    pub prov_label: Entity<InputState>,
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
     pub prov_url: Entity<InputState>,
@@ -484,6 +491,64 @@ const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
     let backup = backup?;
     (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
+}
+
+fn begin_paste_in_flight(in_flight: &mut bool) -> bool {
+    if *in_flight {
+        return false;
+    }
+    *in_flight = true;
+    true
+}
+
+fn prepare_paste_clipboard_with(
+    elevated: bool,
+    preserve_clipboard: bool,
+    read_clipboard: impl FnOnce() -> Option<String>,
+    copy_clipboard: impl FnOnce() -> Result<(), String>,
+    sequence_number: impl FnOnce() -> u32,
+) -> Result<(bool, Option<ClipboardBackup>), String> {
+    let previous_text = (preserve_clipboard && !elevated)
+        .then(read_clipboard)
+        .flatten();
+    copy_clipboard()?;
+    let backup = previous_text.map(|previous_text| ClipboardBackup {
+        previous_text,
+        expected_sequence: sequence_number(),
+    });
+    Ok((elevated, backup))
+}
+
+fn prepare_paste_clipboard(
+    previous: WindowsPasteBack,
+    owner: isize,
+    text: &str,
+    preserve_clipboard: bool,
+) -> Result<(bool, Option<ClipboardBackup>), String> {
+    prepare_paste_clipboard_with(
+        previous.is_target_elevated(),
+        preserve_clipboard,
+        read_clipboard_text,
+        || copy_to_clipboard(owner, text),
+        clipboard_sequence_number,
+    )
+}
+
+fn restore_clipboard_with(
+    backup: &ClipboardBackup,
+    current_sequence: u32,
+    copy_clipboard: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(previous_text) = clipboard_restore_text(Some(backup), current_sequence) {
+        copy_clipboard(previous_text)?;
+    }
+    Ok(())
+}
+
+fn restore_clipboard_if_unchanged(backup: &ClipboardBackup) -> Result<(), String> {
+    restore_clipboard_with(backup, clipboard_sequence_number(), |previous_text| {
+        copy_to_clipboard(0, previous_text)
+    })
 }
 
 /// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
@@ -711,10 +776,18 @@ pub struct PromptLens {
     last_typed: Option<Instant>,
     /// Última altura aplicada ao Modo Flutuante (evita redimensionamentos repetidos).
     last_floating_height: f32,
+    /// Evita colagens concorrentes enquanto leitura/escrita de clipboard roda em background.
+    paste_in_flight: bool,
     /// Cache do markdown já analisado do resultado atual (independe de tema).
     markdown_cache: MarkdownCache,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
+    /// Handle persistente do `result-scroll` para medir overflow real do preview.
+    pub result_scroll: ScrollHandle,
+    /// Último texto de resultado renderizado (reseta rolagem quando muda).
+    last_result_text: Option<String>,
+    /// Último contexto de layout do `result-scroll` para atualizar o indicador após o prepaint.
+    result_scroll_layout_key: Option<(Mode, bool, i32, i32)>,
     pub fonts: Fonts,
     _subs: Vec<Subscription>,
 }
@@ -776,6 +849,7 @@ impl PromptLens {
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_text: textarea(window, cx, "", (6, 12)),
             quick_folder: input(window, cx, &lang.t("ui.quick_folder_name")),
+            prov_label: input(window, cx, &lang.t("ui.display_name_placeholder")),
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
             prov_url: input(window, cx, "https://"),
@@ -793,7 +867,10 @@ impl PromptLens {
             &st,
             window,
             |this, _, event: &StateEvent, window, cx| match event {
-                StateEvent::SetComposer(text) => this.set_composer(text, window, cx),
+                StateEvent::SetComposer(text) => {
+                    this.set_composer(text, window, cx);
+                    this.reconcile_focus(window, cx);
+                }
                 StateEvent::Appearance => {
                     this.sync_theme(window, cx);
                     this.sync_placeholders(window, cx);
@@ -803,7 +880,16 @@ impl PromptLens {
                     this.sync_placeholders(window, cx);
                     this.reconcile_mini_collapse(window, cx);
                 }
-                StateEvent::EnhanceFinished => this.reconcile_mini_collapse(window, cx),
+                StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
+                StateEvent::EnhanceFinished => {
+                    this.st.update(cx, |s, _| {
+                        if matches!(s.phase, Phase::Done | Phase::Failed(_)) {
+                            s.mini_review_pending = true;
+                        }
+                    });
+                    this.reconcile_mini_collapse(window, cx);
+                    this.reconcile_focus(window, cx);
+                }
             },
         ));
         subs.push(cx.subscribe_in(
@@ -813,7 +899,12 @@ impl PromptLens {
                 InputEvent::Change => {
                     this.last_typed = Some(Instant::now());
                     let text = this.composer_text(cx);
-                    this.st.update(cx, |s, cx| s.refresh_context(text, cx));
+                    this.st.update(cx, |s, cx| {
+                        if !s.phase.busy() {
+                            s.mini_review_pending = false;
+                        }
+                        s.refresh_context(text, cx);
+                    });
                     if !this.mini_hovered {
                         this.reconcile_mini_collapse(window, cx);
                     }
@@ -967,8 +1058,12 @@ impl PromptLens {
             mini_collapse_task: None,
             last_typed: None,
             last_floating_height: FLOATING_SIZE.1,
+            paste_in_flight: false,
             markdown_cache: RefCell::new(None),
             diff_cache: RefCell::new(None),
+            result_scroll: ScrollHandle::new(),
+            last_result_text: None,
+            result_scroll_layout_key: None,
             fonts,
             _subs: subs,
         };
@@ -1014,6 +1109,13 @@ impl PromptLens {
         let parsed = Rc::new(ParsedMarkdown::parse(text));
         *self.markdown_cache.borrow_mut() = Some((text.to_string(), parsed.clone()));
         parsed
+    }
+
+    /// Indica se o `result-scroll` tem conteúdo abaixo da dobra visível.
+    pub fn result_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.result_scroll.max_offset().y);
+        let offset_y = f32::from(self.result_scroll.offset().y);
+        markdown::has_vertical_scroll_more(max_y, offset_y)
     }
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
@@ -1063,6 +1165,9 @@ impl PromptLens {
         });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.prov_label.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
@@ -1203,6 +1308,13 @@ impl PromptLens {
             self.focus_composer(window, cx);
         } else {
             self.root_focus.focus(window, cx);
+        }
+    }
+
+    /// Reconcilia o foco após transições de ciclo de vida sem roubá-lo de overlays ou rascunho.
+    pub fn reconcile_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_scope(cx).allows_focus_reconciliation() {
+            self.refocus(window, cx);
         }
     }
 
@@ -1365,23 +1477,12 @@ impl PromptLens {
         const HOVER_EXIT_DELAY: Duration = Duration::from_millis(400);
         const TYPING_GRACE: Duration = Duration::from_millis(1500);
 
-        let (mode, collapsed, auto_hide, busy) = {
-            let s = self.st.read(cx);
-            (
-                s.mode,
-                s.mini_collapsed,
-                s.prefs.mini_auto_hide,
-                s.phase.busy(),
-            )
-        };
-        if mode != Mode::Mini
-            || collapsed
-            || !auto_hide
-            || busy
-            || self.mini_hovered
-            || self.pop.is_some()
-            || self.quick_form.is_some()
-        {
+        if !can_auto_collapse_mini(
+            self.st.read(cx),
+            self.mini_hovered,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             self.mini_collapse_task = None;
             return;
         }
@@ -1395,23 +1496,12 @@ impl PromptLens {
         self.mini_collapse_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let (mode, collapsed, auto_hide, busy) = {
-                    let s = this.st.read(cx);
-                    (
-                        s.mode,
-                        s.mini_collapsed,
-                        s.prefs.mini_auto_hide,
-                        s.phase.busy(),
-                    )
-                };
-                if mode != Mode::Mini
-                    || collapsed
-                    || !auto_hide
-                    || busy
-                    || this.mini_hovered
-                    || this.pop.is_some()
-                    || this.quick_form.is_some()
-                {
+                if !can_auto_collapse_mini(
+                    this.st.read(cx),
+                    this.mini_hovered,
+                    this.pop.is_some(),
+                    this.quick_form.is_some(),
+                ) {
                     this.mini_collapse_task = None;
                     return;
                 }
@@ -1537,6 +1627,7 @@ impl PromptLens {
         self.pop = Some(pop);
         self.pop_anchor = anchor;
         self.pop_sel = 0;
+        self.mini_collapse_task = None;
         if pop == Pop::Level {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
@@ -1710,9 +1801,13 @@ impl PromptLens {
         self.st.update(cx, |s, _| {
             s.result = None;
             s.phase = Phase::Idle;
+            s.mini_review_pending = false;
             s.captured_selection = (!text.is_empty()).then(|| text.to_string());
         });
         self.set_composer(text, window, cx);
+        if !self.mini_hovered {
+            self.reconcile_mini_collapse(window, cx);
+        }
     }
 
     pub fn enhance(&mut self, cx: &mut Context<Self>) {
@@ -1720,7 +1815,10 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
-        self.st.update(cx, |s, cx| s.enhance(text, cx));
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.enhance(text, cx);
+        });
     }
 
     pub fn enhance_with_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
@@ -1737,8 +1835,10 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
-        self.st
-            .update(cx, |s, cx| s.enhance_with_profile(text, profile_id, cx));
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.enhance_with_profile(text, profile_id, cx);
+        });
     }
 
     pub fn copy_error(&mut self, message: String, cx: &mut Context<Self>) {
@@ -1748,6 +1848,7 @@ impl PromptLens {
     pub fn dismiss_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| s.dismiss_error(cx));
         self.refocus(window, cx);
+        self.reconcile_mini_collapse(window, cx);
     }
 
     pub fn regenerate(&mut self, cx: &mut Context<Self>) {
@@ -1758,7 +1859,10 @@ impl PromptLens {
             .map(|r| r.original.clone());
         let text = original.unwrap_or_else(|| self.composer_text(cx));
         self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
         self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
             // `enhance` empilha o resultado atual no desfazer: regenerar também pode ser desfeito.
             s.enhance(text, cx);
         });
@@ -1877,20 +1981,31 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
     }
 
-    pub fn copy_delivery(&mut self, cx: &mut Context<Self>) {
+    pub fn copy_delivery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         self.copy_text(text, cx);
+        self.reconcile_mini_collapse(window, cx);
     }
 
     pub fn paste_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
         self.paste_text(text, window, cx);
+        self.reconcile_mini_collapse(window, cx);
+    }
+
+    fn report_paste_error(&mut self, error: &str, text: String, cx: &mut Context<Self>) {
+        let msg = trx(self.st.read(cx).lang, "ui.paste_error", &[("error", error)]);
+        // O texto continua no composer/resultado; só avisamos e deixamos copiar.
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
     }
 
     pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || !begin_paste_in_flight(&mut self.paste_in_flight) {
             return;
         }
         self.commit_draft(cx);
@@ -1902,65 +2017,71 @@ impl PromptLens {
                 s.prefs.preserve_clipboard,
             )
         };
-        let result = self.previous.validate_target().and_then(|()| {
+        let previous = self.previous;
+        let owner = previous.validate_target().and_then(|()| {
             let handle = window.window_handle().map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(handle) = handle.as_raw() else {
                 return Err(tx(lang, "ui.paste_win32_unavailable").into());
             };
-            let elevated = self.previous.is_target_elevated();
-            let previous_text = (preserve_clipboard && !elevated)
-                .then(read_clipboard_text)
-                .flatten();
-            copy_to_clipboard(handle.hwnd.get(), &text)?;
-            let backup = previous_text.map(|previous_text| ClipboardBackup {
-                previous_text,
-                expected_sequence: clipboard_sequence_number(),
-            });
-            Ok((elevated, backup))
+            Ok(handle.hwnd.get())
         });
-        match result {
-            // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard e a
-            // janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-            Ok((true, _)) => {
-                let msg = L(self.st.read(cx).lang).t("ui.paste_elevated").to_string();
-                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-            }
-            Ok((false, backup)) => {
-                let (window_mode, guards) = self.st.update(cx, |s, _| {
-                    s.paste_recovery = None;
-                    s.paste_manual_retry_only = false;
-                    let guards = s
-                        .result
-                        .as_ref()
-                        .map(|r| r.redacted_files.clone())
-                        .unwrap_or_default();
-                    (s.mode, guards)
-                });
-                self.save_session(cx);
-                retain_delivered_redacted_files(guards);
-                self.sync_process_cache(cx);
-                close_window(
-                    window,
-                    cx,
-                    self.previous,
-                    PasteKind::Paste {
-                        mode,
-                        window_mode,
-                        backup,
-                    },
-                );
-            }
+        let owner = match owner {
+            Ok(owner) => owner,
             Err(error) => {
-                let msg = trx(
-                    self.st.read(cx).lang,
-                    "ui.paste_error",
-                    &[("error", &error)],
-                );
-                // O texto continua no composer/resultado; só avisamos e deixamos copiar.
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                self.paste_in_flight = false;
+                self.report_paste_error(&error, text, cx);
+                return;
             }
-        }
+        };
+        let paste_payload = text.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    prepare_paste_clipboard(previous, owner, &paste_payload, preserve_clipboard)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.paste_in_flight = false;
+                match result {
+                    // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard
+                    // e a janela do PromptLens continua aberta com o aviso, sem fingir que colou.
+                    Ok((true, _)) => {
+                        let msg = L(this.st.read(cx).lang).t("ui.paste_elevated").to_string();
+                        this.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                    }
+                    Ok((false, backup)) => {
+                        let (window_mode, guards) = this.st.update(cx, |s, _| {
+                            s.paste_recovery = None;
+                            s.paste_manual_retry_only = false;
+                            let guards = s
+                                .result
+                                .as_ref()
+                                .map(|r| r.redacted_files.clone())
+                                .unwrap_or_default();
+                            (s.mode, guards)
+                        });
+                        this.save_session(cx);
+                        retain_delivered_redacted_files(guards);
+                        this.sync_process_cache(cx);
+                        close_window(
+                            window,
+                            cx,
+                            previous,
+                            PasteKind::Paste {
+                                mode,
+                                window_mode,
+                                backup,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        this.report_paste_error(&error, text, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
@@ -2177,14 +2298,35 @@ impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
         let ui = self.ui(window, cx);
-        let (mode, notice, target_floating_h) = {
+        let (mode, notice, target_floating_h, result_changed) = {
             let s = self.st.read(cx);
+            let current_result = s.result.as_ref().map(|r| r.text.as_str());
+            let changed = if current_result != self.last_result_text.as_deref() {
+                self.last_result_text = current_result.map(str::to_string);
+                self.result_scroll.set_offset(point(px(0.), px(0.)));
+                true
+            } else {
+                false
+            };
             (
                 s.mode,
                 s.notice.clone(),
                 (s.mode == Mode::Floating).then(|| floating_height(s, self.composer_lines(cx))),
+                changed,
             )
         };
+        let bounds = window.bounds().size;
+        let layout_key = (
+            mode,
+            self.editing_draft,
+            f32::from(bounds.width).round() as i32,
+            f32::from(bounds.height).round() as i32,
+        );
+        if result_changed || self.result_scroll_layout_key != Some(layout_key) {
+            self.result_scroll_layout_key = Some(layout_key);
+            let view_id = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view_id));
+        }
         if let Some(h) = target_floating_h
             && (h - self.last_floating_height).abs() >= 1.0
         {
@@ -2520,10 +2662,11 @@ pub fn close_window(
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
                             .await;
-                        if let Some(previous_text) =
-                            clipboard_restore_text(Some(&backup), clipboard_sequence_number())
-                            && let Err(error) = copy_to_clipboard(0, previous_text)
-                        {
+                        let restore_result = cx
+                            .background_executor()
+                            .spawn(async move { restore_clipboard_if_unchanged(&backup) })
+                            .await;
+                        if let Err(error) = restore_result {
                             eprintln!(
                                 "PromptLens: falha ao restaurar a área de transferência: {error}"
                             );
@@ -2658,6 +2801,24 @@ fn escape_action(
     } else {
         EscapeAction::None
     }
+}
+
+/// `true` quando o Modo Mini pode agendar/executar o auto-ocultar sem esconder trabalho ativo,
+/// resultados/erros ainda não revisados ou popovers abertos.
+fn can_auto_collapse_mini(
+    state: &AppState,
+    hovered: bool,
+    pop_open: bool,
+    quick_form_open: bool,
+) -> bool {
+    state.mode == Mode::Mini
+        && !state.mini_collapsed
+        && state.prefs.mini_auto_hide
+        && !state.phase.busy()
+        && !state.mini_review_pending
+        && !hovered
+        && !pop_open
+        && !quick_form_open
 }
 
 fn should_capture_popover_enter(
@@ -2869,6 +3030,17 @@ mod tests {
     }
 
     #[test]
+    fn focus_reconciliation_skips_overlays_and_draft_editing() {
+        assert!(!FocusScope::HotkeyRecorder.allows_focus_reconciliation());
+        assert!(!FocusScope::QuickForm.allows_focus_reconciliation());
+        assert!(!FocusScope::ProviderModal.allows_focus_reconciliation());
+        assert!(!FocusScope::Popover.allows_focus_reconciliation());
+        assert!(!FocusScope::EditingDraft.allows_focus_reconciliation());
+        assert!(FocusScope::Busy.allows_focus_reconciliation());
+        assert!(FocusScope::Main.allows_focus_reconciliation());
+    }
+
+    #[test]
     fn session_snapshot_roundtrip_and_clear() {
         let _guard = SNAPSHOT_TEST_LOCK
             .lock()
@@ -3049,6 +3221,134 @@ mod tests {
     }
 
     #[test]
+    fn begin_paste_in_flight_blocks_duplicate_concurrent_requests() {
+        let mut in_flight = false;
+        assert!(begin_paste_in_flight(&mut in_flight));
+        assert!(in_flight);
+        assert!(
+            !begin_paste_in_flight(&mut in_flight),
+            "second concurrent paste request must be ignored while first is in flight"
+        );
+        in_flight = false;
+        assert!(begin_paste_in_flight(&mut in_flight));
+    }
+
+    #[test]
+    fn prepare_paste_clipboard_preserves_elevated_and_backup_invariants() {
+        let mut read_called = false;
+        let elevated = prepare_paste_clipboard_with(
+            true,
+            true,
+            || {
+                read_called = true;
+                Some("old".into())
+            },
+            || Ok(()),
+            || 99,
+        );
+        assert_eq!(elevated, Ok((true, None)));
+        assert!(
+            !read_called,
+            "elevated targets must not read previous clipboard for restore"
+        );
+
+        let preserved = prepare_paste_clipboard_with(
+            false,
+            true,
+            || Some("prior clipboard".into()),
+            || Ok(()),
+            || 42,
+        );
+        assert_eq!(
+            preserved,
+            Ok((
+                false,
+                Some(ClipboardBackup {
+                    previous_text: "prior clipboard".into(),
+                    expected_sequence: 42,
+                })
+            ))
+        );
+
+        let mut read_when_disabled = false;
+        let not_preserved = prepare_paste_clipboard_with(
+            false,
+            false,
+            || {
+                read_when_disabled = true;
+                Some("ignored".into())
+            },
+            || Ok(()),
+            || 43,
+        );
+        assert_eq!(not_preserved, Ok((false, None)));
+        assert!(!read_when_disabled);
+    }
+
+    #[test]
+    fn restore_clipboard_with_only_writes_when_sequence_matches() {
+        let backup = ClipboardBackup {
+            previous_text: "saved".into(),
+            expected_sequence: 55,
+        };
+        let mut copied = None;
+        assert_eq!(
+            restore_clipboard_with(&backup, 56, |text| {
+                copied = Some(text.to_string());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(copied, None);
+
+        assert_eq!(
+            restore_clipboard_with(&backup, 55, |text| {
+                copied = Some(text.to_string());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(copied.as_deref(), Some("saved"));
+    }
+
+    #[test]
+    fn paste_text_and_close_window_keep_blocking_clipboard_io_off_ui_thread() {
+        let src = include_str!("app.rs");
+        let extract_fn = |signature: &str| -> &str {
+            let start = src
+                .find(signature)
+                .unwrap_or_else(|| panic!("missing function {signature}"));
+            let rest = &src[start..];
+            let end = rest
+                .find("\n    /// `Disparar CLI`")
+                .or_else(|| rest.find("\npub async fn trim_when_idle"))
+                .expect("function delimiter not found");
+            &rest[..end]
+        };
+
+        let paste_fn = extract_fn("    pub fn paste_text(");
+        assert!(
+            paste_fn.contains("background_executor()"),
+            "paste_text must offload clipboard I/O to background_executor"
+        );
+        assert!(
+            !paste_fn.contains("read_clipboard_text") && !paste_fn.contains("copy_to_clipboard"),
+            "paste_text must not invoke synchronous clipboard retry helpers on the UI thread"
+        );
+
+        let close_fn = extract_fn("pub fn close_window(");
+        assert!(
+            close_fn.contains("background_executor()")
+                && close_fn.contains("restore_clipboard_if_unchanged"),
+            "close_window must offload clipboard restoration to background_executor"
+        );
+        assert!(
+            !close_fn.contains("copy_to_clipboard"),
+            "close_window must not call copy_to_clipboard directly on the foreground executor"
+        );
+    }
+
+    #[test]
     fn delivered_redacted_files_replace_previous_and_clear_on_exit() {
         use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
 
@@ -3094,5 +3394,39 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mini_auto_collapse_blocks_unread_outcomes_and_open_popovers() {
+        let mut s = AppState::new();
+        s.mode = Mode::Mini;
+        s.prefs.mini_auto_hide = true;
+
+        // Idle Mini Mode with cursor outside allows auto-collapse.
+        assert!(can_auto_collapse_mini(&s, false, false, false));
+
+        // Unread result blocks auto-collapse until the user acts.
+        s.phase = Phase::Done;
+        s.mini_review_pending = true;
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
+
+        // Unread error also blocks auto-collapse until dismissed/retried/edited.
+        s.phase = Phase::Failed("HTTP 429".into());
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
+
+        // Dismissing the error clears the pending flag and resumes idle auto-collapse.
+        assert!(s.dismiss_error_state());
+        assert!(!s.mini_review_pending);
+        assert!(can_auto_collapse_mini(&s, false, false, false));
+
+        // Open Pop::Projects or Pop::Level overlay keeps Mini Mode expanded until closed.
+        assert!(!can_auto_collapse_mini(&s, false, true, false));
+        // Hovering, auto-hide disabled, busy, or non-Mini mode also block auto-collapse.
+        assert!(!can_auto_collapse_mini(&s, true, false, false));
+        s.phase = Phase::Calling;
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
+        s.phase = Phase::Idle;
+        s.prefs.mini_auto_hide = false;
+        assert!(!can_auto_collapse_mini(&s, false, false, false));
     }
 }

@@ -722,6 +722,13 @@ fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
         })
         .collect()
 }
+struct PersonalCapabilities {
+    capabilities: Vec<Capability>,
+    masked: usize,
+}
+
+type PersonalCacheKey = (PathBuf, bool);
+type PersonalCache = HashMap<PersonalCacheKey, (Instant, Arc<PersonalCapabilities>)>;
 type TrigramCache = HashMap<PathBuf, (Instant, Arc<Mutex<TrigramIndex>>)>;
 type ContentCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<ContentCache>>)>;
 
@@ -732,10 +739,11 @@ struct RelevantStats {
     redactions: AtomicUsize,
 }
 
-/// Mantém o cache das partes estáticas, o índice incremental de trigramas e o cache de conteúdo/redação entre coletas.
+/// Mantém o cache das partes estáticas, habilidades pessoais, o índice incremental de trigramas e o cache de conteúdo/redação entre coletas.
 #[derive(Default)]
 pub struct ContextEngine {
     cache: Mutex<HashMap<CacheKey, (Instant, Arc<Static>)>>,
+    personal_cache: Mutex<PersonalCache>,
     trigrams: Mutex<TrigramCache>,
     contents: Mutex<ContentCacheMap>,
     #[cfg(test)]
@@ -770,6 +778,10 @@ impl ContextEngine {
     /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.trigrams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -838,38 +850,63 @@ impl ContextEngine {
         GatherFuture { slot }
     }
 
-    fn static_parts(
-        &self,
-        root: &Path,
-        opts: &Options,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<Static>, Cancelled> {
-        let key: CacheKey = (
-            root.to_path_buf(),
-            opts.allow_git,
-            opts.mask_secrets,
-            format!(
-                "{}\u{0}{}",
-                opts.exclude_patterns.join("\n"),
-                opts.always_include.join("\n")
-            ),
-            ignore_file_stamps(root),
-        );
-        {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
-            if let Some((at, st)) = cache.get(&key)
-                && at.elapsed() < STATIC_TTL
-            {
-                return Ok(Arc::clone(st));
-            }
-        }
-        let st = Arc::new(build_static(root, opts, cancel)?);
+    fn get_cached_static(&self, key: &CacheKey) -> Option<Arc<Static>> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        cache
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < STATIC_TTL)
+            .map(|(_, st)| Arc::clone(st))
+    }
+
+    fn insert_cached_static(&self, key: CacheKey, st: Arc<Static>) {
         self.cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, (Instant::now(), Arc::clone(&st)));
-        Ok(st)
+            .insert(key, (Instant::now(), st));
+    }
+
+    fn personal_capabilities(
+        &self,
+        home: &Path,
+        mask_secrets: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<PersonalCapabilities>, Cancelled> {
+        self.personal_capabilities_at(home, mask_secrets, Instant::now(), cancel)
+    }
+
+    fn personal_capabilities_at(
+        &self,
+        home: &Path,
+        mask_secrets: bool,
+        now: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<PersonalCapabilities>, Cancelled> {
+        let key: PersonalCacheKey = (home.to_path_buf(), mask_secrets);
+        {
+            let mut cache = self
+                .personal_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            cache.retain(|_, (at, _)| now.saturating_duration_since(*at) < STATIC_KEEP);
+            if let Some((at, entry)) = cache.get(&key)
+                && now.saturating_duration_since(*at) < STATIC_TTL
+            {
+                return Ok(Arc::clone(entry));
+            }
+        }
+        let files = ecosystem::personal_files(home, cancel)?;
+        let (capabilities, masked) =
+            ecosystem::discover_capabilities_with_mask(home, &files, true, mask_secrets, cancel)?;
+        let entry = Arc::new(PersonalCapabilities {
+            capabilities,
+            masked,
+        });
+        self.personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (now, Arc::clone(&entry)));
+        Ok(entry)
     }
 
     fn trigram_index(&self, root: &Path) -> Arc<Mutex<TrigramIndex>> {
@@ -931,6 +968,7 @@ impl ContextEngine {
 
         // ---- Básico: workspace/branch, agente alvo e skill pessoal invocada.
         let mut st: Option<Arc<Static>> = None;
+        let mut prefetched_git: Option<PrefetchedGit> = None;
         let mut is_git = false;
         let mut branch: Option<String> = None;
         match root {
@@ -946,9 +984,64 @@ impl ContextEngine {
             }
             Some(root) => {
                 if level.at_least(Level::PROJECT_FILES) {
-                    let s = self.static_parts(root, opts, cancel)?;
-                    is_git = s.is_git;
-                    st = Some(s);
+                    let key = static_cache_key(root, opts);
+                    if let Some(cached) = self.get_cached_static(&key) {
+                        is_git = cached.is_git;
+                        st = Some(cached);
+                    } else {
+                        let (real_root, ignore_files, excludes) =
+                            prepare_static_excludes(root, opts);
+                        let may_be_git = opts.allow_git && git::has_git_marker(root);
+                        let (inferred_git, git_listed) =
+                            if may_be_git && level.at_least(Level::GIT_CHANGES) {
+                                // Onda única a frio (Deep/Max): ls-files, status, log e diff combinado em paralelo.
+                                let (files_res, status_res, log_res, diff_res) =
+                                    std::thread::scope(|s| {
+                                        let h_files = s.spawn(|| git::git_files(root, cancel));
+                                        let h_status =
+                                            s.spawn(|| git::git_status(root, &excludes, cancel));
+                                        let h_log = s.spawn(|| git::git_log(root, cancel));
+                                        let h_diff =
+                                            s.spawn(|| git::run_combined_diff(root, &[], cancel));
+                                        (
+                                            h_files.join().unwrap_or(Err(Cancelled)),
+                                            h_status.join().unwrap_or(Err(Cancelled)),
+                                            h_log.join().unwrap_or(Err(Cancelled)),
+                                            h_diff.join().unwrap_or(Err(Cancelled)),
+                                        )
+                                    });
+                                let git_listed = files_res?;
+                                let status = status_res?;
+                                let log = log_res?;
+                                let raw_diff = diff_res?;
+                                let inferred = git_listed.is_some() || status.is_some();
+                                prefetched_git = Some(PrefetchedGit {
+                                    status,
+                                    log,
+                                    raw_diff,
+                                });
+                                (inferred, git_listed)
+                            } else if may_be_git {
+                                let git_listed = git::git_files(root, cancel)?;
+                                let inferred = git_listed.is_some();
+                                (inferred, git_listed)
+                            } else {
+                                (false, None)
+                            };
+                        let built = Arc::new(finish_build_static(
+                            root,
+                            opts,
+                            inferred_git,
+                            git_listed,
+                            real_root,
+                            ignore_files,
+                            excludes,
+                            cancel,
+                        )?);
+                        self.insert_cached_static(key, Arc::clone(&built));
+                        is_git = inferred_git;
+                        st = Some(built);
+                    }
                 } else if opts.allow_git {
                     is_git = git::is_git_repo(root, cancel)?;
                 }
@@ -975,16 +1068,9 @@ impl ContextEngine {
         let personal_caps = if opts.allow_personal_skills {
             match ecosystem::home_dir() {
                 Some(home) => {
-                    let files = ecosystem::personal_files(&home, cancel)?;
-                    let (caps, m) = ecosystem::discover_capabilities_with_mask(
-                        &home,
-                        &files,
-                        true,
-                        opts.mask_secrets,
-                        cancel,
-                    )?;
-                    masked += m;
-                    Some((home, caps))
+                    let cached = self.personal_capabilities(&home, opts.mask_secrets, cancel)?;
+                    masked += cached.masked;
+                    Some((home, cached))
                 }
                 None => None,
             }
@@ -995,13 +1081,15 @@ impl ContextEngine {
         if let Some(st) = &st {
             capabilities = st.capabilities.clone();
         }
-        if let Some((_, caps)) = &personal_caps {
+        if let Some((_, cached)) = &personal_caps {
             let known: HashSet<String> = capabilities
                 .iter()
                 .map(|c| format!("{}:{}", c.kind.as_str(), c.name.to_lowercase()))
                 .collect();
             capabilities.extend(
-                caps.iter()
+                cached
+                    .capabilities
+                    .iter()
                     .filter(|c| {
                         !known.contains(&format!("{}:{}", c.kind.as_str(), c.name.to_lowercase()))
                     })
@@ -1054,19 +1142,32 @@ impl ContextEngine {
                 }
                 let mut changed: HashSet<String> = HashSet::new();
                 if is_git && opts.allow_git {
-                    // Executa `git status` e `git log` em paralelo; só chama `git diff` se houver alterações rastreadas.
-                    let (status_res, log_res) = std::thread::scope(|s| {
-                        let h_status = s.spawn(|| git::git_status(root, excludes, cancel));
-                        let h_log = s.spawn(|| git::git_log(root, cancel));
-                        (
-                            h_status.join().unwrap_or(Err(Cancelled)),
-                            h_log.join().unwrap_or(Err(Cancelled)),
-                        )
-                    });
-                    let status = status_res?;
-                    let log = log_res?;
-                    // Sem status (falha ou tempo esgotado) o diff roda e decide sozinho se há algo.
-                    let should_diff = status.as_ref().is_none_or(|s| s.has_tracked_changes);
+                    let (status, log, raw_diff) = match prefetched_git.take() {
+                        Some(pg) => (pg.status, pg.log, pg.raw_diff),
+                        None => {
+                            // Onda única a quente (cache de Static): status, log e diff combinado em paralelo.
+                            let (status_res, log_res, diff_res) = std::thread::scope(|s| {
+                                let h_status = s.spawn(|| git::git_status(root, excludes, cancel));
+                                let h_log = s.spawn(|| git::git_log(root, cancel));
+                                let h_diff = s.spawn(|| git::run_combined_diff(root, &[], cancel));
+                                (
+                                    h_status.join().unwrap_or(Err(Cancelled)),
+                                    h_log.join().unwrap_or(Err(Cancelled)),
+                                    h_diff.join().unwrap_or(Err(Cancelled)),
+                                )
+                            });
+                            (status_res?, log_res?, diff_res?)
+                        }
+                    };
+                    let diff = git::finalize_combined_diff(
+                        root,
+                        raw_diff,
+                        status.as_ref(),
+                        level.diff_chars(),
+                        excludes,
+                        opts.mask_secrets,
+                        cancel,
+                    )?;
 
                     if let Some(status) = status {
                         changed.extend(status.changed);
@@ -1095,15 +1196,7 @@ impl ContextEngine {
                                 .with_redactions(m, entries),
                         );
                     }
-                    if should_diff
-                        && let Some(diff) = git::git_diff_with_mask(
-                            root,
-                            level.diff_chars(),
-                            excludes,
-                            opts.mask_secrets,
-                            cancel,
-                        )?
-                    {
+                    if let Some(diff) = diff {
                         masked += diff.masked;
                         items.push(
                             Item::new("git:diff", "git", "git:diff", diff.text)
@@ -1313,11 +1406,30 @@ fn max_extras(opts: &Options, items: &mut Vec<Item>) -> usize {
     masked
 }
 
-fn build_static(
+struct PrefetchedGit {
+    status: Option<git::GitStatus>,
+    log: Option<String>,
+    raw_diff: git::GitOutput,
+}
+
+fn static_cache_key(root: &Path, opts: &Options) -> CacheKey {
+    (
+        root.to_path_buf(),
+        opts.allow_git,
+        opts.mask_secrets,
+        format!(
+            "{}\u{0}{}",
+            opts.exclude_patterns.join("\n"),
+            opts.always_include.join("\n")
+        ),
+        ignore_file_stamps(root),
+    )
+}
+
+fn prepare_static_excludes(
     root: &Path,
     opts: &Options,
-    cancel: &CancellationToken,
-) -> Result<Static, Cancelled> {
+) -> (Option<PathBuf>, IgnoreFilesInfo, Excludes) {
     let real_root = std::fs::canonicalize(root).ok();
     let reader = files::Reader::with_real_root(root, real_root.clone());
     let (ignore_patterns, ignore_files) = files::read_ignore_files(&reader);
@@ -1326,12 +1438,24 @@ fn build_static(
     merged_excludes.extend(opts.exclude_patterns.iter().cloned());
     merged_excludes.extend(ignore_patterns);
     let excludes = Excludes::compile(&merged_excludes);
-    let is_git = opts.allow_git && git::is_git_repo(root, cancel)?;
-    let listed = match if is_git {
-        git::git_files(root, cancel)?
-    } else {
-        None
-    } {
+    (real_root, ignore_files, excludes)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Recebe os artefatos pré-computados da onda concorrente de git sem refazer leitura de disco"
+)]
+fn finish_build_static(
+    root: &Path,
+    opts: &Options,
+    is_git: bool,
+    git_listed: Option<Vec<String>>,
+    real_root: Option<PathBuf>,
+    ignore_files: IgnoreFilesInfo,
+    excludes: Excludes,
+    cancel: &CancellationToken,
+) -> Result<Static, Cancelled> {
+    let listed = match git_listed {
         Some(list) => list,
         None => files::walk_files(root, files::MAX_WALK_FILES, files::MAX_WALK_DEPTH, cancel)?,
     };
