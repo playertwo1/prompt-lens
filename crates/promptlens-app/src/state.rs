@@ -193,6 +193,27 @@ impl QuickSel {
             _ => "ui.mode_auto",
         }
     }
+
+    pub fn to_draft_str(&self) -> String {
+        match self {
+            QuickSel::Auto => "auto".to_string(),
+            QuickSel::Style(style) => format!("style:{}", style.as_str()),
+            QuickSel::Structure(id) => format!("structure:{id}"),
+        }
+    }
+
+    pub fn from_draft_str(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if let Some(style) = trimmed.strip_prefix("style:") {
+            Style::parse(style).map_or(QuickSel::Auto, QuickSel::Style)
+        } else if let Some(id) = trimmed.strip_prefix("structure:")
+            && !id.is_empty()
+        {
+            QuickSel::Structure(id.to_string())
+        } else {
+            QuickSel::Auto
+        }
+    }
 }
 
 /// As pills da barra flutuante, na ordem do Stitch.
@@ -548,6 +569,8 @@ pub struct AppState {
     pub paste_recovery: Option<PasteFailureReason>,
     /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
     pub paste_manual_retry_only: bool,
+    /// Perfil escolhido inline no seletor de modelos (`Pop::Model`) para a próxima execução.
+    pub active_profile_override: Option<String>,
 }
 
 /// Overscan vertical (px) usado pela lista virtualizada do Histórico.
@@ -764,6 +787,7 @@ impl AppState {
             session_hydrated: false,
             paste_recovery: None,
             paste_manual_retry_only: false,
+            active_profile_override: None,
         }
     }
 
@@ -775,6 +799,36 @@ impl AppState {
     /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).
     pub fn visible_result(&self) -> Option<&Enhanced> {
         self.result.as_ref().filter(|_| self.has_visible_result())
+    }
+
+    /// Volta do resultado visível para o composer sem destruir `result` nem `undo`.
+    pub fn return_to_input_state(&mut self) -> bool {
+        if !self.has_visible_result() {
+            return false;
+        }
+        self.mini_review_pending = false;
+        self.phase = Phase::Idle;
+        true
+    }
+
+    /// Perfil ativo selecionado (override da sessão ou preferido salvo nas configurações).
+    pub fn active_profile_id(&self) -> Option<&str> {
+        self.active_profile_override
+            .as_deref()
+            .or(self.settings.preferred_profile_id.as_deref())
+    }
+
+    /// Atualiza o perfil ativo selecionado no popover sem disparar uma melhoria imediata.
+    pub fn set_active_profile_override(
+        &mut self,
+        profile_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_profile_override == profile_id {
+            return;
+        }
+        self.active_profile_override = profile_id;
+        cx.notify();
     }
 
     /// Sai de `Phase::Failed`: restaura `Phase::Done` quando há resultado anterior ou `Phase::Idle`.
@@ -1801,9 +1855,9 @@ impl AppState {
         cx.notify();
     }
 
-    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
-    pub fn chain_labels(&self) -> Vec<String> {
-        let source: Vec<Profile> = if self.profiles.is_empty() {
+    /// Lista de perfis habilitados (ou CLIs detectadas), com o perfil ativo selecionado em 1º lugar.
+    fn ordered_enabled_profiles(&self) -> Vec<Profile> {
+        let mut source: Vec<Profile> = if self.profiles.is_empty() {
             crate::backend::profiles_from_clis(&self.clis)
         } else {
             self.profiles
@@ -1812,7 +1866,25 @@ impl AppState {
                 .cloned()
                 .collect()
         };
-        source.into_iter().map(|p| p.label).collect()
+        if let Some(active_id) = self.active_profile_id() {
+            if let Some(pos) = source.iter().position(|p| p.id == active_id) {
+                if pos > 0 {
+                    let chosen = source.remove(pos);
+                    source.insert(0, chosen);
+                }
+            } else if let Some(chosen) = self.profiles.iter().find(|p| p.id == active_id).cloned() {
+                source.insert(0, chosen);
+            }
+        }
+        source
+    }
+
+    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
+    pub fn chain_labels(&self) -> Vec<String> {
+        self.ordered_enabled_profiles()
+            .into_iter()
+            .map(|p| p.label)
+            .collect()
     }
 
     // ------------------------------------------------------------------------------------
@@ -2456,6 +2528,8 @@ impl AppState {
             self.clis.clone(),
             self.attachments.clone(),
         );
+        let effective_profile_override =
+            profile_override.or_else(|| self.active_profile_override.clone());
         cx.emit(StateEvent::EnhanceStarted);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2545,7 +2619,8 @@ impl AppState {
                 mask_secrets: prefs.mask_secrets,
                 profiles,
                 clis,
-                preferred: profile_override.or_else(|| settings.preferred_profile_id.clone()),
+                preferred: effective_profile_override
+                    .or_else(|| settings.preferred_profile_id.clone()),
                 fallback: settings.fallback_enabled,
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
@@ -3958,15 +4033,7 @@ impl AppState {
     /// Resumo do 1º modelo da cadeia para o rodapé: `Claude Code · haiku · Medium`.
     /// `None` quando não há nada configurado nem detectado.
     pub fn primary_model_line(&self, lang: Lang) -> Option<String> {
-        let source: Vec<Profile> = if self.profiles.is_empty() {
-            crate::backend::profiles_from_clis(&self.clis)
-        } else {
-            self.profiles
-                .iter()
-                .filter(|p| p.enabled)
-                .cloned()
-                .collect()
-        };
+        let source = self.ordered_enabled_profiles();
         let first = source.first()?;
         Some(model_line(lang, first))
     }
@@ -5752,4 +5819,77 @@ fn preview_matches_selected_payload_after_exclusion() {
     );
     assert!(!block.to_xml().contains("truncated"));
     assert!(block.to_xml().contains("ação"));
+}
+
+#[test]
+fn active_profile_override_updates_primary_line_and_chain_order() {
+    let mut cc = Profile::from_preset("cc", "claude-code");
+    cc.model = "sonnet".into();
+    let mut cx_prof = Profile::from_preset("cx", "codex");
+    cx_prof.model = "o3-mini".into();
+
+    let mut state = AppState::new();
+    state.profiles = vec![cc, cx_prof];
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Claude Code · sonnet · Auto")
+    );
+    assert_eq!(state.chain_labels().len(), 2);
+
+    state.active_profile_override = Some("cx".into());
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Codex CLI · o3-mini · Auto")
+    );
+    assert!(state.chain_labels()[0].starts_with("Codex"));
+    assert!(state.chain_labels()[1].starts_with("Claude"));
+}
+
+#[test]
+fn return_to_input_state_hides_result_without_destroying_result_or_undo() {
+    let mut state = AppState::new();
+    state.result = Some(Enhanced {
+        text: "enhanced".into(),
+        original: "raw".into(),
+        model: "sonnet".into(),
+        profile_id: Some("cc".into()),
+        ms: 120,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    });
+    state.undo.push(UndoEntry {
+        text: "older".into(),
+        result: None,
+    });
+    state.phase = Phase::Done;
+    assert!(state.has_visible_result());
+
+    assert!(state.return_to_input_state());
+    assert_eq!(state.phase, Phase::Idle);
+    assert!(!state.has_visible_result());
+    assert!(state.result.is_some());
+    assert_eq!(state.undo.len(), 1);
+    assert!(!state.return_to_input_state());
+}
+
+#[test]
+fn quick_sel_draft_str_round_trips() {
+    for quick in [
+        QuickSel::Auto,
+        QuickSel::Style(Style::Bugfix),
+        QuickSel::Style(Style::Refactor),
+        QuickSel::Style(Style::Review),
+        QuickSel::Structure("spec".into()),
+    ] {
+        assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
+    }
+    assert_eq!(QuickSel::from_draft_str("unknown"), QuickSel::Auto);
 }
