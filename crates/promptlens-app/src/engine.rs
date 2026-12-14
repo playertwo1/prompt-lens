@@ -17,7 +17,7 @@ use promptlens_core::presets::{
     EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
 };
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
-use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, build_client, fetch_models};
+use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
@@ -757,7 +757,7 @@ pub async fn run_job(
     params.other_files = &prepared.other_files;
     let input = build_enhance_input(&params);
 
-    let result = match DefaultCompleter::new() {
+    let result = match job.backend.http_client().map(DefaultCompleter::with_client) {
         Ok(completer) => {
             let initial_telemetry = telemetry_task.await.unwrap_or_default();
             let telemetry = Mutex::new(initial_telemetry);
@@ -823,13 +823,14 @@ pub async fn test_connection(
     let key = match key_override.filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k),
         None => {
+            let backend_for_key = Arc::clone(&backend);
             let profile_for_key = profile.clone();
             promptlens_core::runtime::shared()
                 .spawn_blocking(move || {
                     let env = EnvKeyFallback::new(allow_env);
                     resolve_key(
                         &profile_for_key,
-                        |k| backend.secrets.get(k).ok().flatten(),
+                        |k| backend_for_key.secrets.get(k).ok().flatten(),
                         |v| env.get(v),
                         allow_env,
                     )
@@ -843,7 +844,7 @@ pub async fn test_connection(
         }
     };
     let cfg = ApiConfig::from_profile(&profile, key);
-    let client = build_client()?;
+    let client = backend.http_client()?;
     let models = fetch_models(&client, &cfg, Duration::from_secs(15)).await?;
     Ok((started.elapsed().as_millis() as u64, models))
 }
@@ -1261,9 +1262,7 @@ mod tests {
 
     #[test]
     fn run_job_does_not_block_shared_runtime_workers() {
-        use promptlens_core::context::ContextEngine;
         use promptlens_core::storage::Storage;
-        use promptlens_platform::secrets::WindowsSecretStore;
 
         let dir = std::env::temp_dir().join(format!(
             "promptlens-engine-nonblock-{}-{}",
@@ -1273,11 +1272,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let storage = Storage::open(dir.join("storage")).unwrap();
-        let backend = Arc::new(Backend {
-            storage,
-            secrets: WindowsSecretStore::new(),
-            engine: Arc::new(ContextEngine::new()),
-        });
+        let backend = Backend::for_test(storage);
 
         let secret = concat!("sk-proj-", "11223344556677889900aabbccdd");
         let mut large_text = String::with_capacity(2 * 1024 * 1024);

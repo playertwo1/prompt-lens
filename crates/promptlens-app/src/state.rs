@@ -343,7 +343,6 @@ pub struct AppState {
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
     pub context_busy: bool,
-    pub context_secrets: usize,
     preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
     ctx_cancel: Option<CancellationToken>,
@@ -502,7 +501,6 @@ impl AppState {
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
             context_busy: false,
-            context_secrets: 0,
             preview: None,
             ctx_gen: 0,
             ctx_cancel: None,
@@ -1480,7 +1478,6 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
-        self.context_secrets = block.secrets_masked;
         self.capabilities = block.capabilities.clone();
         self.ignore_files = block.ignore_files.clone();
         if !block.files.is_empty() || self.project.is_none() {
@@ -2968,35 +2965,72 @@ impl AppState {
         self.persist_profiles(profiles, cx);
     }
 
-    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+    fn sync_chain_user_emptied(&mut self, is_empty: bool) -> bool {
+        if is_empty == self.prefs.chain_user_emptied {
+            return false;
+        }
+        self.prefs.chain_user_emptied = is_empty;
+        true
+    }
+
+    fn set_profiles_and_sync_emptied(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
         // Esvaziar a cadeia é escolha do usuário: lembrar para não semeá-la de novo no próximo start.
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
+        if self.sync_chain_user_emptied(profiles.is_empty()) {
             self.save_prefs(cx);
         }
-        self.profiles = profiles.clone();
+        self.profiles = profiles;
+    }
+
+    fn apply_key_sources(&mut self, generation: u64, sources: HashMap<String, KeySource>) -> bool {
+        if self.profiles_gen != generation {
+            return false;
+        }
+        self.key_sources = sources;
+        true
+    }
+
+    fn run_key_sources_refresh(
+        &mut self,
+        cx: &mut Context<Self>,
+        persist: impl FnOnce(&Backend, &[Profile]) -> Result<(), String> + Send + 'static,
+        on_applied: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         self.profiles_gen += 1;
         let generation = self.profiles_gen;
+        let profiles = self.profiles.clone();
         let allow_env = self.settings.allow_env_keys;
         self.run_bg(
             cx,
             move |b| {
-                b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
+                persist(&b, &profiles)?;
                 Ok::<_, String>(b.key_sources(&profiles, allow_env))
             },
             move |state, result, cx| {
                 match result {
-                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
-                    Ok(_) => {}
+                    Ok(sources) => {
+                        if state.apply_key_sources(generation, sources) {
+                            on_applied(state, cx);
+                        }
+                    }
                     Err(error) => state.report_save(Err(error), cx),
                 }
                 cx.notify();
             },
         );
         cx.notify();
+    }
+
+    pub fn persist_profiles(&mut self, profiles: Vec<Profile>, cx: &mut Context<Self>) {
+        self.set_profiles_and_sync_emptied(profiles, cx);
+        self.run_key_sources_refresh(
+            cx,
+            |b, profiles| {
+                b.storage
+                    .save_profiles(profiles.to_vec())
+                    .map_err(|e| e.to_string())
+            },
+            |_, _| {},
+        );
     }
 
     /// Salva o perfil do modal; a chave, se digitada, vai para o Credential Manager antes de
@@ -3007,40 +3041,23 @@ impl AppState {
             Some(existing) => *existing = profile.clone(),
             None => profiles.push(profile.clone()),
         }
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
-            self.save_prefs(cx);
-        }
-        self.profiles = profiles.clone();
+        self.set_profiles_and_sync_emptied(profiles, cx);
         self.draft = None;
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
-        let allow_env = self.settings.allow_env_keys;
         let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let profile_id = profile.id;
-        self.run_bg(
+        self.run_key_sources_refresh(
             cx,
-            move |b| {
+            move |b, profiles| {
                 if let Some(secret) = secret {
                     let name = secret_key_name(&profile_id);
                     b.secrets.set(&name, &secret)?;
                 }
                 b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, allow_env))
+                    .save_profiles(profiles.to_vec())
+                    .map_err(|e| e.to_string())
             },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
+            |_, _| {},
         );
-        cx.notify();
     }
 
     pub fn test_profile(
@@ -3109,28 +3126,16 @@ impl AppState {
 
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
         let settings = self.settings.clone();
-        let profiles = self.profiles.clone();
-        self.run_bg(
+        self.run_key_sources_refresh(
             cx,
-            move |b| {
+            move |b, _| {
                 b.storage
                     .save_settings(&settings)
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, on))
+                    .map_err(|e| e.to_string())
             },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => state.key_sources = sources,
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
-            },
+            |_, _| {},
         );
-        cx.notify();
     }
 
     /// Ativa `allow_env_keys` mediante confirmação explícita do usuário e adiciona provedores
@@ -3145,41 +3150,24 @@ impl AppState {
                 profiles.push(Profile::from_preset(&new_id(), preset.id));
             }
         }
-        let emptied = profiles.is_empty();
-        if emptied != self.prefs.chain_user_emptied {
-            self.prefs.chain_user_emptied = emptied;
-            self.save_prefs(cx);
-        }
-        self.profiles = profiles.clone();
-        self.profiles_gen += 1;
-        let generation = self.profiles_gen;
+        self.set_profiles_and_sync_emptied(profiles, cx);
         let settings = self.settings.clone();
         let lang = self.lang;
-        self.run_bg(
+        self.run_key_sources_refresh(
             cx,
-            move |b| {
+            move |b, profiles| {
                 b.storage
                     .save_settings(&settings)
                     .map_err(|e| e.to_string())?;
                 b.storage
-                    .save_profiles(profiles.clone())
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>(b.key_sources(&profiles, true))
+                    .save_profiles(profiles.to_vec())
+                    .map_err(|e| e.to_string())
             },
-            move |state, result, cx| {
-                match result {
-                    Ok(sources) if state.profiles_gen == generation => {
-                        state.key_sources = sources;
-                        let text = tx(lang, "ui.env_keys_enabled").to_string();
-                        state.notify_user(text, cx);
-                    }
-                    Ok(_) => {}
-                    Err(error) => state.report_save(Err(error), cx),
-                }
-                cx.notify();
+            move |state, cx| {
+                let text = tx(lang, "ui.env_keys_enabled").to_string();
+                state.notify_user(text, cx);
             },
         );
-        cx.notify();
     }
 }
 
@@ -3530,6 +3518,41 @@ mod tests {
         };
         assert!(!state.apply_live_vars(gen1, vars1));
         assert_eq!(state.live_vars, vars2);
+    }
+
+    #[test]
+    fn out_of_order_key_sources_are_dropped() {
+        let mut state = AppState::new();
+        state.profiles_gen = 1;
+        let gen1 = state.profiles_gen;
+        state.profiles_gen = 2;
+        let gen2 = state.profiles_gen;
+
+        let sources2 = HashMap::from([("p1".to_string(), KeySource::Secret)]);
+        assert!(state.apply_key_sources(gen2, sources2.clone()));
+        assert_eq!(state.key_sources, sources2);
+
+        let sources1 = HashMap::from([("p1".to_string(), KeySource::Env)]);
+        assert!(!state.apply_key_sources(gen1, sources1));
+        assert_eq!(state.key_sources, sources2);
+    }
+
+    #[test]
+    fn sync_chain_user_emptied_reports_only_transitions() {
+        let mut state = AppState::new();
+        assert!(!state.prefs.chain_user_emptied);
+
+        assert!(!state.sync_chain_user_emptied(false));
+        assert!(!state.prefs.chain_user_emptied);
+
+        assert!(state.sync_chain_user_emptied(true));
+        assert!(state.prefs.chain_user_emptied);
+
+        assert!(!state.sync_chain_user_emptied(true));
+        assert!(state.prefs.chain_user_emptied);
+
+        assert!(state.sync_chain_user_emptied(false));
+        assert!(!state.prefs.chain_user_emptied);
     }
 
     #[test]
