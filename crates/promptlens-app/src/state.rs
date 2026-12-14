@@ -391,6 +391,16 @@ pub struct UndoEntry {
     pub result: Option<Enhanced>,
 }
 
+struct EnhanceRun {
+    backend: Arc<Backend>,
+    generation: u64,
+    cancel: CancellationToken,
+    prompt: String,
+    profile_override: Option<String>,
+    prior_result: Option<String>,
+    refinement: Option<String>,
+}
+
 /// Snapshot inicial dos campos do modal de provedor para detectar alterações não salvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDraftSnapshot {
@@ -2393,6 +2403,82 @@ impl AppState {
         self.enhance_inner(prompt, Some(profile_id), cx);
     }
 
+    pub fn refine(&mut self, instruction: String, cx: &mut Context<Self>) {
+        if self.phase.busy() || instruction.trim().is_empty() || self.result.is_none() {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            let text = tx(self.lang, "ui.loading").to_string();
+            self.notify_user(text, cx);
+            return;
+        };
+        let Some((generation, original, prior_result, instruction, cancel)) =
+            self.begin_refine_state(instruction)
+        else {
+            return;
+        };
+        self.spawn_enhance_job(
+            EnhanceRun {
+                backend,
+                generation,
+                cancel,
+                prompt: original,
+                profile_override: None,
+                prior_result: Some(prior_result),
+                refinement: Some(instruction),
+            },
+            cx,
+        );
+    }
+
+    fn begin_enhance_state(&mut self, prompt: String) -> (u64, CancellationToken) {
+        self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        let generation = self.enhance_gen;
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.undo.push(UndoEntry {
+            text: prompt,
+            result: self.result.take(),
+        });
+        self.stream = None;
+        self.paste_recovery = None;
+        self.paste_manual_retry_only = false;
+        self.mini_review_pending = false;
+        self.phase = Phase::Gathering;
+        (generation, cancel)
+    }
+
+    fn begin_refine_state(
+        &mut self,
+        instruction: String,
+    ) -> Option<(u64, String, String, String, CancellationToken)> {
+        if self.phase.busy() || instruction.trim().is_empty() {
+            return None;
+        }
+        let current = self.result.as_ref()?;
+        let original = current.original.clone();
+        let prior_result = current.text.clone();
+        let (generation, cancel) = self.begin_enhance_state(original.clone());
+        Some((generation, original, prior_result, instruction, cancel))
+    }
+
+    fn cached_preview_for(
+        &self,
+        prompt: &str,
+        root: Option<&std::path::Path>,
+        is_refinement: bool,
+    ) -> Option<ContextBlock> {
+        let expected_root = root.map(|p| p.display().to_string());
+        self.preview
+            .as_ref()
+            .filter(|(text, block)| {
+                (is_refinement || text == prompt)
+                    && block.level == Some(self.level)
+                    && block.root == expected_root
+            })
+            .map(|(_, block)| block.clone())
+    }
+
     fn enhance_inner(
         &mut self,
         prompt: String,
@@ -2412,30 +2498,35 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         };
-        self.enhance_gen = self.enhance_gen.wrapping_add(1);
-        let generation = self.enhance_gen;
+        let (generation, cancel) = self.begin_enhance_state(prompt.clone());
+        self.spawn_enhance_job(
+            EnhanceRun {
+                backend,
+                generation,
+                cancel,
+                prompt,
+                profile_override,
+                prior_result: None,
+                refinement: None,
+            },
+            cx,
+        );
+    }
+
+    fn spawn_enhance_job(&mut self, run: EnhanceRun, cx: &mut Context<Self>) {
+        let EnhanceRun {
+            backend,
+            generation,
+            cancel,
+            prompt,
+            profile_override,
+            prior_result,
+            refinement,
+        } = run;
         let live_vars_gen = self.live_vars_gen;
-        let cancel = CancellationToken::new();
-        self.cancel = Some(cancel.clone());
-        self.undo.push(UndoEntry {
-            text: prompt.clone(),
-            result: self.result.take(),
-        });
-        self.stream = None;
-        self.paste_recovery = None;
-        self.paste_manual_retry_only = false;
-        self.mini_review_pending = false;
-        self.phase = Phase::Gathering;
+        let is_refinement = prior_result.is_some() && refinement.is_some();
         let request = self.context_request(&prompt);
-        let preview = self
-            .preview
-            .as_ref()
-            .filter(|(text, block)| {
-                text == &prompt
-                    && block.level == Some(self.level)
-                    && block.root == request.root.as_ref().map(|p| p.display().to_string())
-            })
-            .map(|(_, block)| block.clone());
+        let preview = self.cached_preview_for(&prompt, request.root.as_deref(), is_refinement);
         let excluded = self.excluded.clone();
         let quick = self.quick.clone();
         let structure = match &quick {
@@ -2486,8 +2577,9 @@ impl AppState {
             }
             // Excluir depois do orçamento evita enviar material que ficou fora da prévia.
             filter_preview(&mut block, &excluded);
-            // Variáveis vivas: expandidas em regras, estrutura e prompt antes de qualquer envio.
+            // Variáveis vivas: expandidas em regras, estrutura, prompt e instrução de refinamento.
             let wants_clipboard = mentions_clipboard(&prompt)
+                || refinement.as_deref().is_some_and(mentions_clipboard)
                 || rules.iter().any(|r| mentions_clipboard(r))
                 || structure.as_ref().is_some_and(|s| {
                     mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
@@ -2531,9 +2623,12 @@ impl AppState {
             }
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
+            let expanded_refinement = refinement.map(|instr| expand(&instr, &vars));
             let job = RunJob {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
+                prior_result,
+                refinement: expanded_refinement,
                 context: block.clone(),
                 style,
                 structure,
@@ -2840,16 +2935,21 @@ impl AppState {
         .detach();
     }
 
+    fn undo_state(&mut self) -> Option<String> {
+        let entry = self.undo.pop()?;
+        self.result = entry.result;
+        self.phase = if self.result.is_some() {
+            Phase::Done
+        } else {
+            Phase::Idle
+        };
+        Some(entry.text)
+    }
+
     /// `Desfazer`: volta ao texto e ao resultado anteriores ao último "Melhorar".
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(entry) = self.undo.pop() {
-            self.result = entry.result;
-            self.phase = if self.result.is_some() {
-                Phase::Done
-            } else {
-                Phase::Idle
-            };
-            cx.emit(StateEvent::SetComposer(entry.text));
+        if let Some(text) = self.undo_state() {
+            cx.emit(StateEvent::SetComposer(text));
             cx.notify();
         }
     }
@@ -5706,6 +5806,172 @@ mod tests {
 
         assert_eq!(restored.level, Level::Max);
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
+    }
+
+    #[test]
+    fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
+        use promptlens_core::error::{ErrorCode, LlmError};
+        use promptlens_core::pipeline::EnhanceError;
+
+        let ok_outcome = |text: &str| RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: text.into(),
+                truncated: false,
+                profile_id: Some("p1".into()),
+                model: Some("sonnet".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 90,
+            }),
+            labels: HashMap::from([("p1".into(), "Claude".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "fix login timeout".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+
+        let mut state = AppState::new();
+        // Initial enhancement produces v1.
+        let (gen1, _) = state.begin_enhance_state("fix login timeout".into());
+        state.phase = Phase::Calling;
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    gen1,
+                    &ok_outcome("v1 enhanced"),
+                    &ContextBlock::default(),
+                    "fix login timeout".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        assert_eq!(state.result.as_ref().unwrap().text, "v1 enhanced");
+        assert_eq!(state.result.as_ref().unwrap().original, "fix login timeout");
+        assert_eq!(state.undo.len(), 1);
+
+        // First refinement pushes v1 onto undo and preserves original.
+        let (gen2, original2, prior2, instr2, _) =
+            state.begin_refine_state("make it shorter".into()).unwrap();
+        assert_eq!(original2, "fix login timeout");
+        assert_eq!(prior2, "v1 enhanced");
+        assert_eq!(instr2, "make it shorter");
+        assert!(state.result.is_none());
+        assert_eq!(state.undo.len(), 2);
+        assert_eq!(
+            state.undo.last().unwrap().result.as_ref().unwrap().text,
+            "v1 enhanced"
+        );
+
+        state.phase = Phase::Calling;
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    gen2,
+                    &ok_outcome("v2 shorter"),
+                    &ContextBlock::default(),
+                    original2,
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+        assert_eq!(state.result.as_ref().unwrap().original, "fix login timeout");
+
+        // Failed refinement restores v2 and pops undo.
+        let (gen3, original3, _, _, _) = state.begin_refine_state("add tests".into()).unwrap();
+        assert_eq!(state.undo.len(), 3);
+        let err_outcome = RunOutcome {
+            result: Err(EnhanceError {
+                error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: original3.clone(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+        state.phase = Phase::Calling;
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    gen3,
+                    &err_outcome,
+                    &ContextBlock::default(),
+                    original3,
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        assert!(matches!(state.phase, Phase::Failed(_)));
+        assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+        assert_eq!(state.undo.len(), 2);
+
+        // Cancelled refinement restores v2 and pops undo.
+        let _ = state
+            .begin_refine_state("use bullet points".into())
+            .unwrap();
+        assert_eq!(state.undo.len(), 3);
+        state.begin_cancel_enhance();
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+        assert_eq!(state.undo.len(), 2);
+
+        // Sequential undo restores v1, then None (idle).
+        assert_eq!(state.undo_state().as_deref(), Some("fix login timeout"));
+        assert_eq!(state.phase, Phase::Done);
+        assert_eq!(state.result.as_ref().unwrap().text, "v1 enhanced");
+        assert_eq!(state.undo_state().as_deref(), Some("fix login timeout"));
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(state.result.is_none());
+    }
+
+    #[test]
+    fn cached_preview_reused_for_refinement_when_root_and_level_match() {
+        let mut state = AppState::new();
+        state.level = Level::Deep;
+        let root = std::path::PathBuf::from("C:/Work/Demo");
+        let cached = ContextBlock {
+            level: Some(Level::Deep),
+            root: Some(root.display().to_string()),
+            ..Default::default()
+        };
+        state.preview = Some(("different composer text".into(), cached));
+
+        // Normal enhance requires matching prompt text.
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&root), false)
+                .is_none()
+        );
+        // Refinement reuses the cached block when root and level match.
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&root), true)
+                .is_some()
+        );
+        // Changing level invalidates the cache for refinement.
+        state.level = Level::Standard;
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&root), true)
+                .is_none()
+        );
+        // Changing root invalidates the cache for refinement.
+        state.level = Level::Deep;
+        let other_root = std::path::PathBuf::from("C:/Work/Other");
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&other_root), true)
+                .is_none()
+        );
     }
 }
 

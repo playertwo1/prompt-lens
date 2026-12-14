@@ -75,8 +75,12 @@ pub fn escape_attr(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-static STRUCT_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<(?=/?(?:item|project_context|request)\b)").unwrap());
+static STRUCT_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)<(?=/?(?:item|project_context|request|previous_prompt|refinement_instruction)\b)",
+    )
+    .unwrap()
+});
 
 /// Neutraliza as tags estruturais dentro do conteúdo (anti prompt injection),
 /// preservando código comum como `<T>` ou `<div>`.
@@ -129,13 +133,43 @@ pub fn build_user_message(
     images: &[AttachedImage],
     other_files: &[String],
 ) -> String {
+    build_user_message_with_refinement(context, prompt, images, other_files, None, None)
+}
+
+/// Mensagem final do usuário com suporte opcional a refinamento iterativo
+/// (`<previous_prompt>` e `<refinement_instruction>`).
+pub fn build_user_message_with_refinement(
+    context: &[Item],
+    prompt: &str,
+    images: &[AttachedImage],
+    other_files: &[String],
+    prior_result: Option<&str>,
+    refinement: Option<&str>,
+) -> String {
     let mut sections: Vec<String> = Vec::new();
     let ctx = format_project_context(context);
     if !ctx.is_empty() {
         sections.push(ctx);
     }
     sections.push(format!("<request>\n{}\n</request>", prompt.trim()));
-    sections.push("Rewrite the request above into the final prompt.".to_string());
+    let prior = prior_result.map(str::trim).filter(|s| !s.is_empty());
+    let refine = refinement.map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(prior), Some(refine)) = (prior, refine) {
+        sections.push(format!(
+            "<previous_prompt>\n{}\n</previous_prompt>",
+            as_material(prior)
+        ));
+        sections.push(format!(
+            "<refinement_instruction>\n{}\n</refinement_instruction>",
+            as_material(refine)
+        ));
+        sections.push(
+            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
+                .to_string(),
+        );
+    } else {
+        sections.push("Rewrite the request above into the final prompt.".to_string());
+    }
     if !images.is_empty() {
         let lines: Vec<String> = images
             .iter()

@@ -1302,6 +1302,59 @@ pub fn result_card(
     } else {
         markdown::render_parsed(p, &ui.fonts, &parsed)
     };
+    let can_refine = !s.phase.busy() && !this.inp.followup.read(cx).value().trim().is_empty();
+    let refine_btn = div()
+        .id("refine-submit")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .when(can_refine, |d| {
+            d.bg(p.primary_tint())
+                .border_color(p.primary())
+                .cursor_pointer()
+                .hover(|h| h.bg(p.primary_ring()))
+                .focusable_ring(this.focus.get("refine-submit", cx), p)
+                .on_activate(cx, |this, _window, cx| this.refine(cx))
+        })
+        .when(!can_refine, |d| d.bg(p.card()).border_color(p.border()))
+        .child(ui.label(ui.l.t("ui.refine")).text_color(if can_refine {
+            p.primary()
+        } else {
+            p.muted()
+        }))
+        .child(ui.kbd("Enter"));
+    let followup_bar = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.surface())
+        .child(
+            div()
+                .flex_none()
+                .pl(px(2.))
+                .text_size(px(TEXT_SMALL))
+                .text_color(p.primary())
+                .child("✦"),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                gpui_component::input::Input::new(&this.inp.followup)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(refine_btn);
     div()
         .flex()
         .flex_col()
@@ -1326,6 +1379,7 @@ pub fn result_card(
                 .child(body),
         )
         .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
+        .child(followup_bar)
         .into_any_element()
 }
 

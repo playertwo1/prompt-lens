@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 pub struct RunJob {
     pub backend: Arc<Backend>,
     pub prompt: String,
+    pub prior_result: Option<String>,
+    pub refinement: Option<String>,
     pub context: ContextBlock,
     pub style: Style,
     pub structure: Option<Structure>,
@@ -49,6 +51,8 @@ pub struct RunJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RedactionSource {
     Prompt,
+    PriorResult,
+    Refinement,
     Rules,
     Structure,
     CustomInstructions,
@@ -60,6 +64,8 @@ impl RedactionSource {
     pub fn label(&self, lang: crate::i18n::Lang) -> String {
         match self {
             Self::Prompt => crate::i18n::tx(lang, "ui.redact_src_prompt").to_string(),
+            Self::PriorResult => crate::i18n::tx(lang, "ui.redact_src_prior_result").to_string(),
+            Self::Refinement => crate::i18n::tx(lang, "ui.redact_src_refinement").to_string(),
             Self::Rules => crate::i18n::tx(lang, "ui.redact_src_rules").to_string(),
             Self::Structure => crate::i18n::tx(lang, "ui.redact_src_structure").to_string(),
             Self::CustomInstructions => {
@@ -214,6 +220,8 @@ fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>
 #[derive(Default)]
 struct PreparedInputs {
     prompt: String,
+    prior_result: Option<String>,
+    refinement: Option<String>,
     rules: Vec<String>,
     structure: Option<Structure>,
     custom_instructions: String,
@@ -225,21 +233,25 @@ struct PreparedInputs {
     total_secrets: usize,
 }
 
+struct OwnedTextInputs {
+    prompt: String,
+    prior_result: Option<String>,
+    refinement: Option<String>,
+    rules: Vec<String>,
+    structure: Option<Structure>,
+    custom_instructions: String,
+}
+
 enum PrepareOutcome {
     Ready(PreparedInputs),
     Cancelled(PreparedInputs),
 }
 
-fn prepare_text_inputs(
-    prompt: &str,
-    rules: &[String],
-    structure: Option<&Structure>,
-    custom_instructions: &str,
-) -> PreparedInputs {
+fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
     let mut redactions = Vec::new();
     let mut total_secrets = 0usize;
 
-    let prompt_rep = redact_secrets_detailed(prompt);
+    let prompt_rep = redact_secrets_detailed(&inputs.prompt);
     if prompt_rep.count > 0 {
         total_secrets += prompt_rep.count;
         redactions.push(RedactionGroup {
@@ -248,9 +260,33 @@ fn prepare_text_inputs(
         });
     }
 
-    let mut sent_rules = Vec::with_capacity(rules.len());
+    let prior_result = inputs.prior_result.as_deref().map(|prior| {
+        let rep = redact_secrets_detailed(prior);
+        if rep.count > 0 {
+            total_secrets += rep.count;
+            redactions.push(RedactionGroup {
+                source: RedactionSource::PriorResult,
+                entries: rep.entries,
+            });
+        }
+        rep.text
+    });
+
+    let refinement = inputs.refinement.as_deref().map(|refine| {
+        let rep = redact_secrets_detailed(refine);
+        if rep.count > 0 {
+            total_secrets += rep.count;
+            redactions.push(RedactionGroup {
+                source: RedactionSource::Refinement,
+                entries: rep.entries,
+            });
+        }
+        rep.text
+    });
+
+    let mut sent_rules = Vec::with_capacity(inputs.rules.len());
     let mut rule_entries = Vec::new();
-    for rule in rules {
+    for rule in &inputs.rules {
         let rep = redact_secrets_detailed(rule);
         total_secrets += rep.count;
         merge_entries(&mut rule_entries, rep.entries);
@@ -263,7 +299,7 @@ fn prepare_text_inputs(
         });
     }
 
-    let sent_structure = structure.map(|st| {
+    let sent_structure = inputs.structure.as_ref().map(|st| {
         let mut struct_entries = Vec::new();
         let label_rep = redact_secrets_detailed(&st.label);
         total_secrets += label_rep.count;
@@ -288,7 +324,7 @@ fn prepare_text_inputs(
         }
     });
 
-    let instr_rep = redact_secrets_detailed(custom_instructions);
+    let instr_rep = redact_secrets_detailed(&inputs.custom_instructions);
     if instr_rep.count > 0 {
         total_secrets += instr_rep.count;
         redactions.push(RedactionGroup {
@@ -299,6 +335,8 @@ fn prepare_text_inputs(
 
     PreparedInputs {
         prompt: prompt_rep.text,
+        prior_result,
+        refinement,
         rules: sent_rules,
         structure: sent_structure,
         custom_instructions: instr_rep.text,
@@ -311,10 +349,7 @@ fn prepare_text_inputs(
 }
 
 fn unmasked_inputs(
-    prompt: &str,
-    rules: &[String],
-    structure: Option<&Structure>,
-    custom_instructions: &str,
+    inputs: &OwnedTextInputs,
     attachments: &[SavedAttachment],
     cancel: &CancellationToken,
 ) -> PreparedInputs {
@@ -333,10 +368,12 @@ fn unmasked_inputs(
         }
     }
     PreparedInputs {
-        prompt: prompt.to_string(),
-        rules: rules.to_vec(),
-        structure: structure.cloned(),
-        custom_instructions: custom_instructions.to_string(),
+        prompt: inputs.prompt.clone(),
+        prior_result: inputs.prior_result.clone(),
+        refinement: inputs.refinement.clone(),
+        rules: inputs.rules.clone(),
+        structure: inputs.structure.clone(),
+        custom_instructions: inputs.custom_instructions.clone(),
         other_files,
         redacted_files: Vec::new(),
         redactions: Vec::new(),
@@ -354,26 +391,16 @@ async fn cleanup_redacted_files(redacted_files: Vec<RedactedAttachment>) {
 }
 
 #[cfg(test)]
-fn prepare_inputs(
-    prompt: &str,
-    rules: &[String],
-    structure: Option<&Structure>,
-    custom_instructions: &str,
+fn prepare_inputs_with_refinement(
+    inputs: OwnedTextInputs,
     attachments: &[SavedAttachment],
     mask_secrets: bool,
 ) -> PreparedInputs {
     if !mask_secrets {
-        return unmasked_inputs(
-            prompt,
-            rules,
-            structure,
-            custom_instructions,
-            attachments,
-            &CancellationToken::new(),
-        );
+        return unmasked_inputs(&inputs, attachments, &CancellationToken::new());
     }
 
-    let mut prepared = prepare_text_inputs(prompt, rules, structure, custom_instructions);
+    let mut prepared = prepare_text_inputs(&inputs);
     for a in attachments.iter().filter(|a| !a.is_image()) {
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
         match RedactedAttachment::prepare(a) {
@@ -400,6 +427,30 @@ fn prepare_inputs(
     prepared
 }
 
+#[cfg(test)]
+fn prepare_inputs(
+    prompt: &str,
+    rules: &[String],
+    structure: Option<&Structure>,
+    custom_instructions: &str,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+) -> PreparedInputs {
+    prepare_inputs_with_refinement(
+        OwnedTextInputs {
+            prompt: prompt.to_string(),
+            prior_result: None,
+            refinement: None,
+            rules: rules.to_vec(),
+            structure: structure.cloned(),
+            custom_instructions: custom_instructions.to_string(),
+        },
+        attachments,
+        mask_secrets,
+    )
+}
+
+#[cfg(test)]
 async fn prepare_inputs_async(
     prompt: &str,
     rules: &[String],
@@ -409,25 +460,34 @@ async fn prepare_inputs_async(
     mask_secrets: bool,
     cancel: &CancellationToken,
 ) -> PrepareOutcome {
+    prepare_job_inputs_async(
+        OwnedTextInputs {
+            prompt: prompt.to_string(),
+            prior_result: None,
+            refinement: None,
+            rules: rules.to_vec(),
+            structure: structure.cloned(),
+            custom_instructions: custom_instructions.to_string(),
+        },
+        attachments,
+        mask_secrets,
+        cancel,
+    )
+    .await
+}
+
+async fn prepare_job_inputs_async(
+    inputs: OwnedTextInputs,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+    cancel: &CancellationToken,
+) -> PrepareOutcome {
     let runtime = promptlens_core::runtime::shared();
     if !mask_secrets {
-        let prompt = prompt.to_string();
-        let rules = rules.to_vec();
-        let structure = structure.cloned();
-        let custom_instructions = custom_instructions.to_string();
         let attachments = attachments.to_vec();
         let cancel_clone = cancel.clone();
         let prepared = runtime
-            .spawn_blocking(move || {
-                unmasked_inputs(
-                    &prompt,
-                    &rules,
-                    structure.as_ref(),
-                    &custom_instructions,
-                    &attachments,
-                    &cancel_clone,
-                )
-            })
+            .spawn_blocking(move || unmasked_inputs(&inputs, &attachments, &cancel_clone))
             .await
             .unwrap_or_default();
         return if cancel.is_cancelled() {
@@ -437,14 +497,8 @@ async fn prepare_inputs_async(
         };
     }
 
-    let prompt = prompt.to_string();
-    let rules = rules.to_vec();
-    let structure = structure.cloned();
-    let custom_instructions = custom_instructions.to_string();
     let mut prepared = runtime
-        .spawn_blocking(move || {
-            prepare_text_inputs(&prompt, &rules, structure.as_ref(), &custom_instructions)
-        })
+        .spawn_blocking(move || prepare_text_inputs(&inputs))
         .await
         .unwrap_or_default();
 
@@ -704,19 +758,20 @@ pub async fn run_job(
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
 
-    let prompt_for_inputs = job.prompt;
-    let rules_for_inputs = job.rules;
-    let structure_for_inputs = job.structure;
-    let custom_instructions_for_inputs = job.custom_instructions;
+    let text_inputs = OwnedTextInputs {
+        prompt: job.prompt,
+        prior_result: job.prior_result,
+        refinement: job.refinement,
+        rules: job.rules,
+        structure: job.structure,
+        custom_instructions: job.custom_instructions,
+    };
     let attachments_for_inputs = job.attachments.clone();
     let mask_secrets = job.mask_secrets;
     let cancel_for_inputs = cancel.clone();
     let prepared_task = runtime.spawn(async move {
-        prepare_inputs_async(
-            &prompt_for_inputs,
-            &rules_for_inputs,
-            structure_for_inputs.as_ref(),
-            &custom_instructions_for_inputs,
+        prepare_job_inputs_async(
+            text_inputs,
             &attachments_for_inputs,
             mask_secrets,
             &cancel_for_inputs,
@@ -806,6 +861,8 @@ pub async fn run_job(
     params.rules = prepared.rules.clone();
     params.images = &images;
     params.other_files = &prepared.other_files;
+    params.prior_result = prepared.prior_result.as_deref();
+    params.refinement = prepared.refinement.as_deref();
     let input = build_enhance_input(&params);
 
     let (result, updated_telemetry) =
@@ -1412,6 +1469,8 @@ mod tests {
         let make_job = |backend: Arc<Backend>, attachments: Vec<SavedAttachment>| RunJob {
             backend,
             prompt: format!("Improve {secret}"),
+            prior_result: None,
+            refinement: None,
             context: ContextBlock::default(),
             style: Style::Balanced,
             structure: None,
@@ -1623,5 +1682,64 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_inputs_masks_prior_result_and_refinement_secrets() {
+        let prior_secret = concat!("sk-proj-", "1111222233334444555566667777");
+        let refine_secret = concat!("ghp_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
+        let prepared = prepare_inputs_with_refinement(
+            OwnedTextInputs {
+                prompt: "Fix login timeout".into(),
+                prior_result: Some(format!("Use key {prior_secret}")),
+                refinement: Some(format!("Auth with {refine_secret}")),
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &[],
+            true,
+        );
+        let prior = prepared.prior_result.as_deref().unwrap();
+        let refinement = prepared.refinement.as_deref().unwrap();
+        assert!(prior.contains("[REDACTED_"));
+        assert!(!prior.contains(prior_secret));
+        assert!(refinement.contains("[REDACTED_GITHUB_TOKEN"));
+        assert!(!refinement.contains(refine_secret));
+        assert_eq!(prepared.total_secrets, 2);
+        assert!(
+            prepared
+                .redactions
+                .iter()
+                .any(|g| g.source == RedactionSource::PriorResult)
+        );
+        assert!(
+            prepared
+                .redactions
+                .iter()
+                .any(|g| g.source == RedactionSource::Refinement)
+        );
+
+        let unmasked = prepare_inputs_with_refinement(
+            OwnedTextInputs {
+                prompt: "Fix login timeout".into(),
+                prior_result: Some(format!("Use key {prior_secret}")),
+                refinement: Some(format!("Auth with {refine_secret}")),
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &[],
+            false,
+        );
+        assert_eq!(
+            unmasked.prior_result.as_deref(),
+            Some(format!("Use key {prior_secret}").as_str())
+        );
+        assert_eq!(
+            unmasked.refinement.as_deref(),
+            Some(format!("Auth with {refine_secret}").as_str())
+        );
+        assert_eq!(unmasked.total_secrets, 0);
     }
 }
