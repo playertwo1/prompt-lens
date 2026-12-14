@@ -749,14 +749,6 @@ pub async fn run_job(
         chain
     });
 
-    let backend_for_telemetry = job.backend.clone();
-    let telemetry_task = runtime.spawn_blocking(move || {
-        backend_for_telemetry
-            .storage
-            .telemetry()
-            .unwrap_or_default()
-    });
-
     let chain: Vec<ChainProfile> = keys_task.await.unwrap_or_default();
     if cancel.is_cancelled() {
         let prepared = match prepared_task.await {
@@ -811,8 +803,7 @@ pub async fn run_job(
     let (result, updated_telemetry) =
         match job.backend.http_client().map(DefaultCompleter::with_client) {
             Ok(completer) => {
-                let initial_telemetry = telemetry_task.await.unwrap_or_default();
-                let telemetry = Mutex::new(initial_telemetry);
+                let telemetry = Mutex::new(Telemetry::default());
                 let opts = ChainOptions {
                     timeout: Duration::from_secs(job.timeout_s.max(5)),
                     total: None,
@@ -829,15 +820,16 @@ pub async fn run_job(
                     stream.as_ref(),
                 )
                 .await;
-                let snapshot: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-                let saved_snapshot = snapshot.clone();
+                let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
                 let backend_save = job.backend.clone();
-                let _ = runtime
-                    .spawn_blocking(move || {
-                        let _ = backend_save.storage.save_telemetry(&saved_snapshot);
-                    })
-                    .await;
-                (result, Some(snapshot))
+                let snapshot = match runtime
+                    .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
+                    .await
+                {
+                    Ok(Ok(merged)) => Some(merged),
+                    _ => None,
+                };
+                (result, snapshot)
             }
             Err(error) => (
                 Err(EnhanceError {
