@@ -6,10 +6,10 @@
 use super::cancel::{CancellationToken, Cancelled};
 use fancy_regex::Regex;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 pub const WALK_SKIP: &[&str] = &[
     ".git",
@@ -452,7 +452,7 @@ fn refused_name(rel: &str) -> bool {
 pub struct Reader {
     root: PathBuf,
     real_root: Option<PathBuf>,
-    parent_cache: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
+    parent_cache: RwLock<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
 impl Reader {
@@ -468,30 +468,29 @@ impl Reader {
         Self {
             root: root.to_path_buf(),
             real_root,
-            parent_cache: Mutex::new(cache),
+            parent_cache: RwLock::new(cache),
         }
     }
 
     fn canonical_parent(&self, parent: &Path) -> Option<PathBuf> {
         {
-            let cache = self.parent_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = self.parent_cache.read().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = cache.get(parent) {
                 return cached.clone();
             }
         }
         let resolved = std::fs::canonicalize(parent).ok();
-        let mut cache = self.parent_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.parent_cache.write().unwrap_or_else(|e| e.into_inner());
         cache.insert(parent.to_path_buf(), resolved.clone());
         resolved
     }
 
-    pub(super) fn confined(&self, rel: &str) -> Option<PathBuf> {
+    pub(super) fn confined_with_meta(&self, rel: &str, meta: &Metadata) -> Option<PathBuf> {
         if rel.contains("..") {
             return None;
         }
         let real_root = self.real_root.as_ref()?;
         let full = self.root.join(rel);
-        let meta = std::fs::symlink_metadata(&full).ok()?;
         // No Windows, `key.pem.`, `key.pem::$DATA` e nomes 8.3 abrem outro nome:
         // nesses casos só o caminho canônico revela o arquivo real.
         let alias = rel.ends_with(['.', ' ']) || rel.contains([':', '~']);
@@ -510,6 +509,30 @@ impl Reader {
             return None;
         }
         Some(real)
+    }
+
+    pub(super) fn confined(&self, rel: &str) -> Option<PathBuf> {
+        if rel.contains("..") {
+            return None;
+        }
+        self.real_root.as_ref()?;
+        let full = self.root.join(rel);
+        let meta = std::fs::symlink_metadata(&full).ok()?;
+        self.confined_with_meta(rel, &meta)
+    }
+
+    /// Lê texto usando `Metadata` já obtida por `symlink_metadata`, preservando todas
+    /// as checagens de confinamento, symlinks, nomes recusados, limite e NUL.
+    pub(super) fn read_text_with_meta(
+        &self,
+        rel: &str,
+        meta: &Metadata,
+        max_bytes: usize,
+    ) -> Option<String> {
+        if refused_name(rel) {
+            return None;
+        }
+        read_limited(&self.confined_with_meta(rel, meta)?, max_bytes)
     }
 
     /// Lê texto de um arquivo do projeto, recusando sensíveis, configs de agente,
@@ -837,7 +860,7 @@ mod tests {
         assert!(
             reader
                 .parent_cache
-                .lock()
+                .read()
                 .unwrap()
                 .contains_key(&dir.path().join("src/nested"))
         );
