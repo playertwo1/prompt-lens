@@ -1923,6 +1923,7 @@ impl AppState {
             });
         }
         if filters.always_include.len() != before {
+            self.excluded.remove(&format!("extra:{path_or_pattern}"));
             self.save_active_project_filters(filters, prompt, cx);
         }
     }
@@ -2041,6 +2042,7 @@ impl AppState {
         let filters = self.active_project_filters();
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
+        req.options.exclude_ids = self.excluded.clone();
 
         req
     }
@@ -2129,6 +2131,14 @@ impl AppState {
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
+        if self.level != Level::Off && block.level != Some(Level::Off) {
+            let present: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+            for prev in self.context.drain(..) {
+                if self.excluded.contains(&prev.id) && !present.contains(&prev.id) {
+                    entries.push(prev);
+                }
+            }
+        }
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
@@ -2139,13 +2149,15 @@ impl AppState {
         }
     }
 
-    pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn toggle_context(&mut self, id: &str, prompt: String, cx: &mut Context<Self>) {
         if self.phase.busy() {
             return;
         }
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
+        self.preview = None;
+        self.refresh_context(prompt, cx);
         cx.notify();
     }
 
@@ -5706,6 +5718,60 @@ mod tests {
 
         assert_eq!(restored.level, Level::Max);
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
+    }
+
+    #[test]
+    fn context_request_forwards_excluded_ids_pre_budget() {
+        let mut state = AppState::new();
+        state.excluded.insert("git:diff".into());
+        state.excluded.insert("file:src/main.rs".into());
+
+        let req = state.context_request("refactor context");
+        assert!(req.options.exclude_ids.contains("git:diff"));
+        assert!(req.options.exclude_ids.contains("file:src/main.rs"));
+        assert_eq!(req.options.exclude_ids.len(), 2);
+    }
+
+    #[test]
+    fn apply_block_retains_excluded_entries_for_reenabling() {
+        use promptlens_core::context::Item;
+
+        let initial = ContextBlock {
+            items: vec![
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+                Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+            ],
+            ..Default::default()
+        };
+        let mut state = AppState::new();
+        state.apply_block(&initial);
+        state.excluded.insert("git:diff".into());
+
+        // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
+        // e liberou orçamento para `file:README.md`.
+        let refreshed = ContextBlock {
+            items: vec![
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+                Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+            ],
+            ..Default::default()
+        };
+        state.apply_block(&refreshed);
+
+        let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids[0], "extra:AGENTS.md");
+        assert!(ids.contains(&"git:diff"));
+        assert!(ids.contains(&"file:src/lib.rs"));
+        assert!(ids.contains(&"file:README.md"));
+        assert_eq!(state.active_context_count(), 3);
+        assert_eq!(state.context_chars(), 1200);
+
+        // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
+        state.excluded.clear();
+        state.apply_block(&refreshed);
+        assert!(!state.context.iter().any(|c| c.id == "git:diff"));
     }
 }
 

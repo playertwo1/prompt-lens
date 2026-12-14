@@ -2395,3 +2395,17 @@ fn rules_have_localized_labels() {
         }
     }
 }
+
+#[test]
+fn ctx_budget_badges_format_without_unreplaced_placeholders() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        let full = crate::views::shared::format_ctx_budget_chars(l, 9_600, 28_000);
+        assert_eq!(full, "~2.40k / 7.00k tokens (9600 chars)");
+        assert!(!full.contains('{') && !full.contains('}'));
+
+        let compact = crate::views::shared::format_ctx_budget(l, 9_600, 28_000);
+        assert_eq!(compact, "~2.40k / 7.00k tokens");
+        assert!(!compact.contains('{') && !compact.contains('}'));
+    }
+}
