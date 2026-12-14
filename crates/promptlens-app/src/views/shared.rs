@@ -1684,7 +1684,7 @@ pub fn delivery_bar(
 }
 
 /// Cartão inline de configuração inicial quando nenhum provedor de IA está ativo.
-/// Compartilhado entre Modo Flutuante, aba Melhorar e aba Quick Prompts.
+/// Compartilhado entre Modo Flutuante e aba Melhorar.
 pub fn setup_card(
     this: &PromptLens,
     ui: &Ui,
