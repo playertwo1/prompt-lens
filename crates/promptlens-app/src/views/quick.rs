@@ -12,24 +12,26 @@ use crate::app::{
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::setup_card;
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, PathPromptOptions, Pixels, Point, Rgba, Size, Styled, Window, div, prelude::*,
-    px,
+    AnyElement, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Pixels, Point, Rgba, Size, Styled,
+    StyledText, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::input::{InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
     append_to_draft, run_quick, search_quick_prompts, visible_folders, visible_prompts,
 };
-use promptlens_core::variables::extract_cursor;
+use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
 
 #[path = "quick_form.rs"]
 mod quick_form;
-use quick_form::{FormField, FormValues, form_fields, form_labels, resolve_form};
+use quick_form::{
+    FormDelivery, FormField, FormValues, build_preview, form_delivery, form_fields, form_labels,
+    resolve_form, select_context_hint,
+};
 
 const ICONS: [&str; 6] = ["✦", "★", "✎", "☰", "⚙", "❯"];
 /// `""` = acento do tema.
@@ -96,7 +98,7 @@ const PLACEHOLDER_CHIPS: [&str; 11] = [
     "{{cursor}}",
     "{{input:name=default}}",
     "{{textarea:code}}",
-    "{{select:A,B,C}}",
+    "{{select:label=A,B,C}}",
 ];
 
 /// Campo do formulário, na ordem em que aparece no snippet.
@@ -137,10 +139,36 @@ impl FormFocusTarget {
 pub struct PendingForm {
     id: String,
     title: String,
+    template: String,
+    preview_vars: Variables,
+    delivery_mode: DeliveryMode,
     append: bool,
     fields: Vec<PendingField>,
     values: FormValues,
     missing_inputs: std::collections::BTreeSet<String>,
+    _subs: Vec<Subscription>,
+}
+
+fn select_group_label(
+    lang: crate::i18n::Lang,
+    template: &str,
+    key: &str,
+    custom_label: Option<String>,
+    select_total: usize,
+    select_seen: usize,
+) -> String {
+    if let Some(label) = custom_label {
+        return label;
+    }
+    if select_total > 1 {
+        let base = L(lang).f("ui.quick_choice_group", &[("n", &select_seen.to_string())]);
+        match select_context_hint(template, key) {
+            Some(hint) => format!("{base} · {hint}"),
+            None => base,
+        }
+    } else {
+        form_labels(lang).select_hint.to_string()
+    }
 }
 
 fn form_field_header(
@@ -181,10 +209,116 @@ pub fn form_overlay(
     // Por grupo de opções: chave, valores e o foco de cada botão (setas navegam dentro do grupo).
     let mut groups: Vec<(String, Vec<String>, Vec<FocusHandle>)> = Vec::new();
 
+    let delivery = form_delivery(form.delivery_mode, form.append);
+    let is_direct_send = delivery == FormDelivery::SendDirectly;
+
     let has_multiline = form
         .fields
         .iter()
         .any(|f| matches!(f, PendingField::Textarea { .. }));
+
+    let mut preview_values = form.values.clone();
+    for field in &form.fields {
+        match field {
+            PendingField::Input {
+                name,
+                input,
+                optional,
+                ..
+            } => {
+                let value = input.read(cx).value().to_string();
+                if !value.trim().is_empty() {
+                    preview_values.insert(name.clone(), value);
+                } else if *optional {
+                    preview_values.insert(name.clone(), String::new());
+                }
+            }
+            PendingField::Textarea {
+                name,
+                input,
+                optional,
+                ..
+            } => {
+                let value = input.read(cx).value().to_string();
+                if !value.trim().is_empty() {
+                    preview_values.insert(name.clone(), value);
+                } else if *optional {
+                    preview_values.insert(name.clone(), String::new());
+                }
+            }
+            PendingField::Select { .. } => {}
+        }
+    }
+    let preview_source = expand(&form.template, &form.preview_vars);
+    let preview = build_preview(&preview_source, &preview_values);
+    let (missing_fg, missing_bg) = if form.missing_inputs.is_empty() {
+        (ui.p.warning(), ui.p.warning_tint())
+    } else {
+        (ui.p.danger(), ui.p.danger_tint())
+    };
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = preview
+        .missing_ranges
+        .iter()
+        .cloned()
+        .map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    color: Some(missing_fg.into()),
+                    background_color: Some(missing_bg.into()),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )
+        })
+        .chain(preview.runtime_ranges.iter().cloned().map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    color: Some(ui.p.primary().into()),
+                    background_color: Some(ui.p.primary_tint().into()),
+                    ..Default::default()
+                },
+            )
+        }))
+        .collect();
+    highlights.sort_by_key(|(range, _)| range.start);
+
+    let preview_block = div()
+        .mt(px(4.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(ui.micro(labels.preview_title).text_color(ui.p.muted()))
+                .when(!preview.missing_ranges.is_empty(), |d| {
+                    d.child(
+                        ui.micro(labels.missing_required_hint)
+                            .text_color(missing_fg),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("quick-form-preview")
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(ui.p.border())
+                .bg(ui.p.surface())
+                .p(px(8.))
+                .text_size(px(TEXT_SMALL))
+                .line_height(px(18.))
+                .text_color(ui.p.text())
+                .child(StyledText::new(preview.text).with_highlights(highlights)),
+        );
 
     let mut body = div().p(px(14.)).flex().flex_col().gap(px(8.));
     for (i, field) in form.fields.iter().enumerate() {
@@ -281,8 +415,12 @@ pub fn form_overlay(
     };
 
     let cancel_focus = this.focus.get("form-cancel", cx);
+    let insert_focus = is_direct_send.then(|| this.focus.get("form-insert-composer", cx));
     let go_focus = this.focus.get("form-go", cx);
     tab_order.push(cancel_focus.clone());
+    if let Some(focus) = &insert_focus {
+        tab_order.push(focus.clone());
+    }
     tab_order.push(go_focus.clone());
 
     Some(
@@ -351,7 +489,16 @@ pub fn form_overlay(
                 ui.modal_shell(
                     "quick-fields",
                     viewport,
-                    (if has_multiline { 440.0 } else { 380.0 }, 560.0),
+                    (
+                        if has_multiline {
+                            480.0
+                        } else if is_direct_send {
+                            460.0
+                        } else {
+                            420.0
+                        },
+                        560.0,
+                    ),
                     div()
                         .flex()
                         .flex_col()
@@ -360,13 +507,29 @@ pub fn form_overlay(
                         .py(px(12.))
                         .border_b_1()
                         .border_color(ui.p.border())
-                        .child(ui.title_md(header).truncate())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(ui.title_md(header).truncate())
+                                .when(is_direct_send, |d| {
+                                    d.child(div().flex_none().child(badge(
+                                        ui,
+                                        ui.l.t("ui.quick_badge_send"),
+                                        ui.p.warning(),
+                                        ui.p.warning_tint(),
+                                    )))
+                                }),
+                        )
                         .when(!form.title.trim().is_empty(), |d| {
                             d.child(ui.micro(labels.title).text_color(ui.p.muted()))
                         }),
-                    body,
+                    body.child(preview_block),
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_end()
                         .gap(px(8.))
@@ -378,9 +541,26 @@ pub fn form_overlay(
                             ui.btn_secondary("form-cancel", labels.cancel, cancel_focus)
                                 .on_activate(cx, |this, w, cx| this.close_quick_form(w, cx)),
                         )
+                        .when_some(insert_focus, |d, focus| {
+                            d.child(
+                                ui.btn_secondary(
+                                    "form-insert-composer",
+                                    labels.insert_action,
+                                    focus,
+                                )
+                                .on_activate(cx, |this, w, cx| {
+                                    this.submit_quick_form_to_composer(w, cx)
+                                }),
+                            )
+                        })
                         .child(
-                            ui.btn_primary("form-go", labels.continue_label, None, go_focus)
-                                .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
+                            ui.btn_primary(
+                                "form-go",
+                                labels.primary_action(delivery),
+                                None,
+                                go_focus,
+                            )
+                            .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
                         ),
                 ),
             )
@@ -427,6 +607,19 @@ impl PromptLens {
     }
 
     pub fn submit_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_quick_form_with_mode(false, window, cx);
+    }
+
+    fn submit_quick_form_to_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_quick_form_with_mode(true, window, cx);
+    }
+
+    fn submit_quick_form_with_mode(
+        &mut self,
+        force_composer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = &mut self.quick_form else {
             return;
         };
@@ -475,7 +668,14 @@ impl PromptLens {
             return;
         }
         if let Some(form) = self.quick_form.take() {
-            self.run_quick_with_form(&form.id, form.append, &form.values, window, cx);
+            self.run_quick_with_form_delivery(
+                &form.id,
+                form.append,
+                &form.values,
+                force_composer,
+                window,
+                cx,
+            );
             self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
@@ -504,6 +704,18 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_quick_with_form_delivery(id, append, values, false, window, cx);
+    }
+
+    fn run_quick_with_form_delivery(
+        &mut self,
+        id: &str,
+        append: bool,
+        values: &FormValues,
+        force_composer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(prompt) = self.st.read(cx).find_quick(id) else {
             return;
         };
@@ -519,7 +731,10 @@ impl PromptLens {
         if values.is_empty() {
             let fields = form_fields(&prompt.text);
             if !fields.is_empty() {
-                let lang = self.st.read(cx).lang;
+                let (lang, effective_append, preview_vars) = {
+                    let s = self.st.read(cx);
+                    (s.lang, append || s.append_mode, s.quick_preview_vars())
+                };
                 let labels = form_labels(lang);
                 let select_total = fields
                     .iter()
@@ -533,10 +748,14 @@ impl PromptLens {
                 let mut form = PendingForm {
                     id: id.to_owned(),
                     title: prompt.title.clone(),
-                    append,
+                    template: prompt.text.clone(),
+                    preview_vars,
+                    delivery_mode: prompt.delivery_mode,
+                    append: effective_append,
                     fields: vec![],
                     values: FormValues::new(),
                     missing_inputs: std::collections::BTreeSet::new(),
+                    _subs: vec![],
                 };
                 for field in fields {
                     match field {
@@ -555,6 +774,7 @@ impl PromptLens {
                         }) =>
                         {
                             let has_default = default.is_some();
+                            let field_name = name.clone();
                             if multiline {
                                 let input = cx.new(|cx| {
                                     let state = TextareaState::new(window, cx)
@@ -565,6 +785,18 @@ impl PromptLens {
                                         None => state,
                                     }
                                 });
+                                form._subs.push(cx.subscribe_in(
+                                    &input,
+                                    window,
+                                    move |this, _, event: &InputEvent, _window, cx| {
+                                        if matches!(event, InputEvent::Change) {
+                                            if let Some(form) = &mut this.quick_form {
+                                                form.missing_inputs.remove(&field_name);
+                                            }
+                                            cx.notify();
+                                        }
+                                    },
+                                ));
                                 form.fields.push(PendingField::Textarea {
                                     name,
                                     input,
@@ -580,6 +812,18 @@ impl PromptLens {
                                         None => state,
                                     }
                                 });
+                                form._subs.push(cx.subscribe_in(
+                                    &input,
+                                    window,
+                                    move |this, _, event: &InputEvent, _window, cx| {
+                                        if matches!(event, InputEvent::Change) {
+                                            if let Some(form) = &mut this.quick_form {
+                                                form.missing_inputs.remove(&field_name);
+                                            }
+                                            cx.notify();
+                                        }
+                                    },
+                                ));
                                 form.fields.push(PendingField::Input {
                                     name,
                                     input,
@@ -588,14 +832,20 @@ impl PromptLens {
                                 });
                             }
                         }
-                        FormField::Select { key, options } if !form.values.contains_key(&key) => {
+                        FormField::Select {
+                            key,
+                            label: custom_label,
+                            options,
+                        } if !form.values.contains_key(&key) => {
                             select_seen += 1;
-                            let label = if select_total > 1 {
-                                L(lang)
-                                    .f("ui.quick_choice_group", &[("n", &select_seen.to_string())])
-                            } else {
-                                labels.select_hint.to_string()
-                            };
+                            let label = select_group_label(
+                                lang,
+                                &prompt.text,
+                                &key,
+                                custom_label,
+                                select_total,
+                                select_seen,
+                            );
                             form.values.insert(key.clone(), options[0].clone());
                             form.fields.push(PendingField::Select {
                                 key,
@@ -628,8 +878,15 @@ impl PromptLens {
             let s = self.st.read(cx);
             (s.quick_vars(&prompt.text, cx), s.append_mode)
         };
-        let append = append || append_mode;
+        let append = if force_composer {
+            false
+        } else {
+            append || append_mode
+        };
         let mut run = run_quick(&prompt, &vars);
+        if force_composer {
+            run.mode = DeliveryMode::Insert;
+        }
         // Text entered into a field must never trigger a second clipboard expansion.
         if !values.is_empty() {
             run.text = resolve_form(&run.text, values);
@@ -2019,7 +2276,6 @@ pub fn render(
 
     let empty = !filtering && prompts.is_empty() && folders.is_empty();
     let filtered_empty = filtering && sections.is_empty();
-    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .id("quick-scroll")
         .track_scroll(&this.quick_scroll)
@@ -2032,9 +2288,6 @@ pub fn render(
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("ui.quick_title")))
         .child(ui.body_sm(ui.l.t("ui.quick_sub")))
-        .when(unconfigured, |d| {
-            d.child(setup_card(this, ui, s, "quick", cx))
-        })
         .children(slots_bar(this, ui, s, true, None, cx))
         .child(toolbar)
         .children(
@@ -2169,5 +2422,77 @@ mod tests {
     fn slot_label_uses_the_first_non_empty_line() {
         assert_eq!(first_line("\n  Revisar PR  \nresto", 40), "Revisar PR");
         assert_eq!(first_line("abcdefghij", 4), "abcd…");
+    }
+
+    #[test]
+    fn select_group_label_prefers_custom_label_and_hints_multiple_legacy_groups() {
+        use crate::i18n::Lang;
+
+        let named = select_group_label(
+            Lang::En,
+            "Review {{select:Focus=Regression,Performance}}",
+            "Focus=Regression,Performance",
+            Some("Focus".into()),
+            1,
+            1,
+        );
+        assert_eq!(named, "Focus");
+
+        let single_legacy = select_group_label(
+            Lang::En,
+            "Priority: {{select:High,Low}}",
+            "High,Low",
+            None,
+            1,
+            1,
+        );
+        assert_eq!(single_legacy, "Choose an option");
+
+        let multi_legacy = select_group_label(
+            Lang::PtBr,
+            "Prioridade: {{select:Alta,Baixa}}\nTom: {{select:Direto,Didático}}",
+            "Direto,Didático",
+            None,
+            2,
+            2,
+        );
+        assert_eq!(multi_legacy, "Opções 2 · Tom");
+
+        let multi_bare =
+            select_group_label(Lang::En, "{{select:A,B}} {{select:C,D}}", "C,D", None, 2, 2);
+        assert_eq!(multi_bare, "Options 2");
+    }
+
+    #[test]
+    fn delivery_cta_labels_align_with_plan_delivery() {
+        use crate::i18n::Lang;
+
+        let en = form_labels(Lang::En);
+        let pt = form_labels(Lang::PtBr);
+
+        assert_eq!(
+            en.primary_action(form_delivery(DeliveryMode::Send, false)),
+            "Send directly"
+        );
+        assert_eq!(
+            pt.primary_action(form_delivery(DeliveryMode::Send, false)),
+            "Enviar direto"
+        );
+        assert_eq!(
+            en.primary_action(form_delivery(DeliveryMode::Send, true)),
+            "Append to draft"
+        );
+        assert_eq!(
+            pt.primary_action(form_delivery(DeliveryMode::Send, true)),
+            "Anexar ao rascunho"
+        );
+        assert_eq!(
+            en.primary_action(form_delivery(DeliveryMode::Insert, false)),
+            "Insert in composer"
+        );
+        assert_eq!(
+            pt.primary_action(form_delivery(DeliveryMode::Insert, false)),
+            "Inserir no composer"
+        );
     }
 }

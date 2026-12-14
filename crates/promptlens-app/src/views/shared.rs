@@ -756,7 +756,7 @@ pub fn paste_recovery_banner(
                             ui.l.t("ui.copy"),
                             this.focus.get("copy-paste-recovery", cx),
                         )
-                        .on_activate(cx, |this, _window, cx| this.copy_delivery(cx)),
+                        .on_activate(cx, |this, window, cx| this.copy_delivery(window, cx)),
                     ),
             )
             .into_any_element(),
@@ -1200,7 +1200,7 @@ pub fn result_card(
         return div().into_any_element();
     };
     let parsed = this.cached_markdown(&result.text);
-    let long = parsed.is_long;
+    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
     let head = div()
         .flex()
         .items_center()
@@ -1274,6 +1274,7 @@ pub fn result_card(
         .flex_col()
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .gap(px(8.))
         .child(head)
         .child(
@@ -1281,7 +1282,9 @@ pub fn result_card(
                 .id("result-scroll")
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.result_scroll)
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(p.border())
@@ -1289,7 +1292,7 @@ pub fn result_card(
                 .p(px(14.))
                 .child(body),
         )
-        .when(long && !this.editing_draft, |d| d.child(ui.scroll_hint()))
+        .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
         .into_any_element()
 }
 
@@ -1667,7 +1670,7 @@ pub fn delivery_bar(
             )
             .flex_none()
             .when(enabled, |d| {
-                d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))
+                d.on_activate(cx, |this, window, cx| this.copy_delivery(window, cx))
             }),
         )
         .child(
@@ -1686,7 +1689,7 @@ pub fn delivery_bar(
 }
 
 /// Cartão inline de configuração inicial quando nenhum provedor de IA está ativo.
-/// Compartilhado entre Modo Flutuante, aba Melhorar e aba Quick Prompts.
+/// Compartilhado entre Modo Flutuante e aba Melhorar.
 pub fn setup_card(
     this: &PromptLens,
     ui: &Ui,
