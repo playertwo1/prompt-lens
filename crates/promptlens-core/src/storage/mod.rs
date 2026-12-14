@@ -15,9 +15,8 @@ pub mod sync;
 use crate::context::secrets::contains_secret;
 use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
-use crate::providers::ModelInfo;
-use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt, sanitize_library};
-use crate::rules::{Rule, Structure, project_scope, sanitize_rules, sanitize_structures};
+use crate::quick::{QuickLibrary, sanitize_library};
+use crate::rules::{Rule, Structure, sanitize_rules, sanitize_structures};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -482,18 +481,6 @@ struct ProjectFiltersFile {
     filters: BTreeMap<String, ProjectFilters>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogEntry {
-    pub fetched_ms: i64,
-    pub models: Vec<ModelInfo>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-struct CatalogFile {
-    catalogs: BTreeMap<String, CatalogEntry>,
-}
-
 // ---------------------------------------------------------------------------
 // Storage
 // ---------------------------------------------------------------------------
@@ -637,24 +624,6 @@ impl Storage {
         self.save_rules_unlocked(rules)
     }
 
-    /// Cadastra uma regra. `project = None` = global; `Some(pasta)` = só nesse projeto
-    /// (indexada pelo caminho canônico).
-    pub fn add_rule(&self, text: &str, project: Option<&Path>) -> Result<Rule> {
-        let _guard = self.lock_json();
-        let rule = Rule {
-            id: new_id(),
-            text: text.to_string(),
-            scope: project
-                .map(|p| project_scope(&canonical_project_key(p)))
-                .unwrap_or_default(),
-            enabled: true,
-        };
-        let mut all = self.rules_unlocked()?;
-        all.push(rule.clone());
-        self.save_rules_unlocked(all)?;
-        Ok(rule)
-    }
-
     // --- estruturas personalizadas ---------------------------------------------------------
 
     fn structures_unlocked(&self) -> Result<Vec<Structure>> {
@@ -701,44 +670,6 @@ impl Storage {
     pub fn save_quick(&self, lib: QuickLibrary) -> Result<()> {
         let _guard = self.lock_json();
         self.save_quick_unlocked(lib)
-    }
-
-    pub fn quick_prompts(&self) -> Result<Vec<QuickPrompt>> {
-        Ok(self.quick()?.prompts)
-    }
-
-    pub fn quick_folders(&self) -> Result<Vec<QuickFolder>> {
-        Ok(self.quick()?.folders)
-    }
-
-    pub fn delete_quick_prompt(&self, id: &str) -> Result<bool> {
-        let _guard = self.lock_json();
-        let mut lib = self.quick_unlocked()?;
-        let before = lib.prompts.len();
-        lib.prompts.retain(|p| p.id != id);
-        let removed = lib.prompts.len() != before;
-        self.save_quick_unlocked(lib)?;
-        Ok(removed)
-    }
-
-    /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
-    pub fn delete_quick_folder(&self, id: &str) -> Result<bool> {
-        let _guard = self.lock_json();
-        let mut lib = self.quick_unlocked()?;
-        let before = lib.folders.len();
-        lib.folders.retain(|f| f.id != id);
-        let removed = lib.folders.len() != before;
-        let now = now_ms();
-        for p in lib
-            .prompts
-            .iter_mut()
-            .filter(|p| p.folder_id.as_deref() == Some(id))
-        {
-            p.folder_id = None;
-            p.updated_at = now;
-        }
-        self.save_quick_unlocked(lib)?;
-        Ok(removed)
     }
 
     // --- projetos recentes e fixados -------------------------------------------------------
@@ -828,20 +759,6 @@ impl Storage {
             .filters)
     }
 
-    pub fn project_filters(&self, project: &Path) -> Result<ProjectFilters> {
-        let key = canonical_project_key(project);
-        self.project_filters_by_key(&key)
-    }
-
-    pub fn project_filters_by_key(&self, key: &str) -> Result<ProjectFilters> {
-        Ok(self.all_project_filters()?.remove(key).unwrap_or_default())
-    }
-
-    pub fn save_project_filters(&self, project: &Path, filters: ProjectFilters) -> Result<()> {
-        let key = canonical_project_key(project);
-        self.save_project_filters_by_key(&key, filters)
-    }
-
     pub fn save_project_filters_by_key(&self, key: &str, filters: ProjectFilters) -> Result<()> {
         let _guard = self.lock_json();
         let clean = sanitize_project_filters(filters);
@@ -854,7 +771,7 @@ impl Storage {
         self.save_json("project_filters.json", &file, None)
     }
 
-    // --- telemetria e catálogo de modelos --------------------------------------------------
+    // --- telemetria ------------------------------------------------------------------------
 
     pub fn telemetry(&self) -> Result<Telemetry> {
         self.load_json("telemetry.json")
@@ -864,34 +781,13 @@ impl Storage {
         let _guard = self.lock_json();
         self.save_json("telemetry.json", t, None)
     }
-
-    pub fn catalog(&self, profile_id: &str) -> Result<Option<CatalogEntry>> {
-        Ok(self
-            .load_json::<CatalogFile>("catalog.json")?
-            .catalogs
-            .get(profile_id)
-            .cloned())
-    }
-
-    pub fn save_catalog(&self, profile_id: &str, models: Vec<ModelInfo>) -> Result<()> {
-        let _guard = self.lock_json();
-        let mut file = self.load_json::<CatalogFile>("catalog.json")?;
-        file.catalogs.insert(
-            profile_id.to_string(),
-            CatalogEntry {
-                fetched_ms: now_ms(),
-                models,
-            },
-        );
-        self.save_json("catalog.json", &file, None)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::presets::Profile;
-    use crate::rules::{Structure, applicable_rules};
+    use crate::rules::{Structure, applicable_rules, project_scope};
 
     fn store() -> (tempfile::TempDir, Storage) {
         let dir = tempfile::tempdir().unwrap();
@@ -1049,9 +945,27 @@ mod tests {
         let (d, s) = store();
         let app = project(&d, "app");
         let other = project(&d, "other");
-        s.add_rule("use pnpm", None).unwrap();
-        s.add_rule("only app", Some(&app)).unwrap();
-        s.add_rule("only other", Some(&other)).unwrap();
+        s.save_rules(vec![
+            Rule {
+                id: new_id(),
+                text: "use pnpm".into(),
+                scope: String::new(),
+                enabled: true,
+            },
+            Rule {
+                id: new_id(),
+                text: "only app".into(),
+                scope: project_scope(&canonical_project_key(&app)),
+                enabled: true,
+            },
+            Rule {
+                id: new_id(),
+                text: "only other".into(),
+                scope: project_scope(&canonical_project_key(&other)),
+                enabled: true,
+            },
+        ])
+        .unwrap();
         let active = |ws: &str, proj: Option<&Path>| {
             let key = proj.map(canonical_project_key);
             applicable_rules(&s.rules().unwrap(), ws, key.as_deref())
@@ -1073,8 +987,12 @@ mod tests {
     #[test]
     fn disabled_rules_do_not_apply() {
         let (_d, s) = store();
-        let mut r = s.add_rule("off", None).unwrap();
-        r.enabled = false;
+        let r = Rule {
+            id: new_id(),
+            text: "off".into(),
+            scope: String::new(),
+            enabled: false,
+        };
         s.save_rules(vec![r]).unwrap();
         assert!(applicable_rules(&s.rules().unwrap(), "ws", None).is_empty());
     }
@@ -1158,24 +1076,12 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_and_catalog_persist() {
+    fn telemetry_persists() {
         let (_d, s) = store();
         let mut t = Telemetry::default();
         t.record("a", 120, None);
         s.save_telemetry(&t).unwrap();
         assert_eq!(s.telemetry().unwrap(), t);
-        assert!(s.catalog("a").unwrap().is_none());
-        s.save_catalog(
-            "a",
-            vec![ModelInfo {
-                id: "m1".into(),
-                name: "m1".into(),
-            }],
-        )
-        .unwrap();
-        let c = s.catalog("a").unwrap().unwrap();
-        assert_eq!(c.models[0].id, "m1");
-        assert!(c.fetched_ms > 0);
     }
 
     #[test]
@@ -1205,7 +1111,7 @@ mod tests {
         lib.prompts.push(c);
         assign_slot(&mut lib.prompts, "c", Some(4), 2);
         s.save_quick(lib).unwrap();
-        let prompts = s.quick_prompts().unwrap();
+        let prompts = s.quick().unwrap().prompts;
         let slots = resolve_slots(&prompts, Some("c:/app"));
         assert_eq!(slots[3].unwrap().id, "c");
         assert_eq!(slots[4].unwrap().id, "b");
@@ -1217,16 +1123,6 @@ mod tests {
                 .pin_slot
                 .is_none()
         );
-        // excluir a pasta preserva os snippets
-        assert!(s.delete_quick_folder("f").unwrap());
-        assert_eq!(s.quick_prompts().unwrap().len(), 3);
-        assert!(
-            s.quick_prompts()
-                .unwrap()
-                .iter()
-                .all(|p| p.folder_id.is_none())
-        );
-        assert!(s.delete_quick_prompt("c").unwrap() && !s.delete_quick_prompt("c").unwrap());
     }
 
     #[test]
@@ -1355,7 +1251,8 @@ mod tests {
     fn project_filters_roundtrip_and_canonical_key() {
         let (dir, s) = store();
         let proj = project(&dir, "my-repo");
-        assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
+        let key = canonical_project_key(&proj);
+        assert!(s.all_project_filters().unwrap().is_empty());
 
         let filters = ProjectFilters {
             always_include: vec![
@@ -1372,9 +1269,13 @@ mod tests {
             ],
             use_default_excludes: false,
         };
-        s.save_project_filters(&proj, filters).unwrap();
+        s.save_project_filters_by_key(&key, filters).unwrap();
 
-        let loaded = s.project_filters(&proj).unwrap();
+        let loaded = s
+            .all_project_filters()
+            .unwrap()
+            .remove(&key)
+            .expect("filters persisted under canonical project key");
         assert_eq!(
             loaded,
             ProjectFilters {
@@ -1388,10 +1289,9 @@ mod tests {
         assert!(!proj.join("project_filters.json").exists());
 
         // Resetting to defaults removes the key from project_filters.json
-        s.save_project_filters(&proj, ProjectFilters::default())
+        s.save_project_filters_by_key(&key, ProjectFilters::default())
             .unwrap();
         assert!(s.all_project_filters().unwrap().is_empty());
-        assert_eq!(s.project_filters(&proj).unwrap(), ProjectFilters::default());
     }
 
     #[test]
@@ -1469,23 +1369,6 @@ mod tests {
         let per_thread = 5usize;
         let barrier = Arc::new(std::sync::Barrier::new(threads));
 
-        // Pre-seed quick prompts so each thread concurrently deletes its own subset via RMW.
-        let mut initial_quick = QuickLibrary::default();
-        for t in 0..threads {
-            for i in 0..per_thread {
-                initial_quick.prompts.push(QuickPrompt::new(
-                    format!("qp-{t}-{i}"),
-                    format!("Title {t}-{i}"),
-                    format!("Body {t}-{i}"),
-                    1,
-                ));
-            }
-        }
-        initial_quick
-            .prompts
-            .push(QuickPrompt::new("qp-keep", "Keep", "Survivor", 1));
-        storage.save_quick(initial_quick).unwrap();
-
         // Pre-create project dirs so touch_project_at canonicalizes real paths.
         let project_dirs: Vec<PathBuf> = (0..threads)
             .map(|t| project(&dir, &format!("proj-{t}")))
@@ -1498,31 +1381,20 @@ mod tests {
                 let proj_dir = project_dirs[t].clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    for i in 0..per_thread {
-                        storage.add_rule(&format!("rule-{t}-{i}"), None).unwrap();
-                        assert!(storage.delete_quick_prompt(&format!("qp-{t}-{i}")).unwrap());
-                    }
                     storage
                         .touch_project_at(&proj_dir, 1_000 + t as i64)
                         .unwrap();
-                    storage
-                        .save_project_filters_by_key(
-                            &format!("key-{t}"),
-                            ProjectFilters {
-                                always_include: vec![format!("file-{t}.rs")],
-                                ..ProjectFilters::default()
-                            },
-                        )
-                        .unwrap();
-                    storage
-                        .save_catalog(
-                            &format!("prof-{t}"),
-                            vec![ModelInfo {
-                                id: format!("m-{t}"),
-                                name: format!("m-{t}"),
-                            }],
-                        )
-                        .unwrap();
+                    for i in 0..per_thread {
+                        storage
+                            .save_project_filters_by_key(
+                                &format!("key-{t}-{i}"),
+                                ProjectFilters {
+                                    always_include: vec![format!("file-{t}-{i}.rs")],
+                                    ..ProjectFilters::default()
+                                },
+                            )
+                            .unwrap();
+                    }
                 })
             })
             .collect();
@@ -1531,15 +1403,11 @@ mod tests {
             h.join().unwrap();
         }
 
-        assert_eq!(storage.rules().unwrap().len(), threads * per_thread);
-        let remaining_quick = storage.quick_prompts().unwrap();
-        assert_eq!(remaining_quick.len(), 1);
-        assert_eq!(remaining_quick[0].id, "qp-keep");
         assert_eq!(storage.projects().unwrap().len(), threads);
-        assert_eq!(storage.all_project_filters().unwrap().len(), threads);
-        for t in 0..threads {
-            assert!(storage.catalog(&format!("prof-{t}")).unwrap().is_some());
-        }
+        assert_eq!(
+            storage.all_project_filters().unwrap().len(),
+            threads * per_thread
+        );
 
         let leftovers: Vec<String> = std::fs::read_dir(storage.dir())
             .unwrap()
