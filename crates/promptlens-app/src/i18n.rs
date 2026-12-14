@@ -308,11 +308,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.fallback_log", "Fallback Log", "Fallback Log"),
     ("ui.fallback_hop_one", "1 troca", "1 hop"),
     ("ui.fallback_hops", "{count} trocas", "{count} hops"),
-    (
-        "ui.fallback_line",
-        "{from} ({reason}) → Alternado automaticamente para {to}",
-        "{from} ({reason}) → Switched automatically to {to}",
-    ),
     ("ui.max_tokens_label", "Máximo de tokens", "Max tokens"),
     (
         "ui.max_tokens_hint",
