@@ -2933,6 +2933,333 @@ fn git_diff_with_mask_preslices_oversized_chunks_without_leaking_or_splitting_ke
     assert!(diff.masked >= 2, "expected top secret + private key masked");
 }
 
+// ---------------------------------------------------------------------------
+// Personal skills TTL cache & precompiled scoped rule globs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn personal_skills_are_cached_within_ttl_and_invalidated_by_clear_cache() {
+    let proj = TempDir::new("personal_cache_proj");
+    proj.write("src/main.rs", "fn main() {}\n");
+
+    let home = TempDir::new("personal_cache_home");
+    home.write(
+        ".claude/skills/deploy/SKILL.md",
+        &format!(
+            "---\nname: deploy\ndescription: Initial deploy token {FAKE_OPENAI}\n---\nRun deploy.\n"
+        ),
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&proj.0, "plan release", Level::Basic);
+    req.options.allow_personal_skills = true;
+    req.options.mask_secrets = true;
+
+    ecosystem::with_test_home(Some(&home.0), || {
+        let first = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let first_skill = first
+            .capabilities
+            .iter()
+            .find(|c| c.name == "deploy" && c.personal)
+            .expect("personal deploy skill discovered");
+        assert!(
+            first_skill.description.contains("Initial deploy"),
+            "got {:?}",
+            first_skill.description
+        );
+        assert!(!first_skill.description.contains(FAKE_OPENAI));
+        assert!(first.secrets_masked >= 1);
+
+        // Modify the skill on disk while the TTL cache entry is still warm.
+        home.write(
+            ".claude/skills/deploy/SKILL.md",
+            "---\nname: deploy\ndescription: Updated deploy without secrets\n---\nRun deploy v2.\n",
+        );
+
+        let second = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let second_skill = second
+            .capabilities
+            .iter()
+            .find(|c| c.name == "deploy" && c.personal)
+            .expect("cached personal deploy skill");
+        assert_eq!(second_skill.description, first_skill.description);
+        assert_eq!(second.secrets_masked, first.secrets_masked);
+
+        // Clearing the cache forces a fresh home directory scan.
+        engine.clear_cache();
+        let third = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let third_skill = third
+            .capabilities
+            .iter()
+            .find(|c| c.name == "deploy" && c.personal)
+            .expect("rescanned personal deploy skill");
+        assert!(
+            third_skill.description.contains("Updated deploy"),
+            "got {:?}",
+            third_skill.description
+        );
+        assert_eq!(third.secrets_masked, 0);
+    });
+}
+
+#[test]
+fn personal_skills_cache_isolates_mask_secrets_and_home_dir_keys() {
+    let proj = TempDir::new("personal_mask_proj");
+    proj.write("src/main.rs", "fn main() {}\n");
+
+    let home_a = TempDir::new("personal_mask_home_a");
+    home_a.write(
+        ".claude/skills/ops/SKILL.md",
+        &format!("---\nname: ops\ndescription: Ops key {FAKE_OPENAI}\n---\nBody.\n"),
+    );
+
+    let home_b = TempDir::new("personal_mask_home_b");
+    home_b.write(
+        ".claude/skills/other/SKILL.md",
+        "---\nname: other\ndescription: Home B skill\n---\nBody.\n",
+    );
+
+    let engine = ContextEngine::new();
+    let mut masked_req = request(&proj.0, "check ops", Level::Basic);
+    masked_req.options.allow_personal_skills = true;
+    masked_req.options.mask_secrets = true;
+
+    let mut unmasked_req = masked_req.clone();
+    unmasked_req.options.mask_secrets = false;
+
+    ecosystem::with_test_home(Some(&home_a.0), || {
+        let masked_a = engine
+            .gather(&masked_req, &CancellationToken::new())
+            .unwrap();
+        let skill_masked = masked_a
+            .capabilities
+            .iter()
+            .find(|c| c.name == "ops")
+            .expect("ops skill");
+        assert!(!skill_masked.description.contains(FAKE_OPENAI));
+        assert!(masked_a.secrets_masked >= 1);
+
+        let unmasked_a = engine
+            .gather(&unmasked_req, &CancellationToken::new())
+            .unwrap();
+        let skill_unmasked = unmasked_a
+            .capabilities
+            .iter()
+            .find(|c| c.name == "ops")
+            .expect("ops skill unmasked");
+        assert!(skill_unmasked.description.contains(FAKE_OPENAI));
+        assert_eq!(unmasked_a.secrets_masked, 0);
+
+        // Switching back to mask_secrets=true must hit the redacted cache entry and never leak.
+        let masked_again = engine
+            .gather(&masked_req, &CancellationToken::new())
+            .unwrap();
+        let skill_masked_again = masked_again
+            .capabilities
+            .iter()
+            .find(|c| c.name == "ops")
+            .expect("ops skill masked again");
+        assert!(!skill_masked_again.description.contains(FAKE_OPENAI));
+        assert_eq!(masked_again.secrets_masked, masked_a.secrets_masked);
+    });
+
+    ecosystem::with_test_home(Some(&home_b.0), || {
+        let block_b = engine
+            .gather(&masked_req, &CancellationToken::new())
+            .unwrap();
+        assert!(block_b.capabilities.iter().any(|c| c.name == "other"));
+        assert!(!block_b.capabilities.iter().any(|c| c.name == "ops"));
+    });
+
+    let cache_len = engine
+        .personal_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    assert_eq!(
+        cache_len, 3,
+        "expected distinct entries for (home_a, true), (home_a, false), (home_b, true)"
+    );
+}
+
+#[test]
+fn personal_skills_cache_respects_static_ttl_and_static_keep_eviction() {
+    let home_a = TempDir::new("personal_ttl_a");
+    home_a.write(
+        ".claude/skills/alpha/SKILL.md",
+        "---\nname: alpha\ndescription: Version 1\n---\nBody.\n",
+    );
+    let home_b = TempDir::new("personal_ttl_b");
+    home_b.write(
+        ".claude/skills/beta/SKILL.md",
+        "---\nname: beta\ndescription: Beta 1\n---\nBody.\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let t0 = Instant::now();
+
+    let a1 = engine
+        .personal_capabilities_at(&home_a.0, true, t0, &cancel)
+        .unwrap();
+    assert_eq!(a1.capabilities[0].description, "Version 1");
+    let _b1 = engine
+        .personal_capabilities_at(&home_b.0, true, t0, &cancel)
+        .unwrap();
+
+    // Update home_a on disk.
+    home_a.write(
+        ".claude/skills/alpha/SKILL.md",
+        "---\nname: alpha\ndescription: Version 2\n---\nBody.\n",
+    );
+
+    // Still within STATIC_TTL -> cache hit.
+    let a2 = engine
+        .personal_capabilities_at(
+            &home_a.0,
+            true,
+            t0 + STATIC_TTL - Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(a2.capabilities[0].description, "Version 1");
+
+    // Past STATIC_TTL -> rescan home_a, while home_b (< STATIC_KEEP) remains retained.
+    let a3 = engine
+        .personal_capabilities_at(
+            &home_a.0,
+            true,
+            t0 + STATIC_TTL + Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(a3.capabilities[0].description, "Version 2");
+    assert!(
+        engine
+            .personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(home_b.0.clone(), true))
+    );
+
+    // Past STATIC_KEEP -> home_b entry is evicted.
+    let _a4 = engine
+        .personal_capabilities_at(
+            &home_a.0,
+            true,
+            t0 + STATIC_KEEP + Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+    assert!(
+        !engine
+            .personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(home_b.0.clone(), true))
+    );
+}
+
+#[test]
+fn scoped_rules_use_precompiled_globs_ignore_invalid_and_cap_at_max_matches() {
+    let d = TempDir::new("precompiled_scoped_rules");
+    d.write(
+        "src/auth/login.rs",
+        "pub fn verify_login_token() { /* login */ }\n",
+    );
+    d.write("web/app.ts", "export const app = 1;\n");
+    d.write(
+        ".claude/rules/01-valid.md",
+        "---\nglobs:\n  - src/**/*.rs\n---\nRule 1 body\n",
+    );
+    d.write(
+        ".claude/rules/02-mixed.md",
+        "---\nglobs:\n  - \"[unclosed\"\n  - src/**/*.rs\n---\nRule 2 body\n",
+    );
+    d.write(
+        ".claude/rules/03-invalid-only.md",
+        "---\nglobs:\n  - \"[unclosed\"\n---\nRule 3 invalid\n",
+    );
+    d.write(
+        ".claude/rules/04-rust.md",
+        "---\nglobs: [\"src/**/*.rs\"]\n---\nRule 4 body\n",
+    );
+    d.write(
+        ".claude/rules/05-rust.md",
+        "---\nglobs: [\"src/**/*.rs\"]\n---\nRule 5 body\n",
+    );
+    d.write(
+        ".claude/rules/06-rust-over-limit.md",
+        "---\nglobs: [\"src/**/*.rs\"]\n---\nRule 6 body\n",
+    );
+    d.write(
+        ".claude/rules/07-web-only.md",
+        "---\nglobs: [\"web/**/*.ts\"]\n---\nRule 7 web\n",
+    );
+
+    let known = files::walk_files(
+        &d.0,
+        files::MAX_WALK_FILES,
+        files::MAX_WALK_DEPTH,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let rules = instructions::read_project_rules_with_mask(
+        &d.0,
+        &known,
+        &[],
+        RULES_BUDGET,
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+
+    let rs_matches =
+        instructions::match_scoped_rules(&rules.scoped, &["src/auth/login.rs".to_string()]);
+    let rs_paths: Vec<&str> = rs_matches.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(rs_paths.len(), instructions::MAX_SCOPED_MATCHES);
+    assert_eq!(
+        rs_paths,
+        vec![
+            ".claude/rules/01-valid.md",
+            ".claude/rules/02-mixed.md",
+            ".claude/rules/04-rust.md",
+            ".claude/rules/05-rust.md",
+        ]
+    );
+
+    let ts_matches = instructions::match_scoped_rules(&rules.scoped, &["web/app.ts".to_string()]);
+    let ts_paths: Vec<&str> = ts_matches.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(ts_paths, vec![".claude/rules/07-web-only.md"]);
+
+    // End-to-end warm Deep gather reuses cached Static.scoped precompiled matchers.
+    let engine = ContextEngine::new();
+    let req = request(
+        &d.0,
+        "fix verify_login_token in `src/auth/login.rs`",
+        Level::Deep,
+    );
+    for pass in 0..2 {
+        let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let scoped_ids: Vec<&str> = block
+            .items
+            .iter()
+            .filter(|i| i.note.as_deref() == Some("path-scoped rule"))
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(
+            scoped_ids,
+            vec![
+                "rules:.claude/rules/01-valid.md",
+                "rules:.claude/rules/02-mixed.md",
+                "rules:.claude/rules/04-rust.md",
+                "rules:.claude/rules/05-rust.md",
+            ],
+            "pass {pass}"
+        );
+    }
+}
+
 #[test]
 fn concurrent_warm_refreshes_do_not_block_on_trigram_read_lock() {
     let d = TempDir::new("concurrent_warm_rwlock");
