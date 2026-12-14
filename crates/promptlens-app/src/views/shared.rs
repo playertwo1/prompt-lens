@@ -1257,17 +1257,19 @@ pub fn result_card(
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(
-                    ui.btn_ghost(
-                        "undo",
-                        format!("↶ {}", ui.l.t("ui.undo")),
-                        this.focus.get("undo", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.editing_draft = false;
-                        this.st.update(cx, |s, cx| s.undo(cx));
-                    }),
-                )
+                .child({
+                    let can_undo = !s.undo.is_empty();
+                    let undo_label = format!("↶ {}", ui.l.t("ui.undo"));
+                    let undo_focus = this.focus.get("undo", cx);
+                    if can_undo && this.is_armed("undo-discard-draft") {
+                        ui.btn_confirm("undo", undo_label, true, undo_focus)
+                    } else {
+                        ui.btn_ghost_state("undo", undo_label, can_undo, undo_focus)
+                    }
+                    .when(can_undo, |d| {
+                        d.on_activate(cx, |this, _window, cx| this.undo_result(cx))
+                    })
+                })
                 .child(if this.editing_draft {
                     ui.btn_ghost(
                         "edit-draft",
