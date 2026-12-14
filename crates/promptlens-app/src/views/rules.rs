@@ -5,7 +5,9 @@ use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input_state};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, ParentElement, Point, Styled, Window, div, prelude::*, px,
+};
 use gpui_component::input::Textarea;
 use promptlens_core::rules::{Rule, Structure, built_in_structures, project_scope};
 
@@ -30,6 +32,16 @@ impl PromptLens {
             self.notify_rule_needs_project(cx);
             return;
         }
+        if self.is_rule_edit_dirty(cx) && !self.confirm_click("discard-rule-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
         let (text, scoped) = match rule {
             Some(r) => (r.text.clone(), !r.scope.is_empty()),
             None => (String::new(), project_only),
@@ -38,11 +50,30 @@ impl PromptLens {
             id: rule.map(|r| r.id.clone()),
             project_only: scoped,
             error: None,
+            initial_text: text.clone(),
+            initial_project_only: scoped,
         });
         self.inp
             .rule_body
             .update(cx, |i, cx| i.set_value(text, window, cx));
         self.inp.rule_body.update(cx, |i, cx| i.focus(window, cx));
+        self.rules_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    pub fn cancel_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_rule_edit_dirty(cx) && !self.confirm_click("discard-rule-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        self.rule_edit = None;
+        self.refocus(window, cx);
         cx.notify();
     }
 
@@ -82,6 +113,16 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_struct_edit_dirty(cx) && !self.confirm_click("discard-struct-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
         let (label, sections) = match structure {
             Some(s) => (s.label.clone(), s.sections.join("\n")),
             None => (String::new(), String::new()),
@@ -90,6 +131,8 @@ impl PromptLens {
             id: structure.map(|s| s.id.clone()),
             label_error: None,
             sections_error: None,
+            initial_label: label.clone(),
+            initial_sections: sections.clone(),
         });
         self.inp
             .struct_label
@@ -100,6 +143,23 @@ impl PromptLens {
         self.inp
             .struct_label
             .update(cx, |i, cx| i.focus(window, cx));
+        self.rules_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    pub fn cancel_struct_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_struct_edit_dirty(cx) && !self.confirm_click("discard-struct-edit", cx) {
+            let msg = self
+                .st
+                .read(cx)
+                .l()
+                .t("ui.confirm_discard_edit")
+                .to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        self.struct_edit = None;
+        self.refocus(window, cx);
         cx.notify();
     }
 
@@ -341,19 +401,23 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                             .flex()
                             .gap(px(8.))
                             .child(
-                                ui.btn_secondary(
-                                    "rule-cancel",
-                                    ui.l.t("ui.cancel"),
-                                    this.focus.get("rule-cancel", cx),
-                                )
-                                .on_activate(
-                                    cx,
-                                    |this, window, cx| {
-                                        this.rule_edit = None;
-                                        this.refocus(window, cx);
-                                        cx.notify();
-                                    },
-                                ),
+                                if this.is_armed("discard-rule-edit") {
+                                    ui.btn_confirm(
+                                        "rule-cancel",
+                                        ui.l.t("ui.cancel"),
+                                        true,
+                                        this.focus.get("rule-cancel", cx),
+                                    )
+                                } else {
+                                    ui.btn_secondary(
+                                        "rule-cancel",
+                                        ui.l.t("ui.cancel"),
+                                        this.focus.get("rule-cancel", cx),
+                                    )
+                                }
+                                .on_activate(cx, |this, window, cx| {
+                                    this.cancel_rule_edit(window, cx)
+                                }),
                             )
                             .child(
                                 ui.btn_primary(
@@ -401,8 +465,8 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 ],
             ),
         )
-        .child(list)
         .children(editor)
+        .child(list)
         .into_any_element()
 }
 
@@ -568,16 +632,21 @@ fn structures_list(
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        ui.btn_secondary(
-                            "st-cancel",
-                            ui.l.t("ui.cancel"),
-                            this.focus.get("st-cancel", cx),
-                        )
-                        .on_activate(cx, |this, window, cx| {
-                            this.struct_edit = None;
-                            this.refocus(window, cx);
-                            cx.notify();
-                        }),
+                        if this.is_armed("discard-struct-edit") {
+                            ui.btn_confirm(
+                                "st-cancel",
+                                ui.l.t("ui.cancel"),
+                                true,
+                                this.focus.get("st-cancel", cx),
+                            )
+                        } else {
+                            ui.btn_secondary(
+                                "st-cancel",
+                                ui.l.t("ui.cancel"),
+                                this.focus.get("st-cancel", cx),
+                            )
+                        }
+                        .on_activate(cx, |this, window, cx| this.cancel_struct_edit(window, cx)),
                     )
                     .child(
                         ui.btn_primary(
@@ -611,14 +680,15 @@ fn structures_list(
                     .on_activate(cx, |this, window, cx| this.edit_structure(None, window, cx)),
                 ),
         )
-        .child(list)
         .children(editor)
+        .child(list)
         .into_any_element()
 }
 
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     div()
         .id("rules-scroll")
+        .track_scroll(&this.rules_scroll)
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()

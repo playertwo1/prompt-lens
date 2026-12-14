@@ -2,15 +2,18 @@
 
 use crate::app::Pop;
 use crate::app::PromptLens;
-use crate::state::{AppState, HISTORY_PREVIEW_MAX_CHARS, Tab, ago};
-use crate::theme::{RADIUS_SM, TEXT_MICRO};
+use crate::state::{
+    AppState, HISTORY_PREVIEW_MAX_CHARS, HistoryEmptyState, HistoryError, PendingHistoryClear, Tab,
+    ago,
+};
+use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, ListOffset, ListState, ParentElement,
     SharedString, Styled, div, list, prelude::*, px,
 };
 use gpui_component::input::Input;
-use promptlens_core::storage::history::{Entry, EntrySummary};
+use promptlens_core::storage::history::{Entry, EntrySummary, Query};
 
 pub(crate) fn short(text: &str, max: usize) -> String {
     let mut out = String::with_capacity(max.min(text.len()).min(256) + 3);
@@ -76,6 +79,176 @@ fn reveal_history_item(list_state: &ListState, next_ix: usize) {
     }
 }
 
+const HISTORY_SEARCH_MIN_W: f32 = 200.0;
+const HISTORY_FILTER_BUTTON_MAX_W: f32 = 180.0;
+
+fn clear_confirm_key(query: &Query, count: i64) -> String {
+    format!(
+        "h-clear:{}:{}:{}:{}",
+        query.text.as_deref().unwrap_or(""),
+        query.project.as_deref().unwrap_or(""),
+        query.model.as_deref().unwrap_or(""),
+        count
+    )
+}
+
+fn clear_scope_name(query: &Query, none: &str, filtered_label: &str) -> Option<String> {
+    if !query.has_filters() {
+        return None;
+    }
+    if query.text.is_none() && query.model.is_none() && query.project.is_some() {
+        return Some(short(&project_name(&query.project, none), 18));
+    }
+    if query.text.is_none()
+        && query.project.is_none()
+        && let Some(model) = query.model.as_deref()
+    {
+        return Some(short(model, 18));
+    }
+    Some(filtered_label.to_string())
+}
+
+fn clear_armed_label(ui: &Ui, query: &Query, count: i64) -> SharedString {
+    let n = count.to_string();
+    let none = ui.l.t("ui.no_project_short").to_string();
+    let filtered = ui.l.t("ui.history_scope_filtered").to_string();
+    match clear_scope_name(query, &none, &filtered) {
+        None => ui.l.f("ui.confirm_clear_all", &[("n", &n)]).into(),
+        Some(scope) => {
+            ui.l.f("ui.confirm_clear_scoped", &[("scope", &scope), ("n", &n)])
+                .into()
+        }
+    }
+}
+
+fn undo_clear_banner(
+    this: &PromptLens,
+    ui: &Ui,
+    pending: &PendingHistoryClear,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    let n = pending.affected_count.to_string();
+    let msg = if pending.scoped {
+        ui.l.f("ui.history_cleared_filtered", &[("n", &n)])
+    } else {
+        ui.l.f("ui.history_cleared_all", &[("n", &n)])
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.warning())
+        .bg(p.warning_tint())
+        .child(ui.body_sm(msg).text_color(p.text()))
+        .child(
+            ui.btn_secondary(
+                "h-undo-clear",
+                ui.l.t("ui.undo"),
+                this.focus.get("h-undo-clear", cx),
+            )
+            .on_activate(cx, |this, window, cx| {
+                let restored_query = this.st.update(cx, |s, cx| s.undo_pending_history_clear(cx));
+                if let Some(query) = restored_query {
+                    let current = this.inp.history_search.read(cx).value().to_string();
+                    if current != query {
+                        this.inp
+                            .history_search
+                            .update(cx, |i, cx| i.set_value(query, window, cx));
+                    }
+                }
+            }),
+        )
+}
+
+fn empty_state(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    match s.history_empty_state() {
+        HistoryEmptyState::StorageError => {
+            let detail = s.history_error.as_ref().map(|e| e.message().to_string());
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(10.))
+                .p(px(16.))
+                .child(
+                    ui.label(ui.l.t("ui.history_error_title"))
+                        .text_color(p.danger()),
+                )
+                .when_some(detail, |d, msg| {
+                    d.child(ui.micro(msg).text_color(p.text2()))
+                })
+                .child(
+                    ui.btn_secondary("h-retry", ui.l.t("ui.retry"), this.focus.get("h-retry", cx))
+                        .on_activate(cx, |this, _w, cx| {
+                            this.st.update(cx, |s, cx| s.retry_history(cx));
+                        }),
+                )
+                .into_any_element()
+        }
+        HistoryEmptyState::NoFilterMatches => div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(10.))
+            .p(px(16.))
+            .child(
+                ui.body_sm(ui.l.t("ui.history_empty_filtered"))
+                    .text_color(p.text2()),
+            )
+            .child(
+                ui.btn_secondary(
+                    "h-empty-clear-filters",
+                    ui.l.t("ui.clear_filters"),
+                    this.focus.get("h-empty-clear-filters", cx),
+                )
+                .on_activate(cx, |this, window, cx| {
+                    this.inp
+                        .history_search
+                        .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    this.st.update(cx, |s, cx| {
+                        s.history_query.clear();
+                        s.history_project = None;
+                        s.history_model = None;
+                        s.search_history(cx);
+                    });
+                }),
+            )
+            .into_any_element(),
+        HistoryEmptyState::SavingDisabled => div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(10.))
+            .p(px(16.))
+            .child(
+                ui.body_sm(ui.l.t("ui.history_empty_disabled"))
+                    .text_color(p.text2()),
+            )
+            .child(
+                ui.btn_secondary(
+                    "h-open-settings",
+                    ui.l.t("ui.open_settings"),
+                    this.focus.get("h-open-settings", cx),
+                )
+                .on_activate(cx, |this, window, cx| {
+                    this.set_tab(Tab::Settings, window, cx);
+                }),
+            )
+            .into_any_element(),
+        HistoryEmptyState::Empty => div()
+            .p(px(16.))
+            .child(ui.body_sm(ui.l.t("ui.history_empty")))
+            .into_any_element(),
+    }
+}
+
 fn filter_button(
     this: &PromptLens,
     ui: &Ui,
@@ -86,13 +259,14 @@ fn filter_button(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let tip = label.clone();
     div()
         .id(id)
+        .min_w_0()
+        .max_w(px(HISTORY_FILTER_BUTTON_MAX_W))
         .flex()
         .items_center()
         .gap(px(6.))
-        .max_w(px(180.))
-        .min_w_0()
         .px(px(10.))
         .py(px(6.))
         .rounded(px(RADIUS_SM))
@@ -102,6 +276,9 @@ fn filter_button(
         .cursor_pointer()
         .hover(move |d| d.bg(if active { p.primary_tint() } else { p.hover() }))
         .focusable_ring(this.focus.get(id, cx), p)
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .child(ui.label(label).min_w_0().truncate().text_color(if active {
             p.primary()
         } else {
@@ -239,6 +416,42 @@ fn row(
                 _ => {}
             }
         }))
+}
+
+fn load_more_error_row(
+    this: &PromptLens,
+    ui: &Ui,
+    msg: String,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    div().w_full().p(px(10.)).child(
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(6.))
+            .p(px(10.))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.danger())
+            .bg(p.danger_tint())
+            .child(
+                ui.label(ui.l.t("ui.history_load_more_error"))
+                    .text_color(p.danger()),
+            )
+            .child(ui.micro(msg).text_color(p.text2()))
+            .child(
+                ui.btn_secondary(
+                    "h-retry-more",
+                    ui.l.t("ui.retry"),
+                    this.focus.get("h-retry-more", cx),
+                )
+                .on_activate(cx, |this, _w, cx| {
+                    this.st.update(cx, |s, cx| s.retry_history(cx));
+                }),
+            ),
+    )
 }
 
 fn load_more_row(
@@ -386,9 +599,18 @@ pub fn render(
         .as_ref()
         .filter(|e| Some(e.id) == s.history_selected);
     let loading_detail = s.history_selected.is_some() && selected_detail.is_none();
-    let any_filter = !s.history_query.trim().is_empty()
-        || s.history_project.is_some()
-        || s.history_model.is_some();
+    let query = s.current_history_query();
+    let any_filter = query.has_filters();
+    let scoped_count = s.scoped_history_count();
+    let clear_enabled =
+        scoped_count > 0 && !matches!(s.history_error, Some(HistoryError::Search(_)));
+    let clear_key = clear_confirm_key(&query, scoped_count);
+    let clear_label = if any_filter {
+        ui.l.t("ui.clear_filtered")
+    } else {
+        ui.l.t("ui.clear_history")
+    };
+    let clear_armed_text = clear_armed_label(ui, &query, scoped_count);
 
     div()
         .flex_1()
@@ -416,21 +638,25 @@ pub fn render(
                         )
                         .child(
                             ui.micro(
-                                ui.l.f("ui.history_count", &[("n", &s.history_count.to_string())]),
+                                ui.l.f("ui.history_count", &[("n", &scoped_count.to_string())]),
                             )
                             .text_color(p.muted()),
                         )
                         .child(
-                            ui.btn_confirm(
+                            ui.btn_confirm_labeled(
                                 "h-clear",
-                                ui.l.t("ui.clear_history"),
-                                this.is_armed("h-clear"),
+                                clear_label,
+                                clear_armed_text,
+                                this.is_armed(&clear_key),
+                                clear_enabled,
                                 this.focus.get("h-clear", cx),
                             )
-                            .on_activate(cx, |this, _w, cx| {
-                                if this.confirm_click("h-clear", cx) {
-                                    this.st.update(cx, |s, cx| s.clear_history(cx))
-                                }
+                            .when(clear_enabled, |b| {
+                                b.on_activate(cx, move |this, _w, cx| {
+                                    if this.confirm_click(&clear_key, cx) {
+                                        this.st.update(cx, |s, cx| s.clear_history(cx))
+                                    }
+                                })
                             }),
                         ),
                 ),
@@ -440,15 +666,20 @@ pub fn render(
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .min_w_0()
                 .gap(px(10.))
                 .child(
-                    div().flex_1().min_w(px(180.)).child(
-                        ui.field_frame().child(
-                            Input::new(&this.inp.history_search)
-                                .appearance(false)
-                                .bordered(false),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_w(px(HISTORY_SEARCH_MIN_W))
+                        .child(
+                            ui.field_frame().min_w_0().child(
+                                Input::new(&this.inp.history_search)
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
                         ),
-                    ),
                 )
                 .child(filter_button(
                     this,
@@ -475,6 +706,7 @@ pub fn render(
                             ui.l.t("ui.clear_filters"),
                             this.focus.get("f-clear", cx),
                         )
+                        .flex_none()
                         .on_activate(cx, |this, window, cx| {
                             this.inp
                                 .history_search
@@ -489,6 +721,9 @@ pub fn render(
                     )
                 }),
         )
+        .when_some(s.pending_history_clear.as_ref(), |d, pending| {
+            d.child(undo_clear_banner(this, ui, pending, cx))
+        })
         .child(
             div()
                 .flex_1()
@@ -507,11 +742,8 @@ pub fn render(
                                 .id("hist-scroll")
                                 .flex_1()
                                 .min_h_0()
-                                .child(
-                                    div()
-                                        .p(px(16.))
-                                        .child(ui.body_sm(ui.l.t("ui.history_empty"))),
-                                )
+                                .overflow_y_scroll()
+                                .child(empty_state(this, ui, s, cx))
                                 .into_any_element()
                         } else {
                             let view = cx.entity().downgrade();
@@ -532,9 +764,24 @@ pub fn render(
                                             if let Some(entry) = s.history.get(ix) {
                                                 row(this, &list_ui, s, ix, entry, cx)
                                                     .into_any_element()
-                                            } else if ix == s.history.len() && s.history_has_more {
-                                                load_more_row(this, &list_ui, s, cx)
+                                            } else if ix == s.history.len() {
+                                                if !s.history.is_empty()
+                                                    && let Some(HistoryError::LoadMore(msg)) =
+                                                        s.history_error.as_ref()
+                                                {
+                                                    load_more_error_row(
+                                                        this,
+                                                        &list_ui,
+                                                        msg.clone(),
+                                                        cx,
+                                                    )
                                                     .into_any_element()
+                                                } else if s.history_has_more {
+                                                    load_more_row(this, &list_ui, s, cx)
+                                                        .into_any_element()
+                                                } else {
+                                                    div().into_any_element()
+                                                }
                                             } else {
                                                 div().into_any_element()
                                             }
@@ -627,6 +874,40 @@ mod tests {
     }
 
     #[test]
+    fn clear_confirm_key_and_scope_change_with_filters_and_count() {
+        let all = Query::default();
+        let proj = Query {
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        let model = Query {
+            model: Some("gpt-4.1-mini".into()),
+            ..Default::default()
+        };
+        let both = Query {
+            text: Some("login".into()),
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+
+        assert_ne!(clear_confirm_key(&all, 5), clear_confirm_key(&proj, 5));
+        assert_ne!(clear_confirm_key(&proj, 5), clear_confirm_key(&proj, 4));
+        assert_eq!(clear_scope_name(&all, "None", "filtered"), None);
+        assert_eq!(
+            clear_scope_name(&proj, "None", "filtered").as_deref(),
+            Some("app")
+        );
+        assert_eq!(
+            clear_scope_name(&model, "None", "filtered").as_deref(),
+            Some("gpt-4.1-mini")
+        );
+        assert_eq!(
+            clear_scope_name(&both, "None", "filtered").as_deref(),
+            Some("filtered")
+        );
+    }
+
+    #[test]
     fn virtualized_list_item_bounds_and_scroll_to_reveal_target() {
         let mk = |id| EntrySummary {
             id,
@@ -648,5 +929,15 @@ mod tests {
 
         reveal_history_item(&state.history_list, 0);
         assert_eq!(state.history_list.logical_scroll_top().item_ix, 0);
+    }
+
+    #[test]
+    fn toolbar_budget_fits_search_and_two_capped_filters_at_min_workbench_width() {
+        let inner_w = crate::theme::WORKBENCH_MIN_SIZE.0 - crate::theme::SIDEBAR_WIDTH - 48.0;
+        let single_row = HISTORY_SEARCH_MIN_W + 10.0 + HISTORY_FILTER_BUTTON_MAX_W * 2.0 + 10.0;
+        assert!(
+            single_row <= inner_w,
+            "toolbar search + 2 capped filters ({single_row}px) exceeds inner width ({inner_w}px)"
+        );
     }
 }

@@ -1,5 +1,11 @@
 use crate::autostart::{RUN_KEY_PATH, RunKeyStore};
-use crate::geometry::{Corner, Rect, centered_rect, corner_rect};
+use crate::clipboard::{
+    CF_UNICODETEXT, ClipboardFormatKind, ClipboardSnapshotBuilder, classify_clipboard_format,
+};
+use crate::geometry::{
+    Corner, Rect, STANDARD_DPI, centered_rect, corner_rect, resolve_active_monitor,
+    scale_factor_from_dpi,
+};
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
     UiaSelectionOutcome, capture_selection_with_fallback, normalize_selected_text,
@@ -28,6 +34,10 @@ use windows::{
             CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT,
             RPC_E_CHANGED_MODE, WPARAM,
         },
+        Graphics::Gdi::{
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+            MonitorFromWindow,
+        },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             Com::{
@@ -35,10 +45,11 @@ use windows::{
                 CoUninitialize,
             },
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-                IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+                CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+                GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+                SetClipboardData,
             },
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             ProcessStatus::K32EmptyWorkingSet,
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
@@ -55,7 +66,7 @@ use windows::{
                 CUIAutomation, IUIAutomation, IUIAutomationTextPattern,
                 SupportedTextSelection_None, UIA_TextPatternId,
             },
-            HiDpi::GetDpiForWindow,
+            HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
                 SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
@@ -74,6 +85,12 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
+
+pub use crate::clipboard::{
+    CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshot, SnapshotCapture, SnapshotSkipReason,
+    should_restore_clipboard,
+};
+pub use crate::geometry::logical_to_physical_size;
 
 const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
@@ -457,9 +474,13 @@ impl WindowsPasteBack {
         if !keys_released || !self.is_foreground() {
             return None;
         }
-        let owner = self.previous;
+        // Snapshot multi-formato antes do Ctrl+C simulado. Se o clipboard contém payload grande
+        // demais ou formato não serializável, pulamos a captura destrutiva para não perder dados.
+        let snapshot = match capture_clipboard_snapshot() {
+            SnapshotCapture::Captured(snapshot) => snapshot,
+            SnapshotCapture::Unsafe(_) => return None,
+        };
         let before = clipboard_sequence_number();
-        let previous_text = read_clipboard_text();
         let inputs = [
             key(VK_CONTROL, false),
             key(VK_C, false),
@@ -480,9 +501,10 @@ impl WindowsPasteBack {
         if !updated {
             return None; // nada selecionado ou cancelado antes do clipboard mudar
         }
+        let after_copy_seq = clipboard_sequence_number();
         let captured = read_clipboard_text().and_then(|t| normalize_selected_text(&t));
-        if let Some(old) = previous_text {
-            let _ = copy_to_clipboard(owner, &old);
+        if !snapshot.is_empty() {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snapshot, after_copy_seq);
         }
         if cancelled.load(Ordering::Relaxed) {
             return None;
@@ -745,10 +767,126 @@ pub fn copy_to_clipboard(owner: isize, text: &str) -> Result<(), String> {
     }
 }
 
+/// Captura todos os formatos memory-backed (HGLOBAL) da área de transferência do Windows até o
+/// limite padrão de [`CLIPBOARD_SNAPSHOT_MAX_BYTES`] (32 MiB).
+pub fn capture_clipboard_snapshot() -> SnapshotCapture {
+    capture_clipboard_snapshot_with_limit(CLIPBOARD_SNAPSHOT_MAX_BYTES)
+}
+
+/// Captura um [`ClipboardSnapshot`] respeitando `max_bytes` no total entre todos os formatos.
+pub fn capture_clipboard_snapshot_with_limit(max_bytes: usize) -> SnapshotCapture {
+    unsafe {
+        if open_clipboard_with_retry(0).is_err() {
+            return SnapshotCapture::Unsafe(SnapshotSkipReason::ClipboardUnavailable);
+        }
+        let outcome = {
+            let mut builder = ClipboardSnapshotBuilder::new(max_bytes);
+            let mut format = 0u32;
+            loop {
+                format = EnumClipboardFormats(format);
+                if format == 0 {
+                    break;
+                }
+                match classify_clipboard_format(format) {
+                    ClipboardFormatKind::SynthesizableNonHGlobal => {
+                        builder.record_synthesizable_non_hglobal();
+                        continue;
+                    }
+                    ClipboardFormatKind::UnsupportedNonHGlobal => {
+                        builder.record_unsupported_non_hglobal();
+                        continue;
+                    }
+                    ClipboardFormatKind::MemoryBacked => {}
+                }
+                let Ok(handle) = GetClipboardData(format) else {
+                    builder.record_unreadable();
+                    continue;
+                };
+                if handle.0.is_null() {
+                    builder.record_unreadable();
+                    continue;
+                }
+                let global = HGLOBAL(handle.0);
+                let size = GlobalSize(global);
+                if size == 0 {
+                    builder.record_unreadable();
+                    continue;
+                }
+                if !builder.can_fit(size) {
+                    builder.record_budget_exceeded();
+                    break;
+                }
+                let ptr = GlobalLock(global);
+                if ptr.is_null() {
+                    builder.record_unreadable();
+                    continue;
+                }
+                let data = std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec();
+                let _ = GlobalUnlock(global);
+                if !builder.push_entry(format, data) {
+                    break;
+                }
+            }
+            builder.finish()
+        };
+        let _ = CloseClipboard();
+        outcome
+    }
+}
+
+/// Restaura todos os formatos de `snapshot` em uma única transação `OpenClipboard`, somente se
+/// `GetClipboardSequenceNumber()` ainda coincidir com `expected_sequence`.
+/// Retorna `Ok(true)` quando restaurou, `Ok(false)` quando pulou por mudança concorrente.
+pub fn restore_clipboard_snapshot_if_unchanged(
+    owner: isize,
+    snapshot: &ClipboardSnapshot,
+    expected_sequence: u32,
+) -> Result<bool, String> {
+    if !should_restore_clipboard(expected_sequence, clipboard_sequence_number()) {
+        return Ok(false);
+    }
+    let (resolved_owner, _owner_guard) = ensure_copy_owner(owner);
+    unsafe {
+        open_clipboard_with_retry(resolved_owner)?;
+        let result = (|| {
+            // Revalida sob o lock do clipboard para eliminar corrida entre a leitura e o OpenClipboard.
+            if !should_restore_clipboard(expected_sequence, GetClipboardSequenceNumber()) {
+                return Ok(false);
+            }
+            EmptyClipboard().map_err(|e| format!("EmptyClipboard: {e}"))?;
+            for entry in snapshot.entries() {
+                let handle = GlobalAlloc(GMEM_MOVEABLE, entry.data.len())
+                    .map_err(|e| format!("GlobalAlloc: {e}"))?;
+                let ptr = GlobalLock(handle);
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(handle));
+                    return Err("GlobalLock: falha ao restaurar formato do clipboard".into());
+                }
+                std::ptr::copy_nonoverlapping(
+                    entry.data.as_ptr(),
+                    ptr.cast::<u8>(),
+                    entry.data.len(),
+                );
+                let _ = GlobalUnlock(handle);
+                if let Err(error) = SetClipboardData(entry.format, Some(HANDLE(handle.0))) {
+                    let _ = GlobalFree(Some(handle));
+                    return Err(format!("SetClipboardData({}): {error}", entry.format));
+                }
+            }
+            Ok(true)
+        })();
+        let close = CloseClipboard().map_err(|e| format!("CloseClipboard: {e}"));
+        match (result, close) {
+            (Ok(restored), Ok(())) => Ok(restored),
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(err)) => Err(err),
+        }
+    }
+}
+
 /// Texto atual da área de transferência (`CF_UNICODETEXT`), com algumas tentativas porque outro
 /// programa pode estar com o clipboard aberto.
 pub fn read_clipboard_text() -> Option<String> {
-    const CF_UNICODETEXT: u32 = 13;
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
             return None;
@@ -784,6 +922,113 @@ pub fn paste_keys_released() -> bool {
     .all(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0)
 }
 
+/// Informações do monitor ativo: handle Win32 (`0` no fallback `SPI_GETWORKAREA`), área de
+/// trabalho útil (`rcWork`, sem a barra de tarefas) em pixels físicos e DPI efetivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveMonitor {
+    pub handle: isize,
+    pub work_area: Rect,
+    pub dpi: u32,
+}
+
+impl ActiveMonitor {
+    pub fn scale_factor(&self) -> f32 {
+        scale_factor_from_dpi(self.dpi)
+    }
+
+    pub fn display_id(&self) -> Option<u64> {
+        (self.handle != 0).then_some(self.handle as usize as u64)
+    }
+}
+
+fn monitor_from_valid_window(hwnd: isize) -> Option<HMONITOR> {
+    if hwnd == 0 {
+        return None;
+    }
+    let window = HWND(hwnd as *mut _);
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() || IsIconic(window).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        (!monitor.is_invalid()).then_some(monitor)
+    }
+}
+
+fn monitor_from_cursor_point((x, y): (i32, i32)) -> Option<HMONITOR> {
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    (!monitor.is_invalid()).then_some(monitor)
+}
+
+fn monitor_work_area(monitor: HMONITOR) -> Option<Rect> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let rc = info.rcWork;
+    Some(Rect::new(
+        rc.left,
+        rc.top,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+    ))
+}
+
+fn monitor_dpi(monitor: HMONITOR, fallback_hwnd: isize) -> u32 {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+        && dpi_x > 0
+    {
+        return dpi_x;
+    }
+    fallback_window_dpi(fallback_hwnd)
+}
+
+fn fallback_window_dpi(hwnd: isize) -> u32 {
+    if hwnd != 0 {
+        let window = HWND(hwnd as *mut _);
+        if unsafe { IsWindow(Some(window)) }.as_bool() {
+            let dpi = unsafe { GetDpiForWindow(window) };
+            if dpi > 0 {
+                return dpi;
+            }
+        }
+    }
+    STANDARD_DPI
+}
+
+/// Resolve o monitor ativo (janela anterior → cursor → janela do PromptLens → `SPI_GETWORKAREA`)
+/// e devolve sua área de trabalho útil (`rcWork`) e DPI efetivo (`GetDpiForMonitor`).
+pub fn active_monitor(previous_hwnd: isize, app_hwnd: isize) -> Result<ActiveMonitor, String> {
+    let resolved = resolve_active_monitor(
+        (previous_hwnd != 0).then_some(previous_hwnd),
+        cursor_pos(),
+        (app_hwnd != 0).then_some(app_hwnd),
+        monitor_from_valid_window,
+        monitor_from_cursor_point,
+    );
+    if let Some(monitor) = resolved
+        && let Some(work_area) = monitor_work_area(monitor)
+    {
+        let dpi = monitor_dpi(monitor, app_hwnd);
+        return Ok(ActiveMonitor {
+            handle: monitor.0 as isize,
+            work_area,
+            dpi,
+        });
+    }
+    let (x, y, w, h) = work_area_rect()?;
+    Ok(ActiveMonitor {
+        handle: 0,
+        work_area: Rect::new(x, y, w, h),
+        dpi: fallback_window_dpi(app_hwnd),
+    })
+}
+
 /// Área de trabalho útil do monitor principal (sem a barra de tarefas), em pixels físicos.
 /// Devolve `(esquerda, topo, largura, altura)`; o app é DPI-aware, então é a mesma unidade de
 /// `GetCursorPos`/`GetWindowRect`.
@@ -817,20 +1062,21 @@ fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), 
     Ok((width + insets_x, height + insets_y))
 }
 
-/// Encaixa a janela `hwnd` no `corner` da área de trabalho com área interna de `width_px × height_px` físicos,
-/// `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`. Não rouba o foco.
+/// Encaixa a janela `hwnd` no `corner` da área de trabalho `work_area` com área interna de
+/// `width_px × height_px` físicos, `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou
+/// `HWND_NOTOPMOST`. Não rouba o foco.
 pub fn position_window_corner(
     hwnd: isize,
+    work_area: Rect,
     corner: Corner,
     width_px: i32,
     height_px: i32,
     margin_px: i32,
     topmost: bool,
 ) -> Result<(), String> {
-    let (x, y, w, h) = work_area_rect()?;
     let window = HWND(hwnd as *mut _);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = corner_rect(Rect::new(x, y, w, h), corner, width, height, margin_px);
+    let rect = corner_rect(work_area, corner, width, height, margin_px);
     unsafe {
         SetWindowPos(
             window,
@@ -851,13 +1097,17 @@ pub fn position_window_corner(
     }
 }
 
-/// Centraliza a janela com área interna de `width_px × height_px` e tira o "sempre por cima"
-/// (saída do Modo Mini para o Flutuante/Workbench).
-pub fn center_window(hwnd: isize, width_px: i32, height_px: i32) -> Result<(), String> {
-    let (x, y, w, h) = work_area_rect()?;
+/// Centraliza a janela na área de trabalho `work_area` com área interna de `width_px × height_px`
+/// e tira o "sempre por cima" (saída do Modo Mini para o Flutuante/Workbench).
+pub fn center_window(
+    hwnd: isize,
+    work_area: Rect,
+    width_px: i32,
+    height_px: i32,
+) -> Result<(), String> {
     let window = HWND(hwnd as *mut _);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = centered_rect(Rect::new(x, y, w, h), width, height);
+    let rect = centered_rect(work_area, width, height);
     unsafe {
         SetWindowPos(
             window,
@@ -1312,6 +1562,10 @@ mod tests {
     fn work_area_and_cursor_are_readable() {
         if let Ok((_, _, w, h)) = work_area_rect() {
             assert!(w > 0 && h > 0);
+        }
+        if let Ok(monitor) = active_monitor(0, 0) {
+            assert!(monitor.work_area.width > 0 && monitor.work_area.height > 0);
+            assert!(monitor.dpi >= STANDARD_DPI);
         }
         // Sem sessão interativa o cursor pode faltar; quando existe, cai numa coordenada finita.
         let _ = cursor_pos();

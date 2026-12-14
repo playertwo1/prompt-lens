@@ -33,10 +33,11 @@ use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::HotkeySpec;
 use promptlens_platform::traits::{PasteMode, TerminalLauncher as _};
 use promptlens_platform::windows::{
-    TrayLabels, WindowsPasteBack, WindowsTerminalLauncher, activate_editor, center_window,
-    clipboard_sequence_number, copy_to_clipboard, cursor_pos, paste_keys_released,
-    position_window_corner, read_clipboard_text, set_window_min_size, trim_working_set,
-    window_rect,
+    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsPasteBack, WindowsTerminalLauncher,
+    activate_editor, active_monitor, capture_clipboard_snapshot, center_window,
+    clipboard_sequence_number, copy_to_clipboard, cursor_pos, logical_to_physical_size,
+    paste_keys_released, position_window_corner, restore_clipboard_snapshot_if_unchanged,
+    set_window_min_size, should_restore_clipboard, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -429,6 +430,14 @@ pub struct RuleEdit {
     pub id: Option<String>,
     pub project_only: bool,
     pub error: Option<&'static str>,
+    pub initial_text: String,
+    pub initial_project_only: bool,
+}
+
+impl RuleEdit {
+    pub fn is_dirty(&self, text: &str) -> bool {
+        text != self.initial_text || self.project_only != self.initial_project_only
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,6 +445,28 @@ pub struct StructEdit {
     pub id: Option<String>,
     pub label_error: Option<&'static str>,
     pub sections_error: Option<&'static str>,
+    pub initial_label: String,
+    pub initial_sections: String,
+}
+
+impl StructEdit {
+    pub fn is_dirty(&self, label: &str, sections: &str) -> bool {
+        label != self.initial_label || sections != self.initial_sections
+    }
+}
+
+/// Snapshot inicial dos campos de `QuickEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickEditSnapshot {
+    pub title: String,
+    pub text: String,
+    pub folder_id: Option<String>,
+    pub slot: Option<u8>,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
+    pub confirm_2_clicks: bool,
+    pub send: bool,
 }
 
 /// Editor de Quick Prompt aberto (título e texto vivem nos campos de `Inputs`).
@@ -450,6 +481,30 @@ pub struct QuickEdit {
     pub confirm_2_clicks: bool,
     pub send: bool,
     pub error: Option<&'static str>,
+    pub initial: QuickEditSnapshot,
+}
+
+impl QuickEdit {
+    pub fn is_dirty(&self, title: &str, text: &str) -> bool {
+        title != self.initial.title
+            || text != self.initial.text
+            || self.folder_id != self.initial.folder_id
+            || self.slot != self.initial.slot
+            || self.icon != self.initial.icon
+            || self.color != self.initial.color
+            || self.project_only != self.initial.project_only
+            || self.confirm_2_clicks != self.initial.confirm_2_clicks
+            || self.send != self.initial.send
+    }
+}
+
+/// Snapshot inicial dos campos de `FolderEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderEditSnapshot {
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
 }
 
 /// Editor de pasta aberto (o nome vive em `Inputs::quick_folder`).
@@ -460,6 +515,16 @@ pub struct FolderEdit {
     pub color: String,
     pub project_only: bool,
     pub error: Option<&'static str>,
+    pub initial: FolderEditSnapshot,
+}
+
+impl FolderEdit {
+    pub fn is_dirty(&self, name: &str) -> bool {
+        name != self.initial.name
+            || self.icon != self.initial.icon
+            || self.color != self.initial.color
+            || self.project_only != self.initial.project_only
+    }
 }
 
 /// Todos os campos de texto da janela (criados uma vez, com a janela).
@@ -492,7 +557,7 @@ pub struct Inputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardBackup {
-    pub previous_text: String,
+    pub snapshot: ClipboardSnapshot,
     pub expected_sequence: u32,
 }
 
@@ -508,9 +573,12 @@ pub enum PasteKind {
 
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 
-fn clipboard_restore_text(backup: Option<&ClipboardBackup>, current_sequence: u32) -> Option<&str> {
+fn clipboard_restore_snapshot(
+    backup: Option<&ClipboardBackup>,
+    current_sequence: u32,
+) -> Option<&ClipboardSnapshot> {
     let backup = backup?;
-    (current_sequence == backup.expected_sequence).then_some(backup.previous_text.as_str())
+    should_restore_clipboard(backup.expected_sequence, current_sequence).then_some(&backup.snapshot)
 }
 
 fn begin_paste_in_flight(in_flight: &mut bool) -> bool {
@@ -524,16 +592,17 @@ fn begin_paste_in_flight(in_flight: &mut bool) -> bool {
 fn prepare_paste_clipboard_with(
     elevated: bool,
     preserve_clipboard: bool,
-    read_clipboard: impl FnOnce() -> Option<String>,
+    capture_snapshot: impl FnOnce() -> Option<ClipboardSnapshot>,
     copy_clipboard: impl FnOnce() -> Result<(), String>,
     sequence_number: impl FnOnce() -> u32,
 ) -> Result<(bool, Option<ClipboardBackup>), String> {
-    let previous_text = (preserve_clipboard && !elevated)
-        .then(read_clipboard)
-        .flatten();
+    let snapshot = (preserve_clipboard && !elevated)
+        .then(capture_snapshot)
+        .flatten()
+        .filter(|snap| !snap.is_empty());
     copy_clipboard()?;
-    let backup = previous_text.map(|previous_text| ClipboardBackup {
-        previous_text,
+    let backup = snapshot.map(|snapshot| ClipboardBackup {
+        snapshot,
         expected_sequence: sequence_number(),
     });
     Ok((elevated, backup))
@@ -548,7 +617,10 @@ fn prepare_paste_clipboard(
     prepare_paste_clipboard_with(
         previous.is_target_elevated(),
         preserve_clipboard,
-        read_clipboard_text,
+        || match capture_clipboard_snapshot() {
+            SnapshotCapture::Captured(snap) if !snap.is_empty() => Some(snap),
+            _ => None,
+        },
         || copy_to_clipboard(owner, text),
         clipboard_sequence_number,
     )
@@ -557,18 +629,22 @@ fn prepare_paste_clipboard(
 fn restore_clipboard_with(
     backup: &ClipboardBackup,
     current_sequence: u32,
-    copy_clipboard: impl FnOnce(&str) -> Result<(), String>,
+    restore_snapshot: impl FnOnce(&ClipboardSnapshot, u32) -> Result<bool, String>,
 ) -> Result<(), String> {
-    if let Some(previous_text) = clipboard_restore_text(Some(backup), current_sequence) {
-        copy_clipboard(previous_text)?;
+    if let Some(snapshot) = clipboard_restore_snapshot(Some(backup), current_sequence) {
+        let _ = restore_snapshot(snapshot, backup.expected_sequence)?;
     }
     Ok(())
 }
 
 fn restore_clipboard_if_unchanged(backup: &ClipboardBackup) -> Result<(), String> {
-    restore_clipboard_with(backup, clipboard_sequence_number(), |previous_text| {
-        copy_to_clipboard(0, previous_text)
-    })
+    restore_clipboard_with(
+        backup,
+        clipboard_sequence_number(),
+        |snapshot, expected_sequence| {
+            restore_clipboard_snapshot_if_unchanged(0, snapshot, expected_sequence)
+        },
+    )
 }
 
 /// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
@@ -782,6 +858,8 @@ pub struct PromptLens {
     pub struct_edit: Option<StructEdit>,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
+    pub rules_scroll: ScrollHandle,
+    pub quick_scroll: ScrollHandle,
     /// Resultado da última tentativa de trocar o atalho global (`None` = mostra o que está ativo).
     pub hotkey_status: Option<HotkeyStatus>,
     /// Enquanto existe, o gravador de atalho consome as teclas (ver `views::settings`).
@@ -1071,6 +1149,8 @@ impl PromptLens {
             struct_edit: None,
             quick_edit: None,
             folder_edit: None,
+            rules_scroll: ScrollHandle::new(),
+            quick_scroll: ScrollHandle::new(),
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
@@ -1296,6 +1376,14 @@ impl PromptLens {
         save_session_snapshot(self.capture_session_snapshot(cx));
     }
 
+    pub fn flush_pending_history_clear(&self, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| {
+            if let Err(error) = s.flush_pending_history_clear() {
+                eprintln!("PromptLens: failed to flush pending history clear: {error}");
+            }
+        });
+    }
+
     pub fn sync_process_cache(&self, cx: &mut App) {
         let snapshot = {
             let s = self.st.read(cx);
@@ -1362,19 +1450,15 @@ impl PromptLens {
         apply_min_size(mode, window);
         if mode == Mode::Mini {
             self.enter_mini(window, cx);
-        } else if previous == Mode::Mini {
-            self.mini_collapse_task = None;
-            self.mini_hovered = false;
+        } else {
+            if previous == Mode::Mini {
+                self.mini_collapse_task = None;
+                self.mini_hovered = false;
+            }
             if mode == Mode::Floating {
                 self.last_floating_height = self.current_floating_height(cx);
             }
             self.apply_mode_geometry(mode, window, cx);
-        } else if mode == Mode::Floating {
-            let h = self.current_floating_height(cx);
-            self.last_floating_height = h;
-            window.resize(size(px(FLOATING_SIZE.0), px(h)));
-        } else {
-            window.resize(mode_size(mode));
         }
         self.refocus(window, cx);
         cx.notify();
@@ -1404,12 +1488,17 @@ impl PromptLens {
         }
     }
 
+    pub fn reposition_on_active_monitor(&self, mode: Mode, window: &Window, cx: &App) {
+        self.apply_mode_geometry(mode, window, cx);
+    }
+
     fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
         let state = self.st.clone();
         let composer_lines = self.composer_lines(cx);
+        let previous_hwnd = self.previous.previous().0 as isize;
         window
             .spawn(cx, async move |cx| {
-                let Ok(Some((hwnd, scale, size, corner))) = cx.update(|window, cx| {
+                let Ok(Some((hwnd, size, corner))) = cx.update(|window, cx| {
                     let state = state.read(cx);
                     if state.mode != mode {
                         return None;
@@ -1425,19 +1514,30 @@ impl PromptLens {
                         mode_size(mode)
                     };
                     let corner = (mode == Mode::Mini).then(|| state.prefs.mini_corner.platform());
-                    Some((hwnd_of(window)?, window.scale_factor(), size, corner))
+                    Some((hwnd_of(window)?, size, corner))
                 }) else {
                     return;
                 };
-                let width = (f32::from(size.width) * scale).round() as i32;
-                let height = (f32::from(size.height) * scale).round() as i32;
+                let monitor = match active_monitor(previous_hwnd, hwnd) {
+                    Ok(monitor) => monitor,
+                    Err(error) => {
+                        eprintln!("PromptLens: {error}");
+                        let _ = cx.update(|window, _| window.resize(size));
+                        return;
+                    }
+                };
+                let (width, height) = logical_to_physical_size(
+                    f32::from(size.width),
+                    f32::from(size.height),
+                    monitor.dpi,
+                );
 
                 // SetWindowPos chama WM_SIZE/WM_MOVE de forma síncrona. Fora de cx.update, o
                 // callback do GPUI pode acessar a janela e atualizar o viewport antes de desenhar.
                 let result = if let Some(corner) = corner {
-                    position_window_corner(hwnd, corner, width, height, 0, true)
+                    position_window_corner(hwnd, monitor.work_area, corner, width, height, 0, true)
                 } else {
-                    center_window(hwnd, width, height)
+                    center_window(hwnd, monitor.work_area, width, height)
                 };
                 if let Err(error) = result {
                     eprintln!("PromptLens: {error}");
@@ -1735,13 +1835,7 @@ impl PromptLens {
                 cx.notify();
             }
             EscapeAction::ClosePop => self.close_pop(window, cx),
-            EscapeAction::CloseDraft => {
-                self.st.update(cx, |s, cx| {
-                    s.draft = None;
-                    cx.notify();
-                });
-                self.refocus(window, cx);
-            }
+            EscapeAction::CloseDraft => self.close_provider_modal(window, cx),
             EscapeAction::StopEditingDraft => {
                 let draft = self.inp.draft.read(cx).value().to_string();
                 let dirty = {
@@ -1763,6 +1857,13 @@ impl PromptLens {
                 cx.notify();
             }
             EscapeAction::CloseInlineEdit => {
+                if let Some(confirm_id) = self.active_dirty_inline_confirm_id(cx)
+                    && !self.confirm_click(confirm_id, cx)
+                {
+                    let msg = L(lang).t("ui.confirm_discard_edit").to_string();
+                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                    return;
+                }
                 self.rule_edit = None;
                 self.struct_edit = None;
                 self.quick_edit = None;
@@ -1775,6 +1876,7 @@ impl PromptLens {
                 self.refocus(window, cx);
             }
             EscapeAction::CloseWindow => {
+                self.flush_pending_history_clear(cx);
                 self.save_session(cx);
                 self.sync_process_cache(cx);
                 close_window(window, cx, self.previous, PasteKind::None)
@@ -1961,6 +2063,90 @@ impl PromptLens {
         self.armed.as_deref() == Some(id)
     }
 
+    pub fn is_provider_draft_dirty(&self, cx: &App) -> bool {
+        let s = self.st.read(cx);
+        let Some(draft) = s.draft.as_ref() else {
+            return false;
+        };
+        let label = self.inp.prov_label.read(cx).value();
+        let model = self.inp.prov_model.read(cx).value();
+        let base_url = self.inp.prov_url.read(cx).value();
+        let api_key = self.inp.prov_key.read(cx).value();
+        let command = self.inp.prov_cmd.read(cx).value();
+        let custom_args = self.inp.prov_args.read(cx).value();
+        draft.is_dirty(&label, &model, &base_url, &api_key, &command, &custom_args)
+    }
+
+    pub fn is_rule_edit_dirty(&self, cx: &App) -> bool {
+        self.rule_edit
+            .as_ref()
+            .is_some_and(|edit| edit.is_dirty(&self.inp.rule_body.read(cx).value()))
+    }
+
+    pub fn is_struct_edit_dirty(&self, cx: &App) -> bool {
+        self.struct_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.struct_label.read(cx).value(),
+                &self.inp.struct_sections.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_quick_edit_dirty(&self, cx: &App) -> bool {
+        self.quick_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.quick_title.read(cx).value(),
+                &self.inp.quick_text.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_folder_edit_dirty(&self, cx: &App) -> bool {
+        self.folder_edit
+            .as_ref()
+            .is_some_and(|edit| edit.is_dirty(&self.inp.quick_folder.read(cx).value()))
+    }
+
+    pub fn active_dirty_inline_confirm_id(&self, cx: &App) -> Option<&'static str> {
+        if self.is_rule_edit_dirty(cx) {
+            Some("discard-rule-edit")
+        } else if self.is_struct_edit_dirty(cx) {
+            Some("discard-struct-edit")
+        } else if self.is_quick_edit_dirty(cx) {
+            Some("discard-quick-edit")
+        } else if self.is_folder_edit_dirty(cx) {
+            Some("discard-folder-edit")
+        } else {
+            None
+        }
+    }
+
+    pub fn undo_result(&mut self, cx: &mut Context<Self>) {
+        if self.st.read(cx).undo.is_empty() {
+            return;
+        }
+        if self.editing_draft {
+            let draft = self.inp.draft.read(cx).value().to_string();
+            let dirty = {
+                let s = self.st.read(cx);
+                has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
+            };
+            if dirty && !self.confirm_click("undo-discard-draft", cx) {
+                let msg = self
+                    .st
+                    .read(cx)
+                    .l()
+                    .t("ui.confirm_undo_discard_draft")
+                    .to_string();
+                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                return;
+            }
+        }
+        self.editing_draft = false;
+        self.st.update(cx, |s, cx| s.undo(cx));
+        cx.notify();
+    }
+
     pub fn start_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .st
@@ -2081,6 +2267,7 @@ impl PromptLens {
                                 .unwrap_or_default();
                             (s.mode, guards)
                         });
+                        this.flush_pending_history_clear(cx);
                         this.save_session(cx);
                         retain_delivered_redacted_files(guards);
                         this.sync_process_cache(cx);
@@ -2649,34 +2836,35 @@ pub fn close_window(
                 window_mode,
                 backup,
             } => {
-                let outcome = match previous.restore_focus() {
-                    Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
-                    Ok(()) => {
-                        // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
-                        let deadline = Instant::now() + Duration::from_secs(2);
-                        while !(previous.is_foreground() && paste_keys_released())
-                            && Instant::now() < deadline
-                        {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(10))
-                                .await;
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move {
+                        match previous.restore_focus() {
+                            Err(error) => Err(PasteFailureReason::RestoreFocus(error)),
+                            Ok(()) => {
+                                // Wait for Win32 activation and for the physical Ctrl+Enter to be released.
+                                let deadline = Instant::now() + Duration::from_secs(2);
+                                while !(previous.is_foreground() && paste_keys_released())
+                                    && Instant::now() < deadline
+                                {
+                                    std::thread::sleep(Duration::from_millis(10));
+                                }
+                                // An external GUI thread can receive WM_SETFOCUS after Win32 reports
+                                // its top-level HWND as foreground. Let activation finish before pasting.
+                                std::thread::sleep(Duration::from_millis(40));
+                                if !previous.is_foreground() {
+                                    Err(PasteFailureReason::FocusTimeout)
+                                } else if !paste_keys_released() {
+                                    Err(PasteFailureReason::KeysStillPressed)
+                                } else {
+                                    previous
+                                        .paste_clipboard_with(mode)
+                                        .map_err(PasteFailureReason::PasteCommand)
+                                }
+                            }
                         }
-                        // An external GUI thread can receive WM_SETFOCUS after Win32 reports
-                        // its top-level HWND as foreground. Let activation finish before pasting.
-                        cx.background_executor()
-                            .timer(Duration::from_millis(40))
-                            .await;
-                        if !previous.is_foreground() {
-                            Err(PasteFailureReason::FocusTimeout)
-                        } else if !paste_keys_released() {
-                            Err(PasteFailureReason::KeysStillPressed)
-                        } else {
-                            previous
-                                .paste_clipboard_with(mode)
-                                .map_err(PasteFailureReason::PasteCommand)
-                        }
-                    }
-                };
+                    })
+                    .await;
                 if finalize_paste_outcome(outcome, window_mode, previous) {
                     if let Some(backup) = backup {
                         cx.background_executor()
@@ -2704,15 +2892,61 @@ pub fn close_window(
     .detach();
 }
 
+static IDLE_PRUNE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn schedule_idle_context_prune(cx: &mut gpui::AsyncApp) {
+    let generation = IDLE_PRUNE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(promptlens_core::context::STATIC_KEEP)
+            .await;
+        if IDLE_PRUNE_GEN.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            return;
+        }
+        let engine = cx.update(|cx| {
+            if cx.windows().is_empty() {
+                crate::cache::warm_backend(cx).map(|backend| backend.engine.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(engine) = engine {
+            let pruned = cx
+                .background_executor()
+                .spawn(async move { engine.prune_expired() })
+                .await;
+            if pruned > 0 {
+                cx.update(|cx| {
+                    if cx.windows().is_empty() {
+                        trim_working_set();
+                    }
+                });
+            }
+        }
+    })
+    .detach();
+}
+
 pub async fn trim_when_idle(cx: &mut gpui::AsyncApp) {
     cx.background_executor()
         .timer(Duration::from_millis(150))
         .await;
-    cx.update(|cx| {
+    let engine = cx.update(|cx| {
         if cx.windows().is_empty() {
             trim_working_set();
+            crate::cache::warm_backend(cx).map(|backend| backend.engine.clone())
+        } else {
+            None
         }
     });
+    if let Some(engine) = engine {
+        cx.background_executor()
+            .spawn(async move {
+                engine.prune_expired();
+            })
+            .await;
+        schedule_idle_context_prune(cx);
+    }
 }
 
 /// Imagem colada (`Ctrl+V` com um print na área de transferência) vira anexo.
@@ -3181,17 +3415,26 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_restore_text_requires_matching_sequence_number() {
+    fn clipboard_restore_snapshot_requires_matching_sequence_number() {
+        use promptlens_platform::clipboard::{
+            CF_UNICODETEXT, CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshotBuilder,
+        };
+
+        let mut builder = ClipboardSnapshotBuilder::new(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        assert!(builder.push_entry(CF_UNICODETEXT, b"o\0r\0i\0g\0\0\0".to_vec()));
+        let SnapshotCapture::Captured(snapshot) = builder.finish() else {
+            panic!("expected captured snapshot");
+        };
         let backup = ClipboardBackup {
-            previous_text: "original clipboard".into(),
+            snapshot: snapshot.clone(),
             expected_sequence: 17,
         };
         assert_eq!(
-            clipboard_restore_text(Some(&backup), 17),
-            Some("original clipboard")
+            clipboard_restore_snapshot(Some(&backup), 17),
+            Some(&snapshot)
         );
-        assert_eq!(clipboard_restore_text(Some(&backup), 18), None);
-        assert_eq!(clipboard_restore_text(None, 17), None);
+        assert_eq!(clipboard_restore_snapshot(Some(&backup), 18), None);
+        assert_eq!(clipboard_restore_snapshot(None, 17), None);
     }
 
     #[test]
@@ -3209,13 +3452,27 @@ mod tests {
 
     #[test]
     fn prepare_paste_clipboard_preserves_elevated_and_backup_invariants() {
+        use promptlens_platform::clipboard::{
+            CF_UNICODETEXT, CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshotBuilder,
+        };
+
+        let make_snapshot = |bytes: &[u8]| {
+            let mut builder = ClipboardSnapshotBuilder::new(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+            assert!(builder.push_entry(CF_UNICODETEXT, bytes.to_vec()));
+            let SnapshotCapture::Captured(snapshot) = builder.finish() else {
+                panic!("expected captured snapshot");
+            };
+            snapshot
+        };
+        let prior_snapshot = make_snapshot(b"p\0r\0i\0o\0r\0\0\0");
+
         let mut read_called = false;
         let elevated = prepare_paste_clipboard_with(
             true,
             true,
             || {
                 read_called = true;
-                Some("old".into())
+                Some(prior_snapshot.clone())
             },
             || Ok(()),
             || 99,
@@ -3229,7 +3486,7 @@ mod tests {
         let preserved = prepare_paste_clipboard_with(
             false,
             true,
-            || Some("prior clipboard".into()),
+            || Some(prior_snapshot.clone()),
             || Ok(()),
             || 42,
         );
@@ -3238,7 +3495,7 @@ mod tests {
             Ok((
                 false,
                 Some(ClipboardBackup {
-                    previous_text: "prior clipboard".into(),
+                    snapshot: prior_snapshot.clone(),
                     expected_sequence: 42,
                 })
             ))
@@ -3250,7 +3507,7 @@ mod tests {
             false,
             || {
                 read_when_disabled = true;
-                Some("ignored".into())
+                Some(prior_snapshot)
             },
             || Ok(()),
             || 43,
@@ -3261,28 +3518,37 @@ mod tests {
 
     #[test]
     fn restore_clipboard_with_only_writes_when_sequence_matches() {
+        use promptlens_platform::clipboard::{
+            CF_UNICODETEXT, CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshotBuilder,
+        };
+
+        let mut builder = ClipboardSnapshotBuilder::new(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        assert!(builder.push_entry(CF_UNICODETEXT, b"s\0a\0v\0e\0d\0\0\0".to_vec()));
+        let SnapshotCapture::Captured(snapshot) = builder.finish() else {
+            panic!("expected captured snapshot");
+        };
         let backup = ClipboardBackup {
-            previous_text: "saved".into(),
+            snapshot: snapshot.clone(),
             expected_sequence: 55,
         };
-        let mut copied = None;
+        let mut restored = None;
         assert_eq!(
-            restore_clipboard_with(&backup, 56, |text| {
-                copied = Some(text.to_string());
-                Ok(())
+            restore_clipboard_with(&backup, 56, |snap, seq| {
+                restored = Some((snap.clone(), seq));
+                Ok(true)
             }),
             Ok(())
         );
-        assert_eq!(copied, None);
+        assert_eq!(restored, None);
 
         assert_eq!(
-            restore_clipboard_with(&backup, 55, |text| {
-                copied = Some(text.to_string());
-                Ok(())
+            restore_clipboard_with(&backup, 55, |snap, seq| {
+                restored = Some((snap.clone(), seq));
+                Ok(true)
             }),
             Ok(())
         );
-        assert_eq!(copied.as_deref(), Some("saved"));
+        assert_eq!(restored, Some((snapshot, 55)));
     }
 
     #[test]
@@ -3420,6 +3686,113 @@ mod tests {
         reg.begin_frame();
         reg.prune();
         assert_eq!(reg.lookup("hist:999"), None);
+    }
+
+    #[test]
+    fn rule_and_struct_edit_dirty_checks() {
+        let mut rule = RuleEdit {
+            id: Some("r1".into()),
+            project_only: false,
+            error: None,
+            initial_text: "Always explain".into(),
+            initial_project_only: false,
+        };
+        assert!(!rule.is_dirty("Always explain"));
+        assert!(rule.is_dirty("Always explain clearly"));
+        rule.project_only = true;
+        assert!(rule.is_dirty("Always explain"));
+        rule.project_only = false;
+        assert!(!rule.is_dirty("Always explain"));
+
+        let structure = StructEdit {
+            id: Some("s1".into()),
+            label_error: None,
+            sections_error: None,
+            initial_label: "Spec".into(),
+            initial_sections: "Context\nPlan".into(),
+        };
+        assert!(!structure.is_dirty("Spec", "Context\nPlan"));
+        assert!(structure.is_dirty("Spec v2", "Context\nPlan"));
+        assert!(structure.is_dirty("Spec", "Context\nPlan\nRisks"));
+    }
+
+    #[test]
+    fn quick_and_folder_edit_dirty_checks() {
+        let quick_initial = QuickEditSnapshot {
+            title: "Review".into(),
+            text: "Review {{file}}".into(),
+            folder_id: Some("f1".into()),
+            slot: Some(1),
+            icon: "★".into(),
+            color: "blue".into(),
+            project_only: false,
+            confirm_2_clicks: false,
+            send: false,
+        };
+        let mut quick = QuickEdit {
+            id: Some("q1".into()),
+            folder_id: quick_initial.folder_id.clone(),
+            slot: quick_initial.slot,
+            icon: quick_initial.icon.clone(),
+            color: quick_initial.color.clone(),
+            project_only: quick_initial.project_only,
+            confirm_2_clicks: quick_initial.confirm_2_clicks,
+            send: quick_initial.send,
+            error: None,
+            initial: quick_initial,
+        };
+        assert!(!quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review PR", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", "Review {{file}} carefully"));
+        quick.folder_id = None;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.folder_id = Some("f1".into());
+        quick.slot = Some(2);
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.slot = Some(1);
+        quick.icon = "⚡".into();
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.icon = "★".into();
+        quick.color = "green".into();
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.color = "blue".into();
+        quick.project_only = true;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.project_only = false;
+        quick.confirm_2_clicks = true;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.confirm_2_clicks = false;
+        quick.send = true;
+        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        quick.send = false;
+        assert!(!quick.is_dirty("Review", "Review {{file}}"));
+
+        let folder_initial = FolderEditSnapshot {
+            name: "Daily".into(),
+            icon: "▣".into(),
+            color: String::new(),
+            project_only: false,
+        };
+        let mut folder = FolderEdit {
+            id: Some("f1".into()),
+            icon: folder_initial.icon.clone(),
+            color: folder_initial.color.clone(),
+            project_only: folder_initial.project_only,
+            error: None,
+            initial: folder_initial,
+        };
+        assert!(!folder.is_dirty("Daily"));
+        assert!(folder.is_dirty("Daily Ops"));
+        folder.icon = "★".into();
+        assert!(folder.is_dirty("Daily"));
+        folder.icon = "▣".into();
+        folder.color = "amber".into();
+        assert!(folder.is_dirty("Daily"));
+        folder.color = String::new();
+        folder.project_only = true;
+        assert!(folder.is_dirty("Daily"));
+        folder.project_only = false;
+        assert!(!folder.is_dirty("Daily"));
     }
 
     #[test]
