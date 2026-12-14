@@ -911,6 +911,16 @@ pub struct PromptLens {
     last_result_text: Option<String>,
     /// Último contexto de layout do `result-scroll` para atualizar o indicador após o prepaint.
     result_scroll_layout_key: Option<(Mode, bool, i32, i32)>,
+    /// Handle persistente do streaming (`#stream-scroll` / `#mini-status`).
+    pub stream_scroll: ScrollHandle,
+    /// Segue automaticamente novos tokens enquanto o usuário não rolar para cima.
+    pub stream_auto_follow: bool,
+    /// Geração do último streaming acompanhado (reseta rolagem ao iniciar novo pedido).
+    last_stream_gen: u64,
+    /// Tamanho do último texto de streaming renderizado (detecta novos deltas e `Reset`).
+    last_stream_len: usize,
+    /// Último `offset().y` observado no `stream_scroll` para distinguir rolagem do usuário.
+    last_stream_scroll_y: f32,
     pub fonts: Fonts,
     _subs: Vec<Subscription>,
 }
@@ -1189,6 +1199,11 @@ impl PromptLens {
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,
+            stream_scroll: ScrollHandle::new(),
+            stream_auto_follow: true,
+            last_stream_gen: 0,
+            last_stream_len: 0,
+            last_stream_scroll_y: 0.0,
             fonts,
             _subs: subs,
         };
@@ -1241,6 +1256,26 @@ impl PromptLens {
         let max_y = f32::from(self.result_scroll.max_offset().y);
         let offset_y = f32::from(self.result_scroll.offset().y);
         markdown::has_vertical_scroll_more(max_y, offset_y)
+    }
+
+    /// Indica se o contêiner de streaming tem conteúdo abaixo da dobra visível.
+    pub fn stream_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.stream_scroll.max_offset().y);
+        let offset_y = f32::from(self.stream_scroll.offset().y);
+        markdown::has_vertical_scroll_more(max_y, offset_y)
+    }
+
+    /// Volta ao final do streaming e retoma o acompanhamento automático de novos tokens.
+    pub fn jump_stream_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.stream_auto_follow = true;
+        let max_y = f32::from(self.stream_scroll.max_offset().y);
+        if max_y > 0.0 {
+            self.stream_scroll.set_offset(point(px(0.), px(-max_y)));
+            self.last_stream_scroll_y = -max_y;
+        } else {
+            self.last_stream_scroll_y = f32::from(self.stream_scroll.offset().y);
+        }
+        cx.notify();
     }
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
@@ -2531,6 +2566,35 @@ impl PromptLens {
     }
 }
 
+/// Tolerância vertical em px para considerar o streaming colado ao final.
+const STREAM_FOLLOW_THRESHOLD: f32 = 16.0;
+
+/// Reconcilia o estado de auto-follow do streaming com as métricas atuais do `ScrollHandle`.
+///
+/// Retorna `(novo_auto_follow, novo_offset_y_opcional)`. No GPUI, `max_offset().y >= 0` e rolar
+/// para baixo torna `offset().y` negativo até `-max_offset().y`.
+pub(crate) fn reconcile_stream_follow(
+    auto_follow: bool,
+    max_offset_y: f32,
+    offset_y: f32,
+    prev_offset_y: f32,
+) -> (bool, Option<f32>) {
+    let distance_from_bottom = max_offset_y + offset_y;
+    if auto_follow {
+        if offset_y > prev_offset_y + 1.0 && distance_from_bottom > STREAM_FOLLOW_THRESHOLD {
+            (false, None)
+        } else if max_offset_y > 0.0 && distance_from_bottom > 1.0 {
+            (true, Some(-max_offset_y))
+        } else {
+            (true, None)
+        }
+    } else if max_offset_y > 1.0 && distance_from_bottom <= STREAM_FOLLOW_THRESHOLD {
+        (true, None)
+    } else {
+        (false, None)
+    }
+}
+
 impl Focusable for PromptLens {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.root_focus.clone()
@@ -2541,7 +2605,7 @@ impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
         let ui = self.ui(window, cx);
-        let (mode, notice, target_floating_h, result_changed) = {
+        let (mode, notice, target_floating_h, result_changed, stream_info) = {
             let s = self.st.read(cx);
             let current_result = s.result.as_ref().map(|r| r.text.as_str());
             let changed = if current_result != self.last_result_text.as_deref() {
@@ -2551,13 +2615,55 @@ impl Render for PromptLens {
             } else {
                 false
             };
+            let stream_info = (s.phase == Phase::Calling)
+                .then(|| s.stream.as_ref().map(|st| (s.enhance_gen, st.text.len())))
+                .flatten();
             (
                 s.mode,
                 s.notice.clone(),
                 (s.mode == Mode::Floating).then(|| floating_height(s, self.composer_lines(cx))),
                 changed,
+                stream_info,
             )
         };
+        let mut schedule_next_frame = false;
+        if let Some((stream_gen, stream_len)) = stream_info {
+            if stream_gen != self.last_stream_gen || stream_len < self.last_stream_len {
+                self.last_stream_gen = stream_gen;
+                self.last_stream_len = stream_len;
+                self.stream_auto_follow = true;
+                self.stream_scroll.set_offset(point(px(0.), px(0.)));
+                self.last_stream_scroll_y = 0.0;
+                if stream_len > 0 {
+                    schedule_next_frame = true;
+                }
+            } else {
+                let text_grew = stream_len > self.last_stream_len;
+                self.last_stream_len = stream_len;
+                let max_y = f32::from(self.stream_scroll.max_offset().y);
+                let offset_y = f32::from(self.stream_scroll.offset().y);
+                let (next_follow, target_y) = reconcile_stream_follow(
+                    self.stream_auto_follow,
+                    max_y,
+                    offset_y,
+                    self.last_stream_scroll_y,
+                );
+                self.stream_auto_follow = next_follow;
+                if let Some(y) = target_y {
+                    self.stream_scroll.set_offset(point(px(0.), px(y)));
+                    self.last_stream_scroll_y = y;
+                } else {
+                    self.last_stream_scroll_y = offset_y;
+                }
+                if text_grew && self.stream_auto_follow {
+                    schedule_next_frame = true;
+                }
+            }
+        } else {
+            self.stream_auto_follow = true;
+            self.last_stream_len = 0;
+            self.last_stream_scroll_y = 0.0;
+        }
         let bounds = window.bounds().size;
         let layout_key = (
             mode,
@@ -2565,7 +2671,10 @@ impl Render for PromptLens {
             f32::from(bounds.width).round() as i32,
             f32::from(bounds.height).round() as i32,
         );
-        if result_changed || self.result_scroll_layout_key != Some(layout_key) {
+        if result_changed
+            || schedule_next_frame
+            || self.result_scroll_layout_key != Some(layout_key)
+        {
             self.result_scroll_layout_key = Some(layout_key);
             let view_id = cx.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(view_id));
@@ -3999,5 +4108,45 @@ mod tests {
         s.phase = Phase::Idle;
         s.prefs.mini_auto_hide = false;
         assert!(!can_auto_collapse_mini(&s, false, false, false));
+    }
+
+    #[test]
+    fn stream_follow_pins_growth_pauses_on_scroll_up_and_resumes_at_bottom() {
+        // Short content: stays in auto-follow without scrolling.
+        assert_eq!(reconcile_stream_follow(true, 0.0, 0.0, 0.0), (true, None));
+
+        // Content grows while auto-following: offset didn't move upward, so pin to bottom.
+        assert_eq!(
+            reconcile_stream_follow(true, 120.0, 0.0, 0.0),
+            (true, Some(-120.0))
+        );
+        assert_eq!(
+            reconcile_stream_follow(true, 200.0, -120.0, -120.0),
+            (true, Some(-200.0))
+        );
+
+        // User scrolls upward above bottom threshold: auto-follow pauses immediately.
+        assert_eq!(
+            reconcile_stream_follow(true, 200.0, -140.0, -200.0),
+            (false, None)
+        );
+
+        // Additional deltas while paused do not force scrolling back down.
+        assert_eq!(
+            reconcile_stream_follow(false, 280.0, -140.0, -140.0),
+            (false, None)
+        );
+
+        // User manually scrolls back within bottom threshold: auto-follow resumes.
+        assert_eq!(
+            reconcile_stream_follow(false, 280.0, -270.0, -140.0),
+            (true, None)
+        );
+
+        // Viewport grows and GPUI clamps offset_y upward to -new_max_y: stays pinned.
+        assert_eq!(
+            reconcile_stream_follow(true, 100.0, -100.0, -280.0),
+            (true, None)
+        );
     }
 }
