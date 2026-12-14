@@ -2998,7 +2998,7 @@ impl AppState {
         let lib = self.quick_lib.clone();
         self.run_bg(
             cx,
-            move |b| b.storage.save_quick(lib).map_err(|e| e.to_string()),
+            move |b| b.storage.save_quick(lib).map_err(SaveError::from),
             |state, result, cx| state.report_save(result, cx),
         );
         cx.notify();
