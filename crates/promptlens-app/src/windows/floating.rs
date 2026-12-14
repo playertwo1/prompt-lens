@@ -14,8 +14,28 @@ use crate::views::shared::{
     result_badge, result_card, secrets_banner, settings_button, setup_card, shortcut_hint,
     streaming_badge, truncation_banner, window_controls,
 };
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatingFooterState {
+    Input,
+    Busy,
+    Failed,
+    Result,
+}
+
+pub fn resolve_footer_state(phase: &Phase, has_visible_result: bool) -> FloatingFooterState {
+    if phase.busy() {
+        FloatingFooterState::Busy
+    } else if matches!(phase, Phase::Failed(_)) {
+        FloatingFooterState::Failed
+    } else if has_visible_result {
+        FloatingFooterState::Result
+    } else {
+        FloatingFooterState::Input
+    }
+}
 
 pub fn render(
     this: &PromptLens,
@@ -68,22 +88,27 @@ pub fn render(
         )
         .child(window_controls(this, ui, None, cx));
 
-    let (body, footer): (AnyElement, AnyElement) = if busy {
-        (
-            progress_view(this, ui, s, false, cx),
-            footer_streaming(this, ui, cx).into_any_element(),
-        )
-    } else if has_result {
-        let can_deliver = !busy && this.has_delivery_text(cx);
-        (
-            result_body(this, ui, s, cx),
-            footer_result(this, ui, can_deliver, cx).into_any_element(),
-        )
-    } else {
-        (
+    let footer_state = resolve_footer_state(&s.phase, has_result);
+    let (body, footer): (AnyElement, AnyElement) = match footer_state {
+        FloatingFooterState::Busy => (
+            progress_view(this, ui, s, true, cx),
+            footer_busy(this, ui, s, cx).into_any_element(),
+        ),
+        FloatingFooterState::Result => {
+            let can_deliver = this.has_delivery_text(cx);
+            (
+                result_body(this, ui, s, cx),
+                footer_result(this, ui, can_deliver, cx).into_any_element(),
+            )
+        }
+        FloatingFooterState::Failed => (
+            input_body(this, ui, s, cx),
+            footer_failed(this, ui, s, cx).into_any_element(),
+        ),
+        FloatingFooterState::Input => (
             input_body(this, ui, s, cx),
             footer_input(this, ui, s, cx).into_any_element(),
-        )
+        ),
     };
 
     let panel = div()
@@ -185,37 +210,32 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .into_any_element()
 }
 
-fn footer_streaming(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_between()
-        .px(px(14.))
-        .py(px(8.))
-        .border_t_1()
-        .border_color(ui.p.border())
-        .child(
-            ui.btn_secondary(
-                "floating-cancel-enhance",
-                ui.l.t("improve.cancel"),
-                this.focus.get("floating-cancel-enhance", cx),
-            )
-            .child(ui.kbd("Esc"))
-            .on_activate(cx, |this, _window, cx| {
-                this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-            }),
-        )
-        .child(delivery_bar(this, ui, false, cx))
-}
-
-fn footer_input(
+fn footer_busy(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
-    let failed = matches!(s.phase, Phase::Failed(_));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(ui.p.border())
+        .child(model_indicator(this, ui, s, cx))
+        .child(shortcut_hint(ui, "Esc", ui.l.t("improve.cancel")))
+}
+
+fn footer_failed(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_none()
@@ -226,9 +246,10 @@ fn footer_input(
         .border_t_1()
         .border_color(ui.p.border())
         .child(model_indicator(this, ui, s, cx))
-        .child(if failed {
+        .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Ctrl+R", ui.l.t("ui.shortcut_retry")))
@@ -237,16 +258,36 @@ fn footer_input(
                     "Ctrl+Shift+R",
                     ui.l.t("ui.shortcut_model"),
                 ))
-                .child(shortcut_hint(ui, "Esc", ui.l.t("ui.close")))
-        } else {
+                .child(shortcut_hint(ui, "Esc", ui.l.t("ui.close"))),
+        )
+}
+
+fn footer_input(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(ui.p.border())
+        .child(model_indicator(this, ui, s, cx))
+        .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
                 .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
-                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back")))
-        })
+                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
+        )
 }
 
 fn footer_result(
@@ -278,4 +319,57 @@ fn footer_result(
                         .text_color(ui.p.muted()),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_footer_state_covers_all_phases() {
+        assert_eq!(
+            resolve_footer_state(&Phase::Idle, false),
+            FloatingFooterState::Input
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Gathering, false),
+            FloatingFooterState::Busy
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Gathering, true),
+            FloatingFooterState::Busy
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Calling, false),
+            FloatingFooterState::Busy
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Calling, true),
+            FloatingFooterState::Busy
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Done, true),
+            FloatingFooterState::Result
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Done, false),
+            FloatingFooterState::Input
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Cancelled, false),
+            FloatingFooterState::Input
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Cancelled, true),
+            FloatingFooterState::Result
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Failed("HTTP 429".into()), false),
+            FloatingFooterState::Failed
+        );
+        assert_eq!(
+            resolve_footer_state(&Phase::Failed("HTTP 429".into()), true),
+            FloatingFooterState::Failed
+        );
+    }
 }

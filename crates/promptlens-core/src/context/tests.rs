@@ -425,7 +425,7 @@ fn content_scores_ignore_common_words_and_use_idf() {
 fn apply(func: &str, text: &str) -> String {
     match func {
         "redactSecrets" => secrets::redact_secrets(text),
-        "redactCode" => secrets::redact_code(text),
+        "redactCode" => secrets::redact_code_with_entries(text).text,
         other => panic!("função desconhecida {other}"),
     }
 }
@@ -438,11 +438,11 @@ fn secrets_fixture_parity() {
         if func == "redactFile" {
             let input = case["input"].as_str().unwrap();
             assert_eq!(
-                secrets::redact_file(case["configPath"].as_str().unwrap(), input),
+                secrets::redact_file_counted(case["configPath"].as_str().unwrap(), input).0,
                 case["configExpected"].as_str().unwrap()
             );
             assert_eq!(
-                secrets::redact_file(case["codePath"].as_str().unwrap(), input),
+                secrets::redact_file_counted(case["codePath"].as_str().unwrap(), input).0,
                 case["codeExpected"].as_str().unwrap()
             );
             continue;
@@ -536,14 +536,14 @@ fn secrets_zero_leaks_for_common_credentials() {
             "{name}: nada mascarado em {out:?}"
         );
         // Como arquivo `.env` (sensível, mas mascarado mesmo assim por defesa em profundidade).
-        let env = secrets::redact_file(".env", text);
+        let (env, _) = secrets::redact_file_counted(".env", text);
         assert!(
             !env.contains(secret.as_str()),
             "{name} (.env): vazou em {env:?}"
         );
     }
     let dotenv = "OPENAI_API_KEY=sk-abc123def456ghi789jkl012\nDB_PASSWORD=hunter2hunter2\nSECRET_TOKEN=abc123xyz789\nPORT=8080\n";
-    let out = secrets::redact_file(".env", dotenv);
+    let (out, _) = secrets::redact_file_counted(".env", dotenv);
     for leak in ["sk-abc123", "hunter2hunter2", "abc123xyz789"] {
         assert!(!out.contains(leak), "vazou {leak}: {out}");
     }
@@ -558,8 +558,11 @@ fn secrets_are_counted_exactly() {
     assert_eq!(n, 2, "{out}");
     let (_, n) = secrets::redact_secrets_counted("npx tool --max-tokens 4096 --verbose");
     assert_eq!(n, 0);
-    let (out, n) = secrets::redact_code_counted("const apiKey = \"a1b2c3d4e5f6g7h8\";");
-    assert_eq!((out.as_str(), n), ("const apiKey = \"[redacted]\";", 1));
+    let report = secrets::redact_code_with_entries("const apiKey = \"a1b2c3d4e5f6g7h8\";");
+    assert_eq!(
+        (report.text.as_str(), report.count),
+        ("const apiKey = \"[redacted]\";", 1)
+    );
     let (_, n) = secrets::redact_file_counted(
         "src/key.pem.rs",
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
@@ -895,7 +898,10 @@ fn deep_selects_relevant_files_and_never_leaks_secrets() {
         .items
         .iter()
         .find(|i| i.id == "file:src/auth/session.ts")
-        .unwrap_or_else(|| panic!("session.ts deveria ser selecionado: {:?}", b.selectable()));
+        .unwrap_or_else(|| {
+            let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
+            panic!("session.ts deveria ser selecionado: {ids:?}");
+        });
     assert_eq!(file.kind, "file");
     assert!(file.content.contains("validateSession"));
     assert!(file.content.contains("[redacted]"), "{}", file.content);
@@ -931,10 +937,12 @@ fn selectable_items_can_be_toggled_off() {
     let engine = ContextEngine::new();
     let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
     let before = engine.gather(&req, &CancellationToken::new()).unwrap();
-    let sel = before.selectable();
     assert!(
-        sel.iter().any(|s| s.id == "tree")
-            && sel.iter().any(|s| s.id == "file:src/auth/session.ts")
+        before.items.iter().any(|i| i.id == "tree")
+            && before
+                .items
+                .iter()
+                .any(|i| i.id == "file:src/auth/session.ts")
     );
     req.options.exclude_ids.insert("tree".into());
     req.options
@@ -1153,10 +1161,11 @@ fn cancellation_is_respected_everywhere() {
     assert!(git::git_files(&d.0, &cancelled).is_err());
     assert!(git::git_log(&d.0, &cancelled).is_err());
     assert!(
-        ecosystem::discover_capabilities(
+        ecosystem::discover_capabilities_with_mask(
             &d.0,
             &[".claude/skills/tdd/SKILL.md".into()],
             false,
+            true,
             &cancelled
         )
         .is_err()
@@ -1285,13 +1294,13 @@ fn git_diff_short_circuits_clean_and_refused_repos_and_preserves_item_order() {
     let excludes = files::Excludes::compile(&DEFAULT_EXCLUDES.lines().collect::<Vec<_>>());
     let cancel = CancellationToken::new();
 
-    // 1. Repositório limpo: has_tracked_changes == false e git_diff retorna Ok(None).
+    // 1. Repositório limpo: has_tracked_changes == false e git_diff_with_mask retorna Ok(None).
     let status = git::git_status(&d.0, &excludes, &cancel)
         .unwrap()
         .expect("git_status");
     assert!(!status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1314,20 +1323,20 @@ fn git_diff_short_circuits_clean_and_refused_repos_and_preserves_item_order() {
         .expect("git_status");
     assert!(!untracked_status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
 
     // 3. Apenas arquivo sensível rastreado modificado: has_tracked_changes == true
-    //    (definido antes dos filtros), mas git_diff recusa tudo e retorna Ok(None).
+    //    (definido antes dos filtros), mas git_diff_with_mask recusa tudo e retorna Ok(None).
     d.write(".env", "OPENAI_API_KEY=only-sensitive-change-123\n");
     let sensitive_status = git::git_status(&d.0, &excludes, &cancel)
         .unwrap()
         .expect("git_status");
     assert!(sensitive_status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 7_000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1565,7 +1574,7 @@ fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_onc
 
     // Clean tree -> Ok(None) directly after --name-status.
     assert!(
-        git::git_diff(&d.0, 5000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1574,7 +1583,7 @@ fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_onc
     d.write(".env", "OPENAI_API_KEY=changed-secret-value-123\n");
     d.write("dist/bundle.js", "var validateSession = 2;\n");
     assert!(
-        git::git_diff(&d.0, 5000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
             .unwrap()
             .is_none()
     );
@@ -1587,7 +1596,7 @@ fn git_diff_clean_and_excluded_return_none_and_truncated_diff_counts_secrets_onc
         big.push_str(&format!("export const line_{i} = {i}; // padding text\n"));
     }
     d.write("src/ui/button.tsx", &big);
-    let diff = git::git_diff(&d.0, 400, &excludes, &cancel)
+    let diff = git::git_diff_with_mask(&d.0, 400, &excludes, true, &cancel)
         .unwrap()
         .expect("diff expected");
     assert_eq!(diff.masked, 1, "secret must be counted once: {}", diff.text);
@@ -1666,14 +1675,14 @@ fn rewritten_regex_edge_cases_match_and_respect_boundaries() {
 
     // 5. SECRET_LITERAL: matching quotes redact, mismatched quotes do NOT
     let matched_lit = "const api_key = \"super_secret_value_12345\";";
-    let (red_lit, n_lit) = secrets::redact_code_counted(matched_lit);
-    assert_eq!(n_lit, 1);
-    assert!(!red_lit.contains("super_secret_value_12345"));
+    let report_lit = secrets::redact_code_with_entries(matched_lit);
+    assert_eq!(report_lit.count, 1);
+    assert!(!report_lit.text.contains("super_secret_value_12345"));
 
     let mismatched_lit = "const api_key = \"super_secret_value_12345';";
-    let (_, n_mis) = secrets::redact_code_counted(mismatched_lit);
+    let report_mis = secrets::redact_code_with_entries(mismatched_lit);
     assert_eq!(
-        n_mis, 0,
+        report_mis.count, 0,
         "mismatched quotes should not match SECRET_LITERAL"
     );
 }
@@ -1688,11 +1697,11 @@ fn large_inputs_191kb_and_478kb_never_panic_and_preserve_newlines() {
             buf.push('\n');
         }
         let expected_newlines = buf.bytes().filter(|&b| b == b'\n').count();
-        let (red_code, _) = secrets::redact_code_counted(&buf);
+        let red_code = secrets::redact_code_with_entries(&buf).text;
         assert_eq!(
             red_code.bytes().filter(|&b| b == b'\n').count(),
             expected_newlines,
-            "redact_code_counted must preserve exact newline count at {target_bytes} bytes"
+            "redact_code_with_entries must preserve exact newline count at {target_bytes} bytes"
         );
         let (red_sec, _) = secrets::redact_secrets_counted(&buf);
         assert_eq!(
@@ -1847,7 +1856,7 @@ fn git_diff_short_circuits_clean_repo_and_redacts_dirty_boundary_secrets() {
         .expect("clean status");
     assert!(!clean_status.has_tracked_changes);
     assert!(
-        git::git_diff(&d.0, 5000, &excludes, &cancel)
+        git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
             .unwrap()
             .is_none(),
         "clean repo must return None"
@@ -1870,7 +1879,7 @@ fn git_diff_short_circuits_clean_repo_and_redacts_dirty_boundary_secrets() {
         .unwrap()
         .expect("dirty status");
     assert!(dirty_status.has_tracked_changes);
-    let diff = git::git_diff(&d.0, 5000, &excludes, &cancel)
+    let diff = git::git_diff_with_mask(&d.0, 5000, &excludes, true, &cancel)
         .unwrap()
         .expect("dirty diff");
     assert!(diff.text.contains("session.ts"));
@@ -2049,8 +2058,7 @@ fn bench_secret_redaction_corpus() {
     let start = Instant::now();
     let mut masked_total = 0usize;
     for content in &rs_files {
-        let (_, n) = secrets::redact_code_counted(content);
-        masked_total += n;
+        masked_total += secrets::redact_code_with_entries(content).count;
     }
     let rs_elapsed = start.elapsed();
 
@@ -2150,7 +2158,7 @@ fn partially_masked_values_are_masked_to_the_end() {
         for out in [
             secrets::redact_secrets(text),
             secrets::redact_secrets_detailed(text).text,
-            secrets::redact_file(".env", text),
+            secrets::redact_file_counted(".env", text).0,
         ] {
             assert!(!out.contains("TailOfSecret99"), "vazou: {out}");
         }
@@ -2242,10 +2250,11 @@ fn truncated_diff_still_masks_a_headerless_key_tail() {
     let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n".repeat(200);
     d.write("src/tail.rs", &format!("{body}-----END PRIVATE KEY-----\n"));
     git(&d.0, &["add", "-A"]);
-    let diff = git::git_diff(
+    let diff = git::git_diff_with_mask(
         &d.0,
         1000,
         &files::Excludes::default(),
+        true,
         &CancellationToken::new(),
     )
     .unwrap()
@@ -2331,14 +2340,14 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
             detailed.text
         );
 
-        let code = secrets::redact_code(input);
+        let code = secrets::redact_code_with_entries(input).text;
         assert!(
             !code.contains(secret),
-            "{name}: redact_code vazou em {code:?}"
+            "{name}: redact_code_with_entries vazou em {code:?}"
         );
         assert!(
             code.contains(secrets::REDACTED),
-            "{name}: redact_code não mascarou em {code:?}"
+            "{name}: redact_code_with_entries não mascarou em {code:?}"
         );
 
         for attachment_name in ["notas.txt", "config.env", "snippet.rs"] {
@@ -2356,6 +2365,71 @@ fn preceding_var_name_handles_multibyte_utf8_without_panicking() {
             );
         }
     }
+}
+
+#[test]
+fn anchored_contextual_scanner_handles_repeated_keywords_multiline_and_utf8() {
+    let val = concat!("Zq8rT2vW", "5yB7nM4k");
+
+    // 1. Repeated keywords in one identifier must match once and never double-count.
+    let repeated_code = format!("const SECRET_API_KEY_TOKEN = \"{val}\";");
+    let code_rep = secrets::redact_code_with_entries(&repeated_code);
+    assert_eq!(code_rep.count, 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries.len(), 1, "{code_rep:?}");
+    assert_eq!(code_rep.entries[0].count, 1);
+    assert_eq!(
+        code_rep.text,
+        "const SECRET_API_KEY_TOKEN = \"[redacted]\";"
+    );
+
+    let repeated_flag = format!("curl --my-token-secret-password {val}");
+    let flag_rep = secrets::redact_secrets_detailed(&repeated_flag);
+    assert_eq!(flag_rep.count, 1, "{flag_rep:?}");
+    assert_eq!(flag_rep.entries.len(), 1, "{flag_rep:?}");
+    assert_eq!(
+        flag_rep.text,
+        "curl --my-token-secret-password [REDACTED_MY_TOKEN_SECRET_PASSWORD]"
+    );
+
+    let repeated_assign = format!("SECRET_API_KEY_TOKEN={val}");
+    let assign_rep = secrets::redact_secrets_detailed(&repeated_assign);
+    assert_eq!(assign_rep.count, 1, "{assign_rep:?}");
+    assert_eq!(
+        assign_rep.text,
+        "SECRET_API_KEY_TOKEN=[REDACTED_SECRET_API_KEY_TOKEN]"
+    );
+
+    // 2. Multiline SECRET_LITERAL assignments (including uppercase `OR` in GIVEN) preserve newlines.
+    let multiline = format!(
+        "const API_TOKEN =\n\n\n\"{val}\";\nlet fallback = get(secret_key) OR\n\"{val}\";\n"
+    );
+    let ml_rep = secrets::redact_code_with_entries(&multiline);
+    assert_eq!(ml_rep.count, 2, "{ml_rep:?}");
+    assert!(!ml_rep.text.contains(val), "vazou: {}", ml_rep.text);
+    assert_eq!(
+        ml_rep.text.matches('\n').count(),
+        multiline.matches('\n').count()
+    );
+
+    // 3. Non-ASCII bytes before a keyword: non-word punctuation/emoji matches; Unicode word char does not.
+    for prefix in ["🔑", "“", "—"] {
+        let input = format!("{prefix}API_TOKEN = \"{val}\"");
+        let rep = secrets::redact_code_with_entries(&input);
+        assert_eq!(rep.count, 1, "prefix {prefix:?}: {rep:?}");
+        assert_eq!(rep.text, format!("{prefix}API_TOKEN = \"[redacted]\""));
+
+        let sec_rep = secrets::redact_secrets_detailed(&input);
+        assert_eq!(sec_rep.count, 1, "prefix {prefix:?}: {sec_rep:?}");
+        assert_eq!(
+            sec_rep.text,
+            format!("{prefix}API_TOKEN = \"[REDACTED_API_TOKEN]\"")
+        );
+    }
+
+    // Unicode word character before ASCII identifier (`código_token`): `\b` is not satisfied after `ó`.
+    let non_boundary = format!("código_token = \"{val}\"");
+    assert_eq!(secrets::redact_code_with_entries(&non_boundary).count, 0);
+    assert_eq!(secrets::redact_secrets_counted(&non_boundary).1, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2506,4 +2580,941 @@ fn escaping_symlink_promptlensignore_is_refused() {
     let block = engine.gather(&req, &CancellationToken::new()).unwrap();
     assert!(block.ignore_files.files.is_empty());
     assert_eq!(block.ignore_files.rule_count, 0);
+}
+
+#[test]
+fn warm_gather_reuses_content_and_redaction_cache_with_identical_output() {
+    let d = sample_project();
+    let ghp = "ghp_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";
+    d.write(
+        "src/auth/token.rs",
+        &format!(
+            "pub fn validate_token() -> &'static str {{\n    let key = \"{FAKE_OPENAI}\";\n    let gh = \"{ghp}\";\n    key\n}}\n"
+        ),
+    );
+    d.write(
+        "src/auth/refresh.rs",
+        "pub fn refresh_token_flow() -> bool {\n    validate_token().len() > 0\n}\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix validate_token and refresh_token_flow",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.disk_reads.load(Ordering::Relaxed) > 0,
+        "cold gather should read files from disk"
+    );
+    assert!(
+        engine.stats.redactions.load(Ordering::Relaxed) > 0,
+        "cold gather should redact selected files"
+    );
+    assert!(cold.secrets_masked >= 2);
+    assert!(
+        !cold.to_xml().contains(FAKE_OPENAI) && !cold.to_xml().contains(ghp),
+        "cold gather must mask secrets"
+    );
+
+    // Warm refresh: zero redundant disk reads and zero redundant redactions, byte-identical output.
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "warm gather should perform zero disk reads for unchanged files"
+    );
+    assert_eq!(
+        engine.stats.redactions.load(Ordering::Relaxed),
+        0,
+        "warm gather should perform zero redactions for unchanged files"
+    );
+    assert_eq!(warm.items, cold.items);
+    assert_eq!(warm.secrets_masked, cold.secrets_masked);
+    assert_eq!(warm.to_xml(), cold.to_xml());
+
+    // Toggle mask_secrets = false: serves unmasked output from raw cache without cross-contamination.
+    let mut unmasked_req = req.clone();
+    unmasked_req.options.mask_secrets = false;
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let unmasked = engine.gather(&unmasked_req, &cancel).unwrap();
+    assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.redactions.load(Ordering::Relaxed), 0);
+    assert_eq!(unmasked.secrets_masked, 0);
+    assert!(unmasked.to_xml().contains(FAKE_OPENAI));
+
+    // Toggle mask_secrets = true again: still hits redaction cache and matches cold output.
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let warm_again = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.redactions.load(Ordering::Relaxed), 0);
+    assert_eq!(warm_again.items, cold.items);
+    assert_eq!(warm_again.secrets_masked, cold.secrets_masked);
+}
+
+#[test]
+fn content_cache_invalidates_on_length_and_mtime_changes() {
+    let d = sample_project();
+    let path = "src/service.rs";
+    d.write(
+        path,
+        &format!("pub fn handle_sync() {{ let _ = \"{FAKE_OPENAI}\"; }}\n// marker_v1\n"),
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "inspect handle_sync in src/service.rs", Level::Deep);
+    req.options.allow_git = false;
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert!(first.to_xml().contains("marker_v1"));
+    assert!(!first.to_xml().contains(FAKE_OPENAI));
+
+    // 1. Length change invalidates cache.
+    d.write(
+        path,
+        &format!(
+            "pub fn handle_sync() {{ let _ = \"{FAKE_OPENAI}\"; }}\n// marker_v2_longer_content\n"
+        ),
+    );
+    let second = engine.gather(&req, &cancel).unwrap();
+    assert!(second.to_xml().contains("marker_v2_longer_content"));
+    assert!(!second.to_xml().contains("marker_v1"));
+    assert!(!second.to_xml().contains(FAKE_OPENAI));
+
+    // 2. Same byte length with updated mtime invalidates cache.
+    let same_len = format!(
+        "pub fn handle_sync() {{ let _ = \"{FAKE_OPENAI}\"; }}\n// marker_v3_longer_content\n"
+    );
+    assert_eq!(
+        same_len.len(),
+        std::fs::metadata(d.0.join(path)).unwrap().len() as usize
+    );
+    d.write(path, &same_len);
+    let future = SystemTime::now() + Duration::from_secs(5);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(d.0.join(path))
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+
+    let third = engine.gather(&req, &cancel).unwrap();
+    assert!(third.to_xml().contains("marker_v3_longer_content"));
+    assert!(!third.to_xml().contains("marker_v2_longer_content"));
+    assert!(!third.to_xml().contains(FAKE_OPENAI));
+}
+
+#[test]
+fn content_cache_bypasses_symlinks() {
+    let mut cc = ContentCache::default();
+    let symlink_stamp = FileStamp {
+        modified: Some(SystemTime::now()),
+        len: 42,
+        is_symlink: true,
+    };
+    let regular_stamp = FileStamp {
+        modified: symlink_stamp.modified,
+        len: 42,
+        is_symlink: false,
+    };
+
+    // Never stores raw or redacted entries when is_symlink == true.
+    assert!(!cc.insert_raw("src/link.rs".into(), symlink_stamp, Arc::from("secret")));
+    assert!(cc.get_raw("src/link.rs", symlink_stamp).is_none());
+    assert!(!cc.upsert_redacted(
+        "src/link.rs".into(),
+        symlink_stamp,
+        Arc::from("secret"),
+        RedactedContent {
+            text: Arc::from("[redacted]"),
+            count: 1,
+            entries: Arc::from([]),
+        }
+    ));
+    assert!(cc.get_redacted("src/link.rs", symlink_stamp).is_none());
+
+    // If a regular file becomes a symlink, querying or inserting with is_symlink evicts it.
+    assert!(cc.insert_raw("src/link.rs".into(), regular_stamp, Arc::from("old")));
+    assert!(cc.get_raw("src/link.rs", regular_stamp).is_some());
+    assert!(cc.get_raw("src/link.rs", symlink_stamp).is_none());
+    assert!(cc.entries.is_empty());
+
+    #[cfg(unix)]
+    if git_available() {
+        let d = sample_project();
+        d.write(
+            "src/target_a.rs",
+            "pub fn sym_probe() { /* alpha_val */ }\n",
+        );
+        d.write(
+            "src/target_b.rs",
+            "pub fn sym_probe() { /* bravo_val */ }\n",
+        );
+        let link_path = d.0.join("src/active.rs");
+        std::os::unix::fs::symlink(d.0.join("src/target_a.rs"), &link_path).unwrap();
+        git(&d.0, &["init", "-q", "-b", "main"]);
+        git(&d.0, &["add", "-A"]);
+        git(&d.0, &["commit", "-q", "-m", "init"]);
+
+        let engine = ContextEngine::new();
+        let cancel = CancellationToken::new();
+        let req = request(&d.0, "inspect sym_probe in src/active.rs", Level::Deep);
+
+        let first = engine.gather(&req, &cancel).unwrap();
+        let active_first = first
+            .items
+            .iter()
+            .find(|i| i.id == "file:src/active.rs")
+            .expect("active.rs item");
+        assert!(active_first.content.contains("alpha_val"));
+
+        // Verify symlink was never stored in ContentCache.
+        {
+            let cc_arc = engine.content_cache(&d.0);
+            let cc_guard = cc_arc.lock().unwrap();
+            assert!(!cc_guard.entries.contains_key("src/active.rs"));
+        }
+
+        // Retarget symlink without touching static cache; warm gather must read fresh target.
+        std::fs::remove_file(&link_path).unwrap();
+        std::os::unix::fs::symlink(d.0.join("src/target_b.rs"), &link_path).unwrap();
+
+        let second = engine.gather(&req, &cancel).unwrap();
+        let active_second = second
+            .items
+            .iter()
+            .find(|i| i.id == "file:src/active.rs")
+            .expect("active.rs item");
+        assert!(active_second.content.contains("bravo_val"));
+        assert!(!active_second.content.contains("alpha_val"));
+    }
+}
+
+#[test]
+fn content_cache_enforces_memory_cap_and_evicts_oldest() {
+    let stamp = FileStamp {
+        modified: Some(SystemTime::now()),
+        len: 100,
+        is_symlink: false,
+    };
+    let payload_a: Arc<str> = Arc::from("a".repeat(120));
+    let payload_b: Arc<str> = Arc::from("b".repeat(120));
+    let payload_c: Arc<str> = Arc::from("c".repeat(120));
+
+    // Each entry is ~190 bytes (path + 120 + 64); cap of 420 bytes fits 2 entries, not 3.
+    let mut cc = ContentCache::with_max_bytes(420);
+    assert!(cc.insert_raw("src/a.rs".into(), stamp, Arc::clone(&payload_a)));
+    assert!(cc.insert_raw("src/b.rs".into(), stamp, Arc::clone(&payload_b)));
+    assert!(cc.approx_bytes <= 420);
+    assert!(cc.get_raw("src/a.rs", stamp).is_some());
+    assert!(cc.get_raw("src/b.rs", stamp).is_some());
+
+    // Inserting c.rs evicts oldest (a.rs).
+    assert!(cc.insert_raw("src/c.rs".into(), stamp, Arc::clone(&payload_c)));
+    assert!(cc.approx_bytes <= 420);
+    assert!(cc.get_raw("src/a.rs", stamp).is_none());
+    assert!(cc.get_raw("src/b.rs", stamp).is_some());
+    assert!(cc.get_raw("src/c.rs", stamp).is_some());
+
+    // Adding redacted content to c.rs (~150 extra bytes) evicts b.rs to stay under cap.
+    assert!(cc.upsert_redacted(
+        "src/c.rs".into(),
+        stamp,
+        Arc::clone(&payload_c),
+        RedactedContent {
+            text: Arc::from("r".repeat(100)),
+            count: 1,
+            entries: Arc::from([]),
+        }
+    ));
+    assert!(cc.approx_bytes <= 420);
+    assert!(cc.get_raw("src/b.rs", stamp).is_none());
+    assert!(cc.get_redacted("src/c.rs", stamp).is_some());
+
+    // Single entry exceeding max_bytes is skipped without panicking or exceeding cap.
+    assert!(!cc.insert_raw("src/huge.rs".into(), stamp, Arc::from("x".repeat(500))));
+    assert!(cc.approx_bytes <= 420);
+}
+
+#[test]
+fn clear_cache_resets_content_and_redaction_cache() {
+    let d = sample_project();
+    d.write(
+        "src/reset_target.rs",
+        &format!("pub fn reset_probe() {{ let _ = \"{FAKE_OPENAI}\"; }}\n"),
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "check reset_probe in src/reset_target.rs",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+
+    engine.gather(&req, &cancel).unwrap();
+    assert!(!engine.contents.lock().unwrap().is_empty());
+
+    engine.clear_cache();
+    assert!(engine.contents.lock().unwrap().is_empty());
+    assert!(engine.trigrams.lock().unwrap().is_empty());
+    assert!(engine.cache.lock().unwrap().is_empty());
+
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    engine.gather(&req, &cancel).unwrap();
+    assert!(engine.stats.disk_reads.load(Ordering::Relaxed) > 0);
+    assert!(engine.stats.redactions.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn git_diff_with_mask_preslices_oversized_chunks_without_leaking_or_splitting_keys() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+
+    // Build a >250 KB file with:
+    // 1. An API secret near the top (within the 2000-char diff budget)
+    // 2. Padding up to near the preslice boundary (2000 * 2 + 4096 = 8096 chars)
+    // 3. A multi-line PRIVATE KEY block that straddles the preslice boundary
+    // 4. ~250 KB of trailing code lines so the full diff chunk is multi-hundred-KB
+    let mut content = String::with_capacity(280_000);
+    content.push_str(&format!("const TOP_SECRET: &str = \"{FAKE_OPENAI}\";\n"));
+    for i in 0..145 {
+        content.push_str(&format!(
+            "pub fn padding_before_key_{i:04}() -> usize {{ {i} }}\n"
+        ));
+    }
+    content.push_str("const PEM: &str = \"\n-----BEGIN RSA PRIVATE KEY-----\n");
+    for _ in 0..40 {
+        content.push_str("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n");
+    }
+    content.push_str("-----END RSA PRIVATE KEY-----\n\";\n");
+    for i in 0..4500 {
+        content.push_str(&format!(
+            "pub fn trailing_generated_line_{i:04}() -> usize {{ {i} + 1 }}\n"
+        ));
+    }
+    assert!(content.len() > 250_000);
+    d.write("src/huge_diff.rs", &content);
+    git(&d.0, &["add", "-A"]);
+
+    let diff = git::git_diff_with_mask(
+        &d.0,
+        2000,
+        &files::Excludes::default(),
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap()
+    .expect("oversized diff");
+
+    assert!(diff.text.ends_with("…(diff truncated)"), "{}", diff.text);
+    assert!(!diff.text.contains(FAKE_OPENAI), "secret leaked in diff");
+    assert!(
+        !diff.text.contains("MIIEvQIBADAN"),
+        "private key leaked in diff"
+    );
+    assert!(diff.masked >= 2, "expected top secret + private key masked");
+}
+
+#[test]
+fn single_wave_diff_filters_custom_excludes_and_agent_configs_from_stat_and_patch() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = TempDir::new("single_wave_filter");
+    let long_excluded =
+        "src/very/deeply/nested/directory/structure/that/is/quite/long/indeed/excluded_long.ts";
+    d.write("src/app.rs", "pub fn kept_fn() -> u32 { 1 }\n");
+    d.write("generated/output.ts", "export const gen = 1;\n");
+    d.write(".claude/settings.json", r#"{"theme":"dark"}"#);
+    d.write(".mcp.json", r#"{"mcpServers":{"local":{}}}"#);
+    d.write(long_excluded, "export const long_gen = 1;\n");
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+
+    d.write("src/app.rs", "pub fn kept_fn() -> u32 { 2 }\n");
+    d.write("generated/output.ts", "export const gen = 999;\n");
+    d.write(".claude/settings.json", r#"{"theme":"light"}"#);
+    d.write(".mcp.json", r#"{"mcpServers":{"updated":{}}}"#);
+    d.write(long_excluded, "export const long_gen = 999;\n");
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "update kept_fn", Level::Deep);
+    req.options.exclude_patterns.push("generated/".into());
+    req.options.exclude_patterns.push("excluded_long.ts".into());
+
+    // Cold gather (1 wave of 4 spawns) and warm gather (1 wave of 3 spawns).
+    for label in ["cold", "warm"] {
+        let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let diff = block
+            .items
+            .iter()
+            .find(|i| i.id == "git:diff")
+            .unwrap_or_else(|| panic!("{label}: expected git:diff"));
+        let (stat_part, patch_part) = diff
+            .content
+            .split_once("\n\n")
+            .unwrap_or_else(|| panic!("{label}: expected stat + patch: {}", diff.content));
+
+        assert!(
+            stat_part.contains("src/app.rs"),
+            "{label} stat: {stat_part}"
+        );
+        assert!(
+            stat_part.contains("1 file changed"),
+            "{label} stat summary must reflect kept files only: {stat_part}"
+        );
+        assert!(
+            patch_part.contains("src/app.rs"),
+            "{label} patch: {patch_part}"
+        );
+        assert!(
+            patch_part.contains("kept_fn() -> u32 { 2 }"),
+            "{label} patch: {patch_part}"
+        );
+
+        for forbidden in [
+            "generated/output.ts",
+            "export const gen = 999",
+            ".claude/settings.json",
+            r#""theme":"light""#,
+            ".mcp.json",
+            "updated",
+            "excluded_long.ts",
+            "long_gen = 999",
+        ] {
+            assert!(
+                !stat_part.contains(forbidden) && !patch_part.contains(forbidden),
+                "{label}: forbidden {forbidden:?} leaked into git:diff:\n{}",
+                diff.content
+            );
+        }
+    }
+
+    // Direct git::git_diff_with_mask caller must match.
+    let excludes = files::Excludes::compile(&["generated/", "excluded_long.ts"]);
+    let direct = git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &CancellationToken::new())
+        .unwrap()
+        .expect("direct git_diff_with_mask");
+    assert!(direct.text.contains("src/app.rs"));
+    assert!(!direct.text.contains("generated/output.ts"));
+    assert!(!direct.text.contains(".claude/settings.json"));
+    assert!(!direct.text.contains(".mcp.json"));
+    assert!(!direct.text.contains("excluded_long.ts"));
+}
+
+#[test]
+fn single_wave_diff_returns_none_when_refused_exceeds_max_diff_exclusions() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = TempDir::new("max_diff_exclusions");
+    d.write("src/keep.rs", "pub fn keep() -> u32 { 1 }\n");
+    let count = git::MAX_DIFF_EXCLUSIONS + 1;
+    for i in 0..count {
+        d.write(&format!("generated/file_{i:03}.txt"), "v1\n");
+    }
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+
+    d.write("src/keep.rs", "pub fn keep() -> u32 { 2 }\n");
+    for i in 0..count {
+        d.write(&format!("generated/file_{i:03}.txt"), "v2\n");
+    }
+
+    let excludes = files::Excludes::compile(&["generated/"]);
+    let cancel = CancellationToken::new();
+    let status = git::git_status(&d.0, &excludes, &cancel)
+        .unwrap()
+        .expect("status");
+    assert!(status.has_tracked_changes);
+    assert_eq!(status.kept_tracked_entries, 1);
+    assert_eq!(status.refused_tracked.len(), count);
+    assert!(
+        git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &cancel)
+            .unwrap()
+            .is_none(),
+        "git_diff_with_mask must return None when refused.len() > MAX_DIFF_EXCLUSIONS"
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "check keep", Level::Deep);
+    req.options.exclude_patterns.push("generated/".into());
+    for label in ["cold", "warm"] {
+        let block = engine.gather(&req, &cancel).unwrap();
+        assert!(
+            block.items.iter().any(|i| i.id == "git:status"),
+            "{label}: expected git:status"
+        );
+        assert!(
+            block.items.iter().any(|i| i.id == "git:log"),
+            "{label}: expected git:log"
+        );
+        assert!(
+            !block.items.iter().any(|i| i.id == "git:diff"),
+            "{label}: git:diff must be omitted when refused.len() > MAX_DIFF_EXCLUSIONS"
+        );
+    }
+}
+
+#[test]
+fn single_wave_diff_overflow_fallback_recovers_kept_diff_past_4mb() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = TempDir::new("diff_4mb_fallback");
+    d.write("src/keep.rs", "pub fn kept_after_fallback() -> u32 { 1 }\n");
+    d.write("generated/huge.txt", "seed\n");
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+
+    d.write(
+        "src/keep.rs",
+        "pub fn kept_after_fallback() -> u32 { 42 }\n",
+    );
+    // > 4 MB excluded diff to trigger GitOutput::TooLarge on the speculative Wave 1 diff.
+    let mut huge = String::with_capacity(4_500_000);
+    for i in 0..90_000 {
+        huge.push_str(&format!(
+            "generated_line_{i:06}_padding_0123456789_abcdef0123456789\n"
+        ));
+    }
+    d.write("generated/huge.txt", &huge);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "kept_after_fallback", Level::Deep);
+    req.options.exclude_patterns.push("generated/".into());
+
+    for label in ["cold", "warm"] {
+        let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let diff = block
+            .items
+            .iter()
+            .find(|i| i.id == "git:diff")
+            .unwrap_or_else(|| panic!("{label}: fallback must recover kept git:diff"));
+        assert!(
+            diff.content.contains("src/keep.rs")
+                && diff.content.contains("kept_after_fallback() -> u32 { 42 }"),
+            "{label}: missing kept diff content: {}",
+            diff.content
+        );
+        assert!(
+            !diff.content.contains("generated/huge.txt"),
+            "{label}: excluded huge file leaked into fallback diff"
+        );
+    }
+
+    let excludes = files::Excludes::compile(&["generated/"]);
+    let direct = git::git_diff_with_mask(&d.0, 7_000, &excludes, true, &CancellationToken::new())
+        .unwrap()
+        .expect("direct git_diff_with_mask fallback");
+    assert!(direct.text.contains("src/keep.rs"));
+    assert!(!direct.text.contains("generated/huge.txt"));
+}
+
+#[test]
+fn fake_git_marker_falls_back_to_walk_files_without_is_git_repo_wave() {
+    let d = TempDir::new("fake_git_marker");
+    fs::create_dir_all(d.0.join(".git")).unwrap();
+    d.write("src/main.rs", "pub fn hello_fallback() {}\n");
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "hello_fallback", Level::Deep);
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(block.files.contains(&"src/main.rs".to_string()));
+    assert!(!block.items.iter().any(|i| i.kind == "git"));
+}
+
+#[test]
+fn mid_wave_cancellation_kills_concurrent_git_subprocesses_and_returns_cancelled() {
+    if !git_available() {
+        eprintln!("git indisponível: teste ignorado");
+        return;
+    }
+    let d = TempDir::new("mid_wave_cancel");
+    let mut seed = String::with_capacity(2_500_000);
+    let mut edited = String::with_capacity(2_500_000);
+    for i in 0..50_000 {
+        seed.push_str(&format!("line_old_{i:06}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
+        edited.push_str(&format!("line_new_{i:06}_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"));
+    }
+    d.write("src/big_a.txt", &seed);
+    d.write("src/big_b.txt", &seed);
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "initial"]);
+    // Use patience diff to ensure git diff stays in flight long enough for mid-wave cancel.
+    git(&d.0, &["config", "diff.algorithm", "patience"]);
+    d.write("src/big_a.txt", &edited);
+    d.write("src/big_b.txt", &edited);
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "inspect big_a", Level::Deep);
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let cancel_thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(10));
+        trigger.cancel();
+    });
+
+    let started = Instant::now();
+    let res = engine.gather(&req, &cancel);
+    let elapsed = started.elapsed();
+    cancel_thread.join().unwrap();
+
+    assert_eq!(res.unwrap_err(), Cancelled);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "mid-wave cancel should return promptly, took {elapsed:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Personal skills TTL cache & precompiled scoped rule globs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn personal_skills_are_cached_within_ttl_and_invalidated_by_clear_cache() {
+    let proj = TempDir::new("personal_cache_proj");
+    proj.write("src/main.rs", "fn main() {}\n");
+
+    let home = TempDir::new("personal_cache_home");
+    home.write(
+        ".claude/skills/deploy/SKILL.md",
+        &format!(
+            "---\nname: deploy\ndescription: Initial deploy token {FAKE_OPENAI}\n---\nRun deploy.\n"
+        ),
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&proj.0, "plan release", Level::Basic);
+    req.options.allow_personal_skills = true;
+    req.options.mask_secrets = true;
+
+    ecosystem::with_test_home(Some(&home.0), || {
+        let first = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let first_skill = first
+            .capabilities
+            .iter()
+            .find(|c| c.name == "deploy" && c.personal)
+            .expect("personal deploy skill discovered");
+        assert!(
+            first_skill.description.contains("Initial deploy"),
+            "got {:?}",
+            first_skill.description
+        );
+        assert!(!first_skill.description.contains(FAKE_OPENAI));
+        assert!(first.secrets_masked >= 1);
+
+        // Modify the skill on disk while the TTL cache entry is still warm.
+        home.write(
+            ".claude/skills/deploy/SKILL.md",
+            "---\nname: deploy\ndescription: Updated deploy without secrets\n---\nRun deploy v2.\n",
+        );
+
+        let second = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let second_skill = second
+            .capabilities
+            .iter()
+            .find(|c| c.name == "deploy" && c.personal)
+            .expect("cached personal deploy skill");
+        assert_eq!(second_skill.description, first_skill.description);
+        assert_eq!(second.secrets_masked, first.secrets_masked);
+
+        // Clearing the cache forces a fresh home directory scan.
+        engine.clear_cache();
+        let third = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let third_skill = third
+            .capabilities
+            .iter()
+            .find(|c| c.name == "deploy" && c.personal)
+            .expect("rescanned personal deploy skill");
+        assert!(
+            third_skill.description.contains("Updated deploy"),
+            "got {:?}",
+            third_skill.description
+        );
+        assert_eq!(third.secrets_masked, 0);
+    });
+}
+
+#[test]
+fn personal_skills_cache_isolates_mask_secrets_and_home_dir_keys() {
+    let proj = TempDir::new("personal_mask_proj");
+    proj.write("src/main.rs", "fn main() {}\n");
+
+    let home_a = TempDir::new("personal_mask_home_a");
+    home_a.write(
+        ".claude/skills/ops/SKILL.md",
+        &format!("---\nname: ops\ndescription: Ops key {FAKE_OPENAI}\n---\nBody.\n"),
+    );
+
+    let home_b = TempDir::new("personal_mask_home_b");
+    home_b.write(
+        ".claude/skills/other/SKILL.md",
+        "---\nname: other\ndescription: Home B skill\n---\nBody.\n",
+    );
+
+    let engine = ContextEngine::new();
+    let mut masked_req = request(&proj.0, "check ops", Level::Basic);
+    masked_req.options.allow_personal_skills = true;
+    masked_req.options.mask_secrets = true;
+
+    let mut unmasked_req = masked_req.clone();
+    unmasked_req.options.mask_secrets = false;
+
+    ecosystem::with_test_home(Some(&home_a.0), || {
+        let masked_a = engine
+            .gather(&masked_req, &CancellationToken::new())
+            .unwrap();
+        let skill_masked = masked_a
+            .capabilities
+            .iter()
+            .find(|c| c.name == "ops")
+            .expect("ops skill");
+        assert!(!skill_masked.description.contains(FAKE_OPENAI));
+        assert!(masked_a.secrets_masked >= 1);
+
+        let unmasked_a = engine
+            .gather(&unmasked_req, &CancellationToken::new())
+            .unwrap();
+        let skill_unmasked = unmasked_a
+            .capabilities
+            .iter()
+            .find(|c| c.name == "ops")
+            .expect("ops skill unmasked");
+        assert!(skill_unmasked.description.contains(FAKE_OPENAI));
+        assert_eq!(unmasked_a.secrets_masked, 0);
+
+        // Switching back to mask_secrets=true must hit the redacted cache entry and never leak.
+        let masked_again = engine
+            .gather(&masked_req, &CancellationToken::new())
+            .unwrap();
+        let skill_masked_again = masked_again
+            .capabilities
+            .iter()
+            .find(|c| c.name == "ops")
+            .expect("ops skill masked again");
+        assert!(!skill_masked_again.description.contains(FAKE_OPENAI));
+        assert_eq!(masked_again.secrets_masked, masked_a.secrets_masked);
+    });
+
+    ecosystem::with_test_home(Some(&home_b.0), || {
+        let block_b = engine
+            .gather(&masked_req, &CancellationToken::new())
+            .unwrap();
+        assert!(block_b.capabilities.iter().any(|c| c.name == "other"));
+        assert!(!block_b.capabilities.iter().any(|c| c.name == "ops"));
+    });
+
+    let cache_len = engine
+        .personal_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    assert_eq!(
+        cache_len, 3,
+        "expected distinct entries for (home_a, true), (home_a, false), (home_b, true)"
+    );
+}
+
+#[test]
+fn personal_skills_cache_respects_static_ttl_and_static_keep_eviction() {
+    let home_a = TempDir::new("personal_ttl_a");
+    home_a.write(
+        ".claude/skills/alpha/SKILL.md",
+        "---\nname: alpha\ndescription: Version 1\n---\nBody.\n",
+    );
+    let home_b = TempDir::new("personal_ttl_b");
+    home_b.write(
+        ".claude/skills/beta/SKILL.md",
+        "---\nname: beta\ndescription: Beta 1\n---\nBody.\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let t0 = Instant::now();
+
+    let a1 = engine
+        .personal_capabilities_at(&home_a.0, true, t0, &cancel)
+        .unwrap();
+    assert_eq!(a1.capabilities[0].description, "Version 1");
+    let _b1 = engine
+        .personal_capabilities_at(&home_b.0, true, t0, &cancel)
+        .unwrap();
+
+    // Update home_a on disk.
+    home_a.write(
+        ".claude/skills/alpha/SKILL.md",
+        "---\nname: alpha\ndescription: Version 2\n---\nBody.\n",
+    );
+
+    // Still within STATIC_TTL -> cache hit.
+    let a2 = engine
+        .personal_capabilities_at(
+            &home_a.0,
+            true,
+            t0 + STATIC_TTL - Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(a2.capabilities[0].description, "Version 1");
+
+    // Past STATIC_TTL -> rescan home_a, while home_b (< STATIC_KEEP) remains retained.
+    let a3 = engine
+        .personal_capabilities_at(
+            &home_a.0,
+            true,
+            t0 + STATIC_TTL + Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(a3.capabilities[0].description, "Version 2");
+    assert!(
+        engine
+            .personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(home_b.0.clone(), true))
+    );
+
+    // Past STATIC_KEEP -> home_b entry is evicted.
+    let _a4 = engine
+        .personal_capabilities_at(
+            &home_a.0,
+            true,
+            t0 + STATIC_KEEP + Duration::from_secs(1),
+            &cancel,
+        )
+        .unwrap();
+    assert!(
+        !engine
+            .personal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(home_b.0.clone(), true))
+    );
+}
+
+#[test]
+fn scoped_rules_use_precompiled_globs_ignore_invalid_and_cap_at_max_matches() {
+    let d = TempDir::new("precompiled_scoped_rules");
+    d.write(
+        "src/auth/login.rs",
+        "pub fn verify_login_token() { /* login */ }\n",
+    );
+    d.write("web/app.ts", "export const app = 1;\n");
+    d.write(
+        ".claude/rules/01-valid.md",
+        "---\nglobs:\n  - src/**/*.rs\n---\nRule 1 body\n",
+    );
+    d.write(
+        ".claude/rules/02-mixed.md",
+        "---\nglobs:\n  - \"[unclosed\"\n  - src/**/*.rs\n---\nRule 2 body\n",
+    );
+    d.write(
+        ".claude/rules/03-invalid-only.md",
+        "---\nglobs:\n  - \"[unclosed\"\n---\nRule 3 invalid\n",
+    );
+    d.write(
+        ".claude/rules/04-rust.md",
+        "---\nglobs: [\"src/**/*.rs\"]\n---\nRule 4 body\n",
+    );
+    d.write(
+        ".claude/rules/05-rust.md",
+        "---\nglobs: [\"src/**/*.rs\"]\n---\nRule 5 body\n",
+    );
+    d.write(
+        ".claude/rules/06-rust-over-limit.md",
+        "---\nglobs: [\"src/**/*.rs\"]\n---\nRule 6 body\n",
+    );
+    d.write(
+        ".claude/rules/07-web-only.md",
+        "---\nglobs: [\"web/**/*.ts\"]\n---\nRule 7 web\n",
+    );
+
+    let known = files::walk_files(
+        &d.0,
+        files::MAX_WALK_FILES,
+        files::MAX_WALK_DEPTH,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    let rules = instructions::read_project_rules_with_mask(
+        &d.0,
+        &known,
+        &[],
+        RULES_BUDGET,
+        true,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+
+    let rs_matches =
+        instructions::match_scoped_rules(&rules.scoped, &["src/auth/login.rs".to_string()]);
+    let rs_paths: Vec<&str> = rs_matches.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(rs_paths.len(), instructions::MAX_SCOPED_MATCHES);
+    assert_eq!(
+        rs_paths,
+        vec![
+            ".claude/rules/01-valid.md",
+            ".claude/rules/02-mixed.md",
+            ".claude/rules/04-rust.md",
+            ".claude/rules/05-rust.md",
+        ]
+    );
+
+    let ts_matches = instructions::match_scoped_rules(&rules.scoped, &["web/app.ts".to_string()]);
+    let ts_paths: Vec<&str> = ts_matches.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(ts_paths, vec![".claude/rules/07-web-only.md"]);
+
+    // End-to-end warm Deep gather reuses cached Static.scoped precompiled matchers.
+    let engine = ContextEngine::new();
+    let req = request(
+        &d.0,
+        "fix verify_login_token in `src/auth/login.rs`",
+        Level::Deep,
+    );
+    for pass in 0..2 {
+        let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+        let scoped_ids: Vec<&str> = block
+            .items
+            .iter()
+            .filter(|i| i.note.as_deref() == Some("path-scoped rule"))
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(
+            scoped_ids,
+            vec![
+                "rules:.claude/rules/01-valid.md",
+                "rules:.claude/rules/02-mixed.md",
+                "rules:.claude/rules/04-rust.md",
+                "rules:.claude/rules/05-rust.md",
+            ],
+            "pass {pass}"
+        );
+    }
 }

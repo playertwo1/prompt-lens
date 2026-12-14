@@ -7,9 +7,9 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, dropped_attachments_banner, fallback_log_compact, model_indicator,
-    paste_recovery_banner, secrets_banner_compact, setup_card_compact, truncation_banner,
-    window_close,
+    drag_region, dropped_attachments_banner, fallback_log_compact, level_label_key, level_summary,
+    model_indicator, paste_recovery_banner, secrets_banner_compact, setup_card_compact,
+    truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -317,9 +317,10 @@ fn body(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(px(8.))
+        .gap(px(6.))
         .px(px(10.))
         .py(px(8.))
+        .child(context_summary_bar(this, ui, s, cx))
         .child(
             div()
                 .id("mini-composer")
@@ -330,7 +331,7 @@ fn body(
                 .bg(p.card())
                 .px(px(10.))
                 .py(px(6.))
-                .max_h(px(if has_result { 70. } else { 150. }))
+                .max_h(px(if has_result { 64. } else { 126. }))
                 .overflow_y_scroll()
                 .child(composer),
         )
@@ -372,6 +373,188 @@ fn body(
                 .text_color(p.text())
                 .child(result.text.clone())
         }))
+}
+
+fn context_summary_bar(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    let project_name = s.project_name();
+    let has_project = s.project.is_some();
+    let project_open = this.pop == Some(Pop::Projects);
+    let project_tip = ui.l.f("ui.mini_project_tip", &[("name", &project_name)]);
+
+    let active_ctx = s.active_context_count();
+    let active_ctx_str = active_ctx.to_string();
+    let level_open = this.pop == Some(Pop::Level);
+    let level_short = format!("{} · {active_ctx}", ui.l.t(level_label_key(s.level)));
+    let level_full = level_summary(ui, s.level);
+    let level_tip = ui.l.f(
+        "ui.mini_context_tip",
+        &[("level", &level_full), ("count", &active_ctx_str)],
+    );
+
+    let attach_count = s.attachments.len();
+    let attach_count_str = attach_count.to_string();
+    let attach_tip =
+        ui.l.f("ui.mini_attach_tip", &[("count", &attach_count_str)]);
+
+    div()
+        .id("mini-context-bar")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .min_w_0()
+        .w_full()
+        .child(
+            div()
+                .id("mini-project")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .when(project_open, |d| {
+                    d.border_color(p.primary()).bg(p.primary_tint())
+                })
+                .when(!project_open, |d| {
+                    d.border_color(p.border())
+                        .bg(p.card())
+                        .hover(|h| h.bg(p.hover()))
+                })
+                .focusable_ring(this.focus.get("mini-project", cx), p)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(project_tip.clone()).build(window, cx)
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_MICRO))
+                        .text_color(if project_open { p.primary() } else { p.text2() })
+                        .child("▣"),
+                )
+                .child(
+                    ui.micro(project_name)
+                        .text_color(if project_open {
+                            p.primary()
+                        } else if has_project {
+                            p.text()
+                        } else {
+                            p.muted()
+                        })
+                        .min_w_0()
+                        .truncate(),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_MICRO))
+                        .text_color(p.muted())
+                        .child("▾"),
+                )
+                .on_activate(cx, |this, window, cx| {
+                    this.open_pop(Pop::Projects, window, cx)
+                }),
+        )
+        .child(
+            div()
+                .id("mini-context")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .when(level_open, |d| {
+                    d.border_color(p.primary()).bg(p.primary_tint())
+                })
+                .when(!level_open, |d| {
+                    d.border_color(p.border())
+                        .bg(p.card())
+                        .hover(|h| h.bg(p.hover()))
+                })
+                .focusable_ring(this.focus.get("mini-context", cx), p)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(level_tip.clone()).build(window, cx)
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_MICRO))
+                        .text_color(p.primary())
+                        .child("≋"),
+                )
+                .child(ui.mono(level_short, TEXT_MICRO).text_color(if level_open {
+                    p.primary()
+                } else {
+                    p.text()
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_MICRO))
+                        .text_color(p.muted())
+                        .child("▾"),
+                )
+                .on_activate(cx, |this, window, cx| this.open_pop(Pop::Level, window, cx)),
+        )
+        .child(
+            div()
+                .id("mini-attachments")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .when(attach_count > 0, |d| {
+                    d.border_color(p.primary()).bg(p.primary_tint())
+                })
+                .when(attach_count == 0, |d| {
+                    d.border_color(p.border())
+                        .bg(p.card())
+                        .hover(|h| h.bg(p.hover()))
+                })
+                .focusable_ring(this.focus.get("mini-attachments", cx), p)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(attach_tip.clone()).build(window, cx)
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_MICRO))
+                        .text_color(if attach_count > 0 {
+                            p.primary()
+                        } else {
+                            p.text2()
+                        })
+                        .child("⎘"),
+                )
+                .child(
+                    ui.mono(attach_count_str, TEXT_MICRO)
+                        .text_color(if attach_count > 0 {
+                            p.primary()
+                        } else {
+                            p.text2()
+                        }),
+                )
+                .on_activate(cx, |this, _window, cx| this.pick_attachments(cx)),
+        )
 }
 
 fn footer(
@@ -517,7 +700,7 @@ fn footer(
         .px(px(8.))
         .flex_none()
         .when(can_deliver, |d| {
-            d.on_activate(cx, |this, _window, cx| this.copy_delivery(cx))
+            d.on_activate(cx, |this, window, cx| this.copy_delivery(window, cx))
         }),
     )
 }

@@ -8,24 +8,27 @@
 use crate::app::{FolderEdit, PromptLens, QuickEdit, framed_input, framed_input_state};
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
-use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::setup_card;
+use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, PathPromptOptions, Rgba, Styled, Window, div, prelude::*, px,
+    AnyElement, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Pixels, Rgba, Size, Styled,
+    StyledText, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::input::{InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
     append_to_draft, run_quick, search_quick_prompts, visible_folders, visible_prompts,
 };
-use promptlens_core::variables::extract_cursor;
+use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
 
 #[path = "quick_form.rs"]
 mod quick_form;
-use quick_form::{FormField, FormValues, form_fields, form_labels, resolve_form};
+use quick_form::{
+    FormDelivery, FormField, FormValues, build_preview, form_delivery, form_fields, form_labels,
+    resolve_form, select_context_hint,
+};
 
 const ICONS: [&str; 6] = ["✦", "★", "✎", "☰", "⚙", "❯"];
 /// `""` = acento do tema.
@@ -92,7 +95,7 @@ const PLACEHOLDER_CHIPS: [&str; 11] = [
     "{{cursor}}",
     "{{input:name=default}}",
     "{{textarea:code}}",
-    "{{select:A,B,C}}",
+    "{{select:label=A,B,C}}",
 ];
 
 /// Campo do formulário, na ordem em que aparece no snippet.
@@ -133,10 +136,36 @@ impl FormFocusTarget {
 pub struct PendingForm {
     id: String,
     title: String,
+    template: String,
+    preview_vars: Variables,
+    delivery_mode: DeliveryMode,
     append: bool,
     fields: Vec<PendingField>,
     values: FormValues,
     missing_inputs: std::collections::BTreeSet<String>,
+    _subs: Vec<Subscription>,
+}
+
+fn select_group_label(
+    lang: crate::i18n::Lang,
+    template: &str,
+    key: &str,
+    custom_label: Option<String>,
+    select_total: usize,
+    select_seen: usize,
+) -> String {
+    if let Some(label) = custom_label {
+        return label;
+    }
+    if select_total > 1 {
+        let base = L(lang).f("ui.quick_choice_group", &[("n", &select_seen.to_string())]);
+        match select_context_hint(template, key) {
+            Some(hint) => format!("{base} · {hint}"),
+            None => base,
+        }
+    } else {
+        form_labels(lang).select_hint.to_string()
+    }
 }
 
 fn form_field_header(
@@ -163,7 +192,12 @@ fn form_field_header(
         .into_any_element()
 }
 
-pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<AnyElement> {
+pub fn form_overlay(
+    this: &PromptLens,
+    ui: &Ui,
+    viewport: Size<Pixels>,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let form = this.quick_form.as_ref()?;
     let labels = form_labels(ui.l.lang());
     let modal_focus = this.focus.get_non_tab("form-overlay", cx);
@@ -172,18 +206,118 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
     // Por grupo de opções: chave, valores e o foco de cada botão (setas navegam dentro do grupo).
     let mut groups: Vec<(String, Vec<String>, Vec<FocusHandle>)> = Vec::new();
 
+    let delivery = form_delivery(form.delivery_mode, form.append);
+    let is_direct_send = delivery == FormDelivery::SendDirectly;
+
     let has_multiline = form
         .fields
         .iter()
         .any(|f| matches!(f, PendingField::Textarea { .. }));
 
-    let mut body = div()
-        .id("quick-fields")
-        .min_h_0()
-        .overflow_y_scroll()
+    let mut preview_values = form.values.clone();
+    for field in &form.fields {
+        match field {
+            PendingField::Input {
+                name,
+                input,
+                optional,
+                ..
+            } => {
+                let value = input.read(cx).value().to_string();
+                if !value.trim().is_empty() {
+                    preview_values.insert(name.clone(), value);
+                } else if *optional {
+                    preview_values.insert(name.clone(), String::new());
+                }
+            }
+            PendingField::Textarea {
+                name,
+                input,
+                optional,
+                ..
+            } => {
+                let value = input.read(cx).value().to_string();
+                if !value.trim().is_empty() {
+                    preview_values.insert(name.clone(), value);
+                } else if *optional {
+                    preview_values.insert(name.clone(), String::new());
+                }
+            }
+            PendingField::Select { .. } => {}
+        }
+    }
+    let preview_source = expand(&form.template, &form.preview_vars);
+    let preview = build_preview(&preview_source, &preview_values);
+    let (missing_fg, missing_bg) = if form.missing_inputs.is_empty() {
+        (ui.p.warning(), ui.p.warning_tint())
+    } else {
+        (ui.p.danger(), ui.p.danger_tint())
+    };
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = preview
+        .missing_ranges
+        .iter()
+        .cloned()
+        .map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    color: Some(missing_fg.into()),
+                    background_color: Some(missing_bg.into()),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )
+        })
+        .chain(preview.runtime_ranges.iter().cloned().map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    color: Some(ui.p.primary().into()),
+                    background_color: Some(ui.p.primary_tint().into()),
+                    ..Default::default()
+                },
+            )
+        }))
+        .collect();
+    highlights.sort_by_key(|(range, _)| range.start);
+
+    let preview_block = div()
+        .mt(px(4.))
+        .flex_none()
         .flex()
         .flex_col()
-        .gap(px(8.));
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(ui.micro(labels.preview_title).text_color(ui.p.muted()))
+                .when(!preview.missing_ranges.is_empty(), |d| {
+                    d.child(
+                        ui.micro(labels.missing_required_hint)
+                            .text_color(missing_fg),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("quick-form-preview")
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(ui.p.border())
+                .bg(ui.p.surface())
+                .p(px(8.))
+                .text_size(px(TEXT_SMALL))
+                .line_height(px(18.))
+                .text_color(ui.p.text())
+                .child(StyledText::new(preview.text).with_highlights(highlights)),
+        );
+
+    let mut body = div().p(px(14.)).flex().flex_col().gap(px(8.));
     for (i, field) in form.fields.iter().enumerate() {
         match field {
             PendingField::Input {
@@ -278,8 +412,12 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
     };
 
     let cancel_focus = this.focus.get("form-cancel", cx);
+    let insert_focus = is_direct_send.then(|| this.focus.get("form-insert-composer", cx));
     let go_focus = this.focus.get("form-go", cx);
     tab_order.push(cancel_focus.clone());
+    if let Some(focus) = &insert_focus {
+        tab_order.push(focus.clone());
+    }
     tab_order.push(go_focus.clone());
 
     Some(
@@ -345,34 +483,83 @@ pub fn form_overlay(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
                 }
             }))
             .child(
-                ui.popover_surface()
-                    .w(px(if has_multiline { 440. } else { 380. }))
-                    .max_w_full()
-                    .max_h_full()
-                    .p(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(ui.title_md(header))
-                    .when(!form.title.trim().is_empty(), |d| {
-                        d.child(ui.micro(labels.title).text_color(ui.p.muted()))
-                    })
-                    .child(body)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                ui.btn_secondary("form-cancel", labels.cancel, cancel_focus)
-                                    .on_activate(cx, |this, w, cx| this.close_quick_form(w, cx)),
-                            )
-                            .child(
-                                ui.btn_primary("form-go", labels.continue_label, None, go_focus)
-                                    .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
-                            ),
+                ui.modal_shell(
+                    "quick-fields",
+                    viewport,
+                    (
+                        if has_multiline {
+                            480.0
+                        } else if is_direct_send {
+                            460.0
+                        } else {
+                            420.0
+                        },
+                        560.0,
                     ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .px(px(14.))
+                        .py(px(12.))
+                        .border_b_1()
+                        .border_color(ui.p.border())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(ui.title_md(header).truncate())
+                                .when(is_direct_send, |d| {
+                                    d.child(div().flex_none().child(badge(
+                                        ui,
+                                        ui.l.t("ui.quick_badge_send"),
+                                        ui.p.warning(),
+                                        ui.p.warning_tint(),
+                                    )))
+                                }),
+                        )
+                        .when(!form.title.trim().is_empty(), |d| {
+                            d.child(ui.micro(labels.title).text_color(ui.p.muted()))
+                        }),
+                    body.child(preview_block),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .border_t_1()
+                        .border_color(ui.p.border())
+                        .child(
+                            ui.btn_secondary("form-cancel", labels.cancel, cancel_focus)
+                                .on_activate(cx, |this, w, cx| this.close_quick_form(w, cx)),
+                        )
+                        .when_some(insert_focus, |d, focus| {
+                            d.child(
+                                ui.btn_secondary(
+                                    "form-insert-composer",
+                                    labels.insert_action,
+                                    focus,
+                                )
+                                .on_activate(cx, |this, w, cx| {
+                                    this.submit_quick_form_to_composer(w, cx)
+                                }),
+                            )
+                        })
+                        .child(
+                            ui.btn_primary(
+                                "form-go",
+                                labels.primary_action(delivery),
+                                None,
+                                go_focus,
+                            )
+                            .on_activate(cx, |this, w, cx| this.submit_quick_form(w, cx)),
+                        ),
+                ),
             )
             .into_any_element(),
     )
@@ -417,6 +604,19 @@ impl PromptLens {
     }
 
     pub fn submit_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_quick_form_with_mode(false, window, cx);
+    }
+
+    fn submit_quick_form_to_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_quick_form_with_mode(true, window, cx);
+    }
+
+    fn submit_quick_form_with_mode(
+        &mut self,
+        force_composer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = &mut self.quick_form else {
             return;
         };
@@ -465,7 +665,14 @@ impl PromptLens {
             return;
         }
         if let Some(form) = self.quick_form.take() {
-            self.run_quick_with_form(&form.id, form.append, &form.values, window, cx);
+            self.run_quick_with_form_delivery(
+                &form.id,
+                form.append,
+                &form.values,
+                force_composer,
+                window,
+                cx,
+            );
             self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
@@ -494,6 +701,18 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_quick_with_form_delivery(id, append, values, false, window, cx);
+    }
+
+    fn run_quick_with_form_delivery(
+        &mut self,
+        id: &str,
+        append: bool,
+        values: &FormValues,
+        force_composer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(prompt) = self.st.read(cx).find_quick(id) else {
             return;
         };
@@ -509,7 +728,10 @@ impl PromptLens {
         if values.is_empty() {
             let fields = form_fields(&prompt.text);
             if !fields.is_empty() {
-                let lang = self.st.read(cx).lang;
+                let (lang, effective_append, preview_vars) = {
+                    let s = self.st.read(cx);
+                    (s.lang, append || s.append_mode, s.quick_preview_vars())
+                };
                 let labels = form_labels(lang);
                 let select_total = fields
                     .iter()
@@ -523,10 +745,14 @@ impl PromptLens {
                 let mut form = PendingForm {
                     id: id.to_owned(),
                     title: prompt.title.clone(),
-                    append,
+                    template: prompt.text.clone(),
+                    preview_vars,
+                    delivery_mode: prompt.delivery_mode,
+                    append: effective_append,
                     fields: vec![],
                     values: FormValues::new(),
                     missing_inputs: std::collections::BTreeSet::new(),
+                    _subs: vec![],
                 };
                 for field in fields {
                     match field {
@@ -545,6 +771,7 @@ impl PromptLens {
                         }) =>
                         {
                             let has_default = default.is_some();
+                            let field_name = name.clone();
                             if multiline {
                                 let input = cx.new(|cx| {
                                     let state = TextareaState::new(window, cx)
@@ -555,6 +782,18 @@ impl PromptLens {
                                         None => state,
                                     }
                                 });
+                                form._subs.push(cx.subscribe_in(
+                                    &input,
+                                    window,
+                                    move |this, _, event: &InputEvent, _window, cx| {
+                                        if matches!(event, InputEvent::Change) {
+                                            if let Some(form) = &mut this.quick_form {
+                                                form.missing_inputs.remove(&field_name);
+                                            }
+                                            cx.notify();
+                                        }
+                                    },
+                                ));
                                 form.fields.push(PendingField::Textarea {
                                     name,
                                     input,
@@ -570,6 +809,18 @@ impl PromptLens {
                                         None => state,
                                     }
                                 });
+                                form._subs.push(cx.subscribe_in(
+                                    &input,
+                                    window,
+                                    move |this, _, event: &InputEvent, _window, cx| {
+                                        if matches!(event, InputEvent::Change) {
+                                            if let Some(form) = &mut this.quick_form {
+                                                form.missing_inputs.remove(&field_name);
+                                            }
+                                            cx.notify();
+                                        }
+                                    },
+                                ));
                                 form.fields.push(PendingField::Input {
                                     name,
                                     input,
@@ -578,14 +829,20 @@ impl PromptLens {
                                 });
                             }
                         }
-                        FormField::Select { key, options } if !form.values.contains_key(&key) => {
+                        FormField::Select {
+                            key,
+                            label: custom_label,
+                            options,
+                        } if !form.values.contains_key(&key) => {
                             select_seen += 1;
-                            let label = if select_total > 1 {
-                                L(lang)
-                                    .f("ui.quick_choice_group", &[("n", &select_seen.to_string())])
-                            } else {
-                                labels.select_hint.to_string()
-                            };
+                            let label = select_group_label(
+                                lang,
+                                &prompt.text,
+                                &key,
+                                custom_label,
+                                select_total,
+                                select_seen,
+                            );
                             form.values.insert(key.clone(), options[0].clone());
                             form.fields.push(PendingField::Select {
                                 key,
@@ -618,8 +875,15 @@ impl PromptLens {
             let s = self.st.read(cx);
             (s.quick_vars(&prompt.text, cx), s.append_mode)
         };
-        let append = append || append_mode;
+        let append = if force_composer {
+            false
+        } else {
+            append || append_mode
+        };
         let mut run = run_quick(&prompt, &vars);
+        if force_composer {
+            run.mode = DeliveryMode::Insert;
+        }
         // Text entered into a field must never trigger a second clipboard expansion.
         if !values.is_empty() {
             run.text = resolve_form(&run.text, values);
@@ -995,7 +1259,7 @@ fn item_card(
     ui: &Ui,
     q: &QuickPrompt,
     n: usize,
-    grid: bool,
+    card_w: Option<f32>,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1020,6 +1284,11 @@ fn item_card(
         this.run_quick(&run_id, shift, window, cx)
     });
 
+    let has_badges = q.pin_slot.is_some()
+        || q.confirm_2_clicks
+        || q.delivery_mode == DeliveryMode::Send
+        || !q.scope.is_global();
+
     div()
         .flex()
         .flex_col()
@@ -1029,67 +1298,64 @@ fn item_card(
         .border_1()
         .border_color(if armed { p.danger() } else { p.border() })
         .bg(if armed { p.danger_tint() } else { p.card() })
-        .when(grid, |d| d.w(px(260.)).flex_none())
-        .when(!grid, |d| d.w_full())
+        .when_some(card_w, |d, w| d.w(px(w)).min_w_0().flex_none())
+        .when(card_w.is_none(), |d| d.w_full())
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(px(8.))
+                .min_w_0()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SMALL))
-                                .text_color(accent)
-                                .child(icon.to_string()),
-                        )
-                        .child(ui.label(q.title.clone()).truncate()),
+                        .flex_none()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(accent)
+                        .child(icon.to_string()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .when_some(q.pin_slot, |d, slot| {
-                            d.child(badge(
-                                ui,
-                                format!("{} {slot}", ui.l.t("ui.quick_slots_bar")),
-                                p.primary(),
-                                p.primary_tint(),
-                            ))
-                        })
-                        .when(q.confirm_2_clicks, |d| {
-                            d.child(badge(
-                                ui,
-                                ui.l.t("ui.quick_confirm_2_badge"),
-                                p.danger(),
-                                p.danger_tint(),
-                            ))
-                        })
-                        .when(q.delivery_mode == DeliveryMode::Send, |d| {
-                            d.child(badge(
-                                ui,
-                                ui.l.t("ui.quick_badge_send"),
-                                p.warning(),
-                                p.warning_tint(),
-                            ))
-                        })
-                        .when(!q.scope.is_global(), |d| {
-                            d.child(badge(
-                                ui,
-                                ui.l.t("ui.quick_scope_badge_project"),
-                                p.text2(),
-                                p.hover(),
-                            ))
-                        }),
-                ),
+                .child(ui.label(q.title.clone()).min_w_0().truncate()),
         )
+        .when(has_badges, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .when_some(q.pin_slot, |d, slot| {
+                        d.child(badge(
+                            ui,
+                            format!("{} {slot}", ui.l.t("ui.quick_slots_bar")),
+                            p.primary(),
+                            p.primary_tint(),
+                        ))
+                    })
+                    .when(q.confirm_2_clicks, |d| {
+                        d.child(badge(
+                            ui,
+                            ui.l.t("ui.quick_confirm_2_badge"),
+                            p.danger(),
+                            p.danger_tint(),
+                        ))
+                    })
+                    .when(q.delivery_mode == DeliveryMode::Send, |d| {
+                        d.child(badge(
+                            ui,
+                            ui.l.t("ui.quick_badge_send"),
+                            p.warning(),
+                            p.warning_tint(),
+                        ))
+                    })
+                    .when(!q.scope.is_global(), |d| {
+                        d.child(badge(
+                            ui,
+                            ui.l.t("ui.quick_scope_badge_project"),
+                            p.text2(),
+                            p.hover(),
+                        ))
+                    }),
+            )
+        })
         .child(
             ui.mono(first_line(&q.text, 90), TEXT_MICRO)
                 .text_color(p.muted())
@@ -1521,12 +1787,27 @@ fn folder_editor(
         .into_any_element()
 }
 
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let key = s.project_key();
     let folders: Vec<&QuickFolder> = visible_folders(&s.quick_lib.folders, key.as_deref());
     let prompts: Vec<&QuickPrompt> = visible_prompts(&s.quick_lib.prompts, key.as_deref());
     let grid = s.quick_grid;
+    let card_w = grid.then(|| {
+        promptlens_platform::geometry::quick_card_width(
+            viewport_w,
+            SIDEBAR_WIDTH,
+            48.0,
+            10.0,
+            260.0,
+        )
+    });
     let query = this.inp.quick_library_search.read(cx).value().to_string();
     let scope = s.quick_library_scope;
     let query_active = !query.trim().is_empty();
@@ -1688,7 +1969,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .iter()
                 .map(|q| {
                     n += 1;
-                    item_card(this, ui, q, n, grid, cx)
+                    item_card(this, ui, q, n, card_w, cx)
                 })
                 .collect()
         };
@@ -1705,125 +1986,117 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         } else {
             folder.icon.as_str()
         };
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                div()
-                    .id(("qf-toggle", fi))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .px(px(4.))
-                    .py(px(2.))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .cursor_pointer()
-                    .focusable_ring(this.focus.get(format!("qf-toggle:{}", folder.id), cx), p)
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(p.text2())
-                            .child(if collapsed { "▸" } else { "▾" }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SMALL))
-                            .text_color(p.primary())
-                            .child(icon.to_string()),
-                    )
-                    .child(ui.title_md(folder.name.clone()).truncate())
-                    .child(ui.micro(items.len().to_string()).text_color(p.muted()))
-                    .when(!folder.scope.is_global(), |d| {
-                        d.child(badge(
-                            ui,
-                            ui.l.t("ui.quick_scope_badge_project"),
-                            p.text2(),
-                            p.hover(),
-                        ))
+        let can_up = fi > 0;
+        let can_down = fi < last_folder;
+        let header = ui.section_header(
+            div()
+                .id(("qf-toggle", fi))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w_0()
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_pointer()
+                .focusable_ring(this.focus.get(format!("qf-toggle:{}", folder.id), cx), p)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(12.))
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.text2())
+                        .child(if collapsed { "▸" } else { "▾" }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.primary())
+                        .child(icon.to_string()),
+                )
+                .child(ui.title_md(folder.name.clone()).min_w_0().truncate())
+                .child(
+                    ui.micro(items.len().to_string())
+                        .flex_none()
+                        .text_color(p.muted()),
+                )
+                .when(!folder.scope.is_global(), |d| {
+                    d.child(badge(
+                        ui,
+                        ui.l.t("ui.quick_scope_badge_project"),
+                        p.text2(),
+                        p.hover(),
+                    ))
+                })
+                .on_activate(cx, move |this, _w, cx| {
+                    let id = id_toggle.clone();
+                    this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
+                }),
+            [
+                ui.icon_btn(
+                    ("qf-up", fi),
+                    "▲",
+                    ui.l.t("ui.move_up"),
+                    can_up,
+                    this.focus.get(format!("qf-up:{}", folder.id), cx),
+                )
+                .when(can_up, |d| {
+                    d.on_activate(cx, move |this, _w, cx| {
+                        let id = id_up.clone();
+                        this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
                     })
-                    .on_activate(cx, move |this, _w, cx| {
-                        let id = id_toggle.clone();
-                        this.st.update(cx, |s, cx| s.toggle_quick_folder(&id, cx));
-                    }),
-            )
-            .child({
-                let can_up = fi > 0;
-                let can_down = fi < last_folder;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        ui.icon_btn(
-                            ("qf-up", fi),
-                            "▲",
-                            ui.l.t("ui.move_up"),
-                            can_up,
-                            this.focus.get(format!("qf-up:{}", folder.id), cx),
-                        )
-                        .when(can_up, |d| {
-                            d.on_activate(cx, move |this, _w, cx| {
-                                let id = id_up.clone();
-                                this.st.update(cx, |s, cx| s.move_quick_folder(&id, -1, cx));
-                            })
-                        }),
-                    )
-                    .child(
-                        ui.icon_btn(
-                            ("qf-down", fi),
-                            "▼",
-                            ui.l.t("ui.move_down"),
-                            can_down,
-                            this.focus.get(format!("qf-down:{}", folder.id), cx),
-                        )
-                        .when(can_down, |d| {
-                            d.on_activate(cx, move |this, _w, cx| {
-                                let id = id_down.clone();
-                                this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
-                            })
-                        }),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            ("qf-add", fi),
-                            format!("+ {}", ui.l.t("ui.quick_new")),
-                            this.focus.get(format!("qf-add:{}", folder.id), cx),
-                        )
-                        .on_activate(cx, move |this, window, cx| {
-                            this.edit_quick(None, Some(id_new.clone()), window, cx)
-                        }),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            ("qf-edit", fi),
-                            ui.l.t("ui.edit"),
-                            this.focus.get(format!("qf-edit:{}", folder.id), cx),
-                        )
-                        .on_activate(cx, move |this, window, cx| {
-                            this.edit_folder(Some(&edit_folder), window, cx)
-                        }),
-                    )
-                    .child(
-                        ui.btn_confirm(
-                            ("qf-del", fi),
-                            ui.l.t("ui.remove"),
-                            this.is_armed(&format!("qf-del:{id_del}")),
-                            this.focus.get(format!("qf-del:{}", folder.id), cx),
-                        )
-                        .on_activate(cx, move |this, _w, cx| {
-                            if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
-                                let id = id_del.clone();
-                                this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
-                            }
-                        }),
-                    )
-            });
+                })
+                .into_any_element(),
+                ui.icon_btn(
+                    ("qf-down", fi),
+                    "▼",
+                    ui.l.t("ui.move_down"),
+                    can_down,
+                    this.focus.get(format!("qf-down:{}", folder.id), cx),
+                )
+                .when(can_down, |d| {
+                    d.on_activate(cx, move |this, _w, cx| {
+                        let id = id_down.clone();
+                        this.st.update(cx, |s, cx| s.move_quick_folder(&id, 1, cx));
+                    })
+                })
+                .into_any_element(),
+                ui.btn_ghost(
+                    ("qf-add", fi),
+                    format!("+ {}", ui.l.t("ui.quick_new")),
+                    this.focus.get(format!("qf-add:{}", folder.id), cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.edit_quick(None, Some(id_new.clone()), window, cx)
+                })
+                .into_any_element(),
+                ui.btn_ghost(
+                    ("qf-edit", fi),
+                    ui.l.t("ui.edit"),
+                    this.focus.get(format!("qf-edit:{}", folder.id), cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.edit_folder(Some(&edit_folder), window, cx)
+                })
+                .into_any_element(),
+                ui.btn_confirm(
+                    ("qf-del", fi),
+                    ui.l.t("ui.remove"),
+                    this.is_armed(&format!("qf-del:{id_del}")),
+                    this.focus.get(format!("qf-del:{}", folder.id), cx),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
+                        let id = id_del.clone();
+                        this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
+                    }
+                })
+                .into_any_element(),
+            ],
+        );
         sections.push(
             div()
                 .flex()
@@ -1849,7 +2122,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .iter()
             .map(|q| {
                 n += 1;
-                item_card(this, ui, q, n, grid, cx)
+                item_card(this, ui, q, n, card_w, cx)
             })
             .collect();
         sections.push(
@@ -1867,7 +2140,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let empty = !filtering && prompts.is_empty() && folders.is_empty();
     let filtered_empty = filtering && sections.is_empty();
-    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     div()
         .id("quick-scroll")
         .flex_1()
@@ -1879,9 +2151,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .gap(px(16.))
         .child(ui.headline_lg(ui.l.t("ui.quick_title")))
         .child(ui.body_sm(ui.l.t("ui.quick_sub")))
-        .when(unconfigured, |d| {
-            d.child(setup_card(this, ui, s, "quick", cx))
-        })
         .children(slots_bar(this, ui, s, true, None, cx))
         .child(toolbar)
         .children(
@@ -2016,5 +2285,77 @@ mod tests {
     fn slot_label_uses_the_first_non_empty_line() {
         assert_eq!(first_line("\n  Revisar PR  \nresto", 40), "Revisar PR");
         assert_eq!(first_line("abcdefghij", 4), "abcd…");
+    }
+
+    #[test]
+    fn select_group_label_prefers_custom_label_and_hints_multiple_legacy_groups() {
+        use crate::i18n::Lang;
+
+        let named = select_group_label(
+            Lang::En,
+            "Review {{select:Focus=Regression,Performance}}",
+            "Focus=Regression,Performance",
+            Some("Focus".into()),
+            1,
+            1,
+        );
+        assert_eq!(named, "Focus");
+
+        let single_legacy = select_group_label(
+            Lang::En,
+            "Priority: {{select:High,Low}}",
+            "High,Low",
+            None,
+            1,
+            1,
+        );
+        assert_eq!(single_legacy, "Choose an option");
+
+        let multi_legacy = select_group_label(
+            Lang::PtBr,
+            "Prioridade: {{select:Alta,Baixa}}\nTom: {{select:Direto,Didático}}",
+            "Direto,Didático",
+            None,
+            2,
+            2,
+        );
+        assert_eq!(multi_legacy, "Opções 2 · Tom");
+
+        let multi_bare =
+            select_group_label(Lang::En, "{{select:A,B}} {{select:C,D}}", "C,D", None, 2, 2);
+        assert_eq!(multi_bare, "Options 2");
+    }
+
+    #[test]
+    fn delivery_cta_labels_align_with_plan_delivery() {
+        use crate::i18n::Lang;
+
+        let en = form_labels(Lang::En);
+        let pt = form_labels(Lang::PtBr);
+
+        assert_eq!(
+            en.primary_action(form_delivery(DeliveryMode::Send, false)),
+            "Send directly"
+        );
+        assert_eq!(
+            pt.primary_action(form_delivery(DeliveryMode::Send, false)),
+            "Enviar direto"
+        );
+        assert_eq!(
+            en.primary_action(form_delivery(DeliveryMode::Send, true)),
+            "Append to draft"
+        );
+        assert_eq!(
+            pt.primary_action(form_delivery(DeliveryMode::Send, true)),
+            "Anexar ao rascunho"
+        );
+        assert_eq!(
+            en.primary_action(form_delivery(DeliveryMode::Insert, false)),
+            "Insert in composer"
+        );
+        assert_eq!(
+            pt.primary_action(form_delivery(DeliveryMode::Insert, false)),
+            "Inserir no composer"
+        );
     }
 }
