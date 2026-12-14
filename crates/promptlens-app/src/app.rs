@@ -2205,7 +2205,7 @@ impl Render for PromptLens {
             Mode::Workbench => workbench::render(self, &ui, window, cx),
             Mode::Mini => mini::render(self, &ui, window, cx),
         };
-        let quick_form = crate::views::quick::form_overlay(self, &ui, cx);
+        let quick_form = crate::views::quick::form_overlay(self, &ui, window.viewport_size(), cx);
         self.focus.prune();
         div()
             .id("promptlens-root")
