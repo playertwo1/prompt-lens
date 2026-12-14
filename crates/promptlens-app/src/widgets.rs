@@ -542,6 +542,26 @@ impl Ui {
         enabled: bool,
         focus: FocusHandle,
     ) -> Stateful<Div> {
+        self.btn_confirm_labeled(
+            id,
+            label,
+            self.l.t("ui.confirm_again"),
+            armed,
+            enabled,
+            focus,
+        )
+    }
+
+    /// Trava de 2 cliques com rótulo armado personalizado e suporte a estado desabilitado.
+    pub fn btn_confirm_labeled(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        armed_label: impl Into<SharedString>,
+        armed: bool,
+        enabled: bool,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
         let p = self.p;
         if !enabled {
             return self.btn_danger_state(id, label, false, focus);
@@ -549,7 +569,7 @@ impl Ui {
         if !armed {
             return self.btn_danger(id, label, focus);
         }
-        self.ghost_base(id, self.l.t("ui.confirm_again"), true, focus)
+        self.ghost_base(id, armed_label, true, focus)
             .bg(p.danger())
             .text_color(p.on_semantic())
             .hover(move |s| s.bg(p.danger()).text_color(p.on_semantic()))

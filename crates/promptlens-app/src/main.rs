@@ -114,14 +114,14 @@ fn open_window(
             let editor = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 if let Some(view) = editor.upgrade() {
-                    let (previous, snapshot) = {
-                        let v = view.read(cx);
+                    let (previous, snapshot) = view.update(cx, |v, cx| {
+                        v.flush_pending_history_clear(cx);
                         v.save_session(cx);
                         let s = v.st.read(cx);
                         let snapshot =
                             (s.loaded && s.backend.is_some()).then(|| s.capture_snapshot());
                         (v.previous, snapshot)
-                    };
+                    });
                     if let Some(snapshot) = snapshot {
                         cache::sync_cached_snapshot(cx, snapshot);
                     }
@@ -401,7 +401,16 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     DesktopEvent::Open(target) => (target, false, false),
                     DesktopEvent::ToggleMode(target) => (target, true, false),
                     DesktopEvent::Mini(target) => (target, false, true),
-                    DesktopEvent::Exit => break,
+                    DesktopEvent::Exit => {
+                        if let Some(open) = handle {
+                            let _ = open.update(cx, |root, _window, cx| {
+                                if let Ok(view) = root.view().clone().downcast::<PromptLens>() {
+                                    view.update(cx, |v, cx| v.flush_pending_history_clear(cx));
+                                }
+                            });
+                        }
+                        break;
+                    }
                 };
                 // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
                 // Roda em background sem bloquear o loop de eventos para que novos DesktopEvents
