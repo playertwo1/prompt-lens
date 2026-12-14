@@ -6,7 +6,8 @@ use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Point, Styled, Window, div, prelude::*, px,
+    AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Point, Styled, Window, div,
+    prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::rules::{Rule, Structure, built_in_structures, project_scope};
@@ -210,6 +211,78 @@ impl PromptLens {
             .update(cx, |s, cx| s.save_structure(edit.id, label, sections, cx));
         self.refocus(window, cx);
         cx.notify();
+    }
+
+    pub fn export_rules(&mut self, cx: &mut Context<Self>) {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home, Some("promptlens-rules.json"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.st.update(cx, |s, cx| s.export_rules_json(path, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_rules(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st.update(cx, |s, cx| s.import_rules_json(path, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn export_structures(&mut self, cx: &mut Context<Self>) {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home, Some("promptlens-structures.json"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.export_structures_json(path, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_structures(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.import_structures_json(path, cx));
+                });
+            }
+        })
+        .detach();
     }
 }
 
@@ -442,6 +515,20 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             ui.section_header(
                 ui.body_sm(ui.l.t("rules.sub")),
                 [
+                    ui.btn_secondary(
+                        "rule-import",
+                        ui.l.t("ui.rules_import"),
+                        this.focus.get("rule-import", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| this.import_rules(cx))
+                    .into_any_element(),
+                    ui.btn_secondary(
+                        "rule-export",
+                        ui.l.t("ui.rules_export"),
+                        this.focus.get("rule-export", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| this.export_rules(cx))
+                    .into_any_element(),
                     ui.btn_secondary_state(
                         "rule-new-project",
                         ui.l.t("rules.new_project"),
@@ -665,20 +752,33 @@ fn structures_list(
         .flex_col()
         .gap(px(14.))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(ui.body_sm(ui.l.t("rules.struct_sub")))
-                .child(
+            ui.section_header(
+                ui.body_sm(ui.l.t("rules.struct_sub")),
+                [
+                    ui.btn_secondary(
+                        "st-import",
+                        ui.l.t("ui.structures_import"),
+                        this.focus.get("st-import", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| this.import_structures(cx))
+                    .into_any_element(),
+                    ui.btn_secondary(
+                        "st-export",
+                        ui.l.t("ui.structures_export"),
+                        this.focus.get("st-export", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| this.export_structures(cx))
+                    .into_any_element(),
                     ui.btn_primary(
                         "st-new",
                         ui.l.t("rules.struct_new"),
                         None,
                         this.focus.get("st-new", cx),
                     )
-                    .on_activate(cx, |this, window, cx| this.edit_structure(None, window, cx)),
-                ),
+                    .on_activate(cx, |this, window, cx| this.edit_structure(None, window, cx))
+                    .into_any_element(),
+                ],
+            ),
         )
         .children(editor)
         .child(list)

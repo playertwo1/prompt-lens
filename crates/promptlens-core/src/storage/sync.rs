@@ -11,7 +11,8 @@
 //!   conhecer o sync; exclusões viram *tombstones* para não ressuscitarem na outra máquina.
 
 use super::{
-    Result, SecretGuardTarget, Storage, StorageError, now_ms, read_json_optional, write_json_atomic,
+    ProjectFilters, Result, SecretGuardTarget, Storage, StorageError, now_ms, read_json_optional,
+    write_json_atomic,
 };
 use crate::context::secrets::contains_secret;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};
@@ -52,6 +53,8 @@ pub struct SyncFile {
     pub quick_folders: Vec<SyncEntry<QuickFolder>>,
     #[serde(default)]
     pub quick_prompts: Vec<SyncEntry<QuickPrompt>>,
+    #[serde(default)]
+    pub project_filters: Vec<SyncEntry<ProjectFilters>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +74,8 @@ struct SyncMeta {
     quick_folders: BTreeMap<String, Stamp>,
     #[serde(default)]
     quick_prompts: BTreeMap<String, Stamp>,
+    #[serde(default)]
+    project_filters: BTreeMap<String, Stamp>,
 }
 
 /// O que um sync fez, para a UI mostrar.
@@ -108,6 +113,17 @@ struct CachedEntry<T> {
     has_secret: Option<bool>,
 }
 
+/// Resultado do merge de uma coleção chaveada por `id`.
+struct MergedKeyed<T> {
+    items: Vec<(String, T)>,
+    entries: Vec<SyncEntry<T>>,
+    pulled: usize,
+    pushed: usize,
+    skipped: usize,
+    meta_changed: bool,
+    compacted_remote: bool,
+}
+
 /// Resultado do merge de uma coleção.
 struct Merged<T> {
     items: Vec<T>,
@@ -119,13 +135,12 @@ struct Merged<T> {
     compacted_remote: bool,
 }
 
-fn merge<T>(
-    local: Vec<T>,
-    id_of: impl Fn(&T) -> String,
+fn merge_keyed<T>(
+    local: Vec<(String, T)>,
     meta: &mut BTreeMap<String, Stamp>,
     remote: Vec<SyncEntry<T>>,
     now: i64,
-) -> Merged<T>
+) -> MergedKeyed<T>
 where
     T: Clone + Serialize,
 {
@@ -138,8 +153,7 @@ where
     let mut order_seen: HashSet<String> = HashSet::with_capacity(local.len());
     let mut local_map: HashMap<String, CachedEntry<T>> =
         HashMap::with_capacity(local.len() + meta.len());
-    for item in local {
-        let id = id_of(&item);
+    for (id, item) in local {
         let json = json_of(&item);
         let hash = fnv(&json);
         let (stamp, changed) = match meta.get(&id) {
@@ -208,7 +222,7 @@ where
     let mut remote_ids: HashMap<String, i64> = HashMap::with_capacity(remote.len());
     for entry in remote {
         let entry_json = entry.value.as_ref().map(json_of);
-        if entry_json.as_deref().is_some_and(contains_secret) {
+        if contains_secret(&entry.id) || entry_json.as_deref().is_some_and(contains_secret) {
             skipped += 1;
             continue;
         }
@@ -280,9 +294,9 @@ where
             }
             continue;
         }
-        let leaky = cached
-            .has_secret
-            .unwrap_or_else(|| cached.json.as_deref().is_some_and(contains_secret));
+        let leaky = cached.has_secret.unwrap_or_else(|| {
+            contains_secret(&id) || cached.json.as_deref().is_some_and(contains_secret)
+        });
         if leaky {
             // Fica na máquina de origem, mas nunca vai para o arquivo compartilhado.
             skipped += 1;
@@ -297,7 +311,7 @@ where
             meta_changed = true;
         }
         if let Some(v) = &entry.value {
-            items.push(v.clone());
+            items.push((id.clone(), v.clone()));
         }
         if leaky {
             continue;
@@ -307,7 +321,7 @@ where
         }
         entries.push(entry);
     }
-    Merged {
+    MergedKeyed {
         items,
         entries,
         pulled,
@@ -315,6 +329,33 @@ where
         skipped,
         meta_changed,
         compacted_remote,
+    }
+}
+
+fn merge<T>(
+    local: Vec<T>,
+    id_of: impl Fn(&T) -> String,
+    meta: &mut BTreeMap<String, Stamp>,
+    remote: Vec<SyncEntry<T>>,
+    now: i64,
+) -> Merged<T>
+where
+    T: Clone + Serialize,
+{
+    let keyed = merge_keyed(
+        local.into_iter().map(|item| (id_of(&item), item)).collect(),
+        meta,
+        remote,
+        now,
+    );
+    Merged {
+        items: keyed.items.into_iter().map(|(_, item)| item).collect(),
+        entries: keyed.entries,
+        pulled: keyed.pulled,
+        pushed: keyed.pushed,
+        skipped: keyed.skipped,
+        meta_changed: keyed.meta_changed,
+        compacted_remote: keyed.compacted_remote,
     }
 }
 
@@ -337,12 +378,14 @@ struct PreparedSync {
     rules: Vec<Rule>,
     structures: Vec<Structure>,
     quick: QuickLibrary,
+    project_filters: BTreeMap<String, ProjectFilters>,
     meta: SyncMeta,
     file: SyncFile,
     report: SyncReport,
     rules_pulled: usize,
     structures_pulled: usize,
     quick_pulled: usize,
+    project_filters_pulled: usize,
     meta_changed: bool,
     write_remote: bool,
 }
@@ -364,6 +407,7 @@ impl Storage {
             structures: Vec::new(),
             quick_folders: Vec::new(),
             quick_prompts: Vec::new(),
+            project_filters: Vec::new(),
         });
         let rules = merge(
             self.rules_unlocked()?,
@@ -394,19 +438,39 @@ impl Storage {
             remote.quick_prompts,
             now,
         );
+        let project_filters = merge_keyed(
+            self.project_filters_unlocked()?.into_iter().collect(),
+            &mut meta.project_filters,
+            remote.project_filters,
+            now,
+        );
         let report = SyncReport {
-            pulled: rules.pulled + structures.pulled + folders.pulled + prompts.pulled,
-            pushed: rules.pushed + structures.pushed + folders.pushed + prompts.pushed,
-            skipped_secrets: rules.skipped + structures.skipped + folders.skipped + prompts.skipped,
+            pulled: rules.pulled
+                + structures.pulled
+                + folders.pulled
+                + prompts.pulled
+                + project_filters.pulled,
+            pushed: rules.pushed
+                + structures.pushed
+                + folders.pushed
+                + prompts.pushed
+                + project_filters.pushed,
+            skipped_secrets: rules.skipped
+                + structures.skipped
+                + folders.skipped
+                + prompts.skipped
+                + project_filters.skipped,
         };
         let meta_changed = rules.meta_changed
             || structures.meta_changed
             || folders.meta_changed
-            || prompts.meta_changed;
+            || prompts.meta_changed
+            || project_filters.meta_changed;
         let compacted_remote = rules.compacted_remote
             || structures.compacted_remote
             || folders.compacted_remote
-            || prompts.compacted_remote;
+            || prompts.compacted_remote
+            || project_filters.compacted_remote;
         let write_remote =
             remote_missing || remote_version_differs || report.pushed > 0 || compacted_remote;
         let file = SyncFile {
@@ -416,6 +480,7 @@ impl Storage {
             structures: structures.entries,
             quick_folders: folders.entries,
             quick_prompts: prompts.entries,
+            project_filters: project_filters.entries,
         };
         Ok(PreparedSync {
             rules: rules.items,
@@ -424,12 +489,14 @@ impl Storage {
                 folders: folders.items,
                 prompts: prompts.items,
             },
+            project_filters: project_filters.items.into_iter().collect(),
             meta,
             file,
             report,
             rules_pulled: rules.pulled,
             structures_pulled: structures.pulled,
             quick_pulled: folders.pulled + prompts.pulled,
+            project_filters_pulled: project_filters.pulled,
             meta_changed,
             write_remote,
         })
@@ -445,6 +512,9 @@ impl Storage {
         }
         if prepared.quick_pulled > 0 {
             self.save_quick_unlocked(prepared.quick.clone())?;
+        }
+        if prepared.project_filters_pulled > 0 {
+            self.save_project_filters_unlocked(prepared.project_filters.clone())?;
         }
         if prepared.meta_changed {
             self.save_json(META_FILE, &prepared.meta, None)?;
@@ -475,6 +545,140 @@ impl Storage {
         write_sync_file(path, &prepared.file)?;
         self.commit_merge(&prepared)?;
         Ok(prepared.report)
+    }
+
+    /// Export manual apenas de regras (sem incluir estruturas, Quick Prompts ou filtros).
+    /// Não grava o arquivo quando não há regras exportáveis (vazio ou todas contendo segredos).
+    pub fn export_rules_json(&self, path: &Path) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let now = now_ms();
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.rules_unlocked()?,
+            |r| r.id.clone(),
+            &mut meta.rules,
+            Vec::new(),
+            now,
+        );
+        let live_entries: Vec<SyncEntry<Rule>> =
+            merged.entries.into_iter().filter(|e| !e.deleted).collect();
+        let exported = live_entries.len();
+        if exported > 0 {
+            let file = SyncFile {
+                version: SYNC_VERSION,
+                exported_at: now,
+                rules: live_entries,
+                structures: Vec::new(),
+                quick_folders: Vec::new(),
+                quick_prompts: Vec::new(),
+                project_filters: Vec::new(),
+            };
+            write_sync_file(path, &file)?;
+            if merged.meta_changed {
+                self.save_json(META_FILE, &meta, None)?;
+            }
+        }
+        Ok(SyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets: merged.skipped,
+        })
+    }
+
+    /// Import manual apenas de regras (ignora estruturas, Quick Prompts e filtros do arquivo).
+    pub fn import_rules_json(&self, path: &Path) -> Result<SyncReport> {
+        self.import_rules_json_at(path, now_ms())
+    }
+
+    pub fn import_rules_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.rules_unlocked()?,
+            |r| r.id.clone(),
+            &mut meta.rules,
+            remote.rules,
+            now,
+        );
+        if merged.pulled > 0 {
+            self.save_rules_unlocked(merged.items)?;
+        }
+        if merged.meta_changed {
+            self.save_json(META_FILE, &meta, None)?;
+        }
+        Ok(SyncReport {
+            pulled: merged.pulled,
+            pushed: 0,
+            skipped_secrets: merged.skipped,
+        })
+    }
+
+    /// Export manual apenas de estruturas personalizadas (sem regras, Quick Prompts ou filtros).
+    /// Não grava o arquivo quando não há estruturas exportáveis.
+    pub fn export_structures_json(&self, path: &Path) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let now = now_ms();
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.structures_unlocked()?,
+            |s| s.id.clone(),
+            &mut meta.structures,
+            Vec::new(),
+            now,
+        );
+        let live_entries: Vec<SyncEntry<Structure>> =
+            merged.entries.into_iter().filter(|e| !e.deleted).collect();
+        let exported = live_entries.len();
+        if exported > 0 {
+            let file = SyncFile {
+                version: SYNC_VERSION,
+                exported_at: now,
+                rules: Vec::new(),
+                structures: live_entries,
+                quick_folders: Vec::new(),
+                quick_prompts: Vec::new(),
+                project_filters: Vec::new(),
+            };
+            write_sync_file(path, &file)?;
+            if merged.meta_changed {
+                self.save_json(META_FILE, &meta, None)?;
+            }
+        }
+        Ok(SyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets: merged.skipped,
+        })
+    }
+
+    /// Import manual apenas de estruturas personalizadas (ignora regras, Quick Prompts e filtros).
+    pub fn import_structures_json(&self, path: &Path) -> Result<SyncReport> {
+        self.import_structures_json_at(path, now_ms())
+    }
+
+    pub fn import_structures_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.structures_unlocked()?,
+            |s| s.id.clone(),
+            &mut meta.structures,
+            remote.structures,
+            now,
+        );
+        if merged.pulled > 0 {
+            self.save_structures_unlocked(merged.items)?;
+        }
+        if merged.meta_changed {
+            self.save_json(META_FILE, &meta, None)?;
+        }
+        Ok(SyncReport {
+            pulled: merged.pulled,
+            pushed: 0,
+            skipped_secrets: merged.skipped,
+        })
     }
 
     /// Import manual: traz os itens mais novos do arquivo, sem alterá-lo.
@@ -632,6 +836,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         let hostile_path = dir.path().join("hostile.json");
         std::fs::write(&hostile_path, serde_json::to_string(&hostile).unwrap()).unwrap();
@@ -722,6 +927,7 @@ mod tests {
                 deleted: false,
                 value: Some(QuickPrompt::new("evil", "x", KEY, 1)),
             }],
+            project_filters: vec![],
         };
         let hp = dir.path().join("hostile.json");
         std::fs::write(&hp, serde_json::to_string(&hostile).unwrap()).unwrap();
@@ -775,6 +981,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         std::fs::write(&remote_file, serde_json::to_string(&remote).unwrap()).unwrap();
 
@@ -1142,6 +1349,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
 
@@ -1208,6 +1416,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
 
@@ -1238,6 +1447,144 @@ mod tests {
         assert!(
             noop_elapsed < Duration::from_secs(2),
             "no-op sync took too long: {noop_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn scoped_rules_transfer_isolates_domain_and_skips_secrets() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("rules-only.json");
+
+        // Empty export must not create a file.
+        let empty = a.export_rules_json(&file).unwrap();
+        assert_eq!(empty, SyncReport::default());
+        assert!(!file.exists());
+
+        a.save_rules(vec![
+            rule("r1", "Use rustfmt"),
+            rule("r-leak", &format!("token={KEY}")),
+        ])
+        .unwrap();
+        a.save_structures(vec![Structure {
+            id: "s1".into(),
+            label: "Only on A".into(),
+            sections: vec!["Goal".into()],
+        }])
+        .unwrap();
+
+        let exp = a.export_rules_json(&file).unwrap();
+        assert_eq!(exp.pushed, 1);
+        assert_eq!(exp.skipped_secrets, 1);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("Use rustfmt"));
+        assert!(!raw.contains("sk-proj"));
+        assert!(!raw.contains("Only on A"));
+
+        let imp = b.import_rules_json_at(&file, 2_000).unwrap();
+        assert_eq!(imp.pulled, 1);
+        assert_eq!(b.rules().unwrap(), vec![rule("r1", "Use rustfmt")]);
+        assert!(b.structures().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoped_structures_transfer_isolates_domain_and_skips_secrets() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("structures-only.json");
+
+        // Empty export must not create a file.
+        let empty = a.export_structures_json(&file).unwrap();
+        assert_eq!(empty, SyncReport::default());
+        assert!(!file.exists());
+
+        a.save_rules(vec![rule("r1", "Only on A")]).unwrap();
+        a.save_structures(vec![
+            Structure {
+                id: "s-ok".into(),
+                label: "RFC".into(),
+                sections: vec!["Context".into(), "Proposal".into()],
+            },
+            Structure {
+                id: "s-leak".into(),
+                label: "Secret".into(),
+                sections: vec![KEY.into()],
+            },
+        ])
+        .unwrap();
+
+        let exp = a.export_structures_json(&file).unwrap();
+        assert_eq!(exp.pushed, 1);
+        assert_eq!(exp.skipped_secrets, 1);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("RFC"));
+        assert!(!raw.contains("sk-proj"));
+        assert!(!raw.contains("Only on A"));
+
+        let imp = b.import_structures_json_at(&file, 2_000).unwrap();
+        assert_eq!(imp.pulled, 1);
+        assert_eq!(b.structures().unwrap().len(), 1);
+        assert_eq!(b.structures().unwrap()[0].id, "s-ok");
+        assert!(b.rules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn project_filters_sync_between_machines_with_deletions_and_legacy_compat() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("sync.json");
+
+        // Legacy v1 sync file without `projectFilters` deserializes cleanly.
+        let legacy = dir.path().join("legacy.json");
+        std::fs::write(
+            &legacy,
+            r#"{"version":1,"exportedAt":10,"rules":[],"structures":[],"quickFolders":[],"quickPrompts":[]}"#,
+        )
+        .unwrap();
+        assert!(a.import_json_at(&legacy, 20).is_ok());
+
+        a.save_project_filters_by_key(
+            "c:/repo/app",
+            ProjectFilters {
+                always_include: vec!["AGENTS.md".into()],
+                exclude_patterns: vec!["dist/**".into()],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+        a.save_project_filters_by_key(
+            "c:/repo/secret",
+            ProjectFilters {
+                always_include: vec![KEY.into()],
+                exclude_patterns: vec![],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+
+        let r1 = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(r1.pushed, 1);
+        assert_eq!(r1.skipped_secrets, 1);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("projectFilters"));
+        assert!(raw.contains("AGENTS.md"));
+        assert!(!raw.contains("sk-proj"));
+
+        let r2 = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(r2.pulled, 1);
+        let b_filters = b.project_filters_by_key("c:/repo/app").unwrap();
+        assert_eq!(b_filters.always_include, vec!["AGENTS.md"]);
+        assert_eq!(b_filters.exclude_patterns, vec!["dist/**"]);
+
+        // Resetting back to default on B propagates deletion to A.
+        b.save_project_filters_by_key("c:/repo/app", ProjectFilters::default())
+            .unwrap();
+        b.sync_with_file_at(&file, 3_000).unwrap();
+        a.sync_with_file_at(&file, 4_000).unwrap();
+        assert!(
+            a.project_filters_by_key("c:/repo/app")
+                .unwrap()
+                .is_default()
         );
     }
 }

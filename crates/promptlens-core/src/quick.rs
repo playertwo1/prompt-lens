@@ -636,6 +636,191 @@ struct SimpleSnippetItem {
     text: String,
 }
 
+/// Resultado da exportação de snippets (JSON ou Espanso YAML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnippetExport {
+    pub content: String,
+    pub exported: usize,
+    pub skipped_secrets: usize,
+}
+
+fn contains_secret_json<T: Serialize>(value: &T) -> bool {
+    serde_json::to_string(value)
+        .map(|s| crate::context::secrets::contains_secret(&s))
+        .unwrap_or(false)
+}
+
+/// Serializa a biblioteca de Quick Prompts como `QuickLibrary` JSON, omitindo itens que
+/// contenham segredos detectados por `contains_secret`.
+pub fn export_quick_library_json(lib: &QuickLibrary) -> SnippetExport {
+    let mut skipped_secrets = 0usize;
+    let mut folders = Vec::with_capacity(lib.folders.len());
+    for folder in &lib.folders {
+        if contains_secret_json(folder) {
+            skipped_secrets += 1;
+            continue;
+        }
+        folders.push(folder.clone());
+    }
+
+    let mut prompts = Vec::with_capacity(lib.prompts.len());
+    for prompt in &lib.prompts {
+        if contains_secret_json(prompt) {
+            skipped_secrets += 1;
+            continue;
+        }
+        prompts.push(prompt.clone());
+    }
+
+    let clean = sanitize_library(QuickLibrary { folders, prompts });
+    let exported = clean.prompts.len();
+    if exported == 0 {
+        return SnippetExport {
+            content: String::new(),
+            exported: 0,
+            skipped_secrets,
+        };
+    }
+
+    let content = serde_json::to_string_pretty(&clean).unwrap_or_default();
+    SnippetExport {
+        content,
+        exported,
+        skipped_secrets,
+    }
+}
+
+fn yaml_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn espanso_trigger_slug(prompt: &QuickPrompt, used: &mut HashSet<String>) -> String {
+    let source = if prompt.title.trim().is_empty() {
+        prompt.id.as_str()
+    } else {
+        prompt.title.as_str()
+    };
+    let mut base = String::new();
+    let mut prev_dash = false;
+    for ch in source.chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !base.is_empty() {
+            base.push('-');
+            prev_dash = true;
+        }
+        if base.len() >= 32 {
+            break;
+        }
+    }
+    while base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() {
+        base.push_str("snippet");
+    }
+
+    let mut candidate = format!(":{base}");
+    if used.insert(candidate.clone()) {
+        return candidate;
+    }
+    let mut suffix = 2usize;
+    loop {
+        candidate = format!(":{base}-{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn can_use_yaml_block_scalar(text: &str) -> bool {
+    text.contains('\n')
+        && !text.contains('\r')
+        && !text.ends_with('\n')
+        && !text.starts_with([' ', '\t', '\n'])
+}
+
+/// Serializa a biblioteca de Quick Prompts no formato Espanso (`matches:`), compatível com
+/// `parse_espanso_yaml` e Espanso Forms, omitindo snippets vazios ou com segredos.
+pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
+    let mut skipped_secrets = 0usize;
+    let mut exported = 0usize;
+    let mut used_triggers = HashSet::new();
+    let mut out = String::from("# Exported by PromptLens (Espanso matches format)\nmatches:\n");
+
+    for prompt in &lib.prompts {
+        if prompt.text.trim().is_empty() {
+            continue;
+        }
+        if crate::context::secrets::contains_secret(&prompt.title)
+            || crate::context::secrets::contains_secret(&prompt.text)
+        {
+            skipped_secrets += 1;
+            continue;
+        }
+
+        let trigger = espanso_trigger_slug(prompt, &mut used_triggers);
+        out.push_str("  - trigger: ");
+        out.push_str(&yaml_double_quoted(&trigger));
+        out.push('\n');
+
+        let title = prompt.title.trim();
+        if !title.is_empty() {
+            out.push_str("    label: ");
+            out.push_str(&yaml_double_quoted(title));
+            out.push('\n');
+        }
+
+        if can_use_yaml_block_scalar(&prompt.text) {
+            out.push_str("    replace: |-\n");
+            for line in prompt.text.split('\n') {
+                if line.is_empty() {
+                    out.push('\n');
+                } else {
+                    out.push_str("      ");
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        } else {
+            out.push_str("    replace: ");
+            out.push_str(&yaml_double_quoted(&prompt.text));
+            out.push('\n');
+        }
+
+        exported += 1;
+    }
+
+    if exported == 0 {
+        return SnippetExport {
+            content: String::new(),
+            exported: 0,
+            skipped_secrets,
+        };
+    }
+
+    SnippetExport {
+        content: out,
+        exported,
+        skipped_secrets,
+    }
+}
+
 /// Parses imported snippets from:
 /// - PromptLens Sync JSON (`SyncFile` with `quickFolders` / `quickPrompts`)
 /// - PromptLens `QuickLibrary` JSON (`{ "folders": [...], "prompts": [...] }`)
@@ -1506,5 +1691,99 @@ matches:
     fn parse_imported_snippets_rejects_empty_or_invalid() {
         assert!(parse_imported_snippets("   ", Some("empty.json"), 1).is_err());
         assert!(parse_imported_snippets("matches:\n  - trigger: :x\n", Some("a.yml"), 1).is_err());
+    }
+
+    #[test]
+    fn export_quick_library_json_round_trips_and_skips_secrets() {
+        let secret = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        let mut p1 = QuickPrompt::new("p1", "PR Review", "Review {{branch}} carefully", 10);
+        p1.folder_id = Some("f1".into());
+        p1.pin_slot = Some(1);
+        p1.delivery_mode = DeliveryMode::Send;
+        let p_secret = QuickPrompt::new("p2", "Secret", format!("token={secret}"), 10);
+
+        let lib = QuickLibrary {
+            folders: vec![
+                QuickFolder::new("f1", "Code Review", 10),
+                QuickFolder::new("f-secret", format!("Key {secret}"), 10),
+            ],
+            prompts: vec![p1.clone(), p_secret],
+        };
+
+        let exported = export_quick_library_json(&lib);
+        assert_eq!(exported.exported, 1);
+        assert_eq!(exported.skipped_secrets, 2);
+        assert!(!exported.content.contains("sk-proj"));
+
+        let parsed = parse_imported_snippets(&exported.content, Some("snippets.json"), 20).unwrap();
+        assert_eq!(parsed.folders.len(), 1);
+        assert_eq!(parsed.folders[0].id, "f1");
+        assert_eq!(parsed.prompts.len(), 1);
+        assert_eq!(parsed.prompts[0].id, "p1");
+        assert_eq!(parsed.prompts[0].title, "PR Review");
+        assert_eq!(parsed.prompts[0].text, "Review {{branch}} carefully");
+        assert_eq!(parsed.prompts[0].pin_slot, Some(1));
+        assert_eq!(parsed.prompts[0].delivery_mode, DeliveryMode::Send);
+    }
+
+    #[test]
+    fn export_espanso_yaml_round_trips_quotes_colons_and_multiline_blocks() {
+        let p_single = QuickPrompt::new(
+            "p1",
+            "Review: \"PR\" #1",
+            "Check: \"quotes\", 'single', #hash, and {{branch}}",
+            10,
+        );
+        let p_multi = QuickPrompt::new(
+            "p2",
+            "Bug Template",
+            "Steps:\n  1. Reproduce in {{workspace}}\n\nExpected:\n  No crash",
+            10,
+        );
+        let p_leading_space = QuickPrompt::new("p3", "Indented", "  line 1\nline 2", 10);
+
+        let lib = QuickLibrary {
+            folders: vec![],
+            prompts: vec![p_single.clone(), p_multi.clone(), p_leading_space.clone()],
+        };
+
+        let exported = export_espanso_yaml(&lib);
+        assert_eq!(exported.exported, 3);
+        assert_eq!(exported.skipped_secrets, 0);
+        assert!(exported.content.contains("matches:\n"));
+        assert!(exported.content.contains("replace: |-\n"));
+
+        let parsed = parse_imported_snippets(&exported.content, Some("espanso.yaml"), 20).unwrap();
+        assert_eq!(parsed.prompts.len(), 3);
+        assert_eq!(parsed.prompts[0].title, p_single.title);
+        assert_eq!(parsed.prompts[0].text, p_single.text);
+        assert_eq!(parsed.prompts[1].title, p_multi.title);
+        assert_eq!(parsed.prompts[1].text, p_multi.text);
+        assert_eq!(parsed.prompts[2].title, p_leading_space.title);
+        assert_eq!(parsed.prompts[2].text, p_leading_space.text);
+    }
+
+    #[test]
+    fn export_snippets_handles_empty_and_all_secret_libraries() {
+        let empty = QuickLibrary::default();
+        let json_empty = export_quick_library_json(&empty);
+        assert_eq!(json_empty.exported, 0);
+        assert_eq!(json_empty.skipped_secrets, 0);
+        assert!(json_empty.content.is_empty());
+
+        let yaml_empty = export_espanso_yaml(&empty);
+        assert_eq!(yaml_empty.exported, 0);
+        assert_eq!(yaml_empty.skipped_secrets, 0);
+        assert!(yaml_empty.content.is_empty());
+
+        let secret = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        let only_secret = QuickLibrary {
+            folders: vec![],
+            prompts: vec![QuickPrompt::new("s1", "API Key", secret, 10)],
+        };
+        let yaml_secret = export_espanso_yaml(&only_secret);
+        assert_eq!(yaml_secret.exported, 0);
+        assert_eq!(yaml_secret.skipped_secrets, 1);
+        assert!(yaml_secret.content.is_empty());
     }
 }

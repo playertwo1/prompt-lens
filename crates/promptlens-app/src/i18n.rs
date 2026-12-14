@@ -654,6 +654,107 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Environment API keys enabled.",
     ),
     ("ui.quick_import", "Importar snippets", "Import Snippets"),
+    ("ui.quick_export_json", "Exportar JSON", "Export JSON"),
+    ("ui.quick_export_yaml", "Exportar YAML", "Export YAML"),
+    (
+        "ui.quick_exported",
+        "{count} snippet(s) exportado(s) para {file}.",
+        "Exported {count} snippet(s) to {file}.",
+    ),
+    (
+        "ui.quick_exported_skipped",
+        "{count} snippet(s) exportado(s) para {file} ({skipped} ignorado(s) por conter chave).",
+        "Exported {count} snippet(s) to {file} ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.quick_export_empty",
+        "Nenhum snippet para exportar.",
+        "No snippets to export.",
+    ),
+    (
+        "ui.quick_export_all_secrets",
+        "Nenhum snippet exportado: {skipped} ignorado(s) por conter chave.",
+        "No snippets exported: {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.quick_export_error",
+        "Não foi possível exportar snippets: {error}",
+        "Could not export snippets: {error}",
+    ),
+    ("ui.rules_export", "Exportar JSON", "Export JSON"),
+    ("ui.rules_import", "Importar JSON", "Import JSON"),
+    (
+        "ui.rules_exported",
+        "{count} regra(s) exportada(s) para {file}.",
+        "Exported {count} rule(s) to {file}.",
+    ),
+    (
+        "ui.rules_exported_skipped",
+        "{count} regra(s) exportada(s) para {file} ({skipped} ignorada(s) por conter chave).",
+        "Exported {count} rule(s) to {file} ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.rules_export_empty",
+        "Nenhuma regra para exportar.",
+        "No rules to export.",
+    ),
+    (
+        "ui.rules_export_all_secrets",
+        "Nenhuma regra exportada: {skipped} ignorada(s) por conter chave.",
+        "No rules exported: {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.rules_imported",
+        "{count} regra(s) importada(s).",
+        "Imported {count} rule(s).",
+    ),
+    (
+        "ui.rules_imported_skipped",
+        "{count} regra(s) importada(s) ({skipped} ignorada(s) por conter chave).",
+        "Imported {count} rule(s) ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.rules_import_empty",
+        "Nenhuma regra nova encontrada no arquivo.",
+        "No new rules found in the file.",
+    ),
+    ("ui.structures_export", "Exportar JSON", "Export JSON"),
+    ("ui.structures_import", "Importar JSON", "Import JSON"),
+    (
+        "ui.structures_exported",
+        "{count} estrutura(s) exportada(s) para {file}.",
+        "Exported {count} structure(s) to {file}.",
+    ),
+    (
+        "ui.structures_exported_skipped",
+        "{count} estrutura(s) exportada(s) para {file} ({skipped} ignorada(s) por conter chave).",
+        "Exported {count} structure(s) to {file} ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.structures_export_empty",
+        "Nenhuma estrutura personalizada para exportar.",
+        "No custom structures to export.",
+    ),
+    (
+        "ui.structures_export_all_secrets",
+        "Nenhuma estrutura exportada: {skipped} ignorada(s) por conter chave.",
+        "No structures exported: {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.structures_imported",
+        "{count} estrutura(s) importada(s).",
+        "Imported {count} structure(s).",
+    ),
+    (
+        "ui.structures_imported_skipped",
+        "{count} estrutura(s) importada(s) ({skipped} ignorada(s) por conter chave).",
+        "Imported {count} structure(s) ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.structures_import_empty",
+        "Nenhuma estrutura nova encontrada no arquivo.",
+        "No new structures found in the file.",
+    ),
     (
         "ui.quick_restore_starters",
         "Restaurar pacote inicial",
@@ -965,8 +1066,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.sync_note",
-        "Regras e estruturas, por data de alteração. Chaves de API nunca são sincronizadas.",
-        "Rules and structures, newest change wins. API keys are never synced.",
+        "Regras, estruturas, Quick Prompts e filtros de projeto, por data de alteração. Chaves de API nunca são sincronizadas.",
+        "Rules, structures, Quick Prompts, and project filters, newest change wins. API keys are never synced.",
     ),
     ("ui.sync_now", "Sincronizar agora", "Sync now"),
     ("ui.sync_export", "Exportar JSON…", "Export JSON…"),

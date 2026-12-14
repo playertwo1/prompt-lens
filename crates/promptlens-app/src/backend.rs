@@ -195,12 +195,13 @@ pub struct RevalidationDelta {
     pub warnings: Vec<StorageLoadWarning>,
 }
 
-/// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`).
+/// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`, `project_filters`).
 #[derive(Clone)]
 pub struct SyncedDomains {
     pub rules: Vec<Rule>,
     pub structures: Vec<Structure>,
     pub quick: QuickLibrary,
+    pub project_filters: BTreeMap<String, ProjectFilters>,
     pub warnings: Vec<StorageLoadWarning>,
 }
 
@@ -386,7 +387,7 @@ impl Backend {
         }
     }
 
-    /// Relê apenas os domínios sincronizados (`rules`, `structures`, `quick`).
+    /// Relê apenas os domínios sincronizados (`rules`, `structures`, `quick`, `project_filters`).
     pub fn synced_domains(&self) -> SyncedDomains {
         let mut warnings = Vec::new();
         let rules = self.load_store(
@@ -407,10 +408,17 @@ impl Backend {
             || self.storage.quick(),
             &mut warnings,
         );
+        let project_filters = self.load_store(
+            Some("project_filters.json"),
+            StorageDomain::ProjectFilters,
+            || self.storage.all_project_filters(),
+            &mut warnings,
+        );
         SyncedDomains {
             rules,
             structures,
             quick,
+            project_filters,
             warnings,
         }
     }

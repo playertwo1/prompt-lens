@@ -193,17 +193,16 @@ fn create_unique_tmp_file(path: &Path) -> std::io::Result<(PathBuf, std::fs::Fil
     }
 }
 
-/// Grava JSON de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
+/// Grava texto de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
 /// diretórios pai quando necessário e serializando gravações concorrentes no mesmo caminho.
 /// Quando `secret_guard` é `Some(target)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
-pub fn write_json_atomic<T: Serialize>(
+pub fn write_text_atomic(
     path: &Path,
-    value: &T,
+    text: &str,
     secret_guard: Option<SecretGuardTarget>,
 ) -> Result<()> {
-    let text = serde_json::to_string_pretty(value)?;
     if let Some(target) = secret_guard
-        && contains_secret(&text)
+        && contains_secret(text)
     {
         return Err(StorageError::SecretDetected(target));
     }
@@ -229,6 +228,18 @@ pub fn write_json_atomic<T: Serialize>(
         return Err(err.into());
     }
     Ok(())
+}
+
+/// Grava JSON de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
+/// diretórios pai quando necessário e serializando gravações concorrentes no mesmo caminho.
+/// Quando `secret_guard` é `Some(target)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
+pub fn write_json_atomic<T: Serialize>(
+    path: &Path,
+    value: &T,
+    secret_guard: Option<SecretGuardTarget>,
+) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    write_text_atomic(path, &text, secret_guard)
 }
 
 /// Copia um arquivo corrompido para `<arquivo>.<timestamp>.corrupt.bak` antes de cair nos padrões.
@@ -822,10 +833,36 @@ impl Storage {
 
     // --- filtros de contexto por projeto ---------------------------------------------------
 
-    pub fn all_project_filters(&self) -> Result<BTreeMap<String, ProjectFilters>> {
+    fn project_filters_unlocked(&self) -> Result<BTreeMap<String, ProjectFilters>> {
         Ok(self
             .load_json::<ProjectFiltersFile>("project_filters.json")?
             .filters)
+    }
+
+    fn save_project_filters_unlocked(
+        &self,
+        filters: BTreeMap<String, ProjectFilters>,
+    ) -> Result<()> {
+        let mut clean_map = BTreeMap::new();
+        for (key, value) in filters {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let clean = sanitize_project_filters(value);
+            if !clean.is_default() {
+                clean_map.insert(trimmed.to_string(), clean);
+            }
+        }
+        self.save_json(
+            "project_filters.json",
+            &ProjectFiltersFile { filters: clean_map },
+            None,
+        )
+    }
+
+    pub fn all_project_filters(&self) -> Result<BTreeMap<String, ProjectFilters>> {
+        self.project_filters_unlocked()
     }
 
     pub fn project_filters(&self, project: &Path) -> Result<ProjectFilters> {
