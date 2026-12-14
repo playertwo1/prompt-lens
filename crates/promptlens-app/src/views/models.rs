@@ -1,6 +1,6 @@
 //! Aba **Modelos & Fallback** (T4) e modal **Adicionar Provedor de IA** (T13).
 
-use crate::app::{PromptLens, framed_input, framed_input_state};
+use crate::app::{ModalFocusTarget, PromptLens, framed_input, framed_input_state};
 use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot};
 use crate::theme::{RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
@@ -13,7 +13,8 @@ use gpui_component::input::Input;
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
-    KeySource, Profile, ProviderKind, effective_base_url, effective_model, preset_or_custom,
+    DEFAULT_MAX_TOKENS, KeySource, MAX_MAX_TOKENS, MIN_MAX_TOKENS, Profile, ProviderKind,
+    effective_base_url, effective_model, preset_or_custom,
 };
 use promptlens_core::providers::is_local_url;
 use promptlens_core::storage::new_id;
@@ -860,6 +861,19 @@ fn validate_provider_fields(
     )
 }
 
+const MAX_TOKENS_PRESETS: [u32; 4] = [2048, 8000, 16000, 32000];
+
+pub(crate) fn parse_max_tokens(raw: &str) -> Result<u32, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_MAX_TOKENS);
+    }
+    trimmed
+        .parse::<u64>()
+        .map(|v| v.clamp(MIN_MAX_TOKENS as u64, MAX_MAX_TOKENS as u64) as u32)
+        .map_err(|_| "ui.max_tokens_invalid")
+}
+
 impl PromptLens {
     /// Abre o modal (novo ou edição) e preenche os campos.
     pub fn open_provider_modal(
@@ -868,7 +882,18 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (preset, label, model, url, cmd, custom_args, effort) = match &editing {
+        self.open_provider_modal_focused(editing, ModalFocusTarget::Default, window, cx);
+    }
+
+    /// Abre o modal (novo ou edição) focando o campo solicitado (`ApiKey`, `MaxTokens` ou padrão).
+    pub fn open_provider_modal_focused(
+        &mut self,
+        editing: Option<Profile>,
+        focus: ModalFocusTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (preset, label, model, url, cmd, custom_args, max_tokens, effort) = match &editing {
             Some(p) => (
                 p.preset.clone(),
                 p.label.clone(),
@@ -876,6 +901,9 @@ impl PromptLens {
                 p.base_url.clone(),
                 p.command.clone(),
                 p.custom_args.clone(),
+                p.max_tokens
+                    .clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
+                    .to_string(),
                 p.effort.clone(),
             ),
             None => {
@@ -887,6 +915,7 @@ impl PromptLens {
                     String::new(),
                     String::new(),
                     String::new(),
+                    DEFAULT_MAX_TOKENS.to_string(),
                     None,
                 )
             }
@@ -898,6 +927,7 @@ impl PromptLens {
             base_url: url.clone(),
             command: cmd.clone(),
             custom_args: custom_args.clone(),
+            max_tokens: max_tokens.clone(),
             effort: effort.clone(),
         };
         let kind = preset_or_custom(&preset).provider;
@@ -914,6 +944,7 @@ impl PromptLens {
                 key_error: None,
                 model_error: None,
                 command_error: None,
+                max_tokens_error: None,
                 initial,
             });
             cx.notify();
@@ -937,15 +968,33 @@ impl PromptLens {
         self.inp
             .prov_args
             .update(cx, |i, cx| i.set_value(custom_args, window, cx));
+        self.inp
+            .prov_max_tokens
+            .update(cx, |i, cx| i.set_value(max_tokens, window, cx));
         self.pop = None;
-        if preset_id == "custom-cli" {
-            self.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx));
-        } else if kind == ProviderKind::Cli {
-            self.inp.prov_model.update(cx, |i, cx| i.focus(window, cx));
-        } else if show_api_key(&preset_id, kind) {
-            self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
-        } else {
-            self.inp.prov_url.update(cx, |i, cx| i.focus(window, cx));
+        match focus {
+            ModalFocusTarget::MaxTokens => {
+                self.inp
+                    .prov_max_tokens
+                    .update(cx, |i, cx| i.focus(window, cx));
+            }
+            ModalFocusTarget::ApiKey
+                if kind != ProviderKind::Cli && show_api_key(&preset_id, kind) =>
+            {
+                self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ if preset_id == "custom-cli" => {
+                self.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ if kind == ProviderKind::Cli => {
+                self.inp.prov_model.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ if show_api_key(&preset_id, kind) => {
+                self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ => {
+                self.inp.prov_url.update(cx, |i, cx| i.focus(window, cx));
+            }
         }
         cx.notify();
     }
@@ -993,6 +1042,7 @@ impl PromptLens {
                 d.key_error = None;
                 d.model_error = None;
                 d.command_error = None;
+                d.max_tokens_error = None;
             }
             cx.notify();
         });
@@ -1038,6 +1088,9 @@ impl PromptLens {
         profile.base_url = self.inp.prov_url.read(cx).value().trim().to_string();
         profile.command = self.inp.prov_cmd.read(cx).value().trim().to_string();
         profile.custom_args = self.inp.prov_args.read(cx).value().trim().to_string();
+        profile.max_tokens = parse_max_tokens(&self.inp.prov_max_tokens.read(cx).value())
+            .unwrap_or(profile.max_tokens)
+            .clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
         profile.effort = draft.effort.clone();
         Some(profile)
     }
@@ -1074,10 +1127,12 @@ impl PromptLens {
             &profile.model,
             &profile.command,
         );
+        let max_tokens_error = parse_max_tokens(&self.inp.prov_max_tokens.read(cx).value()).err();
         if url_error
             .or(key_error)
             .or(model_error)
             .or(command_error)
+            .or(max_tokens_error)
             .is_some()
         {
             self.st.update(cx, |s, cx| {
@@ -1086,6 +1141,7 @@ impl PromptLens {
                     d.key_error = key_error;
                     d.model_error = model_error;
                     d.command_error = command_error;
+                    d.max_tokens_error = max_tokens_error;
                 }
                 cx.notify();
             });
@@ -1095,8 +1151,10 @@ impl PromptLens {
                 &self.inp.prov_url
             } else if key_error.is_some() {
                 &self.inp.prov_key
-            } else {
+            } else if model_error.is_some() {
                 &self.inp.prov_model
+            } else {
+                &self.inp.prov_max_tokens
             };
             first.update(cx, |i, cx| i.focus(window, cx));
             return;
@@ -1195,6 +1253,11 @@ pub fn provider_modal(
     let cmd_focus = this.inp.prov_cmd.read(cx).focus_handle(cx);
     let args_focus = this.inp.prov_args.read(cx).focus_handle(cx);
     let model_focus = this.inp.prov_model.read(cx).focus_handle(cx);
+    let max_tokens_focus = this.inp.prov_max_tokens.read(cx).focus_handle(cx);
+    let max_tokens_preset_handles: Vec<FocusHandle> = (0..MAX_TOKENS_PRESETS.len())
+        .map(|j| this.focus.get(format!("modal-max-tokens:{j}"), cx))
+        .collect();
+    let current_max_tokens = this.inp.prov_max_tokens.read(cx).value().trim().to_string();
     let has_effort = is_cli && supports_effort(preset.id);
     let effort_handles: Vec<FocusHandle> = (0..if has_effort { 4 } else { 0 })
         .map(|j| this.focus.get(format!("modal-eff:{j}"), cx))
@@ -1226,6 +1289,9 @@ pub fn provider_modal(
     input_handles.push(model_focus.clone());
     tab_order.push(model_focus);
     tab_order.extend(suggest_handles.iter().cloned());
+    input_handles.push(max_tokens_focus.clone());
+    tab_order.push(max_tokens_focus);
+    tab_order.extend(max_tokens_preset_handles.iter().cloned());
     tab_order.extend(effort_handles.iter().cloned());
     if !testing {
         tab_order.push(test_focus.clone());
@@ -1423,6 +1489,54 @@ pub fn provider_modal(
                         }),
                     ))
                 }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(ui.field_label(ui.l.t("ui.max_tokens_label")))
+                .child(framed_input_state(
+                    ui,
+                    &this.inp.prov_max_tokens,
+                    draft.max_tokens_error.is_some(),
+                ))
+                .child(
+                    div().flex().flex_wrap().gap(px(6.)).children(
+                        MAX_TOKENS_PRESETS
+                            .into_iter()
+                            .enumerate()
+                            .map(|(j, value)| {
+                                let text = value.to_string();
+                                let active = current_max_tokens == text;
+                                ui.pill(
+                                    ("modal-max-tokens", j),
+                                    text.clone(),
+                                    active,
+                                    max_tokens_preset_handles[j].clone(),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, window, cx| {
+                                        let v = text.clone();
+                                        this.inp
+                                            .prov_max_tokens
+                                            .update(cx, |i, cx| i.set_value(v, window, cx));
+                                        this.st.update(cx, |s, cx| {
+                                            if let Some(d) = &mut s.draft {
+                                                d.max_tokens_error = None;
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                            }),
+                    ),
+                )
+                .when_some(draft.max_tokens_error, |d, key| {
+                    d.child(ui.field_error(ui.l.t(key)))
+                })
+                .child(ui.micro(ui.l.t("ui.max_tokens_hint")).text_color(p.muted())),
         )
         .children(effort_row)
         .child({
@@ -1833,6 +1947,7 @@ mod tests {
             key_error: None,
             model_error: None,
             command_error: None,
+            max_tokens_error: None,
             initial: ProviderDraftSnapshot {
                 preset: "anthropic".to_string(),
                 label: "Anthropic".to_string(),
@@ -1840,6 +1955,7 @@ mod tests {
                 base_url: String::new(),
                 command: String::new(),
                 custom_args: String::new(),
+                max_tokens: DEFAULT_MAX_TOKENS.to_string(),
                 effort: None,
             },
         };
@@ -1859,5 +1975,17 @@ mod tests {
         draft.editing = None;
         draft.original_preset = None;
         assert!(!draft_uses_saved_secret(&draft, Some(KeySource::Secret)));
+    }
+
+    #[test]
+    fn parse_max_tokens_clamps_and_validates() {
+        assert_eq!(parse_max_tokens(""), Ok(DEFAULT_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("   "), Ok(DEFAULT_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("16"), Ok(MIN_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("128"), Ok(128));
+        assert_eq!(parse_max_tokens("16000"), Ok(16000));
+        assert_eq!(parse_max_tokens("999999"), Ok(MAX_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("abc"), Err("ui.max_tokens_invalid"));
+        assert_eq!(parse_max_tokens("-500"), Err("ui.max_tokens_invalid"));
     }
 }

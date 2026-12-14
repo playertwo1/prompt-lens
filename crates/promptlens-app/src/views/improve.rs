@@ -593,10 +593,10 @@ fn right_column(
             .flex_1()
             .min_h_0()
             .gap(px(8.))
-            .children(truncation_banner(ui, s))
+            .children(truncation_banner(this, ui, s, cx))
             .children(dropped_attachments_banner(this, ui, s, cx))
             .children(secrets_banner(this, ui, s, cx))
-            .children(fallback_log(ui, s))
+            .children(fallback_log(this, ui, s, cx))
             .child(
                 div()
                     .flex()
@@ -653,12 +653,24 @@ fn right_column(
                     }),
             )
             .into_any_element()
-    } else if let Phase::Failed(message) = &s.phase {
+    } else if let Phase::Failed {
+        message,
+        primary_class,
+        failed_profile_id,
+    } = &s.phase
+    {
         div()
             .flex()
             .flex_col()
             .flex_1()
-            .child(failure_view(this, ui, message, cx))
+            .child(failure_view(
+                this,
+                ui,
+                message,
+                *primary_class,
+                failed_profile_id.as_deref(),
+                cx,
+            ))
             .into_any_element()
     } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
         div()

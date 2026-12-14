@@ -2,7 +2,7 @@
 //! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
 //! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
 
-use crate::app::{Pop, PromptLens};
+use crate::app::{ModalFocusTarget, Pop, PromptLens};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -14,6 +14,7 @@ use crate::views::shared::{
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
+use promptlens_core::fallback::ErrorClass;
 
 const MINI_COMPOSER_IDLE_MAX_H: f32 = 150.0;
 const MINI_COMPOSER_COMPACT_MAX_H: f32 = 70.0;
@@ -250,7 +251,7 @@ fn body(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
-    let failed = matches!(s.phase, Phase::Failed(_));
+    let failed = matches!(s.phase, Phase::Failed { .. });
     let composer = Textarea::new(&this.inp.composer)
         .appearance(false)
         .bordered(false);
@@ -277,8 +278,81 @@ fn body(
                     .into_any_element(),
             )
         }
-    } else if let Phase::Failed(message) = &s.phase {
+    } else if let Phase::Failed {
+        message,
+        primary_class,
+        failed_profile_id,
+    } = &s.phase
+    {
         let full_error = message.clone();
+        let failed_pid = failed_profile_id.clone();
+        let primary_action: AnyElement = match primary_class {
+            Some(ErrorClass::Auth) => ui
+                .btn_primary(
+                    "mini-err-edit-credentials",
+                    ui.l.t("ui.edit_credentials"),
+                    None,
+                    this.focus.get("mini-err-edit-credentials", cx),
+                )
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
+                .flex_none()
+                .on_activate(cx, move |this, window, cx| {
+                    this.open_profile_modal_in_workbench(
+                        failed_pid.as_deref(),
+                        ModalFocusTarget::ApiKey,
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element(),
+            Some(ErrorClass::Timeout) => ui
+                .btn_primary(
+                    "mini-err-increase-timeout",
+                    ui.l.t("ui.increase_timeout"),
+                    None,
+                    this.focus.get("mini-err-increase-timeout", cx),
+                )
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
+                .flex_none()
+                .on_activate(cx, |this, window, cx| {
+                    this.open_timeout_settings(window, cx)
+                })
+                .into_any_element(),
+            Some(ErrorClass::RateLimited) => ui
+                .btn_primary(
+                    "mini-err-switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    None,
+                    this.focus.get("mini-err-switch-model", cx),
+                )
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
+                .flex_none()
+                .on_activate(cx, |this, window, cx| this.open_pop(Pop::Model, window, cx))
+                .into_any_element(),
+            _ => ui
+                .btn_primary(
+                    "mini-err-retry",
+                    ui.l.t("common.retry"),
+                    None,
+                    this.focus.get("mini-err-retry", cx),
+                )
+                .px(px(8.))
+                .py(px(3.))
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(14.))
+                .flex_none()
+                .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                .into_any_element(),
+        };
         Some(
             div()
                 .id("mini-error")
@@ -311,6 +385,13 @@ fn body(
                         ),
                 )
                 .child(ui.body_sm(message.clone()).text_color(p.text()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(primary_action),
+                )
                 .into_any_element(),
         )
     } else if !has_result && unconfigured {
@@ -321,10 +402,10 @@ fn body(
     let result_banners: Vec<AnyElement> = if has_result {
         [
             paste_recovery_banner(this, ui, s, cx),
-            truncation_banner(ui, s),
+            truncation_banner(this, ui, s, cx),
             dropped_attachments_banner(this, ui, s, cx),
             secrets_banner_compact(this, ui, s, cx),
-            fallback_log_compact(ui, s),
+            fallback_log_compact(this, ui, s, cx),
         ]
         .into_iter()
         .flatten()
@@ -624,7 +705,7 @@ fn footer(
             }),
         );
     }
-    if matches!(s.phase, Phase::Failed(_)) {
+    if matches!(s.phase, Phase::Failed { .. }) {
         let dismiss_label = if s.result.is_some() {
             ui.l.t("ui.back_to_result")
         } else {

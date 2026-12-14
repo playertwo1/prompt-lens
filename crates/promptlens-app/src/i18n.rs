@@ -271,6 +271,18 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "A resposta parou no limite de tokens. Todo o texto gerado foi preservado e pode ser copiado ou colado.",
         "The response stopped at the token limit. All generated text was preserved and can still be copied or pasted.",
     ),
+    ("ui.continue", "Continuar", "Continue"),
+    ("ui.raise_limit", "Aumentar limite", "Raise limit"),
+    (
+        "ui.edit_credentials",
+        "Editar credenciais",
+        "Edit credentials",
+    ),
+    (
+        "ui.increase_timeout",
+        "Aumentar timeout",
+        "Increase timeout",
+    ),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (
@@ -294,10 +306,44 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Structure ready for delivery",
     ),
     ("ui.fallback_log", "Fallback Log", "Fallback Log"),
+    ("ui.fallback_hop_one", "1 troca", "1 hop"),
+    ("ui.fallback_hops", "{count} trocas", "{count} hops"),
     (
         "ui.fallback_line",
         "{from} ({reason}) → Alternado automaticamente para {to}",
         "{from} ({reason}) → Switched automatically to {to}",
+    ),
+    ("ui.max_tokens_label", "Máximo de tokens", "Max tokens"),
+    (
+        "ui.max_tokens_hint",
+        "Limite de saída por resposta (128–32000).",
+        "Output token limit per response (128–32000).",
+    ),
+    (
+        "ui.max_tokens_invalid",
+        "Informe um número válido entre 128 e 32000.",
+        "Enter a valid number between 128 and 32000.",
+    ),
+    ("ui.sec_limits", "Limites e execução", "Limits & Execution"),
+    (
+        "ui.timeout_label",
+        "Timeout (segundos)",
+        "Timeout (seconds)",
+    ),
+    (
+        "ui.timeout_hint",
+        "Tempo máximo de espera por provedor antes de falhar ou acionar fallback (5–600s).",
+        "Maximum wait time per provider before failing or triggering fallback (5–600s).",
+    ),
+    (
+        "ui.timeout_invalid",
+        "Informe um número válido entre 5 e 600 segundos.",
+        "Enter a valid number between 5 and 600 seconds.",
+    ),
+    (
+        "ui.timeout_saved",
+        "Timeout atualizado para {secs}s.",
+        "Timeout updated to {secs}s.",
     ),
     (
         "ui.failed_title",
