@@ -852,7 +852,7 @@ impl PromptLens {
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
         };
-        let fonts = Fonts::detect(cx);
+        let fonts = Fonts::cached(cx);
         let mut subs = Vec::new();
         subs.push(cx.observe(&st, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
@@ -1059,7 +1059,12 @@ impl PromptLens {
                 s.paste_manual_retry_only = snap.manual_retry_only;
             });
         }
-        st.update(cx, |s, cx| s.load(cx));
+        let initial_prompt = this.composer_text(cx);
+        st.update(cx, |s, cx| s.load(initial_prompt, cx));
+        if st.read(cx).loaded {
+            this.fill_settings_inputs(window, cx);
+            this.sync_placeholders(window, cx);
+        }
         this.sync_theme(window, cx);
         apply_min_size(mode, window);
         if mode == Mode::Mini {
@@ -1234,6 +1239,16 @@ impl PromptLens {
         save_session_snapshot(self.capture_session_snapshot(cx));
     }
 
+    pub fn sync_process_cache(&self, cx: &mut App) {
+        let snapshot = {
+            let s = self.st.read(cx);
+            (s.loaded && s.backend.is_some()).then(|| s.capture_snapshot())
+        };
+        if let Some(snapshot) = snapshot {
+            crate::cache::sync_cached_snapshot(cx, snapshot);
+        }
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.inp
             .composer
@@ -1305,9 +1320,7 @@ impl PromptLens {
     pub fn open_workbench_at(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| {
             s.tab = tab;
-            if tab == Tab::History {
-                s.search_history(cx);
-            }
+            s.on_tab_entered(tab, cx);
             cx.notify();
         });
         self.set_mode(Mode::Workbench, window, cx);
@@ -1550,9 +1563,7 @@ impl PromptLens {
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, cx| {
             s.tab = tab;
-            if tab == Tab::History {
-                s.search_history(cx);
-            }
+            s.on_tab_entered(tab, cx);
             cx.notify();
         });
         self.pop = None;
@@ -1723,6 +1734,7 @@ impl PromptLens {
             }
             EscapeAction::CloseWindow => {
                 self.save_session(cx);
+                self.sync_process_cache(cx);
                 close_window(window, cx, self.previous, PasteKind::None)
             }
             EscapeAction::None => {}
@@ -2078,6 +2090,7 @@ impl PromptLens {
                 });
                 self.save_session(cx);
                 retain_delivered_redacted_files(guards);
+                self.sync_process_cache(cx);
                 close_window(
                     window,
                     cx,
