@@ -5,9 +5,7 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab};
 use crate::theme::ThemePref;
 use crate::widgets::{KeyboardControl, Ui};
-use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use promptlens_core::i18n::Lang;
 use promptlens_platform::traits::{CaptureError, HotkeySpec, PRESET_HOTKEYS};
 
@@ -107,23 +105,9 @@ impl PromptLens {
     }
 
     fn import_sync(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
+        self.pick_single_file(cx, |s, path, cx| {
+            s.run_sync(SyncAction::Import(path), true, cx)
         });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.run_sync(SyncAction::Import(path), true, cx))
-                });
-            }
-        })
-        .detach();
     }
 
     /// Liga/desliga o gravador: enquanto ligado, as teclas não chegam aos atalhos do app nem aos
