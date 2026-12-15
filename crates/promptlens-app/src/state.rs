@@ -3286,46 +3286,16 @@ impl AppState {
         true
     }
 
-    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
-        self.history_selected = id;
-        self.history_detail_gen += 1;
-        let generation = self.history_detail_gen;
-        let Some(id) = id else {
-            self.history_detail = None;
-            cx.notify();
-            return;
-        };
-        if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
-            cx.notify();
-            return;
-        }
-        self.history_detail = None;
-        cx.notify();
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.get(id))
-                    .map_err(|e| e.to_string())
-            },
-            move |state, result, cx| {
-                if let Ok(entry) = result {
-                    state.apply_history_detail_for_gen(generation, entry);
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+    fn load_history_detail(&mut self, id: i64, reuse_in_composer: bool, cx: &mut Context<Self>) {
         self.history_selected = Some(id);
         self.history_detail_gen += 1;
         let generation = self.history_detail_gen;
         if let Some(entry) = self.history_detail.as_ref().filter(|e| e.id == id) {
-            let text = entry.original.clone();
-            self.tab = Tab::Improve;
-            cx.emit(StateEvent::SetComposer(text));
+            if reuse_in_composer {
+                let text = entry.original.clone();
+                self.tab = Tab::Improve;
+                cx.emit(StateEvent::SetComposer(text));
+            }
             cx.notify();
             return;
         }
@@ -3341,8 +3311,10 @@ impl AppState {
             },
             move |state, result, cx| {
                 if let Ok(entry) = result {
-                    let text = entry.original.clone();
-                    if state.apply_history_detail_for_gen(generation, entry) {
+                    let text = reuse_in_composer.then(|| entry.original.clone());
+                    if state.apply_history_detail_for_gen(generation, entry)
+                        && let Some(text) = text
+                    {
                         state.tab = Tab::Improve;
                         cx.emit(StateEvent::SetComposer(text));
                     }
@@ -3350,6 +3322,21 @@ impl AppState {
                 cx.notify();
             },
         );
+    }
+
+    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            self.history_selected = None;
+            self.history_detail_gen += 1;
+            self.history_detail = None;
+            cx.notify();
+            return;
+        };
+        self.load_history_detail(id, false, cx);
+    }
+
+    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.load_history_detail(id, true, cx);
     }
 
     fn apply_history_search_result(

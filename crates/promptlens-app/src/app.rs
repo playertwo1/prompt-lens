@@ -45,6 +45,7 @@ use promptlens_platform::windows::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2423,6 +2424,29 @@ impl PromptLens {
                 let _ = this.update(cx, |this, cx| {
                     this.st
                         .update(cx, |s, cx| s.add_attachment_paths(paths, cx))
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn pick_single_file(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st.update(cx, |s, cx| on_pick(s, path, cx));
                 });
             }
         })
