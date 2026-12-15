@@ -318,7 +318,19 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.copy_error", "Copiar erro", "Copy error"),
     ("ui.switch_model", "Trocar modelo", "Switch model"),
-    ("ui.switch_model_title", "Selecionar modelo", "Select model"),
+    (
+        "ui.switch_model_title",
+        "Selecionar modelo ativo",
+        "Select active model",
+    ),
+    (
+        "ui.switch_model_subtitle",
+        "Atualiza próxima execução · Shift+Enter executa agora",
+        "Updates next run · Shift+Enter to run now",
+    ),
+    ("ui.back", "Voltar", "Back"),
+    ("ui.back_to_input", "Voltar ao prompt", "Back to input"),
+    ("ui.compare_short", "Comparar", "Compare"),
     ("ui.model_ready", "Pronto", "Ready"),
     ("ui.model_offline", "Offline", "Offline"),
     ("ui.dismiss_error", "Dispensar", "Dismiss"),
@@ -931,6 +943,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Unsaved draft edits. Press Esc again to discard.",
     ),
     (
+        "ui.draft_saved_on_navigation",
+        "Alterações do rascunho salvas.",
+        "Draft edits saved.",
+    ),
+    (
         "ui.confirm_discard_provider",
         "Alterações não salvas no provedor. Clique ou pressione Esc de novo para descartar.",
         "Unsaved provider edits. Click or press Esc again to discard.",
@@ -1319,6 +1336,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Profiles => pick(lang, "perfis de modelos", "model profiles"),
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
+        SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
     }
 }
 
@@ -2171,6 +2189,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Profiles),
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
+            StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
             StorageError::UnsupportedSyncVersion(99),
@@ -2576,5 +2595,19 @@ fn rules_have_localized_labels() {
         for lang in [Lang::PtBr, Lang::En] {
             assert_ne!(tx(lang, token), token);
         }
+    }
+}
+
+#[test]
+fn ctx_budget_badges_format_without_unreplaced_placeholders() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        let full = crate::views::shared::format_ctx_budget_chars(l, 9_600, 28_000);
+        assert_eq!(full, "~2.40k / 7.00k tokens (9600 chars)");
+        assert!(!full.contains('{') && !full.contains('}'));
+
+        let compact = crate::views::shared::format_ctx_budget(l, 9_600, 28_000);
+        assert_eq!(compact, "~2.40k / 7.00k tokens");
+        assert!(!compact.contains('{') && !compact.contains('}'));
     }
 }

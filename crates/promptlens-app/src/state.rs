@@ -194,6 +194,27 @@ impl QuickSel {
             _ => "ui.mode_auto",
         }
     }
+
+    pub fn to_draft_str(&self) -> String {
+        match self {
+            QuickSel::Auto => "auto".to_string(),
+            QuickSel::Style(style) => format!("style:{}", style.as_str()),
+            QuickSel::Structure(id) => format!("structure:{id}"),
+        }
+    }
+
+    pub fn from_draft_str(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if let Some(style) = trimmed.strip_prefix("style:") {
+            Style::parse(style).map_or(QuickSel::Auto, QuickSel::Style)
+        } else if let Some(id) = trimmed.strip_prefix("structure:")
+            && !id.is_empty()
+        {
+            QuickSel::Structure(id.to_string())
+        } else {
+            QuickSel::Auto
+        }
+    }
 }
 
 /// As pills da barra flutuante, na ordem do Stitch.
@@ -254,6 +275,9 @@ pub struct FallbackLine {
 /// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
 pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
 
+/// Cadência grossa para atualizar o cronômetro decorrido quando o stream está ocioso.
+pub const STREAM_IDLE_CLOCK_CADENCE: Duration = Duration::from_millis(200);
+
 /// Estado efêmero da resposta em transmissão ao vivo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamingState {
@@ -310,6 +334,115 @@ impl StreamBatcher {
             self.last_flush = Some(now);
         }
         std::mem::take(&mut self.events)
+    }
+}
+
+enum Race2<A, B> {
+    First(A),
+    Second(B),
+}
+
+async fn race2<A, B>(
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> Race2<A, B> {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(a) = first.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::First(a));
+        }
+        if let std::task::Poll::Ready(b) = second.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::Second(b));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+enum StreamConsumerAction {
+    Batch(Vec<StreamEvent>),
+    IdleTick,
+}
+
+async fn drive_stream_consumer<FTimer, TimerFut, FAction>(
+    mut stream_rx: promptlens_core::stream::StreamReceiver,
+    cancel: CancellationToken,
+    mut make_timer: FTimer,
+    mut on_action: FAction,
+) where
+    FTimer: FnMut(Duration) -> TimerFut,
+    TimerFut: std::future::Future<Output = ()>,
+    FAction: FnMut(StreamConsumerAction) -> bool,
+{
+    let mut batcher = StreamBatcher::default();
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let timer_duration = if batcher.has_pending() {
+            STREAM_BATCH_CADENCE
+        } else {
+            STREAM_IDLE_CLOCK_CADENCE
+        };
+        match race2(
+            cancel.cancelled(),
+            race2(stream_rx.recv(), make_timer(timer_duration)),
+        )
+        .await
+        {
+            Race2::First(()) => break,
+            Race2::Second(Race2::First(None)) => {
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() {
+                        let _ = on_action(StreamConsumerAction::Batch(batch));
+                    }
+                }
+                break;
+            }
+            Race2::Second(Race2::First(Some(first_ev))) => {
+                let now = std::time::Instant::now();
+                let mut flush_now = batcher.push(first_ev, now);
+                let mut disconnected = false;
+                loop {
+                    match stream_rx.try_recv() {
+                        Ok(ev) => {
+                            if batcher.push(ev, now) {
+                                flush_now = true;
+                            }
+                        }
+                        Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                        Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if flush_now || (disconnected && batcher.has_pending()) {
+                    let batch = batcher.take_batch(now);
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                }
+                if disconnected || cancel.is_cancelled() {
+                    break;
+                }
+            }
+            Race2::Second(Race2::Second(())) => {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                } else if !on_action(StreamConsumerAction::IdleTick) {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -549,6 +682,8 @@ pub struct AppState {
     pub paste_recovery: Option<PasteFailureReason>,
     /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
     pub paste_manual_retry_only: bool,
+    /// Perfil escolhido inline no seletor de modelos (`Pop::Model`) para a próxima execução.
+    pub active_profile_override: Option<String>,
 }
 
 /// Overscan vertical (px) usado pela lista virtualizada do Histórico.
@@ -782,7 +917,13 @@ impl AppState {
             session_hydrated: false,
             paste_recovery: None,
             paste_manual_retry_only: false,
+            active_profile_override: None,
         }
+    }
+
+    /// Geração atual do ciclo de melhoria (incrementada a cada nova requisição ou cancelamento).
+    pub fn enhance_gen(&self) -> u64 {
+        self.enhance_gen
     }
 
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
@@ -793,6 +934,36 @@ impl AppState {
     /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).
     pub fn visible_result(&self) -> Option<&Enhanced> {
         self.result.as_ref().filter(|_| self.has_visible_result())
+    }
+
+    /// Volta do resultado visível para o composer sem destruir `result` nem `undo`.
+    pub fn return_to_input_state(&mut self) -> bool {
+        if !self.has_visible_result() {
+            return false;
+        }
+        self.mini_review_pending = false;
+        self.phase = Phase::Idle;
+        true
+    }
+
+    /// Perfil ativo selecionado (override da sessão ou preferido salvo nas configurações).
+    pub fn active_profile_id(&self) -> Option<&str> {
+        self.active_profile_override
+            .as_deref()
+            .or(self.settings.preferred_profile_id.as_deref())
+    }
+
+    /// Atualiza o perfil ativo selecionado no popover sem disparar uma melhoria imediata.
+    pub fn set_active_profile_override(
+        &mut self,
+        profile_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_profile_override == profile_id {
+            return;
+        }
+        self.active_profile_override = profile_id;
+        cx.notify();
     }
 
     /// Sai de `Phase::Failed`: restaura `Phase::Done` quando há resultado anterior ou `Phase::Idle`.
@@ -1900,9 +2071,9 @@ impl AppState {
         cx.notify();
     }
 
-    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
-    pub fn chain_labels(&self) -> Vec<String> {
-        let source: Vec<Profile> = if self.profiles.is_empty() {
+    /// Lista de perfis habilitados (ou CLIs detectadas), com o perfil ativo selecionado em 1º lugar.
+    fn ordered_enabled_profiles(&self) -> Vec<Profile> {
+        let mut source: Vec<Profile> = if self.profiles.is_empty() {
             crate::backend::profiles_from_clis(&self.clis)
         } else {
             self.profiles
@@ -1911,7 +2082,25 @@ impl AppState {
                 .cloned()
                 .collect()
         };
-        source.into_iter().map(|p| p.label).collect()
+        if let Some(active_id) = self.active_profile_id() {
+            if let Some(pos) = source.iter().position(|p| p.id == active_id) {
+                if pos > 0 {
+                    let chosen = source.remove(pos);
+                    source.insert(0, chosen);
+                }
+            } else if let Some(chosen) = self.profiles.iter().find(|p| p.id == active_id).cloned() {
+                source.insert(0, chosen);
+            }
+        }
+        source
+    }
+
+    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
+    pub fn chain_labels(&self) -> Vec<String> {
+        self.ordered_enabled_profiles()
+            .into_iter()
+            .map(|p| p.label)
+            .collect()
     }
 
     // ------------------------------------------------------------------------------------
@@ -2022,6 +2211,7 @@ impl AppState {
             });
         }
         if filters.always_include.len() != before {
+            self.excluded.remove(&format!("extra:{path_or_pattern}"));
             self.save_active_project_filters(filters, prompt, cx);
         }
     }
@@ -2140,6 +2330,7 @@ impl AppState {
         let filters = self.active_project_filters();
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
+        req.options.exclude_ids = self.excluded.clone();
 
         req
     }
@@ -2228,6 +2419,14 @@ impl AppState {
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
+        if self.level != Level::Off && block.level != Some(Level::Off) {
+            let present: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+            for prev in self.context.drain(..) {
+                if self.excluded.contains(&prev.id) && !present.contains(&prev.id) {
+                    entries.push(prev);
+                }
+            }
+        }
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
@@ -2238,13 +2437,15 @@ impl AppState {
         }
     }
 
-    pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn toggle_context(&mut self, id: &str, prompt: String, cx: &mut Context<Self>) {
         if self.phase.busy() {
             return;
         }
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
+        self.preview = None;
+        self.refresh_context(prompt, cx);
         cx.notify();
     }
 
@@ -2559,6 +2760,8 @@ impl AppState {
             self.clis.clone(),
             self.attachments.clone(),
         );
+        let effective_profile_override =
+            profile_override.or_else(|| self.active_profile_override.clone());
         cx.emit(StateEvent::EnhanceStarted);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2648,13 +2851,14 @@ impl AppState {
                 mask_secrets: prefs.mask_secrets,
                 profiles,
                 clis,
-                preferred: profile_override.or_else(|| settings.preferred_profile_id.clone()),
+                preferred: effective_profile_override
+                    .or_else(|| settings.preferred_profile_id.clone()),
                 fallback: settings.fallback_enabled,
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let (stream_tx, mut stream_rx) = stream_channel();
+            let (stream_tx, stream_rx) = stream_channel();
             let handle = promptlens_core::runtime::shared().spawn(run_job(
                 job,
                 cancel.clone(),
@@ -2663,72 +2867,36 @@ impl AppState {
             let stream_this = this.clone();
             let stream_cancel = cancel.clone();
             cx.spawn(async move |cx| {
-                let mut batcher = StreamBatcher::default();
-                let mut idle_ticks: u8 = 0;
-                loop {
-                    let mut disconnected = false;
-                    let now = std::time::Instant::now();
-                    let mut flush_now = false;
-                    loop {
-                        match stream_rx.try_recv() {
-                            Ok(ev) => {
-                                if batcher.push(ev, now) {
-                                    flush_now = true;
+                let executor = cx.background_executor().clone();
+                drive_stream_consumer(
+                    stream_rx,
+                    stream_cancel,
+                    |dur| executor.timer(dur),
+                    |action| match action {
+                        StreamConsumerAction::Batch(batch) => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation {
+                                    return false;
                                 }
-                            }
-                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
-                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
-                            }
-                        }
-                    }
-                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
-                    {
-                        let batch = batcher.take_batch(now);
-                        if !batch.is_empty() {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation {
-                                        return false;
-                                    }
-                                    if state.apply_stream_events(generation, &batch) {
-                                        cx.notify();
-                                    }
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    } else {
-                        idle_ticks = idle_ticks.saturating_add(1);
-                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
-                        if idle_ticks >= 4 {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation
-                                        || state.phase != Phase::Calling
-                                    {
-                                        return false;
-                                    }
+                                if state.apply_stream_events(generation, &batch) {
                                     cx.notify();
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    }
-                    if disconnected || stream_cancel.is_cancelled() {
-                        break;
-                    }
-                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
-                }
+                                }
+                                true
+                            })
+                            .unwrap_or(false),
+                        StreamConsumerAction::IdleTick => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation || state.phase != Phase::Calling
+                                {
+                                    return false;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false),
+                    },
+                )
+                .await;
             })
             .detach();
             let outcome = handle.await;
@@ -4050,15 +4218,7 @@ impl AppState {
     /// Resumo do 1º modelo da cadeia para o rodapé: `Claude Code · haiku · Medium`.
     /// `None` quando não há nada configurado nem detectado.
     pub fn primary_model_line(&self, lang: Lang) -> Option<String> {
-        let source: Vec<Profile> = if self.profiles.is_empty() {
-            crate::backend::profiles_from_clis(&self.clis)
-        } else {
-            self.profiles
-                .iter()
-                .filter(|p| p.enabled)
-                .cloned()
-                .collect()
-        };
+        let source = self.ordered_enabled_profiles();
         let first = source.first()?;
         Some(model_line(lang, first))
     }
@@ -5154,6 +5314,126 @@ mod tests {
         assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
         assert!(batcher.push(StreamEvent::Reset, t2));
         assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+
+        // Started e Truncated liberam imediatamente, preservando delta pendente antes deles.
+        assert!(batcher.push(
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            t2,
+        ));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            }]
+        );
+        assert!(!batcher.push(StreamEvent::Delta("fim".into()), t2));
+        assert!(batcher.push(StreamEvent::Truncated, t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("fim".into()), StreamEvent::Truncated]
+        );
+    }
+
+    #[test]
+    fn stream_consumer_does_not_wake_at_30ms_when_idle_and_flushes_pending_deltas() {
+        let rt = promptlens_core::runtime::shared();
+        rt.block_on(async {
+            let (tx, rx) = stream_channel();
+            let cancel = CancellationToken::new();
+            let armed_timers = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+            let batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<StreamEvent>>::new()));
+            let idle_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let armed_timers_bg = Arc::clone(&armed_timers);
+            let batches_bg = Arc::clone(&batches);
+            let idle_ticks_bg = Arc::clone(&idle_ticks);
+
+            let consumer = rt.spawn(async move {
+                drive_stream_consumer(
+                    rx,
+                    cancel,
+                    |dur| {
+                        armed_timers_bg.lock().unwrap().push(dur);
+                        async move {
+                            // Use an async sleep via channel timeout on the shared runtime.
+                            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(dur);
+                                let _ = done_tx.try_send(());
+                            });
+                            let _ = done_rx.recv().await;
+                        }
+                    },
+                    |action| {
+                        match action {
+                            StreamConsumerAction::Batch(batch) => {
+                                batches_bg.lock().unwrap().push(batch);
+                            }
+                            StreamConsumerAction::IdleTick => {
+                                idle_ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        true
+                    },
+                )
+                .await;
+            });
+
+            // Wait 140 ms with no stream events: should arm only the 200 ms idle timer, never 30 ms.
+            std::thread::sleep(Duration::from_millis(140));
+            {
+                let timers = armed_timers.lock().unwrap();
+                assert!(
+                    !timers.contains(&STREAM_BATCH_CADENCE),
+                    "idle consumer must not arm 30 ms polling timers: {timers:?}"
+                );
+                assert_eq!(timers.as_slice(), &[STREAM_IDLE_CLOCK_CADENCE]);
+            }
+
+            // Wait past the 200 ms idle cadence to confirm the coarse elapsed-clock tick fires once.
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                idle_ticks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "expected coarse 200 ms idle clock tick"
+            );
+            assert!(
+                !armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "idle consumer still must not arm 30 ms timers"
+            );
+
+            // Emit Started (flushes immediately), then two rapid Deltas (coalesced via 30 ms timer).
+            tx.send(StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            tx.send(StreamEvent::Delta("Hel".into())).unwrap();
+            tx.send(StreamEvent::Delta("lo".into())).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            drop(tx);
+            consumer.await.unwrap();
+
+            assert!(
+                armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "pending deltas should arm the 30 ms flush timer"
+            );
+            let received = batches.lock().unwrap();
+            assert_eq!(
+                received.as_slice(),
+                &[
+                    vec![StreamEvent::Started {
+                        profile_id: "p1".into(),
+                        model: "m1".into(),
+                    }],
+                    vec![StreamEvent::Delta("Hello".into())],
+                ]
+            );
+        });
     }
 
     #[test]
@@ -5801,6 +6081,60 @@ mod tests {
     }
 
     #[test]
+    fn context_request_forwards_excluded_ids_pre_budget() {
+        let mut state = AppState::new();
+        state.excluded.insert("git:diff".into());
+        state.excluded.insert("file:src/main.rs".into());
+
+        let req = state.context_request("refactor context");
+        assert!(req.options.exclude_ids.contains("git:diff"));
+        assert!(req.options.exclude_ids.contains("file:src/main.rs"));
+        assert_eq!(req.options.exclude_ids.len(), 2);
+    }
+
+    #[test]
+    fn apply_block_retains_excluded_entries_for_reenabling() {
+        use promptlens_core::context::Item;
+
+        let initial = ContextBlock {
+            items: vec![
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+                Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+            ],
+            ..Default::default()
+        };
+        let mut state = AppState::new();
+        state.apply_block(&initial);
+        state.excluded.insert("git:diff".into());
+
+        // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
+        // e liberou orçamento para `file:README.md`.
+        let refreshed = ContextBlock {
+            items: vec![
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+                Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+            ],
+            ..Default::default()
+        };
+        state.apply_block(&refreshed);
+
+        let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids[0], "extra:AGENTS.md");
+        assert!(ids.contains(&"git:diff"));
+        assert!(ids.contains(&"file:src/lib.rs"));
+        assert!(ids.contains(&"file:README.md"));
+        assert_eq!(state.active_context_count(), 3);
+        assert_eq!(state.context_chars(), 1200);
+
+        // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
+        state.excluded.clear();
+        state.apply_block(&refreshed);
+        assert!(!state.context.iter().any(|c| c.id == "git:diff"));
+    }
+
+    #[test]
     fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_files() {
         const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
 
@@ -6000,4 +6334,77 @@ fn preview_matches_selected_payload_after_exclusion() {
     );
     assert!(!block.to_xml().contains("truncated"));
     assert!(block.to_xml().contains("ação"));
+}
+
+#[test]
+fn active_profile_override_updates_primary_line_and_chain_order() {
+    let mut cc = Profile::from_preset("cc", "claude-code");
+    cc.model = "sonnet".into();
+    let mut cx_prof = Profile::from_preset("cx", "codex");
+    cx_prof.model = "o3-mini".into();
+
+    let mut state = AppState::new();
+    state.profiles = vec![cc, cx_prof];
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Claude Code · sonnet · Auto")
+    );
+    assert_eq!(state.chain_labels().len(), 2);
+
+    state.active_profile_override = Some("cx".into());
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Codex CLI · o3-mini · Auto")
+    );
+    assert!(state.chain_labels()[0].starts_with("Codex"));
+    assert!(state.chain_labels()[1].starts_with("Claude"));
+}
+
+#[test]
+fn return_to_input_state_hides_result_without_destroying_result_or_undo() {
+    let mut state = AppState::new();
+    state.result = Some(Enhanced {
+        text: "enhanced".into(),
+        original: "raw".into(),
+        model: "sonnet".into(),
+        profile_id: Some("cc".into()),
+        ms: 120,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    });
+    state.undo.push(UndoEntry {
+        text: "older".into(),
+        result: None,
+    });
+    state.phase = Phase::Done;
+    assert!(state.has_visible_result());
+
+    assert!(state.return_to_input_state());
+    assert_eq!(state.phase, Phase::Idle);
+    assert!(!state.has_visible_result());
+    assert!(state.result.is_some());
+    assert_eq!(state.undo.len(), 1);
+    assert!(!state.return_to_input_state());
+}
+
+#[test]
+fn quick_sel_draft_str_round_trips() {
+    for quick in [
+        QuickSel::Auto,
+        QuickSel::Style(Style::Bugfix),
+        QuickSel::Style(Style::Refactor),
+        QuickSel::Style(Style::Review),
+        QuickSel::Structure("spec".into()),
+    ] {
+        assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
+    }
+    assert_eq!(QuickSel::from_draft_str("unknown"), QuickSel::Auto);
 }
