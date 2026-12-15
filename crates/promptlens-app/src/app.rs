@@ -2146,7 +2146,7 @@ impl PromptLens {
         if self.hotkey_rec.is_some() {
             return;
         }
-        let (draft_open, mode, tab, busy, has_visible_result, lang) = {
+        let (draft_open, mode, tab, busy, has_visible_result) = {
             let s = self.st.read(cx);
             (
                 s.draft.is_some(),
@@ -2154,7 +2154,6 @@ impl PromptLens {
                 s.tab,
                 s.phase.busy(),
                 s.has_visible_result(),
-                s.lang,
             )
         };
         let editing_draft = is_draft_editing_active(self.editing_draft, mode, tab);
@@ -2181,19 +2180,13 @@ impl PromptLens {
             EscapeAction::ClosePop => self.close_pop(window, cx),
             EscapeAction::CloseDraft => self.close_provider_modal(window, cx),
             EscapeAction::StopEditingDraft => {
-                let draft = self.inp.draft.read(cx).value().to_string();
-                let dirty = {
-                    let s = self.st.read(cx);
-                    has_unsaved_draft_edits(
-                        true,
-                        &draft,
-                        s.result.as_ref().map(|r| r.text.as_str()),
-                    )
-                };
                 // Rascunho alterado só é descartado no 2º `Esc`.
-                if dirty && !self.confirm_click("discard-draft", cx) {
-                    let msg = L(lang).t("ui.confirm_discard_draft").to_string();
-                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                if !self.confirm_discard_if_dirty(
+                    self.is_draft_dirty(cx),
+                    "discard-draft",
+                    "ui.confirm_discard_draft",
+                    cx,
+                ) {
                     return;
                 }
                 self.editing_draft = false;
@@ -2202,10 +2195,13 @@ impl PromptLens {
             }
             EscapeAction::CloseInlineEdit => {
                 if let Some(confirm_id) = self.active_dirty_inline_confirm_id(cx)
-                    && !self.confirm_click(confirm_id, cx)
+                    && !self.confirm_discard_if_dirty(
+                        true,
+                        confirm_id,
+                        "ui.confirm_discard_edit",
+                        cx,
+                    )
                 {
-                    let msg = L(lang).t("ui.confirm_discard_edit").to_string();
-                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
                     return;
                 }
                 self.rule_edit = None;
@@ -2456,8 +2452,32 @@ impl PromptLens {
         false
     }
 
+    pub(crate) fn confirm_discard_if_dirty(
+        &mut self,
+        dirty: bool,
+        confirm_id: &str,
+        i18n_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if dirty && !self.confirm_click(confirm_id, cx) {
+            let msg = self.st.read(cx).l().t(i18n_key).to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return false;
+        }
+        true
+    }
+
     pub fn is_armed(&self, id: &str) -> bool {
         self.armed.as_deref() == Some(id)
+    }
+
+    pub(crate) fn is_draft_dirty(&self, cx: &App) -> bool {
+        if !self.editing_draft {
+            return false;
+        }
+        let draft = self.inp.draft.read(cx).value();
+        let s = self.st.read(cx);
+        has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
     }
 
     pub fn is_provider_draft_dirty(&self, cx: &App) -> bool {
@@ -2522,22 +2542,13 @@ impl PromptLens {
         if self.st.read(cx).undo.is_empty() {
             return;
         }
-        if self.editing_draft {
-            let draft = self.inp.draft.read(cx).value().to_string();
-            let dirty = {
-                let s = self.st.read(cx);
-                has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
-            };
-            if dirty && !self.confirm_click("undo-discard-draft", cx) {
-                let msg = self
-                    .st
-                    .read(cx)
-                    .l()
-                    .t("ui.confirm_undo_discard_draft")
-                    .to_string();
-                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-                return;
-            }
+        if !self.confirm_discard_if_dirty(
+            self.is_draft_dirty(cx),
+            "undo-discard-draft",
+            "ui.confirm_undo_discard_draft",
+            cx,
+        ) {
+            return;
         }
         self.editing_draft = false;
         self.comparing = false;
