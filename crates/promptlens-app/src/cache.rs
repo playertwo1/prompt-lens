@@ -6,8 +6,9 @@
 
 use crate::backend::{Backend, Snapshot, StorageFileStamps};
 use async_channel::{Receiver, Sender};
-use gpui::App;
+use gpui::{App, AsyncApp, Task};
 use promptlens_core::storage::StorageError;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Resultado da tentativa de obter `(B, S)` a partir do cache de processo.
@@ -168,6 +169,13 @@ struct WarmBackendGlobal {
 }
 impl gpui::Global for WarmBackendGlobal {}
 
+#[derive(Default)]
+struct PendingHistoryFlushGlobal {
+    next_id: u64,
+    waiters: HashMap<u64, Receiver<()>>,
+}
+impl gpui::Global for PendingHistoryFlushGlobal {}
+
 fn clear_snapshot_warnings(snapshot: &mut Snapshot) {
     snapshot.warnings.clear();
 }
@@ -276,12 +284,91 @@ pub fn mutate_cached_stamps(cx: &mut App, f: impl FnOnce(&mut StorageFileStamps)
     }
 }
 
+/// Registra um flush assíncrono de limpeza de histórico no escopo do processo para que ele
+/// sobreviva ao fechamento da janela e seja aguardado antes do encerramento (`DesktopEvent::Exit`).
+pub fn track_history_clear_flush(cx: &mut App, task: Task<()>) {
+    if !cx.has_global::<PendingHistoryFlushGlobal>() {
+        cx.set_global(PendingHistoryFlushGlobal::default());
+    }
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    let id = {
+        let global = cx.global_mut::<PendingHistoryFlushGlobal>();
+        global.next_id = global.next_id.wrapping_add(1);
+        let id = global.next_id;
+        global.waiters.insert(id, rx);
+        id
+    };
+    cx.spawn(async move |cx| {
+        task.await;
+        let _ = tx.try_send(());
+        cx.update(|cx| {
+            if cx.has_global::<PendingHistoryFlushGlobal>() {
+                cx.global_mut::<PendingHistoryFlushGlobal>()
+                    .waiters
+                    .remove(&id);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Aguarda todos os flushes assíncronos de limpeza de histórico ainda em curso antes de encerrar.
+pub async fn await_history_clear_flushes(cx: &mut AsyncApp) {
+    loop {
+        let waiters: Vec<Receiver<()>> = cx.update(|cx| {
+            if cx.has_global::<PendingHistoryFlushGlobal>() {
+                cx.global_mut::<PendingHistoryFlushGlobal>()
+                    .waiters
+                    .drain()
+                    .map(|(_, rx)| rx)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        });
+        if waiters.is_empty() {
+            break;
+        }
+        for rx in waiters {
+            let _ = rx.recv().await;
+        }
+    }
+}
+
 /// Limpa o cache de processo na saída definitiva (`DesktopEvent::Exit`).
 pub fn clear_process_cache(cx: &mut App) {
     if cx.has_global::<WarmBackendGlobal>() {
         cx.global_mut::<WarmBackendGlobal>().cache.clear();
         cx.remove_global::<WarmBackendGlobal>();
     }
+    if cx.has_global::<PendingHistoryFlushGlobal>() {
+        cx.remove_global::<PendingHistoryFlushGlobal>();
+    }
+}
+
+#[cfg(test)]
+pub fn seed_warm_cache_for_test(cx: &mut App, backend: Arc<Backend>, snapshot: Snapshot) {
+    if !cx.has_global::<WarmBackendGlobal>() {
+        cx.set_global(WarmBackendGlobal::default());
+    }
+    let global = cx.global_mut::<WarmBackendGlobal>();
+    global.cache.clear();
+    if let Some(generation) = global.cache.begin_warmup() {
+        global
+            .cache
+            .finish_open(generation, Ok((backend, snapshot)), clear_snapshot_warnings);
+    }
+}
+
+#[cfg(test)]
+pub fn cached_history_count_for_test(cx: &mut App) -> Option<i64> {
+    if !cx.has_global::<WarmBackendGlobal>() {
+        return None;
+    }
+    cx.global_mut::<WarmBackendGlobal>()
+        .cache
+        .take_warm(|_| {})
+        .map(|(_, snap)| snap.history_count)
 }
 
 #[cfg(test)]
