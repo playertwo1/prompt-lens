@@ -307,8 +307,21 @@ impl History {
 
     /// Apaga apenas os itens que casam com `q`; sem filtros ativos, delega para [`Self::clear`].
     pub fn clear_matching(&self, q: &Query) -> Result<usize> {
+        self.clear_matching_up_to(q, None)
+    }
+
+    /// Apaga apenas os itens que casam com `q` com `id <= max_id` (quando informado).
+    /// Sem filtros ativos e sem `max_id`, delega para [`Self::clear`].
+    pub fn clear_matching_up_to(&self, q: &Query, max_id: Option<i64>) -> Result<usize> {
         if !q.has_filters() {
-            return self.clear();
+            return match max_id {
+                Some(max_id) => {
+                    let conn = self.conn.lock().unwrap();
+                    let n = conn.execute("DELETE FROM history WHERE id <= ?1", [max_id])?;
+                    Ok(n)
+                }
+                None => self.clear(),
+            };
         }
         let fts = q.text.as_deref().and_then(fts_query);
         if let Some(fts) = fts {
@@ -317,9 +330,12 @@ impl History {
             let ids: Vec<i64> = {
                 let mut stmt = tx.prepare(
                     "SELECT h.id FROM history_fts f JOIN history h ON h.id = f.rowid
-                     WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
+                     WHERE history_fts MATCH ?1
+                       AND (?2 IS NULL OR h.project = ?2)
+                       AND (?3 IS NULL OR h.model = ?3)
+                       AND (?4 IS NULL OR h.id <= ?4)",
                 )?;
-                stmt.query_map(params![fts, q.project, q.model], |r| r.get(0))?
+                stmt.query_map(params![fts, q.project, q.model, max_id], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut deleted = 0usize;
@@ -337,11 +353,19 @@ impl History {
             let conn = self.conn.lock().unwrap();
             let n = conn.execute(
                 "DELETE FROM history
-                 WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR model = ?2)",
-                params![q.project, q.model],
+                 WHERE (?1 IS NULL OR project = ?1)
+                   AND (?2 IS NULL OR model = ?2)
+                   AND (?3 IS NULL OR id <= ?3)",
+                params![q.project, q.model, max_id],
             )?;
             Ok(n)
         }
+    }
+
+    /// Maior `id` atualmente salvo no histórico (`None` se vazio).
+    pub fn max_id(&self) -> Result<Option<i64>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row("SELECT MAX(id) FROM history", [], |r| r.get(0))?)
     }
 
     /// Apaga tudo (ação "limpar histórico").
@@ -821,6 +845,104 @@ mod tests {
                 .unwrap()),
             [id]
         );
+        assert!(fts_integrity_ok(&h).unwrap());
+    }
+
+    #[test]
+    fn clear_matching_up_to_preserves_newer_rows_and_fts_integrity() {
+        // Empty table max_id is None
+        let empty = History::open_in_memory().unwrap();
+        assert_eq!(empty.max_id().unwrap(), None);
+
+        // Unfiltered clear_matching_up_to keeps rows inserted after cutoff
+        let h = seeded();
+        let cutoff = h.max_id().unwrap();
+        assert_eq!(cutoff, Some(4));
+        let newer = h
+            .add(&entry(
+                Some("c:/work/app"),
+                "gpt-4.1-mini",
+                "newer unfiltered prompt",
+                "Newer unfiltered.",
+            ))
+            .unwrap();
+        assert!(newer > cutoff.unwrap());
+        assert_eq!(
+            h.clear_matching_up_to(&Query::default(), cutoff).unwrap(),
+            4
+        );
+        assert_eq!(h.count().unwrap(), 1);
+        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [newer]);
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("unfiltered".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [newer]
+        );
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Filtered (project) clear_matching_up_to keeps newer matching row
+        let h = seeded();
+        let cutoff = h.max_id().unwrap();
+        let newer = h
+            .add(&entry(
+                Some("c:/work/app"),
+                "gpt-4.1-mini",
+                "newer app prompt",
+                "Newer app.",
+            ))
+            .unwrap();
+        let q = Query {
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 2);
+        assert_eq!(ids(&h.search(&q).unwrap()), [newer]);
+        assert_eq!(h.count().unwrap(), 3);
+        assert_eq!(
+            ids(&h
+                .search(&Query {
+                    text: Some("newer".into()),
+                    ..Default::default()
+                })
+                .unwrap()),
+            [newer]
+        );
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Text (FTS5) + project clear_matching_up_to keeps newer matching row
+        let h = seeded();
+        let cutoff = h.max_id().unwrap();
+        let newer = h
+            .add(&entry(
+                Some("c:/work/app"),
+                "gpt-4.1-mini",
+                "fix the newer login",
+                "Fix the newer login.",
+            ))
+            .unwrap();
+        let q = Query {
+            text: Some("the".into()),
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 2);
+        assert_eq!(ids(&h.search(&q).unwrap()), [newer]);
+        assert_eq!(h.count().unwrap(), 3);
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Punctuation-only query with cutoff deletes nothing
+        let h = seeded();
+        let cutoff = h.max_id().unwrap();
+        let q = Query {
+            text: Some("!!!".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 0);
+        assert_eq!(h.count().unwrap(), 4);
         assert!(fts_integrity_ok(&h).unwrap());
     }
 
