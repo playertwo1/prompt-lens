@@ -7,12 +7,15 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, dropped_attachments_banner, fallback_log_compact, level_label_key, level_summary,
-    model_indicator, paste_recovery_banner, secrets_banner_compact, setup_card_compact,
-    truncation_banner, window_close,
+    drag_region, dropped_attachments_banner, fallback_log_compact, jump_to_latest_button,
+    level_label_key, level_summary, model_indicator, paste_recovery_banner, quick_prompts_trigger,
+    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, prelude::*,
+    px,
+};
 use gpui_component::input::Textarea;
 
 const MINI_HEADER_H: f32 = 34.0;
@@ -201,50 +204,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 }),
         )
         .child(drag_region())
-        .child({
-            let open = this.pop == Some(Pop::QuickPrompts);
-            let tip = ui.l.t("ui.quick_open_picker");
-            div()
-                .id("mini-quick-prompts")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .cursor_pointer()
-                .text_size(px(TEXT_MICRO))
-                .when(open, |d| {
-                    d.border_color(p.primary())
-                        .bg(p.primary_tint())
-                        .text_color(p.primary())
-                })
-                .when(!open, |d| {
-                    d.border_color(p.border())
-                        .bg(p.card())
-                        .text_color(p.text2())
-                        .hover(|h| {
-                            h.bg(p.primary_tint())
-                                .border_color(p.primary())
-                                .text_color(p.primary())
-                        })
-                })
-                .focusable_ring(this.focus.get("mini-quick-prompts", cx), p)
-                .child("✦")
-                .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
-                    p.primary()
-                } else {
-                    p.text2()
-                }))
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-                .on_activate(cx, |this, window, cx| {
-                    this.open_pop(Pop::QuickPrompts, window, cx)
-                })
-        })
+        .child(quick_prompts_trigger(this, ui, true, cx))
         .child(
             div()
                 .id("mini-to-floating")
@@ -291,16 +251,40 @@ fn body(
         if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
             Some(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_none()
+                    .gap(px(6.))
                     .rounded(px(RADIUS_MD))
                     .border_1()
-                    .border_color(p.border())
+                    .border_color(if st.truncated {
+                        p.warning()
+                    } else {
+                        p.border()
+                    })
                     .bg(p.card())
                     .px(px(10.))
                     .py(px(8.))
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(p.text())
-                    .child(st.text.clone())
+                    .when(st.truncated, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().size(px(6.)).rounded(px(9999.)).bg(p.warning()))
+                                .child(
+                                    ui.micro(ui.l.t("ui.truncated_title"))
+                                        .text_color(p.warning())
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(p.text())
+                            .child(st.text.clone()),
+                    )
                     .into_any_element(),
             )
         } else {
@@ -362,7 +346,7 @@ fn body(
     let result_banners: Vec<AnyElement> = if has_result {
         [
             paste_recovery_banner(this, ui, s, cx),
-            truncation_banner(ui, s),
+            truncation_banner(this, ui, s, cx),
             dropped_attachments_banner(this, ui, s, cx),
             secrets_banner_compact(this, ui, s, cx),
             fallback_log_compact(ui, s),
@@ -409,16 +393,35 @@ fn body(
                 .child(model_indicator(this, ui, s, cx)),
         )
         .when(!status_items.is_empty(), |d| {
+            let show_jump = busy && !this.stream_auto_follow && this.stream_has_scroll_more();
             d.child(
                 div()
-                    .id("mini-status")
                     .flex()
                     .flex_col()
-                    .gap(px(MINI_BODY_GAP))
                     .when(!has_result, |d| d.flex_1().min_h(px(MINI_STATUS_MIN_H)))
                     .when(has_result, |d| d.min_h_0())
-                    .overflow_y_scroll()
-                    .children(status_items),
+                    .gap(px(MINI_BODY_GAP))
+                    .child(
+                        div()
+                            .id("mini-status")
+                            .flex()
+                            .flex_col()
+                            .gap(px(MINI_BODY_GAP))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&this.stream_scroll)
+                            .children(status_items),
+                    )
+                    .when(show_jump, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .justify_center()
+                                .child(jump_to_latest_button(this, ui, "mini-jump-to-latest", cx)),
+                        )
+                    }),
             )
         })
         .when(!result_banners.is_empty(), |d| {

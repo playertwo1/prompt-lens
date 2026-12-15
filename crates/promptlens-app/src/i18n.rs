@@ -257,9 +257,20 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
     (
+        "ui.waiting_first_token",
+        "Aguardando o primeiro token…",
+        "Waiting for the first token…",
+    ),
+    (
         "ui.streaming",
         "Transmitindo resposta…",
         "Streaming response…",
+    ),
+    ("ui.jump_to_latest", "Ir para o final", "Jump to latest"),
+    (
+        "ui.truncated_badge",
+        "Truncado · {secs}s · {model}",
+        "Truncated · {secs}s · {model}",
     ),
     (
         "ui.truncated_title",

@@ -168,10 +168,6 @@ impl EnvKeyFallback {
         Self { allowed }
     }
 
-    pub fn is_allowed(&self) -> bool {
-        self.allowed
-    }
-
     /// Valor de `var` se o fallback está ligado, `var` está na lista permitida e não está vazia.
     pub fn get(&self, var: &str) -> Option<String> {
         self.get_from(var, |v| std::env::var(v).ok())
@@ -659,7 +655,6 @@ mod tests {
                 .as_deref(),
             Some("sk-from-env")
         );
-        assert!(!EnvKeyFallback::new(false).is_allowed());
     }
 
     #[test]

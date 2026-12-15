@@ -23,7 +23,8 @@ use crate::prefs::Prefs;
 use crate::theme::ThemePref;
 use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, px};
 use promptlens_core::attachments::{
-    AttachmentError, AttachmentStore, RedactedFileGuard, SavedAttachment,
+    AttachmentError, AttachmentStore, MAX_IMAGES, RedactedFileGuard, SavedAttachment,
+    read_attachment_file,
 };
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
@@ -45,8 +46,8 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, StorageError, new_id, normalize_project_key, now_ms,
-    sanitize_project_filters,
+    Project, ProjectFilters, Settings, Storage, StorageError, new_id, normalize_project_key,
+    now_ms, sanitize_project_filters,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
@@ -504,7 +505,7 @@ pub struct AppState {
     pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
-    enhance_gen: u64,
+    pub(crate) enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
@@ -2168,47 +2169,45 @@ impl AppState {
     // Anexos
     // ------------------------------------------------------------------------------------
 
+    fn attached_image_count(&self) -> usize {
+        self.attachments.iter().filter(|a| a.is_image()).count()
+    }
+
     pub fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let existing_images = self.attached_image_count();
         self.run_bg(
             cx,
-            move |b| {
-                let store = AttachmentStore::new(&b.storage);
-                let mut files = Vec::new();
-                for path in &paths {
-                    if !path.is_file() {
-                        continue;
-                    }
-                    let name = path
-                        .file_name()
-                        .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
-                    match std::fs::read(path) {
-                        Ok(bytes) => files.push((name, bytes)),
-                        Err(e) => return Err(AttachmentError::Io(e)),
-                    }
-                }
-                if files.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let refs: Vec<(&str, &[u8])> = files
-                    .iter()
-                    .map(|(n, b)| (n.as_str(), b.as_slice()))
-                    .collect();
-                store.save_all(&refs)
-            },
+            move |b| ingest_attachment_paths(&b.storage, &paths, existing_images),
             |state, result, cx| state.finish_attach(result, cx),
         );
     }
 
     pub fn add_attachment_bytes(&mut self, name: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let existing_images = self.attached_image_count();
         self.run_bg(
             cx,
-            move |b| {
-                AttachmentStore::new(&b.storage)
-                    .save(&name, &bytes)
-                    .map(|a| vec![a])
-            },
+            move |b| ingest_attachment_bytes(&b.storage, &name, &bytes, existing_images),
             |state, result, cx| state.finish_attach(result, cx),
         );
+    }
+
+    fn apply_attach_result(
+        &mut self,
+        result: Result<Vec<SavedAttachment>, AttachmentError>,
+    ) -> Result<(), (AttachmentError, Vec<SavedAttachment>)> {
+        match result {
+            Ok(saved) => {
+                let incoming_images = saved.iter().filter(|a| a.is_image()).count();
+                if incoming_images > 0
+                    && self.attached_image_count().saturating_add(incoming_images) > MAX_IMAGES
+                {
+                    return Err((AttachmentError::TooManyImages, saved));
+                }
+                self.attachments.extend(saved);
+                Ok(())
+            }
+            Err(error) => Err((error, Vec::new())),
+        }
     }
 
     fn finish_attach(
@@ -2216,12 +2215,18 @@ impl AppState {
         result: Result<Vec<SavedAttachment>, AttachmentError>,
         cx: &mut Context<Self>,
     ) {
-        match result {
-            Ok(saved) => {
-                self.attachments.extend(saved);
+        match self.apply_attach_result(result) {
+            Ok(()) => {
                 cx.notify();
             }
-            Err(error) => {
+            Err((error, rejected)) => {
+                if !rejected.is_empty() {
+                    self.run_bg(
+                        cx,
+                        move |b| remove_rejected_attachments(&b.storage, &rejected),
+                        |_, (), _| {},
+                    );
+                }
                 eprintln!("PromptLens: attachment failed: {error}");
                 let text = crate::i18n::format_attachment_error(self.lang, &error);
                 self.notify_user(text, cx);
@@ -3073,46 +3078,16 @@ impl AppState {
         true
     }
 
-    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
-        self.history_selected = id;
-        self.history_detail_gen += 1;
-        let generation = self.history_detail_gen;
-        let Some(id) = id else {
-            self.history_detail = None;
-            cx.notify();
-            return;
-        };
-        if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
-            cx.notify();
-            return;
-        }
-        self.history_detail = None;
-        cx.notify();
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.get(id))
-                    .map_err(|e| e.to_string())
-            },
-            move |state, result, cx| {
-                if let Ok(entry) = result {
-                    state.apply_history_detail_for_gen(generation, entry);
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+    fn load_history_detail(&mut self, id: i64, reuse_in_composer: bool, cx: &mut Context<Self>) {
         self.history_selected = Some(id);
         self.history_detail_gen += 1;
         let generation = self.history_detail_gen;
         if let Some(entry) = self.history_detail.as_ref().filter(|e| e.id == id) {
-            let text = entry.original.clone();
-            self.tab = Tab::Improve;
-            cx.emit(StateEvent::SetComposer(text));
+            if reuse_in_composer {
+                let text = entry.original.clone();
+                self.tab = Tab::Improve;
+                cx.emit(StateEvent::SetComposer(text));
+            }
             cx.notify();
             return;
         }
@@ -3128,8 +3103,10 @@ impl AppState {
             },
             move |state, result, cx| {
                 if let Ok(entry) = result {
-                    let text = entry.original.clone();
-                    if state.apply_history_detail_for_gen(generation, entry) {
+                    let text = reuse_in_composer.then(|| entry.original.clone());
+                    if state.apply_history_detail_for_gen(generation, entry)
+                        && let Some(text) = text
+                    {
                         state.tab = Tab::Improve;
                         cx.emit(StateEvent::SetComposer(text));
                     }
@@ -3137,6 +3114,21 @@ impl AppState {
                 cx.notify();
             },
         );
+    }
+
+    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            self.history_selected = None;
+            self.history_detail_gen += 1;
+            self.history_detail = None;
+            cx.notify();
+            return;
+        };
+        self.load_history_detail(id, false, cx);
+    }
+
+    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.load_history_detail(id, true, cx);
     }
 
     fn apply_history_search_result(
@@ -5469,14 +5461,14 @@ mod tests {
         assert!(state.pending_history_clear.is_none());
         assert_eq!(h.count().unwrap(), 1);
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("app".into()),
                 ..Default::default()
             })
             .unwrap()
             .is_empty()
         );
-        let remaining = h.search(&Query::default()).unwrap();
+        let remaining = h.search_summaries(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
     }
@@ -5706,6 +5698,162 @@ mod tests {
 
         assert_eq!(restored.level, Level::Max);
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
+    }
+
+    #[test]
+    fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_files() {
+        const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-state-attach-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(dir.join("data")).unwrap();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let p1 = src.join("1.png");
+        let p2 = src.join("2.png");
+        let p3 = src.join("3.png");
+        let p4 = src.join("4.png");
+        let txt = src.join("notes.txt");
+        for p in [&p1, &p2, &p3, &p4] {
+            std::fs::write(p, PNG).unwrap();
+        }
+        std::fs::write(&txt, b"hello").unwrap();
+
+        let mut state = AppState::new();
+
+        // Sequential: 2 images via paths.
+        let batch1 =
+            ingest_attachment_paths(&storage, &[p1, p2], state.attached_image_count()).unwrap();
+        assert!(state.apply_attach_result(Ok(batch1)).is_ok());
+        assert_eq!(state.attached_image_count(), 2);
+
+        // Sequential: 1 image via bytes (clipboard paste) -> total 3.
+        let batch2 =
+            ingest_attachment_bytes(&storage, "paste.png", PNG, state.attached_image_count())
+                .unwrap();
+        assert!(state.apply_attach_result(Ok(batch2)).is_ok());
+        assert_eq!(state.attached_image_count(), 3);
+
+        // Sequential: 2 more images via paths exceeds MAX_IMAGES (3 + 2 > 4) -> rejected, 0 files written.
+        let files_before = std::fs::read_dir(storage.attachments_dir())
+            .unwrap()
+            .count();
+        let overflow = ingest_attachment_paths(
+            &storage,
+            &[p3.clone(), p4.clone()],
+            state.attached_image_count(),
+        );
+        assert!(matches!(overflow, Err(AttachmentError::TooManyImages)));
+        assert_eq!(
+            std::fs::read_dir(storage.attachments_dir())
+                .unwrap()
+                .count(),
+            files_before
+        );
+
+        // Racing completions: two background tasks both start when attached_image_count() == 3.
+        let existing_at_start = state.attached_image_count();
+        let race_a = ingest_attachment_paths(&storage, &[p3], existing_at_start).unwrap();
+        let race_b =
+            ingest_attachment_paths(&storage, &[txt.clone(), p4], existing_at_start).unwrap();
+        let race_b_paths: Vec<PathBuf> = race_b.iter().map(|a| a.path.clone()).collect();
+        assert!(race_b_paths.iter().all(|p| p.exists()));
+
+        // First completion succeeds (3 + 1 == 4).
+        assert!(state.apply_attach_result(Ok(race_a)).is_ok());
+        assert_eq!(state.attached_image_count(), MAX_IMAGES);
+
+        // Second completion races past MAX_IMAGES (4 + 1 > 4) -> rejected and cleaned up on disk.
+        let (err, rejected) = state.apply_attach_result(Ok(race_b)).unwrap_err();
+        assert!(matches!(err, AttachmentError::TooManyImages));
+        assert_eq!(state.attached_image_count(), MAX_IMAGES);
+        assert_eq!(rejected.len(), 2);
+        remove_rejected_attachments(&storage, &rejected);
+        for path in &race_b_paths {
+            assert!(
+                !path.exists(),
+                "rejected racing attachment must be removed from disk: {}",
+                path.display()
+            );
+        }
+
+        // Text-only attachment is still permitted when 4 images are already attached.
+        let text_batch =
+            ingest_attachment_paths(&storage, &[txt], state.attached_image_count()).unwrap();
+        assert!(state.apply_attach_result(Ok(text_batch)).is_ok());
+        assert_eq!(state.attached_image_count(), MAX_IMAGES);
+        assert_eq!(state.attachments.len(), MAX_IMAGES + 1);
+
+        // Oversized file via path ingestion fails fast with TooLarge without saving anything.
+        let oversized = src.join("huge.bin");
+        let f = std::fs::File::create(&oversized).unwrap();
+        f.set_len((promptlens_core::attachments::MAX_ATTACHMENT_BYTES + 1) as u64)
+            .unwrap();
+        drop(f);
+        let count_before = std::fs::read_dir(storage.attachments_dir())
+            .unwrap()
+            .count();
+        let big_err = ingest_attachment_paths(&storage, &[oversized], state.attached_image_count())
+            .unwrap_err();
+        assert!(matches!(big_err, AttachmentError::TooLarge { .. }));
+        assert_eq!(
+            std::fs::read_dir(storage.attachments_dir())
+                .unwrap()
+                .count(),
+            count_before
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn ingest_attachment_paths(
+    storage: &Storage,
+    paths: &[PathBuf],
+    existing_images: usize,
+) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    let store = AttachmentStore::new(storage);
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
+        let bytes = read_attachment_file(path)?;
+        files.push((name, bytes));
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    store.save_all_with_existing_images(&refs, existing_images)
+}
+
+fn ingest_attachment_bytes(
+    storage: &Storage,
+    name: &str,
+    bytes: &[u8],
+    existing_images: usize,
+) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    AttachmentStore::new(storage)
+        .save_with_existing_images(name, bytes, existing_images)
+        .map(|a| vec![a])
+}
+
+fn remove_rejected_attachments(storage: &Storage, rejected: &[SavedAttachment]) {
+    let store = AttachmentStore::new(storage);
+    for item in rejected {
+        store.remove(item);
     }
 }
 
