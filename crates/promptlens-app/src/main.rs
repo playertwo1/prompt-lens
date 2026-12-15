@@ -467,6 +467,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         }
     }
     pending_capture.cancel();
+    cache::await_history_clear_flushes(cx).await;
     cx.update(|cx| {
         cache::clear_process_cache(cx);
         theme::Fonts::clear_cache(cx);
