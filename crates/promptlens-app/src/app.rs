@@ -4,7 +4,7 @@
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
 use crate::i18n::{L, Lang, trx, tx};
-use crate::markdown::{self, ParsedMarkdown};
+use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
     AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
@@ -18,9 +18,9 @@ use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
-    FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size, Styled,
-    Subscription, Task, Window, actions, div, point, prelude::*, px, size,
+    FocusHandle, Focusable, FollowMode, IntoElement, KeyBinding, KeyDownEvent, ListAlignment,
+    ListState, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
+    Size, Styled, Subscription, Task, Window, actions, div, point, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
@@ -46,7 +46,7 @@ use promptlens_platform::windows::{
     trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -946,7 +946,16 @@ pub enum HotkeyStatus {
     Failed(HotkeyRebindError),
 }
 
-type MarkdownCache = RefCell<Option<(String, Rc<ParsedMarkdown>)>>;
+const STREAM_LIST_OVERDRAW: f32 = 240.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamListSync {
+    enhance_gen: u64,
+    block_count: usize,
+    text_len: usize,
+}
+
+type MarkdownCache = RefCell<IncrementalMarkdown>;
 type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
 
 pub struct PromptLens {
@@ -995,6 +1004,10 @@ pub struct PromptLens {
     draft_delivered: bool,
     /// Cache do markdown já analisado do resultado atual (independe de tema).
     markdown_cache: MarkdownCache,
+    /// Lista virtualizada dos blocos de markdown durante o streaming ativo.
+    pub stream_list: ListState,
+    /// Último estado sincronizado em `stream_list` para splices incrementais ou reset.
+    stream_list_sync: Cell<Option<StreamListSync>>,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
     /// Handle persistente do `result-scroll` para medir overflow real do preview.
@@ -1272,6 +1285,8 @@ impl PromptLens {
             cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)),
         );
 
+        let stream_list = ListState::new(0, ListAlignment::Top, px(STREAM_LIST_OVERDRAW));
+        stream_list.set_follow_mode(FollowMode::Tail);
         let mut this = Self {
             st: st.clone(),
             inp,
@@ -1307,7 +1322,9 @@ impl PromptLens {
             last_floating_height: FLOATING_SIZE.1,
             paste_in_flight: false,
             draft_delivered: false,
-            markdown_cache: RefCell::new(None),
+            markdown_cache: RefCell::new(IncrementalMarkdown::new()),
+            stream_list,
+            stream_list_sync: Cell::new(None),
             diff_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
@@ -1367,14 +1384,40 @@ impl PromptLens {
     }
 
     pub fn cached_markdown(&self, text: &str) -> Rc<ParsedMarkdown> {
-        if let Some((cached_text, parsed)) = self.markdown_cache.borrow().as_ref()
-            && cached_text == text
-        {
-            return parsed.clone();
+        self.markdown_cache.borrow_mut().update(text)
+    }
+
+    /// Sincroniza `stream_list` com os blocos atuais do streaming (`block_count` + barra do cursor).
+    ///
+    /// Faz `splice` incremental quando o streaming cresce dentro da mesma geração e `reset` quando
+    /// `enhance_gen` muda, o texto é reiniciado (`StreamEvent::Reset`) ou o número de blocos diminui.
+    pub fn sync_stream_list(&self, enhance_gen: u64, block_count: usize, text_len: usize) {
+        let expected_items = block_count + 1;
+        let next = StreamListSync {
+            enhance_gen,
+            block_count,
+            text_len,
+        };
+        let current_items = self.stream_list.item_count();
+        if let Some(prev) = self.stream_list_sync.get() {
+            if prev == next && current_items == expected_items {
+                return;
+            }
+            if prev.enhance_gen == enhance_gen
+                && block_count >= prev.block_count
+                && text_len >= prev.text_len
+                && current_items == prev.block_count + 1
+            {
+                let old_start = prev.block_count.saturating_sub(1);
+                self.stream_list
+                    .splice(old_start..current_items, expected_items - old_start);
+                self.stream_list_sync.set(Some(next));
+                return;
+            }
         }
-        let parsed = Rc::new(ParsedMarkdown::parse(text));
-        *self.markdown_cache.borrow_mut() = Some((text.to_string(), parsed.clone()));
-        parsed
+        self.stream_list.reset(expected_items);
+        self.stream_list.set_follow_mode(FollowMode::Tail);
+        self.stream_list_sync.set(Some(next));
     }
 
     /// Indica se o `result-scroll` tem conteúdo abaixo da dobra visível.
@@ -1391,9 +1434,17 @@ impl PromptLens {
         markdown::has_vertical_scroll_more(max_y, offset_y)
     }
 
+    /// Indica se a lista virtualizada de streaming tem conteúdo abaixo da dobra visível.
+    pub fn stream_list_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.stream_list.max_offset_for_scrollbar().y);
+        let offset_y = f32::from(self.stream_list.scroll_px_offset_for_scrollbar().y);
+        markdown::has_vertical_scroll_more(max_y, offset_y)
+    }
+
     /// Volta ao final do streaming e retoma o acompanhamento automático de novos tokens.
     pub fn jump_stream_to_latest(&mut self, cx: &mut Context<Self>) {
         self.stream_auto_follow = true;
+        self.stream_list.set_follow_mode(FollowMode::Tail);
         let max_y = f32::from(self.stream_scroll.max_offset().y);
         if max_y > 0.0 {
             self.stream_scroll.set_offset(point(px(0.), px(-max_y)));
@@ -1590,11 +1641,12 @@ impl PromptLens {
     }
 
     pub fn flush_pending_history_clear(&self, cx: &mut Context<Self>) {
-        self.st.update(cx, |s, _| {
-            if let Err(error) = s.flush_pending_history_clear() {
-                eprintln!("PromptLens: failed to flush pending history clear: {error}");
-            }
-        });
+        let task = self
+            .st
+            .update(cx, |s, cx| s.flush_pending_history_clear_async(cx));
+        if let Some(task) = task {
+            crate::cache::track_history_clear_flush(cx, task);
+        }
     }
 
     pub fn sync_process_cache(&self, cx: &mut App) {

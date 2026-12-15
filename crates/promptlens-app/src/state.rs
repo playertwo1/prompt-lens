@@ -12,7 +12,7 @@ use crate::backend::{
 };
 use crate::cache::{
     BackendLoad, cached_file_stamps, mutate_cached_snapshot, mutate_cached_stamps, request_backend,
-    sync_cached_snapshot, sync_cached_stamps,
+    sync_cached_snapshot, sync_cached_stamps, track_history_clear_flush,
 };
 use crate::engine::{
     DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
@@ -21,7 +21,7 @@ use crate::engine::{
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
-use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, px};
+use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, Task, px};
 use promptlens_core::attachments::{
     AttachmentError, AttachmentStore, MAX_IMAGES, RedactedFileGuard, SavedAttachment,
     read_attachment_file,
@@ -39,9 +39,9 @@ use promptlens_core::presets::{
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, SLOT_COUNT, assign_slot,
-    merge_imported_library, merge_starter_pack, parse_imported_snippets, resolve_slots,
-    sanitize_library, starter_pack,
+    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    assign_slot, merge_imported_library, merge_starter_pack, parse_imported_snippets,
+    resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
@@ -623,6 +623,8 @@ pub struct AppState {
     pub structures: Vec<Structure>,
     /// Quick Prompts e pastas (P5).
     pub quick_lib: QuickLibrary,
+    /// Índice pré-normalizado para busca rápida de Quick Prompts.
+    pub quick_search_index: QuickSearchIndex,
     /// Aba Quick Prompts: `true` = grade, `false` = lista.
     pub quick_grid: bool,
     /// Filtro de escopo da biblioteca na aba Quick Prompts.
@@ -870,6 +872,7 @@ impl AppState {
             rules: Vec::new(),
             structures: Vec::new(),
             quick_lib: QuickLibrary::default(),
+            quick_search_index: QuickSearchIndex::default(),
             quick_grid: true,
             quick_library_scope: QuickScopeFilter::All,
             append_mode: false,
@@ -929,6 +932,11 @@ impl AppState {
             paste_manual_retry_only: false,
             active_profile_override: None,
         }
+    }
+
+    /// Geração atual do ciclo de melhoria (incrementada a cada nova requisição ou cancelamento).
+    pub fn enhance_gen(&self) -> u64 {
+        self.enhance_gen
     }
 
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
@@ -1072,6 +1080,11 @@ impl AppState {
         }
     }
 
+    pub fn set_quick_lib(&mut self, lib: QuickLibrary) {
+        self.quick_search_index = QuickSearchIndex::new(&lib);
+        self.quick_lib = lib;
+    }
+
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
         self.synced_gen += 1;
         if let Some(rules) = domains.rules {
@@ -1081,7 +1094,7 @@ impl AppState {
             self.structures = structures;
         }
         if let Some(quick) = domains.quick {
-            self.quick_lib = quick;
+            self.set_quick_lib(quick);
         }
         self.sync_process_cache(cx);
         let warnings: Vec<String> = domains
@@ -1523,7 +1536,7 @@ impl AppState {
             if let Some(quick) = delta.quick
                 && quick != self.quick_lib
             {
-                self.quick_lib = quick;
+                self.set_quick_lib(quick);
                 effects.changed = true;
             }
         }
@@ -1576,7 +1589,7 @@ impl AppState {
         self.telemetry = snap.telemetry;
         self.rules = snap.rules;
         self.structures = snap.structures;
-        self.quick_lib = snap.quick;
+        self.set_quick_lib(snap.quick);
         self.history_count = snap.history_count;
         self.history_match_count = snap.history_count;
         snap.warnings
@@ -3685,9 +3698,9 @@ impl AppState {
     }
 
     pub fn delete_history(&mut self, id: i64, cx: &mut Context<Self>) {
-        if let Err(error) = self.flush_pending_history_clear() {
-            self.report_save(Err(error.into()), cx);
-        }
+        let pending_clear = self.pending_history_clear.take();
+        let pending_query = pending_clear.as_ref().map(|p| p.query.clone());
+        let had_pending_clear = pending_clear.is_some();
         let removed = self.remove_history_entry(id);
         let prev_selected = self.history_selected;
         let prev_detail = self.history_detail.clone();
@@ -3702,48 +3715,118 @@ impl AppState {
             cx.notify();
             return;
         };
-        cx.spawn(async move |this, cx| {
-            let result = cx
+        let task = cx.spawn(async move |this, cx| {
+            let (clear_result, delete_result, total_after) = cx
                 .background_executor()
-                .spawn(async move { backend.storage.history().and_then(|h| h.delete(id)) })
+                .spawn(async move {
+                    let history = match backend.storage.history() {
+                        Ok(h) => h,
+                        Err(error) => {
+                            let clear_err = pending_query.map(|_| {
+                                Err(StorageError::Io(std::io::Error::other(error.to_string())))
+                            });
+                            return (clear_err, Err(error), None);
+                        }
+                    };
+                    let clear_result =
+                        pending_query.map(|query| history.clear_matching(&query).map(|_| ()));
+                    let delete_result = history.delete(id);
+                    let total_after = if clear_result.as_ref().is_some_and(Result::is_ok) {
+                        history.count().ok()
+                    } else {
+                        None
+                    };
+                    (clear_result, delete_result, total_after)
+                })
                 .await;
-            let deleted = matches!(result, Ok(true));
+            let deleted = matches!(delete_result, Ok(true));
+            let clear_succeeded = clear_result.as_ref().is_some_and(Result::is_ok);
+            let clear_err_msg = clear_result
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .map(ToString::to_string);
             let updated = this.update(cx, |state, cx| {
-                match result {
+                let mut rolled_back_clear = false;
+                if let Some(Err(error)) = clear_result {
+                    if let Some(pending) = pending_clear
+                        && state.pending_history_clear.is_none()
+                    {
+                        state.rollback_pending_history_clear(pending);
+                        state.sync_process_cache(cx);
+                        rolled_back_clear = true;
+                    }
+                    state.report_save(Err(error.into()), cx);
+                } else if clear_succeeded {
+                    if let Some(total) = total_after {
+                        state.apply_committed_history_total(total);
+                    }
+                    state.history_filters_dirty = true;
+                    state.history_filters_gen += 1;
+                }
+
+                match delete_result {
                     Ok(true) => {
-                        state.history_count = (state.history_count - 1).max(0);
-                        state.history_match_count = (state.history_match_count - 1).max(0);
+                        if rolled_back_clear {
+                            let _ = state.remove_history_entry(id);
+                        }
+                        if total_after.is_none() {
+                            state.history_count = (state.history_count - 1).max(0);
+                            state.history_match_count = (state.history_match_count - 1).max(0);
+                        } else if state.has_history_filters() {
+                            state.history_match_count = (state.history_match_count - 1).max(0);
+                        }
                         state.history_filters_dirty = true;
                         state.history_filters_gen += 1;
                         state.sync_process_cache(cx);
                     }
-                    Ok(false) => {}
-                    Err(error) => {
-                        if let Some((idx, entry, meta)) = removed {
-                            state.restore_history_entry(idx, entry, meta);
+                    Ok(false) => {
+                        if clear_succeeded {
+                            state.sync_process_cache(cx);
                         }
-                        state.history_selected = prev_selected;
-                        state.history_detail = prev_detail;
-                        state.history_detail_gen += 1;
-                        if let Some(sel) = state.history_selected
-                            && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
-                        {
-                            state.select_history(Some(sel), cx);
+                    }
+                    Err(error) => {
+                        if !rolled_back_clear {
+                            if let Some((idx, entry, meta)) = removed {
+                                state.restore_history_entry(idx, entry, meta);
+                            }
+                            state.history_selected = prev_selected;
+                            state.history_detail = prev_detail;
+                            state.history_detail_gen += 1;
+                            if let Some(sel) = state.history_selected
+                                && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
+                            {
+                                state.select_history(Some(sel), cx);
+                            }
                         }
                         state.report_save(Err(error.into()), cx);
                     }
                 }
                 cx.notify();
             });
-            if updated.is_err() && deleted {
-                cx.update(|cx| {
-                    mutate_cached_snapshot(cx, |snap| {
-                        snap.history_count = (snap.history_count - 1).max(0);
+            if updated.is_err() {
+                if let Some(error) = clear_err_msg {
+                    eprintln!("PromptLens: failed to flush pending history clear: {error}");
+                }
+                if let Some(total) = total_after {
+                    cx.update(|cx| {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.history_count = total;
+                        });
                     });
-                });
+                } else if deleted {
+                    cx.update(|cx| {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.history_count = (snap.history_count - 1).max(0);
+                        });
+                    });
+                }
             }
-        })
-        .detach();
+        });
+        if had_pending_clear {
+            track_history_clear_flush(cx, task);
+        } else {
+            task.detach();
+        }
         cx.notify();
     }
 
@@ -3813,8 +3896,8 @@ impl AppState {
     }
 
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.flush_pending_history_clear() {
-            self.report_save(Err(error.into()), cx);
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
         }
         let Some(clear_id) = self.stage_history_clear() else {
             cx.notify();
@@ -3848,6 +3931,31 @@ impl AppState {
         restored
     }
 
+    fn rollback_pending_history_clear(&mut self, pending: PendingHistoryClear) {
+        self.history = pending.prev_history;
+        self.history_rows = pending.prev_rows;
+        self.history_selected = pending.prev_selected;
+        self.history_detail = pending.prev_detail;
+        self.history_detail_gen += 1;
+        self.history_has_more = pending.prev_has_more;
+        self.history_list
+            .reset_with_uniform_height(self.history_list_item_count(), px(HISTORY_ROW_HEIGHT_HINT));
+        self.history_count = pending.prev_count;
+        self.history_match_count = pending.prev_match_count;
+    }
+
+    fn apply_committed_history_total(&mut self, total: i64) {
+        if let Some(pending) = &mut self.pending_history_clear {
+            pending.prev_count = total;
+            self.history_count = (total - pending.affected_count).max(0);
+        } else {
+            self.history_count = total;
+            if !self.has_history_filters() {
+                self.history_match_count = total;
+            }
+        }
+    }
+
     fn commit_pending_history_clear(&mut self, clear_id: u64, cx: &mut Context<Self>) {
         if self
             .pending_history_clear
@@ -3856,52 +3964,67 @@ impl AppState {
         {
             return;
         }
-        let Some(pending) = self.pending_history_clear.take() else {
-            return;
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
+        }
+    }
+
+    /// Confirma no SQLite qualquer limpeza adiada ainda pendente fora da thread de UI.
+    /// Retorna `None` se não houver limpeza pendente ou backend carregado.
+    pub fn flush_pending_history_clear_async(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        let pending = self.pending_history_clear.take()?;
+        let Some(backend) = self.backend.clone() else {
+            cx.notify();
+            return None;
         };
         let query = pending.query.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                let h = b.storage.history()?;
-                let deleted = h.clear_matching(&query)?;
-                let total = h.count()?;
-                Ok::<_, StorageError>((deleted, total))
-            },
-            move |state, result, cx| {
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let h = backend.storage.history()?;
+                    let deleted = h.clear_matching(&query)?;
+                    let total = h.count()?;
+                    Ok::<_, StorageError>((deleted, total))
+                })
+                .await;
+            let committed_total = result.as_ref().ok().map(|(_, total)| *total);
+            let error_msg = result.as_ref().err().map(ToString::to_string);
+            let updated = this.update(cx, |state, cx| {
                 match result {
                     Ok((_, total)) => {
-                        state.history_count = total;
-                        if !state.has_history_filters() {
-                            state.history_match_count = total;
-                        }
+                        state.apply_committed_history_total(total);
                         state.history_filters_dirty = true;
                         state.history_filters_gen += 1;
                         state.sync_process_cache(cx);
                     }
                     Err(error) => {
                         if state.pending_history_clear.is_none() {
-                            state.history = pending.prev_history;
-                            state.history_rows = pending.prev_rows;
-                            state.history_selected = pending.prev_selected;
-                            state.history_detail = pending.prev_detail;
-                            state.history_detail_gen += 1;
-                            state.history_has_more = pending.prev_has_more;
-                            state.history_list.reset_with_uniform_height(
-                                state.history_list_item_count(),
-                                px(HISTORY_ROW_HEIGHT_HINT),
-                            );
-                            state.history_count = pending.prev_count;
-                            state.history_match_count = pending.prev_match_count;
+                            state.rollback_pending_history_clear(pending);
                             state.sync_process_cache(cx);
                         }
                         state.report_save(Err(error.into()), cx);
                     }
                 }
                 cx.notify();
-            },
-        );
+            });
+            if updated.is_err() {
+                if let Some(total) = committed_total {
+                    cx.update(|cx| {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.history_count = total;
+                        });
+                    });
+                } else if let Some(error) = error_msg {
+                    eprintln!("PromptLens: failed to flush pending history clear: {error}");
+                }
+            }
+        });
         cx.notify();
+        Some(task)
     }
 
     /// Confirma no SQLite qualquer limpeza adiada ainda pendente (idempotente).
@@ -3937,18 +4060,7 @@ impl AppState {
                 Ok(deleted)
             }
             Err(error) => {
-                self.history = pending.prev_history;
-                self.history_rows = pending.prev_rows;
-                self.history_selected = pending.prev_selected;
-                self.history_detail = pending.prev_detail;
-                self.history_detail_gen += 1;
-                self.history_has_more = pending.prev_has_more;
-                self.history_list.reset_with_uniform_height(
-                    self.history_list_item_count(),
-                    px(HISTORY_ROW_HEIGHT_HINT),
-                );
-                self.history_count = pending.prev_count;
-                self.history_match_count = pending.prev_match_count;
+                self.rollback_pending_history_clear(pending);
                 Err(error)
             }
         }
@@ -4199,7 +4311,7 @@ impl AppState {
             self.prefs.quick_user_emptied = emptied;
             self.save_prefs(cx);
         }
-        self.quick_lib = lib.clone();
+        self.set_quick_lib(lib.clone());
         self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 
@@ -4722,6 +4834,7 @@ pub fn ago(lang: Lang, created_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     #[test]
     fn quick_choices_match_the_stitch_pills() {
@@ -6175,6 +6288,421 @@ mod tests {
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
     }
 
+    fn run_headless_gpui_test<F, Fut>(f: F)
+    where
+        F: FnOnce(gpui::AsyncApp) -> Fut + 'static,
+        Fut: std::future::Future<Output = ()> + 'static,
+    {
+        use std::sync::{Arc, Mutex, OnceLock};
+        static GPUI_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _guard = GPUI_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = done.clone();
+        let f_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(f)));
+        gpui_platform::headless()
+            .with_quit_mode(gpui::QuitMode::Explicit)
+            .run(move |cx| {
+                let f = f_cell.borrow_mut().take().expect("headless test runs once");
+                cx.spawn(async move |cx| {
+                    f(cx.clone()).await;
+                    done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    cx.update(|cx| {
+                        crate::cache::clear_process_cache(cx);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn make_test_storage(tag: &str) -> (PathBuf, promptlens_core::storage::Storage) {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-state-async-flush-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = promptlens_core::storage::Storage::open(&dir).unwrap();
+        (dir, storage)
+    }
+
+    fn seed_history_entry(h: &History, project: Option<&str>, original: &str, at: i64) -> i64 {
+        h.add_at(
+            &NewEntry {
+                project: project.map(ToOwned::to_owned),
+                model: "gpt-4.1-mini".into(),
+                profile_id: "p1".into(),
+                style: "balanced".into(),
+                original: original.into(),
+                enhanced: format!("{original} enhanced."),
+                duration_ms: 10,
+            },
+            at,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn flush_pending_history_clear_async_commits_off_ui_thread() {
+        let (dir, storage) = make_test_storage("off-ui");
+        let h = storage.history().unwrap();
+        seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+        seed_history_entry(&h, Some("c:/work/api"), "api prompt", 200);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |cx| async move {
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    state.history_project = Some("c:/work/app".into());
+                    let q = state.current_history_query();
+                    state.history = h.search_summaries(&q).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                })
+            });
+
+            let task =
+                cx.update(|cx| entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)));
+            assert!(task.is_some(), "staged clear must return a background task");
+
+            // Regression check: synchronous SQLite calls on the UI thread would already have
+            // deleted the row here before the background task has been polled.
+            cx.update(|cx| {
+                assert!(entity.read(cx).pending_history_clear.is_none());
+            });
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                2,
+                "flush_pending_history_clear_async must not run SQLite synchronously on caller thread"
+            );
+
+            task.unwrap().await;
+
+            assert_eq!(backend_check.storage.history().unwrap().count().unwrap(), 1);
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(s.history_count, 1);
+                assert!(s.history_filters_dirty);
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_history_serializes_pending_clear_before_delete() {
+        let (dir, storage) = make_test_storage("delete-order");
+        let h = storage.history().unwrap();
+        let _id_a = seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+        let id_b = seed_history_entry(&h, Some("c:/work/api"), "api prompt 1", 200);
+        let id_c = seed_history_entry(&h, Some("c:/work/api"), "api prompt 2", 300);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |mut cx| async move {
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    state.history_project = Some("c:/work/app".into());
+                    let q_app = state.current_history_query();
+                    state.history = h.search_summaries(&q_app).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q_app).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+
+                    // Switch visible list to api entries while app clear is still pending.
+                    state.history_project = Some("c:/work/api".into());
+                    let q_api = state.current_history_query();
+                    state.history = h.search_summaries(&q_api).unwrap();
+                    state.history_match_count = state.history.len() as i64;
+                    state
+                })
+            });
+
+            cx.update(|cx| {
+                entity.update(cx, |s, cx| s.delete_history(id_b, cx));
+                assert!(entity.read(cx).pending_history_clear.is_none());
+            });
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                3,
+                "delete_history must not execute SQLite synchronously on UI thread"
+            );
+
+            crate::cache::await_history_clear_flushes(&mut cx).await;
+
+            let h = backend_check.storage.history().unwrap();
+            let remaining = h.search_summaries(&Query::default()).unwrap();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, id_c);
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(s.history_count, 1);
+                assert_eq!(s.history_match_count, 1);
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_pending_history_clear_async_rolls_back_on_error_only_when_no_newer_clear() {
+        let (dir, storage) = make_test_storage("rollback");
+        let h = storage.history().unwrap();
+        let id_1 = seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+        let initial_summaries = h.search_summaries(&Query::default()).unwrap();
+        drop(h);
+        let db_path = storage.history_path();
+        drop(storage);
+
+        // Replace the SQLite database file with a directory and open a fresh Storage so opening
+        // SQLite fails deterministically without hitting a cached connection.
+        let _ = std::fs::remove_file(&db_path);
+        std::fs::create_dir_all(&db_path).unwrap();
+        let bad_storage = promptlens_core::storage::Storage::open(&dir).unwrap();
+
+        let backend = Backend::new_for_test(bad_storage);
+        run_headless_gpui_test(move |cx| async move {
+            // Case 1: no newer clear pending -> rolls back UI state and reports save error.
+            let summaries_1 = initial_summaries.clone();
+            let backend_1 = backend.clone();
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend_1);
+                    state.history = summaries_1;
+                    state.history_selected = Some(id_1);
+                    state.history_count = 1;
+                    state.history_match_count = 1;
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                })
+            });
+
+            let task =
+                cx.update(|cx| entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)));
+            task.unwrap().await;
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(
+                    s.history.len(),
+                    1,
+                    "failed flush must restore previous history"
+                );
+                assert_eq!(s.history_count, 1);
+                assert_eq!(s.history_match_count, 1);
+                assert_eq!(s.history_selected, Some(id_1));
+                assert!(s.notice.is_some(), "failed flush must report save error");
+            });
+
+            // Case 2: a newer clear is staged before the older flush fails -> keep newer clear,
+            // still report save error.
+            let summaries_2 = initial_summaries.clone();
+            let task = cx.update(|cx| {
+                entity.update(cx, |s, cx| {
+                    s.notice = None;
+                    assert!(s.stage_history_clear().is_some());
+                    let task = s.flush_pending_history_clear_async(cx);
+                    // Stage a newer clear before task runs.
+                    s.history = summaries_2;
+                    s.history_count = 1;
+                    s.history_match_count = 1;
+                    let newer_id = s.stage_history_clear().expect("stage newer clear");
+                    (task, newer_id)
+                })
+            });
+            let (task, newer_id) = task;
+            task.unwrap().await;
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(
+                    s.pending_history_clear.as_ref().map(|p| p.id),
+                    Some(newer_id),
+                    "failed older flush must not clobber newer pending clear"
+                );
+                assert!(s.history.is_empty());
+                assert!(
+                    s.notice.is_some(),
+                    "failed older flush must still report save error"
+                );
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_pending_history_clear_async_updates_cached_snapshot_after_entity_drop() {
+        let (dir, storage) = make_test_storage("cache-drop");
+        let h = storage.history().unwrap();
+        seed_history_entry(&h, Some("c:/work/app"), "app 1", 100);
+        seed_history_entry(&h, Some("c:/work/app"), "app 2", 200);
+        seed_history_entry(&h, Some("c:/work/api"), "api 1", 300);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |cx| async move {
+            let task = cx.update(|cx| {
+                let mut snap = AppState::new().capture_snapshot();
+                snap.history_count = 3;
+                crate::cache::seed_warm_cache_for_test(cx, backend.clone(), snap);
+
+                let entity = cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    state.history_project = Some("c:/work/app".into());
+                    let q = state.current_history_query();
+                    state.history = h.search_summaries(&q).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                });
+                let task = entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx));
+                drop(entity);
+                task
+            });
+
+            task.unwrap().await;
+
+            assert_eq!(backend_check.storage.history().unwrap().count().unwrap(), 1);
+            let cached_count = cx.update(crate::cache::cached_history_count_for_test);
+            assert_eq!(
+                cached_count,
+                Some(1),
+                "dropped entity flush must update WarmCache snapshot history_count"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_awaits_tracked_inflight_history_clear_flushes() {
+        let (dir, storage) = make_test_storage("exit-await");
+        let h = storage.history().unwrap();
+        seed_history_entry(&h, Some("c:/work/app"), "app 1", 100);
+        seed_history_entry(&h, Some("c:/work/app"), "app 2", 200);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |mut cx| async move {
+            cx.update(|cx| {
+                let entity = cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    let q = state.current_history_query();
+                    state.history = h.search_summaries(&q).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                });
+                if let Some(task) =
+                    entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx))
+                {
+                    track_history_clear_flush(cx, task);
+                }
+                // Simulate window close dropping AppState before DesktopEvent::Exit.
+                drop(entity);
+            });
+
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                2,
+                "tracked flush should still be pending before awaiting"
+            );
+
+            crate::cache::await_history_clear_flushes(&mut cx).await;
+
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                0,
+                "await_history_clear_flushes must wait for tracked SQLite commits before exit"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_request_forwards_excluded_ids_pre_budget() {
+        let mut state = AppState::new();
+        state.excluded.insert("git:diff".into());
+        state.excluded.insert("file:src/main.rs".into());
+
+        let req = state.context_request("refactor context");
+        assert!(req.options.exclude_ids.contains("git:diff"));
+        assert!(req.options.exclude_ids.contains("file:src/main.rs"));
+        assert_eq!(req.options.exclude_ids.len(), 2);
+    }
+
+    #[test]
+    fn apply_block_retains_excluded_entries_for_reenabling() {
+        use promptlens_core::context::Item;
+
+        let initial = ContextBlock {
+            items: vec![
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+                Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+            ],
+            ..Default::default()
+        };
+        let mut state = AppState::new();
+        state.apply_block(&initial);
+        state.excluded.insert("git:diff".into());
+
+        // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
+        // e liberou orçamento para `file:README.md`.
+        let refreshed = ContextBlock {
+            items: vec![
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+                Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+            ],
+            ..Default::default()
+        };
+        state.apply_block(&refreshed);
+
+        let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids[0], "extra:AGENTS.md");
+        assert!(ids.contains(&"git:diff"));
+        assert!(ids.contains(&"file:src/lib.rs"));
+        assert!(ids.contains(&"file:README.md"));
+        assert_eq!(state.active_context_count(), 3);
+        assert_eq!(state.context_chars(), 1200);
+
+        // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
+        state.excluded.clear();
+        state.apply_block(&refreshed);
+        assert!(!state.context.iter().any(|c| c.id == "git:diff"));
+    }
+
     #[test]
     fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
         use promptlens_core::error::{ErrorCode, LlmError};
@@ -6339,60 +6867,6 @@ mod tests {
                 .cached_preview_for("original prompt", Some(&other_root), true)
                 .is_none()
         );
-    }
-
-    #[test]
-    fn context_request_forwards_excluded_ids_pre_budget() {
-        let mut state = AppState::new();
-        state.excluded.insert("git:diff".into());
-        state.excluded.insert("file:src/main.rs".into());
-
-        let req = state.context_request("refactor context");
-        assert!(req.options.exclude_ids.contains("git:diff"));
-        assert!(req.options.exclude_ids.contains("file:src/main.rs"));
-        assert_eq!(req.options.exclude_ids.len(), 2);
-    }
-
-    #[test]
-    fn apply_block_retains_excluded_entries_for_reenabling() {
-        use promptlens_core::context::Item;
-
-        let initial = ContextBlock {
-            items: vec![
-                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
-                Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
-                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
-            ],
-            ..Default::default()
-        };
-        let mut state = AppState::new();
-        state.apply_block(&initial);
-        state.excluded.insert("git:diff".into());
-
-        // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
-        // e liberou orçamento para `file:README.md`.
-        let refreshed = ContextBlock {
-            items: vec![
-                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
-                Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
-                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
-            ],
-            ..Default::default()
-        };
-        state.apply_block(&refreshed);
-
-        let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids[0], "extra:AGENTS.md");
-        assert!(ids.contains(&"git:diff"));
-        assert!(ids.contains(&"file:src/lib.rs"));
-        assert!(ids.contains(&"file:README.md"));
-        assert_eq!(state.active_context_count(), 3);
-        assert_eq!(state.context_chars(), 1200);
-
-        // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
-        state.excluded.clear();
-        state.apply_block(&refreshed);
-        assert!(!state.context.iter().any(|c| c.id == "git:diff"));
     }
 
     #[test]

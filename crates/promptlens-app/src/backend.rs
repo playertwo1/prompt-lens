@@ -254,6 +254,16 @@ impl Backend {
         Ok((backend, snapshot, file_stamps))
     }
 
+    #[cfg(test)]
+    pub fn new_for_test(storage: Storage) -> Arc<Self> {
+        Arc::new(Self {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        })
+    }
+
     /// Revalida em segundo plano o registro de autostart, as CLIs instaladas e apenas os JSONs
     /// cujo carimbo mudou desde o último snapshot. Mantém o backup `.corrupt.bak` e os avisos.
     pub fn revalidate(
