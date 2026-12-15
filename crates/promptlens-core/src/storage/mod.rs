@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const MAX_RECENT_PROJECTS: usize = 20;
+pub const SESSION_DRAFT_FILE: &str = "session-draft.json";
 
 /// Qual arquivo protegido foi recusado pela guarda de segredos em texto claro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum SecretGuardTarget {
     Profiles,
     Prefs,
     SyncFile,
+    SessionDraft,
 }
 
 impl fmt::Display for SecretGuardTarget {
@@ -44,6 +46,7 @@ impl fmt::Display for SecretGuardTarget {
             Self::Profiles => write!(f, "profiles.json"),
             Self::Prefs => write!(f, "ui-prefs.json"),
             Self::SyncFile => write!(f, "sync.json"),
+            Self::SessionDraft => write!(f, "session-draft.json"),
         }
     }
 }
@@ -277,6 +280,31 @@ fn inside_git_repo(dir: &Path) -> bool {
 // Tipos salvos
 // ---------------------------------------------------------------------------
 
+/// Quais domínios participam do Sync multi-máquina e do Export/Import JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncScope {
+    pub rules: bool,
+    pub structures: bool,
+    pub quick_prompts: bool,
+}
+
+impl Default for SyncScope {
+    fn default() -> Self {
+        Self {
+            rules: true,
+            structures: true,
+            quick_prompts: true,
+        }
+    }
+}
+
+impl SyncScope {
+    pub fn any(self) -> bool {
+        self.rules || self.structures || self.quick_prompts
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -297,6 +325,8 @@ pub struct Settings {
     pub custom_instructions: String,
     /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
     pub sync_file_path: Option<String>,
+    /// Quais domínios são incluídos no Sync multi-máquina e no Export/Import JSON.
+    pub sync_scope: SyncScope,
 }
 
 /// Maps an OS locale tag (e.g. `pt-BR`, `pt_PT.UTF-8`, `en-US`) to a PromptLens UI language.
@@ -384,6 +414,7 @@ impl Default for Settings {
             preferred_profile_id: None,
             custom_instructions: String::new(),
             sync_file_path: None,
+            sync_scope: SyncScope::default(),
         }
     }
 }
@@ -479,6 +510,46 @@ pub fn sanitize_project_filters(filters: ProjectFilters) -> ProjectFilters {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct ProjectFiltersFile {
     filters: BTreeMap<String, ProjectFilters>,
+}
+
+/// Rascunho não enviado do composer salvo em `session-draft.json` para sobreviver a reinícios.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionDraft {
+    pub composer: String,
+    pub project: Option<Project>,
+    pub context_level: String,
+    pub quick_mode: String,
+}
+
+/// Lê o rascunho persistido em `session-draft.json`, se existir.
+pub fn load_session_draft(dir: &Path) -> Result<Option<SessionDraft>> {
+    read_json_optional(&dir.join(SESSION_DRAFT_FILE))
+}
+
+/// Salva o rascunho do composer atomicamente com verificação de segredos (`SecretGuardTarget::SessionDraft`).
+/// Quando o composer está vazio, remove eventual arquivo anterior.
+pub fn save_session_draft(dir: &Path, draft: &SessionDraft) -> Result<()> {
+    if draft.composer.trim().is_empty() {
+        return clear_session_draft(dir);
+    }
+    write_json_atomic(
+        &dir.join(SESSION_DRAFT_FILE),
+        draft,
+        Some(SecretGuardTarget::SessionDraft),
+    )
+}
+
+/// Remove `session-draft.json` após entrega bem-sucedida ou limpeza explícita.
+pub fn clear_session_draft(dir: &Path) -> Result<()> {
+    let path = dir.join(SESSION_DRAFT_FILE);
+    let path_lock = atomic_write_lock(&path);
+    let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -862,6 +933,50 @@ mod tests {
         assert_eq!(
             (partial.style.as_str(), partial.ui_language.as_str()),
             ("bugfix", "pt-BR")
+        );
+        assert_eq!(
+            partial.sync_scope,
+            SyncScope::default(),
+            "existing settings.json without syncScope must default all domains to enabled"
+        );
+    }
+
+    #[test]
+    fn settings_sync_scope_roundtrip_and_partial_deserialization() {
+        let (_d, s) = store();
+        let custom = Settings {
+            sync_scope: SyncScope {
+                rules: true,
+                structures: false,
+                quick_prompts: false,
+            },
+            ..Settings::default()
+        };
+        s.save_settings(&custom).unwrap();
+        let raw = std::fs::read_to_string(s.dir().join("settings.json")).unwrap();
+        assert!(
+            raw.contains("\"syncScope\""),
+            "camelCase field expected: {raw}"
+        );
+        assert!(
+            raw.contains("\"quickPrompts\": false"),
+            "camelCase nested field expected: {raw}"
+        );
+        assert_eq!(s.settings().unwrap().sync_scope, custom.sync_scope);
+
+        // Partial syncScope object preserves defaults (true) for omitted keys.
+        std::fs::write(
+            s.dir().join("settings.json"),
+            r#"{"syncScope":{"quickPrompts":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.settings().unwrap().sync_scope,
+            SyncScope {
+                rules: true,
+                structures: true,
+                quick_prompts: false,
+            }
         );
     }
 
@@ -1445,6 +1560,49 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn session_draft_round_trips_clears_and_blocks_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_session_draft(dir.path()).unwrap(), None);
+
+        let draft = SessionDraft {
+            composer: "Refatore o parser mantendo compatibilidade.".into(),
+            project: Some(Project {
+                key: "/tmp/demo".into(),
+                name: "demo".into(),
+                path: "/tmp/demo".into(),
+                pinned: false,
+                last_used_ms: 42,
+            }),
+            context_level: "deep".into(),
+            quick_mode: "style:refactor".into(),
+        };
+        save_session_draft(dir.path(), &draft).unwrap();
+        assert_eq!(load_session_draft(dir.path()).unwrap(), Some(draft));
+
+        // Secret text must be refused before touching disk.
+        let secret_dir = tempfile::tempdir().unwrap();
+        let leaky = SessionDraft {
+            composer: "Use token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789".into(),
+            ..SessionDraft::default()
+        };
+        assert!(matches!(
+            save_session_draft(secret_dir.path(), &leaky),
+            Err(StorageError::SecretDetected(
+                SecretGuardTarget::SessionDraft
+            ))
+        ));
+        assert!(!secret_dir.path().join(SESSION_DRAFT_FILE).exists());
+
+        // Saving an empty composer removes any existing draft file.
+        save_session_draft(dir.path(), &SessionDraft::default()).unwrap();
+        assert!(!dir.path().join(SESSION_DRAFT_FILE).exists());
+        assert_eq!(load_session_draft(dir.path()).unwrap(), None);
+
+        // Explicit clear on missing file is a no-op.
+        clear_session_draft(dir.path()).unwrap();
     }
 
     #[test]
