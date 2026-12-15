@@ -683,6 +683,10 @@ pub struct AppState {
 
     pub conn: HashMap<String, Conn>,
     pub draft: Option<ProviderDraft>,
+    draft_test_cancel: Option<CancellationToken>,
+    draft_test_gen: u64,
+    profile_test_cancels: HashMap<String, (u64, CancellationToken)>,
+    profile_test_gen: u64,
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
     live_vars_gen: u64,
@@ -799,6 +803,8 @@ pub enum StateEvent {
     EnhanceStarted,
     /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
     EnhanceFinished,
+    /// Usuário tentou melhorar sem nenhum provedor ativo: abrir o Workbench em Modelos com o modal aberto.
+    OpenProviderSetup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -924,6 +930,10 @@ impl AppState {
             project_filters_gen: 0,
             conn: HashMap::new(),
             draft: None,
+            draft_test_cancel: None,
+            draft_test_gen: 0,
+            profile_test_cancels: HashMap::new(),
+            profile_test_gen: 0,
             live_vars: Variables::default(),
             live_vars_gen: 0,
             captured_selection: None,
@@ -2806,6 +2816,12 @@ impl AppState {
             return;
         }
         let Some(backend) = self.backend.clone() else {
+            if self.loaded && self.primary_model_line(self.lang).is_none() {
+                let text = tx(self.lang, "ui.setup_required_notice").to_string();
+                self.notify_user(text, cx);
+                cx.emit(StateEvent::OpenProviderSetup);
+                return;
+            }
             let text = tx(self.lang, "ui.loading").to_string();
             self.notify_user(text, cx);
             return;
@@ -4601,6 +4617,7 @@ impl AppState {
             None => profiles.push(profile.clone()),
         }
         self.set_profiles_and_sync_emptied(profiles, cx);
+        self.cancel_draft_test();
         self.draft = None;
         let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let profile_id = profile.id;
@@ -4623,6 +4640,14 @@ impl AppState {
         );
     }
 
+    /// Cancela qualquer teste de conexão em andamento no modal de provedor e invalida resultados antigos.
+    pub fn cancel_draft_test(&mut self) {
+        self.draft_test_gen = self.draft_test_gen.wrapping_add(1);
+        if let Some(cancel) = self.draft_test_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
     pub fn test_profile(
         &mut self,
         profile: Profile,
@@ -4635,14 +4660,30 @@ impl AppState {
             return;
         };
         let id = profile.id.clone();
-        self.conn.insert(id.clone(), Conn::Testing);
-        if for_draft && let Some(d) = &mut self.draft {
-            d.conn = Some(Conn::Testing);
-        }
+        let cancel = CancellationToken::new();
+        let generation = if for_draft {
+            self.cancel_draft_test();
+            self.draft_test_cancel = Some(cancel.clone());
+            if let Some(d) = &mut self.draft {
+                d.conn = Some(Conn::Testing);
+            }
+            self.draft_test_gen
+        } else {
+            self.profile_test_gen = self.profile_test_gen.wrapping_add(1);
+            let generation = self.profile_test_gen;
+            if let Some((_, prev)) = self
+                .profile_test_cancels
+                .insert(id.clone(), (generation, cancel.clone()))
+            {
+                prev.cancel();
+            }
+            self.conn.insert(id.clone(), Conn::Testing);
+            generation
+        };
         let allow_env = self.settings.allow_env_keys;
-        let online = self.prefs.online_models;
         let lang = self.lang;
         cx.notify();
+        let cancel_for_task = cancel.clone();
         cx.spawn(async move |this, cx| {
             let handle = promptlens_core::runtime::shared().spawn(test_connection(
                 backend,
@@ -4650,9 +4691,25 @@ impl AppState {
                 key,
                 allow_env,
                 allow_saved_secret,
+                cancel_for_task,
             ));
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
+                if for_draft {
+                    if state.draft_test_gen != generation || cancel.is_cancelled() {
+                        return;
+                    }
+                    state.draft_test_cancel = None;
+                } else {
+                    let is_current = state
+                        .profile_test_cancels
+                        .get(&id)
+                        .is_some_and(|(g, _)| *g == generation);
+                    if !is_current || cancel.is_cancelled() {
+                        return;
+                    }
+                    state.profile_test_cancels.remove(&id);
+                }
                 let conn = match &outcome {
                     Ok(Ok((ms, _))) => Conn::Ok(*ms),
                     Ok(Err(e)) if e.message == "error.cli_sign_in" => {
@@ -4661,13 +4718,19 @@ impl AppState {
                     Ok(Err(e)) => Conn::Failed(promptlens_core::i18n::error_text(lang, e)),
                     Err(e) => Conn::Failed(e.to_string()),
                 };
-                if for_draft && let Some(d) = &mut state.draft {
-                    d.conn = Some(conn.clone());
-                    if online && let Ok(Ok((_, models))) = &outcome {
-                        d.models = models.iter().take(8).cloned().collect();
+                if for_draft {
+                    if let Some(d) = &mut state.draft {
+                        d.conn = Some(conn.clone());
+                        if let Ok(Ok((_, models))) = &outcome {
+                            d.models = models.iter().take(8).cloned().collect();
+                        }
+                        if d.editing.is_some() {
+                            state.conn.insert(id, conn);
+                        }
                     }
+                } else {
+                    state.conn.insert(id, conn);
                 }
-                state.conn.insert(id, conn);
                 cx.notify();
             });
         })
@@ -6867,6 +6930,35 @@ mod tests {
                 .cached_preview_for("original prompt", Some(&other_root), true)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cancel_draft_test_cancels_active_token_and_bumps_generation() {
+        let mut state = AppState::new();
+        let token = CancellationToken::new();
+        state.draft_test_cancel = Some(token.clone());
+        let before_gen = state.draft_test_gen;
+
+        state.cancel_draft_test();
+
+        assert!(token.is_cancelled());
+        assert!(state.draft_test_cancel.is_none());
+        assert_eq!(state.draft_test_gen, before_gen.wrapping_add(1));
+    }
+
+    #[test]
+    fn primary_model_line_is_none_until_provider_is_active() {
+        let mut state = AppState::new();
+        assert!(state.primary_model_line(Lang::En).is_none());
+        assert!(state.primary_model_line(Lang::PtBr).is_none());
+
+        let mut disabled = Profile::from_preset("p1", "anthropic");
+        disabled.enabled = false;
+        state.profiles.push(disabled);
+        assert!(state.primary_model_line(Lang::En).is_none());
+
+        state.profiles[0].enabled = true;
+        assert!(state.primary_model_line(Lang::En).is_some());
     }
 
     #[test]

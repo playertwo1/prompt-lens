@@ -907,15 +907,22 @@ pub async fn test_connection(
     key_override: Option<String>,
     allow_env: bool,
     allow_saved_secret: bool,
+    cancel: CancellationToken,
 ) -> Result<(u64, Vec<ModelInfo>), LlmError> {
+    if cancel.is_cancelled() {
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
     let started = Instant::now();
     if profile.provider == ProviderKind::Cli {
         let kind = CliKind::from_preset(&profile.preset)
             .ok_or_else(|| LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile"))?;
-        let executable = resolve_executable_async(kind, profile.command.clone())
-            .await
-            .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found"))?;
-        let cancel = CancellationToken::new();
+        let executable = promptlens_core::runtime::race_cancel(
+            &cancel,
+            resolve_executable_async(kind, profile.command.clone()),
+        )
+        .await
+        .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))?
+        .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found"))?;
         probe_cli_auth(
             kind,
             executable,
@@ -931,24 +938,25 @@ pub async fn test_connection(
         None => {
             let backend_for_key = Arc::clone(&backend);
             let profile_for_key = profile.clone();
-            promptlens_core::runtime::shared()
-                .spawn_blocking(move || {
-                    let env = EnvKeyFallback::new(allow_env);
-                    resolve_key(
-                        &profile_for_key,
-                        |k| {
-                            if allow_saved_secret {
-                                backend_for_key.secrets.get(k).ok().flatten()
-                            } else {
-                                None
-                            }
-                        },
-                        |v| env.get(v),
-                        allow_env,
-                    )
-                    .key
-                })
+            let key_task = promptlens_core::runtime::shared().spawn_blocking(move || {
+                let env = EnvKeyFallback::new(allow_env);
+                resolve_key(
+                    &profile_for_key,
+                    |k| {
+                        if allow_saved_secret {
+                            backend_for_key.secrets.get(k).ok().flatten()
+                        } else {
+                            None
+                        }
+                    },
+                    |v| env.get(v),
+                    allow_env,
+                )
+                .key
+            });
+            promptlens_core::runtime::race_cancel(&cancel, key_task)
                 .await
+                .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))?
                 .map_err(|e| {
                     LlmError::new(ErrorCode::ActionFailed, "error.network")
                         .with_detail(e.to_string())
@@ -957,7 +965,12 @@ pub async fn test_connection(
     };
     let cfg = ApiConfig::from_profile(&profile, key);
     let client = backend.http_client()?;
-    let models = fetch_models(&client, &cfg, Duration::from_secs(15)).await?;
+    let models = promptlens_core::runtime::race_cancel(
+        &cancel,
+        fetch_models(&client, &cfg, Duration::from_secs(15)),
+    )
+    .await
+    .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))??;
     Ok((started.elapsed().as_millis() as u64, models))
 }
 
@@ -1733,5 +1746,89 @@ mod tests {
             Some(format!("Auth with {refine_secret}").as_str())
         );
         assert_eq!(unmasked.total_secrets, 0);
+    }
+
+    #[test]
+    fn test_connection_aborts_when_cancelled_before_or_during_fetch_models() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-test-cancel-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        // 1. Pre-cancelled token immediately returns ErrorCode::Cancelled for both API and CLI profiles.
+        let pre_cancel = CancellationToken::new();
+        pre_cancel.cancel();
+        let api_profile = Profile::from_preset("p-api", "anthropic");
+        let err = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                api_profile,
+                Some("test-key".into()),
+                false,
+                false,
+                pre_cancel.clone(),
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert_eq!(err.message, "error.cancelled");
+
+        let cli_profile = Profile::from_preset("p-cli", "claude-code");
+        let cli_err = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                cli_profile,
+                None,
+                false,
+                false,
+                pre_cancel,
+            ))
+            .unwrap_err();
+        assert_eq!(cli_err.code, ErrorCode::Cancelled);
+
+        // 2. Cancelling while fetch_models is stalled on a slow server aborts promptly.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let mut slow_profile = Profile::from_preset("p-slow", "custom");
+        slow_profile.base_url = format!("http://{addr}/v1");
+        slow_profile.model = "local-model".into();
+
+        let live_cancel = CancellationToken::new();
+        let cancel_trigger = live_cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            cancel_trigger.cancel();
+        });
+        let started = Instant::now();
+        let err = rt
+            .block_on(test_connection(
+                backend,
+                slow_profile,
+                None,
+                false,
+                false,
+                live_cancel,
+            ))
+            .unwrap_err();
+        canceller.join().unwrap();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "test_connection took too long to abort on cancel: {:?}",
+            started.elapsed()
+        );
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

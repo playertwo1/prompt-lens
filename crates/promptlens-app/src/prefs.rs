@@ -77,6 +77,7 @@ pub struct Prefs {
     pub start_with_windows: bool,
     pub mask_secrets: bool,
     pub save_history: bool,
+    #[serde(default = "default_true")]
     pub online_models: bool,
     /// Caminho do último projeto escolhido (`None` = "Sem projeto").
     pub last_project: Option<String>,
@@ -113,7 +114,7 @@ impl Default for Prefs {
             start_with_windows: false,
             mask_secrets: true,
             save_history: true,
-            online_models: false,
+            online_models: true,
             last_project: None,
             chain_auto_seeded: false,
             chain_user_emptied: false,
@@ -172,6 +173,7 @@ mod tests {
         assert_eq!(partial.theme, "light");
         assert!(partial.mask_secrets);
         assert!(partial.preserve_clipboard);
+        assert!(partial.online_models);
         assert_eq!(partial.mini_corner, MiniCorner::BottomRight);
         assert!(partial.mini_auto_hide);
         let _ = std::fs::remove_dir_all(&dir);
@@ -187,6 +189,15 @@ mod tests {
         assert!(!disabled.preserve_clipboard);
         let text = serde_json::to_string(&disabled).unwrap();
         assert!(text.contains("\"preserveClipboard\":false"));
+    }
+
+    #[test]
+    fn online_models_defaults_true_and_respects_explicit_false() {
+        assert!(Prefs::default().online_models);
+        let partial: Prefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(partial.online_models);
+        let disabled: Prefs = serde_json::from_str(r#"{"onlineModels":false}"#).unwrap();
+        assert!(!disabled.online_models);
     }
 
     #[test]
