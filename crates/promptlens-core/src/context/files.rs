@@ -386,14 +386,7 @@ impl Excludes {
             }
             let src = glob_source(body);
             let pattern = if dir_only {
-                if !anchored && OUTPUT_FOLDERS.contains(&body) {
-                    // `build/` não pode excluir `.claude/skills/build/`.
-                    let dots: Vec<String> = AGENT_DOTDIRS
-                        .iter()
-                        .map(|d| fancy_regex::escape(d).into_owned())
-                        .collect();
-                    format!("^(?!(?:{})/)(?:.*/)?{src}/", dots.join("|"))
-                } else if anchored {
+                if anchored {
                     format!("^{src}/")
                 } else {
                     format!("(?:^|/){src}/")
