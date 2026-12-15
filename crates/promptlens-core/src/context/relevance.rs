@@ -379,6 +379,11 @@ pub fn grep_targets(keywords: &[Weighted]) -> Vec<Weighted> {
         .collect()
 }
 
+/// Limite de document frequency acima do qual um termo é comum demais para pontuar.
+pub(crate) fn max_content_df(total_files: usize) -> usize {
+    20f64.max(total_files as f64 * 0.05).floor() as usize
+}
+
 /// Pontuação por conteúdo (TF-IDF simplificado): `per_word` traz, para cada
 /// palavra, a contagem de linhas com acerto por arquivo.
 pub fn content_scores(
@@ -387,9 +392,10 @@ pub fn content_scores(
 ) -> HashMap<String, f64> {
     let mut scores: HashMap<String, f64> = HashMap::new();
     let total = total_files as f64;
+    let max_df = max_content_df(total_files);
     for (kw, counts) in per_word {
         let df = counts.len();
-        if df == 0 || df as f64 > 20f64.max(total * 0.05) {
+        if df == 0 || df > max_df {
             continue;
         }
         let k = keyword_factor(kw.weight);

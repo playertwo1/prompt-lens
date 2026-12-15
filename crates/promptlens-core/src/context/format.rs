@@ -13,19 +13,14 @@ pub fn priority(kind: &str) -> u8 {
         "spec" | "stack" => 2,
         "skills" | "file" => 3,
         "git" => 4,
-        "terminal" => 5,
-        "tree" => 6,
-        "activity" | "saved" => 7,
-        "agents" => 8,
-        "session" => 9,
-        _ => 9,
+        "tree" => 5,
+        _ => 6,
     }
 }
 
 const TRIMMED: &str = "…(trimmed to fit)";
 
 /// Ordena (estável) por prioridade e aplica o orçamento de caracteres.
-/// Terminal e sessões mantêm o FINAL (linhas mais novas); o resto mantém o começo.
 pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
     items.sort_by_key(|i| priority(&i.kind));
     let mut out = Vec::new();
@@ -41,22 +36,8 @@ pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
             out.push(item);
         } else if budget - used > 400 {
             let room = budget - used - TRIMMED.chars().count() - 1;
-            let content = if item.kind == "terminal" || item.kind == "session" {
-                let total = item.content.chars().count();
-                let newest: String = item
-                    .content
-                    .chars()
-                    .skip(total.saturating_sub(room))
-                    .collect();
-                let rest = match newest.find('\n') {
-                    Some(i) => &newest[i + 1..],
-                    None => newest.as_str(),
-                };
-                format!("{TRIMMED}\n{rest}")
-            } else {
-                let head: String = item.content.chars().take(room).collect();
-                format!("{head}\n{TRIMMED}")
-            };
+            let head: String = item.content.chars().take(room).collect();
+            let content = format!("{head}\n{TRIMMED}");
             item.chars = content.chars().count();
             item.content = content;
             item.note = Some("trimmed".to_string());
