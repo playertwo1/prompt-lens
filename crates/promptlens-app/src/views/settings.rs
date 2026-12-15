@@ -5,9 +5,7 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab};
 use crate::theme::ThemePref;
 use crate::widgets::{KeyboardControl, Ui};
-use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Styled, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use promptlens_core::i18n::Lang;
 use promptlens_platform::traits::{CaptureError, HotkeySpec, PRESET_HOTKEYS};
 
@@ -107,23 +105,9 @@ impl PromptLens {
     }
 
     fn import_sync(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
+        self.pick_single_file(cx, |s, path, cx| {
+            s.run_sync(SyncAction::Import(path), true, cx)
         });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.run_sync(SyncAction::Import(path), true, cx))
-                });
-            }
-        })
-        .detach();
     }
 
     /// Liga/desliga o gravador: enquanto ligado, as teclas não chegam aos atalhos do app nem aos
@@ -651,6 +635,48 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             |this, _w, cx| {
                 let v = this.inp.sync_path.read(cx).value().trim().to_string();
                 this.st.update(cx, |s, cx| s.set_sync_path(Some(v), cx));
+            },
+            cx,
+        )
+        .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-sync-rules",
+            "ui.sync_scope_rules",
+            s.settings.sync_scope.rules,
+            |this, _w, cx| {
+                let mut scope = this.st.read(cx).settings.sync_scope;
+                scope.rules = !scope.rules;
+                this.st.update(cx, |s, cx| s.set_sync_scope(scope, cx));
+            },
+            cx,
+        )
+        .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-sync-structures",
+            "ui.sync_scope_structures",
+            s.settings.sync_scope.structures,
+            |this, _w, cx| {
+                let mut scope = this.st.read(cx).settings.sync_scope;
+                scope.structures = !scope.structures;
+                this.st.update(cx, |s, cx| s.set_sync_scope(scope, cx));
+            },
+            cx,
+        )
+        .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-sync-quick",
+            "ui.sync_scope_quick",
+            s.settings.sync_scope.quick_prompts,
+            |this, _w, cx| {
+                let mut scope = this.st.read(cx).settings.sync_scope;
+                scope.quick_prompts = !scope.quick_prompts;
+                this.st.update(cx, |s, cx| s.set_sync_scope(scope, cx));
             },
             cx,
         )

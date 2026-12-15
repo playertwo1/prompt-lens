@@ -6,14 +6,13 @@ use super::cancel::{CancellationToken, Cancelled};
 use super::files::{read_agent_config, read_text};
 use super::instructions::{CUT, cap, parse_frontmatter};
 use super::secrets::{redact_code_with_entries, redact_file_counted, redact_file_with_entries};
-use fancy_regex::Regex;
+use regex::Regex;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 pub const MAX_CAPABILITY_READS: usize = 60;
 pub const MAX_PERSONAL_READS: usize = 400;
-pub const PERSONAL_MAX_DEPTH: usize = 3;
 pub const CATALOG_MAX_CHARS: usize = 2400;
 pub const INVOKED_BODY_CHARS: usize = 2500;
 pub const BRANCH_SPEC_CHARS: usize = 1800;
@@ -113,8 +112,6 @@ fn short_description(text: &str) -> String {
     let desc = fm.description.or_else(|| {
         TOML_DESC
             .captures(text)
-            .ok()
-            .flatten()
             .and_then(|c| c.get(1))
             .map(|m| m.as_str().to_string())
     });
@@ -188,77 +185,6 @@ pub(super) fn discover_capabilities_with_mask(
         .map(|(c, _)| c)
         .collect();
     Ok((caps, masked))
-}
-
-/// Lista (virtual) dos arquivos pessoais em `~/.claude`, `~/.codex`, etc.
-pub fn personal_files(home: &Path, cancel: &CancellationToken) -> Result<Vec<String>, Cancelled> {
-    let dirs = [
-        ".claude/skills",
-        ".claude/commands",
-        ".claude/agents",
-        ".agents/skills",
-        ".codex/skills",
-        ".codex/prompts",
-        ".gemini/skills",
-        ".gemini/commands",
-    ];
-    let mut out = Vec::new();
-    for d in dirs {
-        let base = home.join(d);
-        let mut stack: Vec<(PathBuf, usize)> = vec![(base.clone(), 0)];
-        while let Some((dir, depth)) = stack.pop() {
-            cancel.check()?;
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    if depth <= PERSONAL_MAX_DEPTH {
-                        stack.push((p, depth + 1));
-                    }
-                } else if let Ok(rel) = p.strip_prefix(home) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                    if out.len() >= MAX_PERSONAL_READS * 3 {
-                        return Ok(out);
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static TEST_HOME_DIR: std::cell::RefCell<Option<Option<PathBuf>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn with_test_home<R>(home: Option<&Path>, f: impl FnOnce() -> R) -> R {
-    struct Reset(Option<Option<PathBuf>>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TEST_HOME_DIR.with(|slot| {
-                *slot.borrow_mut() = self.0.take();
-            });
-        }
-    }
-    let prev = TEST_HOME_DIR.with(|slot| slot.borrow_mut().replace(home.map(Path::to_path_buf)));
-    let _reset = Reset(prev);
-    f()
-}
-
-/// Diretório pessoal do usuário (sem depender de crates extras).
-pub fn home_dir() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(overridden) = TEST_HOME_DIR.with(|slot| slot.borrow().clone()) {
-        return overridden;
-    }
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
 }
 
 /// Catálogo `Slash commands: / Installed skills: / Project subagents:`.
@@ -363,11 +289,7 @@ pub fn discover_mcp_servers(root: &Path) -> Vec<String> {
             continue;
         };
         if let Some(obj) = value.get("mcpServers").and_then(|v| v.as_object()) {
-            names.extend(
-                obj.keys()
-                    .filter(|k| SERVER_NAME.is_match(k).unwrap_or(false))
-                    .cloned(),
-            );
+            names.extend(obj.keys().filter(|k| SERVER_NAME.is_match(k)).cloned());
         }
     }
     names.sort();
