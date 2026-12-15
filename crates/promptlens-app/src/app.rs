@@ -2216,7 +2216,25 @@ impl PromptLens {
         self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
+        let has_text = !text.trim().is_empty();
         self.copy_text(text, cx);
+        if has_text {
+            self.st.update(cx, |s, cx| {
+                if s.clear_paste_recovery() {
+                    cx.notify();
+                }
+            });
+        }
+        self.reconcile_mini_collapse(window, cx);
+    }
+
+    pub fn dismiss_paste_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            if s.clear_paste_recovery() {
+                cx.notify();
+            }
+        });
+        self.refocus(window, cx);
         self.reconcile_mini_collapse(window, cx);
     }
 
@@ -3999,5 +4017,18 @@ mod tests {
         s.phase = Phase::Idle;
         s.prefs.mini_auto_hide = false;
         assert!(!can_auto_collapse_mini(&s, false, false, false));
+    }
+
+    #[test]
+    fn clearing_paste_recovery_shrinks_idle_floating_height_by_52px() {
+        let mut s = AppState::new();
+        let baseline = floating_height(&s, 3);
+        s.paste_recovery = Some(PasteFailureReason::FocusTimeout);
+        s.paste_manual_retry_only = true;
+        let with_banner = floating_height(&s, 3);
+        assert_eq!(with_banner, baseline + 52.0);
+
+        assert!(s.clear_paste_recovery());
+        assert_eq!(floating_height(&s, 3), baseline);
     }
 }

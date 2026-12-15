@@ -738,7 +738,8 @@ pub fn paste_recovery_banner(
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
+                    .max_w_full()
                     .items_center()
                     .gap(px(6.))
                     .child(
@@ -747,6 +748,7 @@ pub fn paste_recovery_banner(
                             ui.l.t("ui.paste_retry"),
                             this.focus.get("retry-paste-recovery", cx),
                         )
+                        .flex_none()
                         .border_1()
                         .border_color(p.danger())
                         .bg(p.danger_tint())
@@ -759,11 +761,54 @@ pub fn paste_recovery_banner(
                             ui.l.t("ui.copy"),
                             this.focus.get("copy-paste-recovery", cx),
                         )
+                        .flex_none()
                         .on_activate(cx, |this, window, cx| this.copy_delivery(window, cx)),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "dismiss-paste-recovery",
+                            ui.l.t("ui.dismiss_error"),
+                            this.focus.get("dismiss-paste-recovery", cx),
+                        )
+                        .flex_none()
+                        .on_activate(cx, |this, window, cx| {
+                            this.dismiss_paste_recovery(window, cx)
+                        }),
                     ),
             )
             .into_any_element(),
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DroppedBannerAction {
+    Regenerate,
+    SwitchModel,
+    ConfigureModels,
+}
+
+fn dropped_banner_action(
+    dropped: &[crate::engine::DroppedAttachment],
+    profiles: &[promptlens_core::presets::Profile],
+) -> DroppedBannerAction {
+    let has_model_unsupported_image = dropped.iter().any(|item| {
+        matches!(
+            item.reason,
+            crate::engine::DroppedAttachmentReason::ModelUnsupportedImage
+        )
+    });
+    if !has_model_unsupported_image {
+        return DroppedBannerAction::Regenerate;
+    }
+    let has_vision_profile = profiles.iter().any(|profile| {
+        promptlens_core::attachments::image_support(profile)
+            != promptlens_core::attachments::ImageSupport::None
+    });
+    if has_vision_profile {
+        DroppedBannerAction::SwitchModel
+    } else {
+        DroppedBannerAction::ConfigureModels
+    }
 }
 
 pub fn dropped_attachments_banner(
@@ -776,6 +821,7 @@ pub fn dropped_attachments_banner(
     let lang = ui.l.lang();
     let summary = crate::engine::summarize_dropped_attachments(lang, &result.dropped_attachments)?;
     let p = ui.p;
+    let action = dropped_banner_action(&result.dropped_attachments, &s.profiles);
     let inline_hint = (result.dropped_attachments.len() == 1)
         .then(|| result.dropped_attachments[0].reason.hint(lang));
     let detail: Option<AnyElement> = if this.inspect_dropped {
@@ -871,7 +917,8 @@ pub fn dropped_attachments_banner(
                     .child(
                         div()
                             .flex()
-                            .flex_none()
+                            .flex_wrap()
+                            .max_w_full()
                             .items_center()
                             .gap(px(6.))
                             .child(
@@ -880,6 +927,7 @@ pub fn dropped_attachments_banner(
                                     ui.l.t("ui.attach_details"),
                                     this.focus.get("inspect-dropped-attachments", cx),
                                 )
+                                .flex_none()
                                 .text_color(p.warning())
                                 .on_activate(
                                     cx,
@@ -889,18 +937,55 @@ pub fn dropped_attachments_banner(
                                     },
                                 ),
                             )
-                            .child(
-                                ui.btn_ghost(
-                                    "dropped-regenerate",
-                                    ui.l.t("ui.regenerate"),
-                                    this.focus.get("dropped-regenerate", cx),
-                                )
-                                .border_1()
-                                .border_color(p.warning())
-                                .bg(p.warning_tint())
-                                .text_color(p.warning())
-                                .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
-                            ),
+                            .child(match action {
+                                DroppedBannerAction::SwitchModel => ui
+                                    .btn_ghost(
+                                        "dropped-switch-model",
+                                        format!("{} ▾", ui.l.t("ui.switch_model")),
+                                        this.focus.get("dropped-switch-model", cx),
+                                    )
+                                    .flex_none()
+                                    .border_1()
+                                    .border_color(p.primary())
+                                    .bg(p.primary_tint())
+                                    .text_color(p.primary())
+                                    .on_activate_at(cx, |this, anchor, window, cx| {
+                                        if let Some(pos) = anchor {
+                                            this.open_pop_at(Pop::Model, pos, window, cx);
+                                        } else {
+                                            this.open_pop(Pop::Model, window, cx);
+                                        }
+                                    })
+                                    .into_any_element(),
+                                DroppedBannerAction::ConfigureModels => ui
+                                    .btn_ghost(
+                                        "dropped-configure-models",
+                                        ui.l.t("ui.configure_models"),
+                                        this.focus.get("dropped-configure-models", cx),
+                                    )
+                                    .flex_none()
+                                    .border_1()
+                                    .border_color(p.primary())
+                                    .bg(p.primary_tint())
+                                    .text_color(p.primary())
+                                    .on_activate(cx, |this, window, cx| {
+                                        this.open_workbench_at(Tab::Models, window, cx)
+                                    })
+                                    .into_any_element(),
+                                DroppedBannerAction::Regenerate => ui
+                                    .btn_ghost(
+                                        "dropped-regenerate",
+                                        ui.l.t("ui.regenerate"),
+                                        this.focus.get("dropped-regenerate", cx),
+                                    )
+                                    .flex_none()
+                                    .border_1()
+                                    .border_color(p.warning())
+                                    .bg(p.warning_tint())
+                                    .text_color(p.warning())
+                                    .on_activate(cx, |this, _window, cx| this.regenerate(cx))
+                                    .into_any_element(),
+                            }),
                     ),
             )
             .children(detail)
@@ -3378,6 +3463,18 @@ fn profile_is_ready(s: &AppState, profile: &promptlens_core::presets::Profile) -
     )
 }
 
+fn has_active_image_attachments(s: &AppState) -> bool {
+    s.attachments
+        .iter()
+        .any(promptlens_core::attachments::SavedAttachment::is_image)
+}
+
+fn profile_shows_vision_badge(s: &AppState, profile: &promptlens_core::presets::Profile) -> bool {
+    has_active_image_attachments(s)
+        && promptlens_core::attachments::image_support(profile)
+            != promptlens_core::attachments::ImageSupport::None
+}
+
 pub fn model_popover(
     this: &PromptLens,
     ui: &Ui,
@@ -3389,6 +3486,7 @@ pub fn model_popover(
     let p = ui.p;
     let count = s.profiles.len();
     let configure_idx = count;
+    let vision_label = ui.l.t("ui.model_vision");
     ui.popover_surface()
         .w(px(width))
         .max_h(px(max_height))
@@ -3412,6 +3510,7 @@ pub fn model_popover(
                 .children(s.profiles.iter().enumerate().map(|(i, profile)| {
                     let active = this.pop_sel == i;
                     let ready = profile_is_ready(s, profile);
+                    let show_vision = profile_shows_vision_badge(s, profile);
                     let model = promptlens_core::presets::effective_model(profile);
                     let name = profile.label.split(" (").next().unwrap_or(&profile.label);
                     let display = if model.is_empty() {
@@ -3440,6 +3539,24 @@ pub fn model_popover(
                                 .bg(p.surface())
                                 .child(ui.micro(badge_label.clone()).text_color(p.muted()))
                         });
+                    let vision_badge = show_vision.then(|| {
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.primary())
+                            .bg(p.primary_tint())
+                            .child(ui.micro(vision_label.clone()).text_color(p.primary()))
+                    });
+                    let badges = div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(badge)
+                        .children(vision_badge);
                     ui.menu_row(
                         ("model-pop", i),
                         active,
@@ -3453,7 +3570,7 @@ pub fn model_popover(
                     } else {
                         p.muted()
                     }))
-                    .child(badge)
+                    .child(badges)
                     .on_activate(cx, move |this, window, cx| {
                         pop_apply(this, Pop::Model, i, window, cx)
                     })
@@ -3903,5 +4020,84 @@ mod tests {
         assert!(!show_projects_empty("prompt", false));
         assert!(show_projects_empty("prompt", true));
         assert!(show_projects_empty("  prompt  ", true));
+    }
+
+    #[test]
+    fn dropped_banner_action_switches_or_configures_for_model_unsupported_image() {
+        use crate::engine::{DroppedAttachment, DroppedAttachmentReason};
+        use promptlens_core::presets::Profile;
+
+        let model_drop = vec![DroppedAttachment {
+            name: "screenshot.png".into(),
+            path: "C:/tmp/screenshot.png".into(),
+            reason: DroppedAttachmentReason::ModelUnsupportedImage,
+        }];
+        let ollama = Profile::from_preset("ollama-1", "ollama");
+        let openai = Profile::from_preset("openai-1", "openai");
+        let codex = Profile::from_preset("codex-1", "codex");
+
+        assert_eq!(
+            dropped_banner_action(&model_drop, std::slice::from_ref(&ollama)),
+            DroppedBannerAction::ConfigureModels
+        );
+        assert_eq!(
+            dropped_banner_action(&model_drop, &[ollama.clone(), openai]),
+            DroppedBannerAction::SwitchModel
+        );
+        assert_eq!(
+            dropped_banner_action(&model_drop, &[ollama, codex]),
+            DroppedBannerAction::SwitchModel
+        );
+
+        for reason in [
+            DroppedAttachmentReason::NotFound,
+            DroppedAttachmentReason::PermissionDenied,
+            DroppedAttachmentReason::Io("disk error".into()),
+            DroppedAttachmentReason::TooManyImages,
+        ] {
+            let dropped = vec![DroppedAttachment {
+                name: "file.txt".into(),
+                path: "C:/tmp/file.txt".into(),
+                reason,
+            }];
+            assert_eq!(
+                dropped_banner_action(&dropped, &[]),
+                DroppedBannerAction::Regenerate
+            );
+        }
+    }
+
+    #[test]
+    fn model_popover_vision_badge_requires_active_image_attachment_and_vision_profile() {
+        use promptlens_core::attachments::{AttachmentKind, ImageType, SavedAttachment};
+        use promptlens_core::presets::Profile;
+        use std::path::PathBuf;
+
+        let openai = Profile::from_preset("openai-1", "openai");
+        let codex = Profile::from_preset("codex-1", "codex");
+        let ollama = Profile::from_preset("ollama-1", "ollama");
+
+        let mut s = AppState::new();
+        assert!(!profile_shows_vision_badge(&s, &openai));
+        assert!(!profile_shows_vision_badge(&s, &codex));
+        assert!(!profile_shows_vision_badge(&s, &ollama));
+
+        s.attachments.push(SavedAttachment {
+            path: PathBuf::from("notes.txt"),
+            name: "notes.txt".into(),
+            bytes: 12,
+            kind: AttachmentKind::Text,
+        });
+        assert!(!profile_shows_vision_badge(&s, &openai));
+
+        s.attachments.push(SavedAttachment {
+            path: PathBuf::from("screenshot.png"),
+            name: "screenshot.png".into(),
+            bytes: 128,
+            kind: AttachmentKind::Image(ImageType::Png),
+        });
+        assert!(profile_shows_vision_badge(&s, &openai));
+        assert!(profile_shows_vision_badge(&s, &codex));
+        assert!(!profile_shows_vision_badge(&s, &ollama));
     }
 }
