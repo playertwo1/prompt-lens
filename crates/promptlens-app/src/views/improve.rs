@@ -2,6 +2,7 @@
 //! esquerda; resultado, progresso, desfazer e entrega à direita.
 
 use crate::app::{Pop, PromptLens};
+use crate::i18n;
 use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
