@@ -981,6 +981,9 @@ pub struct PromptLens {
     pub comparing: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,
+    pub preview_context_id: Option<String>,
+    pub preview_context_payload: bool,
+    pub inspect_pre_send_secrets: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
     pub root_focus: FocusHandle,
@@ -1113,7 +1116,21 @@ impl PromptLens {
         };
         let fonts = Fonts::cached(cx);
         let mut subs = Vec::new();
-        subs.push(cx.observe(&st, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&st, |this, st, cx| {
+            let s = st.read(cx);
+            if let Some(id) = this.preview_context_id.as_deref()
+                && !s.context.iter().any(|c| c.id == id)
+            {
+                this.preview_context_id = None;
+            }
+            if s.active_context_secrets() == 0 {
+                this.inspect_pre_send_secrets = false;
+            }
+            if s.context.is_empty() {
+                this.preview_context_payload = false;
+            }
+            cx.notify();
+        }));
         subs.push(cx.subscribe_in(
             &st,
             window,
@@ -1315,6 +1332,9 @@ impl PromptLens {
             comparing: false,
             filters_open: false,
             context_strip_expanded: false,
+            preview_context_id: None,
+            preview_context_payload: false,
+            inspect_pre_send_secrets: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),

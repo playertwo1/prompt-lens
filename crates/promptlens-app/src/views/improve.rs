@@ -6,9 +6,10 @@ use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
-    format_ctx_budget_chars, level_summary, paste_recovery_banner, progress_view, quick_pills,
-    result_badge, result_card, secrets_banner, setup_card, streaming_badge, structure_label,
-    style_key, truncation_banner,
+    format_ctx_budget_chars, level_summary, packed_context_preview_panel, paste_recovery_banner,
+    pre_send_redactions_panel, progress_view, quick_pills, redacted_code_preview, result_badge,
+    result_card, secrets_banner, setup_card, streaming_badge, structure_label, style_key,
+    truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -247,6 +248,7 @@ fn context_checklist(
     let used = s.context_chars();
     let secrets = s.active_context_secrets();
     let has_project = s.project.is_some();
+    let has_payload = !s.context.is_empty() && !s.context_busy;
     div()
         .flex()
         .flex_col()
@@ -330,15 +332,74 @@ fn context_checklist(
                                     }),
                             )
                         })
-                        .when(secrets > 0, |d| {
+                        .when(has_payload, |d| {
+                            let active = this.preview_context_payload;
+                            let label = if active {
+                                ui.l.t("ui.hide_payload")
+                            } else {
+                                ui.l.t("ui.view_payload")
+                            };
                             d.child(
-                                ui.micro(
-                                    ui.l.f(
-                                        "ui.secrets_masked_n",
-                                        &[("count", &secrets.to_string())],
-                                    ),
-                                )
-                                .text_color(p.warning()),
+                                div()
+                                    .id("toggle-payload-preview-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .when(active, |d| {
+                                        d.border_color(p.primary())
+                                            .bg(p.primary_tint())
+                                            .text_color(p.primary())
+                                    })
+                                    .when(!active, |d| {
+                                        d.border_color(p.border_control())
+                                            .bg(p.surface())
+                                            .text_color(p.text())
+                                            .hover(move |s| s.bg(p.hover()))
+                                    })
+                                    .focusable_ring(
+                                        this.focus.get("toggle-payload-preview-btn", cx),
+                                        p,
+                                    )
+                                    .child(ui.micro(label).text_color(if active {
+                                        p.primary()
+                                    } else {
+                                        p.text()
+                                    }))
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.preview_context_payload =
+                                            !this.preview_context_payload;
+                                        cx.notify();
+                                    }),
+                            )
+                        })
+                        .when(secrets > 0, |d| {
+                            let label = format!(
+                                "⚠ {} ({})",
+                                ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())],),
+                                ui.l.t("ui.inspect")
+                            );
+                            d.child(
+                                div()
+                                    .id("toggle-presend-secrets-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.warning())
+                                    .bg(p.warning_tint())
+                                    .cursor_pointer()
+                                    .focusable_ring(
+                                        this.focus.get("toggle-presend-secrets-btn", cx),
+                                        p,
+                                    )
+                                    .child(ui.micro(label).text_color(p.warning()))
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.inspect_pre_send_secrets =
+                                            !this.inspect_pre_send_secrets;
+                                        cx.notify();
+                                    }),
                             )
                         })
                         .child(
@@ -365,6 +426,36 @@ fn context_checklist(
         .when(this.filters_open && has_project, |d| {
             d.child(filter_drawer(this, ui, s, cx))
         })
+        .when(this.inspect_pre_send_secrets && secrets > 0, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(pre_send_redactions_panel(
+                        ui,
+                        s,
+                        "workbench-presend-secrets",
+                        120.0,
+                    )),
+            )
+        })
+        .when(this.preview_context_payload && has_payload, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(packed_context_preview_panel(
+                        ui,
+                        s,
+                        "workbench-payload-preview",
+                        200.0,
+                    )),
+            )
+        })
         .child(
             div()
                 .id("context-scroll")
@@ -385,6 +476,8 @@ fn context_checklist(
                 .children(s.context.iter().enumerate().map(|(i, c)| {
                     let checked = !s.excluded.contains(&c.id);
                     let id = c.id.clone();
+                    let preview_id = c.id.clone();
+                    let is_previewed = this.preview_context_id.as_deref() == Some(c.id.as_str());
                     let pinned = c.pinned;
                     let openable =
                         matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
@@ -408,92 +501,151 @@ fn context_checklist(
                     } else {
                         format!("{base}  {suffix}")
                     };
-                    ui.menu_row(
-                        ("ctx-row", i),
-                        false,
-                        this.focus.get(format!("ctx-row:{}", c.id), cx),
-                    )
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .min_w_0()
-                            .child(ui.checkbox_mark(checked))
-                            .when(pinned, |d| {
-                                d.child(
-                                    ui.micro(ui.l.t("ui.pinned_badge"))
-                                        .text_color(p.primary())
-                                        .flex_none(),
-                                )
-                            })
-                            .child(
-                                ui.mono(c.label.clone(), TEXT_SMALL)
-                                    .text_color(if checked { p.text() } else { p.muted() })
-                                    .truncate(),
-                            )
-                            .when(c.masked, |d| d.child(ui.micro("●").text_color(p.warning()))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
-                                p.warning()
-                            } else {
-                                p.muted()
-                            }))
-                            .when(openable, |d| {
-                                d.child(
-                                    ui.icon_btn(
-                                        ("ctx-open", i),
-                                        "↗",
-                                        ui.l.t("ui.open_file"),
-                                        true,
-                                        this.focus.get(format!("ctx-open:{}", c.id), cx),
+                    let row = ui
+                        .menu_row(
+                            ("ctx-row", i),
+                            is_previewed,
+                            this.focus.get(format!("ctx-row:{}", c.id), cx),
+                        )
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .child(ui.checkbox_mark(checked))
+                                .when(pinned, |d| {
+                                    d.child(
+                                        ui.micro(ui.l.t("ui.pinned_badge"))
+                                            .text_color(p.primary())
+                                            .flex_none(),
                                     )
+                                })
+                                .child(
+                                    ui.mono(c.label.clone(), TEXT_SMALL)
+                                        .text_color(if checked { p.text() } else { p.muted() })
+                                        .truncate(),
+                                )
+                                .when(c.secrets_masked > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(RADIUS_SM))
+                                            .border_1()
+                                            .border_color(p.warning())
+                                            .bg(p.warning_tint())
+                                            .flex_none()
+                                            .child(
+                                                ui.mono(
+                                                    format!("⚠ {}", c.secrets_masked),
+                                                    TEXT_MICRO,
+                                                )
+                                                .text_color(p.warning()),
+                                            ),
+                                    )
+                                })
+                                .when(c.masked && c.secrets_masked == 0, |d| {
+                                    d.child(ui.micro("●").text_color(p.warning()))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
+                                    p.warning()
+                                } else {
+                                    p.muted()
+                                }))
+                                .child(
+                                    ui.icon_btn(
+                                        ("ctx-preview", i),
+                                        if is_previewed { "◉" } else { "◎" },
+                                        ui.l.t("ui.preview_context"),
+                                        true,
+                                        this.focus.get(format!("ctx-preview:{}", c.id), cx),
+                                    )
+                                    .when(is_previewed, |d| {
+                                        d.bg(p.primary_tint()).text_color(p.primary())
+                                    })
                                     .on_activate(
                                         cx,
                                         move |this, _w, cx| {
                                             cx.stop_propagation();
-                                            let label = open_label.clone();
-                                            this.st
-                                                .update(cx, |s, cx| s.open_context_file(label, cx));
+                                            if this.preview_context_id.as_deref()
+                                                == Some(preview_id.as_str())
+                                            {
+                                                this.preview_context_id = None;
+                                            } else {
+                                                this.preview_context_id = Some(preview_id.clone());
+                                            }
+                                            cx.notify();
                                         },
                                     ),
                                 )
-                            })
-                            .when(pinned, |d| {
-                                d.child(
-                                    ui.icon_btn(
-                                        ("ctx-unpin", i),
-                                        "×",
-                                        ui.l.t("ui.unpin_file"),
-                                        true,
-                                        this.focus.get(format!("ctx-unpin:{}", c.id), cx),
+                                .when(openable, |d| {
+                                    d.child(
+                                        ui.icon_btn(
+                                            ("ctx-open", i),
+                                            "↗",
+                                            ui.l.t("ui.open_file"),
+                                            true,
+                                            this.focus.get(format!("ctx-open:{}", c.id), cx),
+                                        )
+                                        .on_activate(
+                                            cx,
+                                            move |this, _w, cx| {
+                                                cx.stop_propagation();
+                                                let label = open_label.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.open_context_file(label, cx)
+                                                });
+                                            },
+                                        ),
                                     )
-                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
-                                    .on_activate(
-                                        cx,
-                                        move |this, _w, cx| {
-                                            cx.stop_propagation();
-                                            let prompt = this.composer_text(cx);
-                                            let label = unpin_label.clone();
-                                            this.st.update(cx, |s, cx| {
-                                                s.unpin_context_item(&label, prompt, cx)
-                                            });
-                                        },
-                                    ),
-                                )
-                            }),
-                    )
-                    .on_activate(cx, move |this, _window, cx| {
-                        let id = id.clone();
-                        let prompt = this.composer_text(cx);
-                        this.st
-                            .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
+                                })
+                                .when(pinned, |d| {
+                                    d.child(
+                                        ui.icon_btn(
+                                            ("ctx-unpin", i),
+                                            "×",
+                                            ui.l.t("ui.unpin_file"),
+                                            true,
+                                            this.focus.get(format!("ctx-unpin:{}", c.id), cx),
+                                        )
+                                        .hover(move |d| {
+                                            d.bg(p.danger_tint()).text_color(p.danger())
+                                        })
+                                        .on_activate(
+                                            cx,
+                                            move |this, _w, cx| {
+                                                cx.stop_propagation();
+                                                let prompt = this.composer_text(cx);
+                                                let label = unpin_label.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.unpin_context_item(&label, prompt, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
+                        .on_activate(cx, move |this, _window, cx| {
+                            let id = id.clone();
+                            let prompt = this.composer_text(cx);
+                            this.st
+                                .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
+                        });
+                    div().flex().flex_col().child(row).when(is_previewed, |d| {
+                        d.child(div().px(px(8.)).pb(px(6.)).child(redacted_code_preview(
+                            ui,
+                            ("ctx-preview-pane", i),
+                            &c.content,
+                            180.0,
+                        )))
                     })
                 })),
         )

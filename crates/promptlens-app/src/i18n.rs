@@ -565,6 +565,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.redact_src_attachments", "Anexo", "Attachment"),
     ("ui.inspect", "Inspecionar", "Inspect"),
+    ("ui.view_payload", "Ver payload", "View payload"),
+    ("ui.hide_payload", "Ocultar payload", "Hide payload"),
+    (
+        "ui.preview_context",
+        "Pré-visualizar conteúdo redigido",
+        "Preview redacted content",
+    ),
+    (
+        "ui.auto_masking_active",
+        "Mascaramento automático ativo",
+        "Automatic masking active",
+    ),
+    (
+        "ui.payload_empty_active",
+        "Nenhum item de contexto ativo para enviar.",
+        "No active context items to send.",
+    ),
+    (
+        "ui.preview_lines_more",
+        "… (+{count} linhas)",
+        "… (+{count} lines)",
+    ),
     (
         "ui.inspect_none",
         "Os segredos foram mascarados no pedido ou em itens de contexto.",
