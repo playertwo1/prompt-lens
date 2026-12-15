@@ -536,7 +536,16 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child(
+                .child(if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+                    ui.btn_primary(
+                        "improve",
+                        ui.l.t("ui.setup_configure"),
+                        Some("Enter"),
+                        this.focus.get("improve", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
+                    .into_any_element()
+                } else {
                     ui.btn_primary_state(
                         "improve",
                         ui.l.t("ui.improve"),
@@ -545,9 +554,10 @@ fn left_column(
                         this.focus.get("improve", cx),
                     )
                     .when(!busy, |b| {
-                        b.on_activate(cx, |this, _window, cx| this.enhance(cx))
-                    }),
-                ),
+                        b.on_activate(cx, |this, window, cx| this.enhance(window, cx))
+                    })
+                    .into_any_element()
+                }),
         )
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))
@@ -582,7 +592,7 @@ fn right_column(
             .children(truncation_banner(this, ui, s, cx))
             .children(dropped_attachments_banner(this, ui, s, cx))
             .children(secrets_banner(this, ui, s, cx))
-            .children(fallback_log(ui, s))
+            .children(fallback_log(this, ui, s, cx))
             .child(
                 div()
                     .flex()
@@ -639,12 +649,24 @@ fn right_column(
                     }),
             )
             .into_any_element()
-    } else if let Phase::Failed(message) = &s.phase {
+    } else if let Phase::Failed {
+        message,
+        primary_class,
+        failed_profile_id,
+    } = &s.phase
+    {
         div()
             .flex()
             .flex_col()
             .flex_1()
-            .child(failure_view(this, ui, message, cx))
+            .child(failure_view(
+                this,
+                ui,
+                message,
+                *primary_class,
+                failed_profile_id.as_deref(),
+                cx,
+            ))
             .into_any_element()
     } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
         div()

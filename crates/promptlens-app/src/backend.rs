@@ -255,6 +255,16 @@ impl Backend {
         Ok((backend, snapshot, file_stamps))
     }
 
+    #[cfg(test)]
+    pub fn new_for_test(storage: Storage) -> Arc<Self> {
+        Arc::new(Self {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        })
+    }
+
     /// Revalida em segundo plano o registro de autostart, as CLIs instaladas e apenas os JSONs
     /// cujo carimbo mudou desde o último snapshot. Mantém o backup `.corrupt.bak` e os avisos.
     pub fn revalidate(
@@ -410,9 +420,17 @@ impl Backend {
         }
     }
 
-    /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`, `project_filters`).
+    /// Relê apenas os domínios sincronizados ativos em `scope` (`project_filters`, `rules`, `structures`, `quick`).
     pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
         let mut warnings = Vec::new();
+        let project_filters = scope.project_filters.then(|| {
+            self.load_store(
+                Some("project_filters.json"),
+                StorageDomain::ProjectFilters,
+                || self.storage.all_project_filters(),
+                &mut warnings,
+            )
+        });
         let rules = scope.rules.then(|| {
             self.load_store(
                 Some("rules.json"),
@@ -434,14 +452,6 @@ impl Backend {
                 Some("quick.json"),
                 StorageDomain::Quick,
                 || self.storage.quick(),
-                &mut warnings,
-            )
-        });
-        let project_filters = scope.project_filters.then(|| {
-            self.load_store(
-                Some("project_filters.json"),
-                StorageDomain::ProjectFilters,
-                || self.storage.all_project_filters(),
                 &mut warnings,
             )
         });
@@ -1067,6 +1077,38 @@ mod tests {
         assert!(reloaded.structures.is_none());
         assert!(reloaded.quick.is_none());
         assert!(reloaded.project_filters.is_none());
+
+        backend
+            .storage
+            .save_project_filters_by_key(
+                "c:/repo/demo",
+                ProjectFilters {
+                    always_include: vec!["AGENTS.md".into()],
+                    exclude_patterns: vec![],
+                    use_default_excludes: true,
+                },
+            )
+            .unwrap();
+        let filters_only = SyncScope {
+            rules: false,
+            structures: false,
+            quick_prompts: false,
+            project_filters: true,
+        };
+        let filters_report = backend.auto_sync(filters_only).unwrap().unwrap();
+        assert_eq!(filters_report.rules.pushed, 0);
+        assert_eq!(filters_report.project_filters.pushed, 1);
+
+        let reloaded_filters = backend.synced_domains_for_scope(filters_only);
+        assert!(reloaded_filters.rules.is_none());
+        assert!(reloaded_filters.structures.is_none());
+        assert!(reloaded_filters.quick.is_none());
+        assert!(
+            reloaded_filters
+                .project_filters
+                .as_ref()
+                .is_some_and(|m| m.contains_key("c:/repo/demo"))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

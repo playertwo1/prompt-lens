@@ -33,14 +33,12 @@ impl PromptLens {
             self.notify_rule_needs_project(cx);
             return;
         }
-        if self.is_rule_edit_dirty(cx) && !self.confirm_click("discard-rule-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_rule_edit_dirty(cx),
+            "discard-rule-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (text, scoped) = match rule {
@@ -63,14 +61,12 @@ impl PromptLens {
     }
 
     pub fn cancel_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_rule_edit_dirty(cx) && !self.confirm_click("discard-rule-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_rule_edit_dirty(cx),
+            "discard-rule-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         self.rule_edit = None;
@@ -114,14 +110,12 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_struct_edit_dirty(cx) && !self.confirm_click("discard-struct-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_struct_edit_dirty(cx),
+            "discard-struct-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (label, sections) = match structure {
@@ -149,14 +143,12 @@ impl PromptLens {
     }
 
     pub fn cancel_struct_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_struct_edit_dirty(cx) && !self.confirm_click("discard-struct-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_struct_edit_dirty(cx),
+            "discard-struct-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         self.struct_edit = None;

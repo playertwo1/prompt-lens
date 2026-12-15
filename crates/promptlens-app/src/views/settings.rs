@@ -2,7 +2,7 @@
 
 use crate::app::{HotkeyRebindError, HotkeyStatus, PromptLens, framed_input};
 use crate::prefs::MiniCorner;
-use crate::state::{AppState, Mode, SyncAction, Tab};
+use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
 use crate::widgets::{KeyboardControl, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -309,11 +309,94 @@ fn hotkey_row(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElemen
         .into_any_element()
 }
 
+const TIMEOUT_PRESETS: [u64; 4] = [30, 60, 120, 300];
+
+pub(crate) fn parse_timeout_seconds(raw: &str) -> Result<u64, &'static str> {
+    raw.trim()
+        .parse::<u64>()
+        .map(clamp_timeout_seconds)
+        .map_err(|_| "ui.timeout_invalid")
+}
+
+fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+    let p = ui.p;
+    let current = s.settings.timeout_seconds;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(10.))
+        .child(ui.field_label(ui.l.t("ui.timeout_label")))
+        .child(div().flex().flex_wrap().gap(px(8.)).children(
+            TIMEOUT_PRESETS.into_iter().enumerate().map(|(i, secs)| {
+                ui.pill(
+                    ("timeout-preset", i),
+                    format!("{secs}s"),
+                    current == secs,
+                    this.focus.get(format!("timeout-preset:{i}"), cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.inp
+                        .timeout_secs
+                        .update(cx, |i, cx| i.set_value(secs.to_string(), window, cx));
+                    this.st.update(cx, |s, cx| {
+                        s.set_timeout_seconds(secs, cx);
+                        let msg = s.l().f("ui.timeout_saved", &[("secs", &secs.to_string())]);
+                        s.notify_user(msg, cx);
+                    });
+                })
+            }),
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(framed_input(ui, &this.inp.timeout_secs)),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "apply-timeout",
+                        ui.l.t("ui.apply"),
+                        this.focus.get("apply-timeout", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        let raw = this.inp.timeout_secs.read(cx).value().to_string();
+                        match parse_timeout_seconds(&raw) {
+                            Ok(secs) => {
+                                this.inp
+                                    .timeout_secs
+                                    .update(cx, |i, cx| i.set_value(secs.to_string(), window, cx));
+                                this.st.update(cx, |s, cx| {
+                                    s.set_timeout_seconds(secs, cx);
+                                    let msg =
+                                        s.l().f("ui.timeout_saved", &[("secs", &secs.to_string())]);
+                                    s.notify_user(msg, cx);
+                                });
+                            }
+                            Err(key) => {
+                                let msg = this.st.read(cx).l().t(key).to_string();
+                                this.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                            }
+                        }
+                    }),
+                ),
+        )
+        .child(ui.micro(ui.l.t("ui.timeout_hint")).text_color(p.muted()))
+        .into_any_element()
+}
+
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let ctrl_shift = s.prefs.paste_shortcut == "ctrl-shift-v";
     let theme = s.theme;
     let lang = s.lang;
+
+    let limits: Vec<AnyElement> = vec![timeout_row(this, ui, s, cx)];
 
     let windows: Vec<AnyElement> = vec![
         hotkey_row(this, ui, cx),
@@ -753,6 +836,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .child(ui.headline_lg(ui.l.t("ui.settings_title")))
                 .child(ui.body_sm(ui.l.t("ui.settings_sub"))),
         )
+        .child(section(ui, "ui.sec_limits").child(divided(ui, limits)))
         .child(section(ui, "ui.sec_windows").child(divided(ui, windows)))
         .child(section(ui, "ui.sec_mini").child(divided(ui, mini)))
         .child(section(ui, "ui.sec_sync").child(divided(ui, sync_rows)))
@@ -771,4 +855,21 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_timeout_seconds;
+    use crate::state::{MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
+
+    #[test]
+    fn parse_timeout_seconds_clamps_and_rejects_invalid() {
+        assert_eq!(parse_timeout_seconds("0"), Ok(MIN_TIMEOUT_SECONDS));
+        assert_eq!(parse_timeout_seconds("30"), Ok(30));
+        assert_eq!(parse_timeout_seconds(" 120 "), Ok(120));
+        assert_eq!(parse_timeout_seconds("9999"), Ok(MAX_TIMEOUT_SECONDS));
+        assert_eq!(parse_timeout_seconds(""), Err("ui.timeout_invalid"));
+        assert_eq!(parse_timeout_seconds("abc"), Err("ui.timeout_invalid"));
+        assert_eq!(parse_timeout_seconds("-10"), Err("ui.timeout_invalid"));
+    }
 }

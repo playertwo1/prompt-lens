@@ -235,6 +235,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
+    ("ui.refine", "Refinar", "Refine"),
+    (
+        "ui.refine_placeholder",
+        "Ajustar resultado (ex.: deixe mais curto, adicione testes)…",
+        "Refine result (e.g., make it shorter, add tests)…",
+    ),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
     ("ui.done_editing", "Concluir edição", "Done editing"),
     ("ui.fire_cli", "Disparar CLI", "Launch CLI"),
@@ -283,6 +289,18 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "A resposta parou no limite de tokens. Todo o texto gerado foi preservado e pode ser copiado ou colado.",
         "The response stopped at the token limit. All generated text was preserved and can still be copied or pasted.",
     ),
+    ("ui.continue", "Continuar", "Continue"),
+    ("ui.raise_limit", "Aumentar limite", "Raise limit"),
+    (
+        "ui.edit_credentials",
+        "Editar credenciais",
+        "Edit credentials",
+    ),
+    (
+        "ui.increase_timeout",
+        "Aumentar timeout",
+        "Increase timeout",
+    ),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (
@@ -306,10 +324,39 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Structure ready for delivery",
     ),
     ("ui.fallback_log", "Fallback Log", "Fallback Log"),
+    ("ui.fallback_hop_one", "1 troca", "1 hop"),
+    ("ui.fallback_hops", "{count} trocas", "{count} hops"),
+    ("ui.max_tokens_label", "Máximo de tokens", "Max tokens"),
     (
-        "ui.fallback_line",
-        "{from} ({reason}) → Alternado automaticamente para {to}",
-        "{from} ({reason}) → Switched automatically to {to}",
+        "ui.max_tokens_hint",
+        "Limite de saída por resposta (128–32000).",
+        "Output token limit per response (128–32000).",
+    ),
+    (
+        "ui.max_tokens_invalid",
+        "Informe um número válido entre 128 e 32000.",
+        "Enter a valid number between 128 and 32000.",
+    ),
+    ("ui.sec_limits", "Limites e execução", "Limits & Execution"),
+    (
+        "ui.timeout_label",
+        "Timeout (segundos)",
+        "Timeout (seconds)",
+    ),
+    (
+        "ui.timeout_hint",
+        "Tempo máximo de espera por provedor antes de falhar ou acionar fallback (5–600s).",
+        "Maximum wait time per provider before failing or triggering fallback (5–600s).",
+    ),
+    (
+        "ui.timeout_invalid",
+        "Informe um número válido entre 5 e 600 segundos.",
+        "Enter a valid number between 5 and 600 seconds.",
+    ),
+    (
+        "ui.timeout_saved",
+        "Timeout atualizado para {secs}s.",
+        "Timeout updated to {secs}s.",
     ),
     (
         "ui.failed_title",
@@ -318,7 +365,19 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.copy_error", "Copiar erro", "Copy error"),
     ("ui.switch_model", "Trocar modelo", "Switch model"),
-    ("ui.switch_model_title", "Selecionar modelo", "Select model"),
+    (
+        "ui.switch_model_title",
+        "Selecionar modelo ativo",
+        "Select active model",
+    ),
+    (
+        "ui.switch_model_subtitle",
+        "Atualiza próxima execução · Shift+Enter executa agora",
+        "Updates next run · Shift+Enter to run now",
+    ),
+    ("ui.back", "Voltar", "Back"),
+    ("ui.back_to_input", "Voltar ao prompt", "Back to input"),
+    ("ui.compare_short", "Comparar", "Compare"),
     ("ui.model_ready", "Pronto", "Ready"),
     ("ui.model_offline", "Offline", "Offline"),
     ("ui.dismiss_error", "Dispensar", "Dismiss"),
@@ -491,6 +550,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.fallback_compact", "Fallback → {to}", "Fallback → {to}"),
     ("ui.redact_src_prompt", "Prompt", "Prompt"),
+    (
+        "ui.redact_src_prior_result",
+        "Resultado anterior",
+        "Previous result",
+    ),
+    ("ui.redact_src_refinement", "Refinamento", "Refinement"),
     ("ui.redact_src_rules", "Regras", "Rules"),
     ("ui.redact_src_structure", "Estrutura", "Structure"),
     (
@@ -654,6 +719,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.setup_configure",
         "Configurar provedor",
         "Configure provider",
+    ),
+    (
+        "ui.setup_required_notice",
+        "Configure um provedor de IA antes de melhorar prompts.",
+        "Configure an AI provider before enhancing prompts.",
     ),
     (
         "ui.setup_use_env_keys",
@@ -851,6 +921,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.conn_ok",
         "Conexão validada · {ms}ms",
         "Connection verified · {ms}ms",
+    ),
+    (
+        "ui.conn_ok_models",
+        "Conectado · {ms} ms · {count} modelos encontrados",
+        "Connected · {ms} ms · {count} models found",
+    ),
+    (
+        "ui.live_models_from_provider",
+        "Modelos ao vivo do provedor",
+        "Live models from provider",
     ),
     ("ui.conn_fail", "Falhou: {error}", "Failed: {error}"),
     (
@@ -1430,6 +1510,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Profiles => pick(lang, "perfis de modelos", "model profiles"),
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
+        SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
     }
 }
 
@@ -2242,6 +2323,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Profiles),
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
+            StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
             StorageError::UnsupportedSyncVersion(99),

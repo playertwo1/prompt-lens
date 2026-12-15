@@ -1,7 +1,8 @@
 //! Sync multi-máquina por um arquivo JSON compartilhado (OneDrive, pasta de rede, pendrive...) e
 //! Export/Import manual (P4.4, D13).
 //!
-//! - Sincroniza **regras**, **estruturas** personalizadas e **Quick Prompts/pastas** (P5.1). Perfis, configurações, histórico e
+//! - Sincroniza **regras**, **estruturas** personalizadas, **Quick Prompts/pastas** (P5.1) e
+//!   **filtros por projeto** conforme o `SyncScope` configurado. Perfis, configurações, histórico e
 //!   anexos ficam de fora: são da máquina.
 //! - **Nenhuma chave de API sai daqui.** Chaves vivem só no Credential Manager; além disso, todo
 //!   item cujo conteúdo pareça um segredo (`redact_secrets_counted`) é excluído, tanto ao gravar o
@@ -1631,6 +1632,17 @@ mod tests {
         let exp = a.export_rules_json(&file).unwrap();
         assert_eq!(exp.pushed, 1);
         assert_eq!(exp.skipped_secrets, 1);
+        assert_eq!(
+            exp.rules,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 1,
+                skipped_secrets: 1,
+            }
+        );
+        assert_eq!(exp.structures, DomainSyncReport::default());
+        assert_eq!(exp.quick_prompts, DomainSyncReport::default());
+        assert_eq!(exp.project_filters, DomainSyncReport::default());
         let raw = std::fs::read_to_string(&file).unwrap();
         assert!(raw.contains("Use rustfmt"));
         assert!(!raw.contains("sk-proj"));
@@ -1638,6 +1650,14 @@ mod tests {
 
         let imp = b.import_rules_json_at(&file, 2_000).unwrap();
         assert_eq!(imp.pulled, 1);
+        assert_eq!(
+            imp.rules,
+            DomainSyncReport {
+                pulled: 1,
+                pushed: 0,
+                skipped_secrets: 0,
+            }
+        );
         assert_eq!(b.rules().unwrap(), vec![rule("r1", "Use rustfmt")]);
         assert!(b.structures().unwrap().is_empty());
     }
@@ -1671,6 +1691,17 @@ mod tests {
         let exp = a.export_structures_json(&file).unwrap();
         assert_eq!(exp.pushed, 1);
         assert_eq!(exp.skipped_secrets, 1);
+        assert_eq!(
+            exp.structures,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 1,
+                skipped_secrets: 1,
+            }
+        );
+        assert_eq!(exp.rules, DomainSyncReport::default());
+        assert_eq!(exp.quick_prompts, DomainSyncReport::default());
+        assert_eq!(exp.project_filters, DomainSyncReport::default());
         let raw = std::fs::read_to_string(&file).unwrap();
         assert!(raw.contains("RFC"));
         assert!(!raw.contains("sk-proj"));
@@ -1678,6 +1709,14 @@ mod tests {
 
         let imp = b.import_structures_json_at(&file, 2_000).unwrap();
         assert_eq!(imp.pulled, 1);
+        assert_eq!(
+            imp.structures,
+            DomainSyncReport {
+                pulled: 1,
+                pushed: 0,
+                skipped_secrets: 0,
+            }
+        );
         assert_eq!(b.structures().unwrap().len(), 1);
         assert_eq!(b.structures().unwrap()[0].id, "s-ok");
         assert!(b.rules().unwrap().is_empty());
@@ -1921,6 +1960,103 @@ mod tests {
         assert!(parsed.structures.is_empty());
         assert!(parsed.quick_folders.is_empty());
         assert!(parsed.quick_prompts.is_empty());
+    }
+
+    #[test]
+    fn disabling_project_filters_skips_local_changes_and_preserves_remote_entries() {
+        use crate::storage::Settings;
+
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("shared-sync.json");
+
+        a.save_rules(vec![rule("r1", "prefer rustfmt")]).unwrap();
+        a.save_project_filters_by_key(
+            "c:/repo/remote",
+            ProjectFilters {
+                always_include: vec!["AGENTS.md".into()],
+                exclude_patterns: vec!["dist/**".into()],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+        a.sync_with_file_at(&file, 1_000).unwrap();
+
+        let local_filters = ProjectFilters {
+            always_include: vec!["LOCAL.md".into()],
+            exclude_patterns: vec!["target/**".into()],
+            use_default_excludes: true,
+        };
+        b.save_project_filters_by_key("c:/repo/local", local_filters.clone())
+            .unwrap();
+        b.save_settings(&Settings {
+            sync_scope: SyncScope {
+                rules: true,
+                structures: true,
+                quick_prompts: true,
+                project_filters: false,
+            },
+            ..Settings::default()
+        })
+        .unwrap();
+
+        let report = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(report.rules.pulled, 1);
+        assert_eq!(report.project_filters, DomainSyncReport::default());
+        assert_eq!(report.pulled, 1);
+        assert_eq!(report.pushed, 0);
+
+        // Local project filters on B are untouched and remote entries are preserved in sync.json.
+        let b_map = b.all_project_filters().unwrap();
+        assert_eq!(b_map.len(), 1);
+        assert_eq!(b_map.get("c:/repo/local"), Some(&local_filters));
+
+        let persisted: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(persisted.project_filters.len(), 1);
+        assert_eq!(persisted.project_filters[0].id, "c:/repo/remote");
+
+        // Scoped export/import with project_filters disabled ignores project_filters.
+        let export_file = dir.path().join("export-no-filters.json");
+        let exp = a
+            .export_json_with_scope(
+                &export_file,
+                SyncScope {
+                    rules: true,
+                    structures: false,
+                    quick_prompts: false,
+                    project_filters: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(exp.rules.pushed, 1);
+        assert_eq!(exp.project_filters, DomainSyncReport::default());
+        let parsed: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&export_file).unwrap()).unwrap();
+        assert!(parsed.project_filters.is_empty());
+
+        // Scoped import with only project_filters enabled pulls only project_filters.
+        let (_d3, c) = store();
+        let imp = c
+            .import_json_with_scope_at(
+                &file,
+                SyncScope {
+                    rules: false,
+                    structures: false,
+                    quick_prompts: false,
+                    project_filters: true,
+                },
+                3_000,
+            )
+            .unwrap();
+        assert_eq!(imp.rules, DomainSyncReport::default());
+        assert_eq!(imp.project_filters.pulled, 1);
+        assert!(c.rules().unwrap().is_empty());
+        assert!(
+            c.all_project_filters()
+                .unwrap()
+                .contains_key("c:/repo/remote")
+        );
     }
 
     #[test]

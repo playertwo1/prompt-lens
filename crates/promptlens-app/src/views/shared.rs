@@ -1,7 +1,7 @@
 //! Blocos compartilhados entre o Modo Flutuante e a aba Melhorar do Workbench:
 //! composer, pills, preview de contexto, resultado, entrega e os popovers (T9–T12).
 
-use crate::app::{Pop, PromptLens, clipboard_image};
+use crate::app::{ModalFocusTarget, Pop, PromptLens, clipboard_image};
 use crate::i18n::L;
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
@@ -10,12 +10,13 @@ use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
     AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
-    WindowControlArea, canvas, div, point, prelude::*, px,
+    WindowControlArea, canvas, div, list, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
+use promptlens_core::fallback::ErrorClass;
 use promptlens_core::prompts::Style;
-use promptlens_core::quick::{DeliveryMode, QuickScopeFilter, search_quick_prompts};
+use promptlens_core::quick::{DeliveryMode, QuickPromptMatch, QuickScopeFilter};
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
@@ -657,7 +658,8 @@ pub fn context_strip(
     )
 }
 
-/// Indicador do rodapé (`● Claude Code · haiku · Auto`). Clicável: abre a aba Modelos no Workbench.
+/// Indicador do rodapé (`● Claude Code · haiku · Auto`).
+/// No Flutuante/Mini abre `Pop::Model` inline; no Workbench abre a aba Modelos.
 pub fn model_indicator(
     this: &PromptLens,
     ui: &Ui,
@@ -667,6 +669,8 @@ pub fn model_indicator(
     let p = ui.p;
     let line = s.primary_model_line(ui.l.lang());
     let configured = line.is_some();
+    let inline_popover = matches!(s.mode, Mode::Floating | Mode::Mini);
+    let model_open = this.pop == Some(Pop::Model);
     let tip = [
         line.clone().unwrap_or_default(),
         s.chain_labels().join(" → "),
@@ -684,6 +688,11 @@ pub fn model_indicator(
         p.success()
     } else {
         p.danger()
+    };
+    let trailing = if inline_popover {
+        if model_open { "▾" } else { "▴" }
+    } else {
+        "⚙"
     };
     div()
         .id("model-indicator")
@@ -704,9 +713,14 @@ pub fn model_indicator(
         .focusable_ring(this.focus.get("model-indicator", cx), p)
         .child(div().size(px(6.)).flex_none().rounded(px(9999.)).bg(dot))
         .child(ui.micro(text).min_w_0().truncate())
-        .child(ui.micro("⚙").flex_none().text_color(p.muted()))
+        .child(ui.micro(trailing).flex_none().text_color(p.muted()))
         .on_activate(cx, |this, window, cx| {
-            this.open_workbench_at(Tab::Models, window, cx)
+            let mode = this.st.read(cx).mode;
+            if matches!(mode, Mode::Floating | Mode::Mini) {
+                this.open_pop(Pop::Model, window, cx);
+            } else {
+                this.open_workbench_at(Tab::Models, window, cx);
+            }
         })
 }
 
@@ -1154,25 +1168,97 @@ fn secrets_banner_inner(
     )
 }
 
-pub fn fallback_log(ui: &Ui, s: &AppState) -> Option<AnyElement> {
-    fallback_log_inner(ui, s, false)
+pub fn fallback_log(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    fallback_log_inner(this, ui, s, false, cx)
 }
 
 /// Versão compacta do log de fallback para o Modo Mini (`380×320`).
-pub fn fallback_log_compact(ui: &Ui, s: &AppState) -> Option<AnyElement> {
-    fallback_log_inner(ui, s, true)
+pub fn fallback_log_compact(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    fallback_log_inner(this, ui, s, true, cx)
 }
 
-fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement> {
+fn fallback_log_inner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let (failed, to) = s.result.as_ref()?.fell_back.as_ref()?;
     let p = ui.p;
-    let gap = if compact { 2. } else { 4. };
+    let gap = if compact { 2. } else { 6. };
     let pad_x = if compact { 8. } else { 12. };
     let pad_y = if compact { 4. } else { 8. };
     let title: SharedString = if compact {
         ui.l.f("ui.fallback_compact", &[("to", to)]).into()
     } else {
         ui.l.t("ui.fallback_log")
+    };
+    let hops_label: SharedString = if failed.len() == 1 {
+        ui.l.t("ui.fallback_hop_one")
+    } else {
+        ui.l.f("ui.fallback_hops", &[("count", &failed.len().to_string())])
+            .into()
+    };
+
+    let header = if compact {
+        let first_pid = failed.first().map(|l| l.profile_id.clone());
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(
+                ui.micro(title)
+                    .text_color(p.warning())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when_some(first_pid, |d, pid| {
+                d.child(
+                    ui.btn_ghost(
+                        "fallback-edit-compact",
+                        ui.l.t("ui.edit"),
+                        this.focus.get("fallback-edit-compact", cx),
+                    )
+                    .px(px(6.))
+                    .py(px(1.))
+                    .text_size(px(TEXT_MICRO))
+                    .line_height(px(14.))
+                    .flex_none()
+                    .on_activate(cx, move |this, window, cx| {
+                        this.open_profile_modal_in_workbench(
+                            Some(&pid),
+                            ModalFocusTarget::Default,
+                            window,
+                            cx,
+                        )
+                    }),
+                )
+            })
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                ui.micro(title)
+                    .text_color(p.warning())
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(ui.mono(hops_label, TEXT_MICRO).text_color(p.text2()))
     };
 
     let card = div()
@@ -1186,17 +1272,19 @@ fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement
         .border_1()
         .border_color(p.border())
         .bg(p.card())
-        .child(
-            ui.micro(title)
-                .text_color(p.warning())
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(compact, |d| d.min_w_0().truncate()),
-        );
+        .child(header);
 
+    let total = failed.len();
     let card = if compact {
         let detail = failed
             .iter()
-            .map(|line| format!("{} ({})", line.from, line.reason))
+            .map(|line| {
+                if line.reason.is_empty() {
+                    format!("{} → {}", line.from, line.next_target)
+                } else {
+                    format!("{} ({}) → {}", line.from, line.reason, line.next_target)
+                }
+            })
             .collect::<Vec<_>>()
             .join(" · ");
         card.when(!detail.is_empty(), |d| {
@@ -1215,16 +1303,77 @@ fn fallback_log_inner(ui: &Ui, s: &AppState, compact: bool) -> Option<AnyElement
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .children(failed.iter().map(|line| {
-                    ui.mono(
-                        ui.l.f(
-                            "ui.fallback_line",
-                            &[("from", &line.from), ("reason", &line.reason), ("to", to)],
-                        ),
-                        TEXT_SMALL,
-                    )
-                    .text_color(p.text2())
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.surface())
+                .children(failed.iter().enumerate().map(|(i, line)| {
+                    let profile_id = line.profile_id.clone();
+                    let is_final = i + 1 == total;
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .when(i > 0, |row| row.border_t_1().border_color(p.border()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(
+                                    ui.mono(format!("{:02}", i + 1), TEXT_MICRO)
+                                        .text_color(p.muted()),
+                                )
+                                .child(ui.mono(line.from.clone(), TEXT_MICRO).text_color(p.text()))
+                                .when(!line.reason.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(RADIUS_SM))
+                                            .border_1()
+                                            .border_color(p.border())
+                                            .bg(p.card())
+                                            .child(
+                                                ui.mono(format!("({})", line.reason), TEXT_MICRO)
+                                                    .text_color(p.warning()),
+                                            ),
+                                    )
+                                })
+                                .child(ui.mono("→", TEXT_MICRO).text_color(p.muted()))
+                                .child(
+                                    ui.mono(line.next_target.clone(), TEXT_MICRO)
+                                        .text_color(if is_final { p.primary() } else { p.text() }),
+                                ),
+                        )
+                        .child(
+                            ui.btn_ghost(
+                                ("fallback-edit", i),
+                                ui.l.t("ui.edit"),
+                                this.focus.get(format!("fallback-edit:{i}"), cx),
+                            )
+                            .px(px(6.))
+                            .py(px(2.))
+                            .text_size(px(TEXT_MICRO))
+                            .line_height(px(14.))
+                            .flex_none()
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    this.open_profile_modal_in_workbench(
+                                        Some(&profile_id),
+                                        ModalFocusTarget::Default,
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            ),
+                        )
                 })),
         )
     };
@@ -1281,30 +1430,34 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     )
 }
 
-/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
-pub fn result_card(
+/// Cabeçalho do resultado: badge do modo rápido + ações inline (`Back to input`, `Compare`,
+/// `Regenerate` no Modo Flutuante, além de `Undo` e `Edit draft`).
+pub fn result_header(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    floating_actions: bool,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let Some(result) = &s.result else {
         return div().into_any_element();
     };
-    let parsed = this.cached_markdown(&result.text);
-    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
-    let head = div()
+    div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
+        .gap(px(8.))
         .child(
             div()
                 .flex()
                 .items_center()
+                .min_w_0()
                 .gap(px(8.))
                 .child(
                     div()
+                        .flex_none()
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(9999.))
@@ -1314,13 +1467,52 @@ pub fn result_card(
                                 .text_color(p.primary()),
                         ),
                 )
-                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
+                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery")).truncate()),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(4.))
+                .when(floating_actions, |d| {
+                    d.child(
+                        ui.btn_ghost(
+                            "back-to-input",
+                            ui.l.t("ui.back_to_input"),
+                            this.focus.get("back-to-input", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| this.return_to_input(window, cx)),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "floating-compare",
+                            if this.comparing {
+                                ui.l.t("ui.result")
+                            } else {
+                                ui.l.t("ui.compare_short")
+                            },
+                            this.focus.get("floating-compare", cx),
+                        )
+                        .when(this.comparing, |b| {
+                            b.bg(p.primary_tint()).text_color(p.primary())
+                        })
+                        .on_activate(cx, |this, _window, cx| {
+                            this.commit_draft(cx);
+                            this.compare_previous = false;
+                            this.comparing = !this.comparing;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "floating-regenerate",
+                            ui.l.t("ui.regenerate"),
+                            this.focus.get("floating-regenerate", cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
+                    )
+                })
                 .child({
                     let can_undo = !s.undo.is_empty();
                     let undo_label = format!("↶ {}", ui.l.t("ui.undo"));
@@ -1349,7 +1541,23 @@ pub fn result_card(
                     )
                     .on_activate(cx, |this, window, cx| this.start_editing_draft(window, cx))
                 }),
-        );
+        )
+        .into_any_element()
+}
+
+/// Corpo rolável do cartão de resultado (markdown ou editor de rascunho) + dica de rolagem.
+pub fn result_body_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let Some(result) = &s.result else {
+        return div().into_any_element();
+    };
+    let parsed = this.cached_markdown(&result.text);
+    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
     let body: AnyElement = if this.editing_draft {
         div()
             .w_full()
@@ -1362,14 +1570,66 @@ pub fn result_card(
     } else {
         markdown::render_parsed(p, &ui.fonts, &parsed)
     };
+    let can_refine = !s.phase.busy() && !this.inp.followup.read(cx).value().trim().is_empty();
+    let refine_btn = div()
+        .id("refine-submit")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .when(can_refine, |d| {
+            d.bg(p.primary_tint())
+                .border_color(p.primary())
+                .cursor_pointer()
+                .hover(|h| h.bg(p.primary_ring()))
+                .focusable_ring(this.focus.get("refine-submit", cx), p)
+                .on_activate(cx, |this, _window, cx| this.refine(cx))
+        })
+        .when(!can_refine, |d| d.bg(p.card()).border_color(p.border()))
+        .child(ui.label(ui.l.t("ui.refine")).text_color(if can_refine {
+            p.primary()
+        } else {
+            p.muted()
+        }))
+        .child(ui.kbd("Enter"));
+    let followup_bar = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.surface())
+        .child(
+            div()
+                .flex_none()
+                .pl(px(2.))
+                .text_size(px(TEXT_SMALL))
+                .text_color(p.primary())
+                .child("✦"),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                gpui_component::input::Input::new(&this.inp.followup)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(refine_btn);
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .gap(px(8.))
-        .child(head)
+        .gap(px(6.))
         .child(
             div()
                 .id("result-scroll")
@@ -1386,6 +1646,29 @@ pub fn result_card(
                 .child(body),
         )
         .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
+        .child(followup_bar)
+        .into_any_element()
+}
+
+/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
+pub fn result_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    if s.result.is_none() {
+        return div().into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .gap(px(8.))
+        .child(result_header(this, ui, s, false, cx))
+        .child(result_body_card(this, ui, s, cx))
         .into_any_element()
 }
 
@@ -1446,14 +1729,15 @@ pub fn truncation_banner(
         return None;
     }
     let p = ui.p;
+    let active_profile_id = result.profile_id.clone();
     let model_open = this.pop == Some(Pop::Model);
     Some(
         div()
             .flex()
             .flex_wrap()
-            .flex_none()
             .items_center()
             .justify_between()
+            .flex_none()
             .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
@@ -1466,12 +1750,19 @@ pub fn truncation_banner(
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .gap(px(3.))
+                    .min_w(px(180.))
+                    .gap(px(2.))
                     .child(
-                        ui.micro(ui.l.t("ui.truncated_title"))
-                            .text_color(p.warning())
-                            .font_weight(FontWeight::SEMIBOLD),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(ui.micro("⚠").text_color(p.warning()))
+                            .child(
+                                ui.micro(ui.l.t("ui.truncated_title"))
+                                    .text_color(p.warning())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
                     )
                     .child(
                         ui.body_sm(ui.l.t("ui.truncated_desc"))
@@ -1481,27 +1772,35 @@ pub fn truncation_banner(
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(6.))
+                    .flex_none()
                     .child(
-                        ui.btn_ghost(
-                            "truncate-regenerate",
-                            ui.l.t("ui.regenerate"),
-                            this.focus.get("truncate-regenerate", cx),
+                        ui.btn_primary(
+                            "trunc-continue",
+                            ui.l.t("ui.continue"),
+                            None,
+                            this.focus.get("trunc-continue", cx),
                         )
-                        .border_1()
-                        .border_color(p.warning())
-                        .bg(p.warning_tint())
-                        .text_color(p.warning())
-                        .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
+                        .px(px(10.))
+                        .py(px(4.))
+                        .text_size(px(TEXT_SMALL))
+                        .line_height(px(16.))
+                        .flex_none()
+                        .on_activate(cx, |this, _window, cx| this.continue_truncated(cx)),
                     )
                     .child(
                         ui.btn_secondary(
-                            "truncate-switch-model",
-                            format!("{} ▾", ui.l.t("ui.switch_model")),
-                            this.focus.get("truncate-switch-model", cx),
+                            "trunc-switch-model",
+                            ui.l.t("ui.switch_model"),
+                            this.focus.get("trunc-switch-model", cx),
                         )
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(TEXT_SMALL))
+                        .line_height(px(16.))
+                        .flex_none()
                         .when(model_open, |b| b.border_color(p.primary()))
                         .on_activate_at(cx, |this, anchor, window, cx| {
                             if let Some(pos) = anchor {
@@ -1509,6 +1808,26 @@ pub fn truncation_banner(
                             } else {
                                 this.open_pop(Pop::Model, window, cx);
                             }
+                        }),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "trunc-raise-limit",
+                            ui.l.t("ui.raise_limit"),
+                            this.focus.get("trunc-raise-limit", cx),
+                        )
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(TEXT_SMALL))
+                        .line_height(px(16.))
+                        .flex_none()
+                        .on_activate(cx, move |this, window, cx| {
+                            this.open_profile_modal_in_workbench(
+                                active_profile_id.as_deref(),
+                                ModalFocusTarget::MaxTokens,
+                                window,
+                                cx,
+                            )
                         }),
                     ),
             )
@@ -1567,7 +1886,9 @@ pub fn progress_view(
         } else {
             ui.l.t("ui.streaming").to_string()
         };
-        let show_jump_to_latest = !this.stream_auto_follow && this.stream_has_scroll_more();
+        let show_jump_to_latest = !stream.text.is_empty()
+            && !this.stream_list.is_following_tail()
+            && this.stream_list_has_scroll_more();
         let head = div()
             .flex()
             .flex_none()
@@ -1617,32 +1938,78 @@ pub fn progress_view(
                 )
             });
 
-        let content: AnyElement = if stream.text.is_empty() {
+        let scroll_body: AnyElement = if stream.text.is_empty() {
+            this.sync_stream_list(s.enhance_gen(), 0, 0);
             div()
-                .flex()
+                .id("stream-scroll")
                 .flex_1()
-                .items_center()
-                .gap(px(8.))
-                .py(px(12.))
-                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .min_h_0()
+                .overflow_y_scroll()
                 .child(
-                    ui.body_sm(ui.l.t("ui.waiting_first_token"))
-                        .text_color(p.text2()),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(12.))
+                        .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                        .child(
+                            ui.body_sm(ui.l.t("ui.waiting_first_token"))
+                                .text_color(p.text2()),
+                        ),
                 )
                 .into_any_element()
         } else {
-            let parsed = this.cached_markdown(&stream.text);
-            let cursor_color = if stream.truncated {
-                p.warning()
-            } else {
-                p.primary()
+            let block_count = {
+                let parsed = this.cached_markdown(&stream.text);
+                parsed.blocks.len()
             };
+            this.sync_stream_list(s.enhance_gen(), block_count, stream.text.len());
+            let view = cx.entity().downgrade();
+            let fonts = ui.fonts.clone();
             div()
+                .id("stream-scroll")
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(markdown::render_parsed(p, &ui.fonts, &parsed))
-                .child(div().w(px(2.)).h(px(15.)).bg(cursor_color))
+                .child(
+                    list(this.stream_list.clone(), move |ix, _window, cx| {
+                        let Some(view) = view.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        let this = view.read(cx);
+                        let s = this.st.read(cx);
+                        let Some(stream) = &s.stream else {
+                            return div().into_any_element();
+                        };
+                        let parsed = this.cached_markdown(&stream.text);
+                        if let Some(block) = parsed.blocks.get(ix) {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pb(px(4.))
+                                .child(markdown::render_block(p, &fonts, ix, block))
+                                .into_any_element()
+                        } else if ix == parsed.blocks.len() {
+                            let cursor_color = if stream.truncated {
+                                p.warning()
+                            } else {
+                                p.primary()
+                            };
+                            div()
+                                .w(px(2.))
+                                .h(px(15.))
+                                .bg(cursor_color)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    })
+                    .flex_1()
+                    .w_full()
+                    .min_h_0(),
+                )
                 .into_any_element()
         };
 
@@ -1662,15 +2029,7 @@ pub fn progress_view(
             .bg(p.card())
             .p(px(14.))
             .child(head)
-            .child(
-                div()
-                    .id("stream-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&this.stream_scroll)
-                    .child(content),
-            )
+            .child(scroll_body)
             .when(show_jump_to_latest, |d| {
                 d.child(
                     div()
@@ -1729,6 +2088,8 @@ pub fn failure_view(
     this: &PromptLens,
     ui: &Ui,
     message: &str,
+    primary_class: Option<ErrorClass>,
+    failed_profile_id: Option<&str>,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1737,12 +2098,160 @@ pub fn failure_view(
     let primary = lines.next().unwrap_or(message).to_string();
     let attempts: Vec<String> = lines.map(str::to_string).collect();
     let full_error = message.to_string();
+    let failed_pid = failed_profile_id.map(str::to_string);
     let dismiss_label = if has_prev_result {
         ui.l.t("ui.back_to_result")
     } else {
         ui.l.t("ui.dismiss_error")
     };
     let model_open = this.pop == Some(Pop::Model);
+
+    let mut actions: Vec<AnyElement> = Vec::new();
+    match primary_class {
+        Some(ErrorClass::Auth) => {
+            let pid = failed_pid.clone();
+            actions.push(
+                ui.btn_primary(
+                    "edit-credentials",
+                    ui.l.t("ui.edit_credentials"),
+                    None,
+                    this.focus.get("edit-credentials", cx),
+                )
+                .flex_none()
+                .on_activate(cx, move |this, window, cx| {
+                    this.open_profile_modal_in_workbench(
+                        pid.as_deref(),
+                        ModalFocusTarget::ApiKey,
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element(),
+            );
+            actions.push(
+                ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
+                    .child(ui.kbd("Ctrl+R"))
+                    .flex_none()
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+                    .into_any_element(),
+            );
+            actions.push(
+                ui.btn_secondary(
+                    "switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    this.focus.get("switch-model", cx),
+                )
+                .child(ui.kbd("Ctrl+Shift+R"))
+                .flex_none()
+                .when(model_open, |b| b.border_color(p.primary()))
+                .on_activate_at(cx, |this, anchor, window, cx| {
+                    if let Some(pos) = anchor {
+                        this.open_pop_at(Pop::Model, pos, window, cx);
+                    } else {
+                        this.open_pop(Pop::Model, window, cx);
+                    }
+                })
+                .into_any_element(),
+            );
+        }
+        Some(ErrorClass::Timeout) => {
+            actions.push(
+                ui.btn_primary(
+                    "increase-timeout",
+                    ui.l.t("ui.increase_timeout"),
+                    None,
+                    this.focus.get("increase-timeout", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| {
+                    this.open_timeout_settings(window, cx)
+                })
+                .into_any_element(),
+            );
+            actions.push(
+                ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
+                    .child(ui.kbd("Ctrl+R"))
+                    .flex_none()
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+                    .into_any_element(),
+            );
+            actions.push(
+                ui.btn_secondary(
+                    "switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    this.focus.get("switch-model", cx),
+                )
+                .child(ui.kbd("Ctrl+Shift+R"))
+                .flex_none()
+                .when(model_open, |b| b.border_color(p.primary()))
+                .on_activate_at(cx, |this, anchor, window, cx| {
+                    if let Some(pos) = anchor {
+                        this.open_pop_at(Pop::Model, pos, window, cx);
+                    } else {
+                        this.open_pop(Pop::Model, window, cx);
+                    }
+                })
+                .into_any_element(),
+            );
+        }
+        Some(ErrorClass::RateLimited) => {
+            actions.push(
+                ui.btn_primary(
+                    "switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    Some("Ctrl+Shift+R"),
+                    this.focus.get("switch-model", cx),
+                )
+                .flex_none()
+                .on_activate_at(cx, |this, anchor, window, cx| {
+                    if let Some(pos) = anchor {
+                        this.open_pop_at(Pop::Model, pos, window, cx);
+                    } else {
+                        this.open_pop(Pop::Model, window, cx);
+                    }
+                })
+                .into_any_element(),
+            );
+            actions.push(
+                ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
+                    .child(ui.kbd("Ctrl+R"))
+                    .flex_none()
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+                    .into_any_element(),
+            );
+        }
+        _ => {
+            actions.push(
+                ui.btn_primary(
+                    "retry",
+                    ui.l.t("common.retry"),
+                    Some("Ctrl+R"),
+                    this.focus.get("retry", cx),
+                )
+                .flex_none()
+                .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+                .into_any_element(),
+            );
+            actions.push(
+                ui.btn_secondary(
+                    "switch-model",
+                    format!("{} ▾", ui.l.t("ui.switch_model")),
+                    this.focus.get("switch-model", cx),
+                )
+                .child(ui.kbd("Ctrl+Shift+R"))
+                .flex_none()
+                .when(model_open, |b| b.border_color(p.primary()))
+                .on_activate_at(cx, |this, anchor, window, cx| {
+                    if let Some(pos) = anchor {
+                        this.open_pop_at(Pop::Model, pos, window, cx);
+                    } else {
+                        this.open_pop(Pop::Model, window, cx);
+                    }
+                })
+                .into_any_element(),
+            );
+        }
+    }
 
     div()
         .flex()
@@ -1809,33 +2318,7 @@ pub fn failure_view(
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    ui.btn_primary(
-                        "retry",
-                        ui.l.t("common.retry"),
-                        Some("Ctrl+R"),
-                        this.focus.get("retry", cx),
-                    )
-                    .flex_none()
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx)),
-                )
-                .child(
-                    ui.btn_secondary(
-                        "switch-model",
-                        format!("{} ▾", ui.l.t("ui.switch_model")),
-                        this.focus.get("switch-model", cx),
-                    )
-                    .child(ui.kbd("Ctrl+Shift+R"))
-                    .flex_none()
-                    .when(model_open, |b| b.border_color(p.primary()))
-                    .on_activate_at(cx, |this, anchor, window, cx| {
-                        if let Some(pos) = anchor {
-                            this.open_pop_at(Pop::Model, pos, window, cx);
-                        } else {
-                            this.open_pop(Pop::Model, window, cx);
-                        }
-                    }),
-                )
+                .children(actions)
                 .child(
                     ui.btn_secondary(
                         "dismiss-error",
@@ -1977,9 +2460,7 @@ fn setup_card_inner(
                         None,
                         this.focus.get(format!("{id_prefix}-setup-configure"), cx),
                     )
-                    .on_activate(cx, |this, window, cx| {
-                        this.open_workbench_at(Tab::Models, window, cx)
-                    }),
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx)),
                 )
                 .when(has_clis, |d| {
                     d.child(
@@ -2205,13 +2686,14 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         }
         Pop::QuickPrompts => {
             let query = this.inp.quick_search.read(cx).value();
-            search_quick_prompts(
-                &s.quick_lib,
-                s.project_key().as_deref(),
-                this.quick_pop_scope,
-                query.as_ref(),
-            )
-            .len()
+            s.quick_search_index
+                .search(
+                    &s.quick_lib,
+                    s.project_key().as_deref(),
+                    this.quick_pop_scope,
+                    query.as_ref(),
+                )
+                .len()
         }
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
@@ -2275,14 +2757,15 @@ pub fn pop_apply_with_shift(
             let id = {
                 let s = this.st.read(cx);
                 let query = this.inp.quick_search.read(cx).value();
-                search_quick_prompts(
-                    &s.quick_lib,
-                    s.project_key().as_deref(),
-                    this.quick_pop_scope,
-                    query.as_ref(),
-                )
-                .get(index)
-                .map(|m| m.prompt.id.clone())
+                s.quick_search_index
+                    .search(
+                        &s.quick_lib,
+                        s.project_key().as_deref(),
+                        this.quick_pop_scope,
+                        query.as_ref(),
+                    )
+                    .get(index)
+                    .map(|m| m.prompt.id.clone())
             };
             if let Some(id) = id {
                 this.pop_sel = index;
@@ -2339,7 +2822,12 @@ pub fn pop_apply_with_shift(
         Pop::Model => {
             let profile_id = this.st.read(cx).profiles.get(index).map(|p| p.id.clone());
             if let Some(pid) = profile_id {
-                this.enhance_with_profile(pid, cx);
+                this.st.update(cx, |s, cx| {
+                    s.set_active_profile_override(Some(pid.clone()), cx)
+                });
+                if shift {
+                    this.enhance_with_profile(pid, cx);
+                }
                 this.close_pop(window, cx);
             } else {
                 this.close_pop(window, cx);
@@ -2656,7 +3144,7 @@ pub(crate) fn quick_preview_line(text: &str, max: usize) -> String {
 pub fn quick_prompts_popover(
     this: &PromptLens,
     ui: &Ui,
-    s: &AppState,
+    matches: &[QuickPromptMatch<'_>],
     width: f32,
     max_height: f32,
     window: &Window,
@@ -2670,14 +3158,7 @@ pub fn quick_prompts_popover(
         .read(cx)
         .focus_handle(cx)
         .is_focused(window);
-    let query = this.inp.quick_search.read(cx).value().to_string();
-    let project_key = s.project_key();
-    let matches = search_quick_prompts(
-        &s.quick_lib,
-        project_key.as_deref(),
-        this.quick_pop_scope,
-        &query,
-    );
+    let query = this.inp.quick_search.read(cx).value();
     let match_count = matches.len();
     let filtering = !query.trim().is_empty() || this.quick_pop_scope != QuickScopeFilter::All;
 
@@ -3359,8 +3840,7 @@ enum PopoverFocusItem {
 struct PopoverFocusQueries<'a> {
     project_filter: &'a str,
     pin_file_query: &'a str,
-    quick_search: &'a str,
-    quick_pop_scope: QuickScopeFilter,
+    quick_matches: &'a [QuickPromptMatch<'a>],
     style_query: &'a str,
 }
 
@@ -3405,19 +3885,13 @@ fn popover_focus_items(
             items
         }
         Pop::QuickPrompts => {
-            let project_key = s.project_key();
-            let matches = search_quick_prompts(
-                &s.quick_lib,
-                project_key.as_deref(),
-                queries.quick_pop_scope,
-                queries.quick_search,
-            );
-            let mut items = Vec::with_capacity(matches.len() + 4);
+            let quick_matches = queries.quick_matches;
+            let mut items = Vec::with_capacity(quick_matches.len() + 4);
             items.push(PopoverFocusItem::QuickSearch);
             items.push(PopoverFocusItem::Key("qp-scope-all".into()));
             items.push(PopoverFocusItem::Key("qp-scope-project".into()));
             items.push(PopoverFocusItem::Key("qp-scope-global".into()));
-            for m in matches {
+            for m in quick_matches {
                 items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
             }
             items
@@ -3627,11 +4101,33 @@ pub fn model_popover(
         .max_h(px(max_height))
         .flex()
         .flex_col()
-        .child(popover_header(
-            ui,
-            ui.l.t("ui.switch_model_title"),
-            Some(ui.kbd("Esc").into_any_element()),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(p.border())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            ui.label(ui.l.t("ui.switch_model_title"))
+                                .text_color(p.text()),
+                        )
+                        .child(
+                            ui.micro(ui.l.t("ui.switch_model_subtitle"))
+                                .text_color(p.muted()),
+                        ),
+                )
+                .child(ui.kbd("Esc")),
+        )
         .child(
             div()
                 .id("model-pop-scroll")
@@ -3754,7 +4250,12 @@ pub fn overlay(
                     None,
                 )
             }
-            (Mode::Floating, Pop::Model) => (Some(160.), None, None, Some(52.)),
+            (Mode::Floating, Pop::Model) => (
+                Some(if s.has_visible_result() { 112. } else { 14. }),
+                None,
+                None,
+                Some(52.),
+            ),
             (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
             (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
@@ -3794,6 +4295,18 @@ pub fn overlay(
         },
         OVERLAY_MARGIN,
     );
+    let quick_matches: Vec<QuickPromptMatch<'_>> = if pop == Pop::QuickPrompts {
+        let query = this.inp.quick_search.read(cx).value();
+        let project_key = s.project_key();
+        s.quick_search_index.search(
+            &s.quick_lib,
+            project_key.as_deref(),
+            this.quick_pop_scope,
+            query.as_ref(),
+        )
+    } else {
+        Vec::new()
+    };
     let panel = match pop {
         Pop::Projects => projects_popover(
             this,
@@ -3816,7 +4329,7 @@ pub fn overlay(
         Pop::QuickPrompts => quick_prompts_popover(
             this,
             ui,
-            s,
+            &quick_matches,
             placement.width,
             placement.max_height,
             window,
@@ -3838,7 +4351,6 @@ pub fn overlay(
     };
     let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
     let pin_file_query_text = this.inp.pin_file_query.read(cx).value().to_string();
-    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
     let tab_order: Vec<FocusHandle> = popover_focus_items(
         pop,
         ui,
@@ -3846,8 +4358,7 @@ pub fn overlay(
         PopoverFocusQueries {
             project_filter: &project_filter_text,
             pin_file_query: &pin_file_query_text,
-            quick_search: &quick_search_text,
-            quick_pop_scope: this.quick_pop_scope,
+            quick_matches: &quick_matches,
             style_query: &this.style_query,
         },
     )
@@ -4128,12 +4639,28 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
+            popover_focus_items(Pop::QuickPrompts, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::QuickSearch,
+                PopoverFocusItem::Key("qp-scope-all".into()),
+                PopoverFocusItem::Key("qp-scope-project".into()),
+                PopoverFocusItem::Key("qp-scope-global".into()),
+            ]
+        );
+        let quick_prompt =
+            promptlens_core::quick::QuickPrompt::new("qp-1", "Review", "Check diff", 1);
+        let quick_match = [QuickPromptMatch {
+            prompt: &quick_prompt,
+            folder_name: None,
+            score: 120,
+        }];
+        assert_eq!(
             popover_focus_items(
                 Pop::QuickPrompts,
                 &ui,
                 &s,
                 PopoverFocusQueries {
-                    quick_search: "zzz-no-match",
+                    quick_matches: &quick_match,
                     ..Default::default()
                 },
             ),
@@ -4142,6 +4669,7 @@ mod tests {
                 PopoverFocusItem::Key("qp-scope-all".into()),
                 PopoverFocusItem::Key("qp-scope-project".into()),
                 PopoverFocusItem::Key("qp-scope-global".into()),
+                PopoverFocusItem::Key("pop-quick:qp-1".into()),
             ]
         );
         assert_eq!(
