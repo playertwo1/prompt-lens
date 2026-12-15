@@ -22,10 +22,12 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
-    append_to_draft, run_quick, visible_folders, visible_prompts,
+    append_to_draft, replace_trigger_token, run_quick, sanitize_trigger, visible_folders,
+    visible_prompts,
 };
 use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
+use std::ops::Range;
 
 #[path = "quick_form.rs"]
 mod quick_form;
@@ -131,6 +133,7 @@ pub struct PendingForm {
     preview_vars: Variables,
     delivery_mode: DeliveryMode,
     append: bool,
+    trigger_replace: Option<Range<usize>>,
     fields: Vec<PendingField>,
     values: FormValues,
     missing_inputs: std::collections::BTreeSet<String>,
@@ -661,6 +664,7 @@ impl PromptLens {
                 form.append,
                 &form.values,
                 force_composer,
+                form.trigger_replace,
                 window,
                 cx,
             );
@@ -682,6 +686,29 @@ impl PromptLens {
         self.run_quick_with_form(id, append, &FormValues::new(), window, cx);
     }
 
+    /// Dispara um Quick Prompt a partir do autocomplete inline de gatilhos no composer,
+    /// substituindo apenas `replace_range` e mantendo o restante do rascunho intacto.
+    pub fn run_quick_inline_trigger(
+        &mut self,
+        id: &str,
+        replace_range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_form.is_some() {
+            return;
+        }
+        self.run_quick_with_form_delivery(
+            id,
+            false,
+            &FormValues::new(),
+            false,
+            Some(replace_range),
+            window,
+            cx,
+        );
+    }
+
     /// Continuação do fluxo de formulário: chamar apenas após o usuário confirmar os campos.
     /// Cancelar o formulário não chama este método e, portanto, não toca no rascunho.
     pub fn run_quick_with_form(
@@ -692,15 +719,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_quick_with_form_delivery(id, append, values, false, window, cx);
+        self.run_quick_with_form_delivery(id, append, values, false, None, window, cx);
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared quick prompt execution entry point for direct, form, and inline trigger delivery"
+    )]
     fn run_quick_with_form_delivery(
         &mut self,
         id: &str,
         append: bool,
         values: &FormValues,
         force_composer: bool,
+        trigger_replace: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -740,6 +772,7 @@ impl PromptLens {
                     preview_vars,
                     delivery_mode: prompt.delivery_mode,
                     append: effective_append,
+                    trigger_replace,
                     fields: vec![],
                     values: FormValues::new(),
                     missing_inputs: std::collections::BTreeSet::new(),
@@ -845,6 +878,7 @@ impl PromptLens {
                     }
                 }
                 self.pop = None;
+                self.clear_inline_triggers();
                 match form.fields.first() {
                     Some(PendingField::Input { input, .. }) => {
                         input.update(cx, |input, cx| input.focus(window, cx));
@@ -879,13 +913,31 @@ impl PromptLens {
         if !values.is_empty() {
             run.text = resolve_form(&run.text, values);
         }
-        let (text, cursor_offset) = match plan_delivery(&self.composer_text(cx), run, append) {
-            Delivery::Paste(text) => {
-                let (clean, _) = extract_cursor(&text);
-                self.paste_text(clean, window, cx);
-                return;
+        let is_inline_replace = trigger_replace.is_some();
+        let (text, cursor_offset) = if let Some(range) = trigger_replace {
+            match run.mode {
+                DeliveryMode::Send => {
+                    let (stripped, _) = replace_trigger_token(&self.composer_text(cx), range, "");
+                    self.set_composer(&stripped, window, cx);
+                    self.inline_triggers.dismissed_draft = Some(stripped);
+                    self.clear_inline_triggers();
+                    let (clean, _) = extract_cursor(&run.text);
+                    self.paste_text(clean, window, cx);
+                    return;
+                }
+                DeliveryMode::Insert => {
+                    replace_trigger_token(&self.composer_text(cx), range, &run.text)
+                }
             }
-            Delivery::Composer(text) => extract_cursor(&text),
+        } else {
+            match plan_delivery(&self.composer_text(cx), run, append) {
+                Delivery::Paste(text) => {
+                    let (clean, _) = extract_cursor(&text);
+                    self.paste_text(clean, window, cx);
+                    return;
+                }
+                Delivery::Composer(text) => extract_cursor(&text),
+            }
         };
         self.st.update(cx, |s, cx| {
             // O composer só aparece fora da tela de resultado.
@@ -896,12 +948,16 @@ impl PromptLens {
             cx.notify();
         });
         self.set_composer(&text, window, cx);
+        if is_inline_replace {
+            self.inline_triggers.dismissed_draft = Some(text);
+            self.clear_inline_triggers();
+        }
         if let Some(offset) = cursor_offset {
             self.inp.composer.update(cx, |input, cx| {
                 input.set_selections(vec![(offset..offset, false)], cx);
             });
         }
-        if append {
+        if append && !is_inline_replace {
             let msg = self.st.read(cx).l().t("ui.quick_appended").to_string();
             self.st.update(cx, |s, cx| s.notify_user(msg, cx));
         }
@@ -958,12 +1014,14 @@ impl PromptLens {
         ) {
             return;
         }
-        let (title, text, edit) = match prompt {
+        let (title, trigger, text, edit) = match prompt {
             Some(p) => {
                 let project_only = !p.scope.is_global();
                 let send = p.delivery_mode == DeliveryMode::Send;
+                let trigger = p.trigger.clone().unwrap_or_default();
                 let initial = QuickEditSnapshot {
                     title: p.title.clone(),
+                    trigger: trigger.clone(),
                     text: p.text.clone(),
                     folder_id: p.folder_id.clone(),
                     slot: p.pin_slot,
@@ -975,6 +1033,7 @@ impl PromptLens {
                 };
                 (
                     p.title.clone(),
+                    trigger,
                     p.text.clone(),
                     QuickEdit {
                         id: Some(p.id.clone()),
@@ -986,6 +1045,7 @@ impl PromptLens {
                         confirm_2_clicks: p.confirm_2_clicks,
                         send,
                         error: None,
+                        trigger_error: None,
                         initial,
                     },
                 )
@@ -993,6 +1053,7 @@ impl PromptLens {
             None => {
                 let initial = QuickEditSnapshot {
                     title: String::new(),
+                    trigger: String::new(),
                     text: String::new(),
                     folder_id: folder_id.clone(),
                     slot: None,
@@ -1005,6 +1066,7 @@ impl PromptLens {
                 (
                     String::new(),
                     String::new(),
+                    String::new(),
                     QuickEdit {
                         id: None,
                         folder_id,
@@ -1015,6 +1077,7 @@ impl PromptLens {
                         confirm_2_clicks: false,
                         send: false,
                         error: None,
+                        trigger_error: None,
                         initial,
                     },
                 )
@@ -1025,6 +1088,9 @@ impl PromptLens {
         self.inp
             .quick_title
             .update(cx, |i, cx| i.set_value(title, window, cx));
+        self.inp
+            .quick_trigger
+            .update(cx, |i, cx| i.set_value(trigger, window, cx));
         self.inp
             .quick_text
             .update(cx, |i, cx| i.set_value(text, window, cx));
@@ -1052,6 +1118,7 @@ impl PromptLens {
             return;
         }
         let title = self.inp.quick_title.read(cx).value().trim().to_string();
+        let raw_trigger = self.inp.quick_trigger.read(cx).value().trim().to_string();
         let text = self.inp.quick_text.read(cx).value().to_string();
         if text.trim().is_empty() {
             if let Some(edit) = &mut self.quick_edit {
@@ -1061,6 +1128,46 @@ impl PromptLens {
             cx.notify();
             return;
         }
+        let trigger = if raw_trigger.is_empty() {
+            None
+        } else {
+            let Some(clean_trigger) = sanitize_trigger(&raw_trigger) else {
+                if let Some(edit) = &mut self.quick_edit {
+                    edit.trigger_error = Some("ui.err_quick_trigger_whitespace");
+                }
+                self.inp
+                    .quick_trigger
+                    .update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            };
+            let (edit_id, scope) = {
+                let edit = self.quick_edit.as_ref().unwrap();
+                (
+                    edit.id.clone(),
+                    self.st.read(cx).quick_scope(edit.project_only),
+                )
+            };
+            let clean_lower = clean_trigger.to_lowercase();
+            let duplicate = self.st.read(cx).quick_lib.prompts.iter().any(|p| {
+                edit_id.as_deref() != Some(p.id.as_str())
+                    && p.scope == scope
+                    && p.trigger
+                        .as_deref()
+                        .is_some_and(|t| t.to_lowercase() == clean_lower)
+            });
+            if duplicate {
+                if let Some(edit) = &mut self.quick_edit {
+                    edit.trigger_error = Some("ui.err_quick_trigger_duplicate");
+                }
+                self.inp
+                    .quick_trigger
+                    .update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            Some(clean_trigger)
+        };
         let Some(edit) = self.quick_edit.take() else {
             return;
         };
@@ -1068,6 +1175,7 @@ impl PromptLens {
         let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
         prompt.folder_id = edit.folder_id;
         prompt.pin_slot = edit.slot;
+        prompt.trigger = trigger;
         prompt.icon = edit.icon;
         prompt.color = edit.color;
         prompt.scope = scope;
@@ -1370,7 +1478,8 @@ fn item_card(
         this.run_quick(&run_id, shift, window, cx)
     });
 
-    let has_badges = q.pin_slot.is_some()
+    let has_badges = q.trigger.is_some()
+        || q.pin_slot.is_some()
         || q.confirm_2_clicks
         || q.delivery_mode == DeliveryMode::Send
         || !q.scope.is_global();
@@ -1408,6 +1517,22 @@ fn item_card(
                     .flex_wrap()
                     .items_center()
                     .gap(px(4.))
+                    .when_some(q.trigger.as_ref(), |d, trig| {
+                        d.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.surface())
+                                .font_family(ui.fonts.mono.clone())
+                                .text_size(px(TEXT_MICRO))
+                                .line_height(px(15.))
+                                .text_color(p.primary())
+                                .child(trig.clone()),
+                        )
+                    })
                     .when_some(q.pin_slot, |d, slot| {
                         d.child(badge(
                             ui,
@@ -1677,6 +1802,19 @@ fn quick_editor(
         .bg(p.card())
         .child(ui.field_label(ui.l.t("ui.quick_title_label")))
         .child(framed_input(ui, &this.inp.quick_title))
+        .child(ui.field_label(ui.l.t("ui.quick_trigger_label")))
+        .child(
+            div()
+                .font_family(ui.fonts.mono.clone())
+                .child(framed_input_state(
+                    ui,
+                    &this.inp.quick_trigger,
+                    edit.trigger_error.is_some(),
+                )),
+        )
+        .when_some(edit.trigger_error, |d, key| {
+            d.child(ui.field_error(ui.l.t(key)))
+        })
         .child(pick_row(
             ui,
             "ui.quick_insert_placeholder",

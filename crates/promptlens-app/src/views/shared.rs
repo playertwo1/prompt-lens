@@ -16,7 +16,9 @@ use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
 use promptlens_core::fallback::ErrorClass;
 use promptlens_core::prompts::Style;
-use promptlens_core::quick::{DeliveryMode, QuickPromptMatch, QuickScopeFilter};
+use promptlens_core::quick::{
+    DeliveryMode, QuickPromptMatch, QuickScopeFilter, match_inline_triggers,
+};
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
@@ -336,7 +338,7 @@ pub fn composer_card(
                 false
             }
         });
-    div()
+    let card = div()
         .id("composer-card")
         .flex()
         .flex_col()
@@ -348,6 +350,38 @@ pub fn composer_card(
         .pt(px(8.))
         .pb(px(8.))
         .gap(px(6.))
+        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if !this.has_active_inline_triggers(cx) {
+                return;
+            }
+            let no_mods = !event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.platform;
+            let no_shift = !event.keystroke.modifiers.shift;
+            match event.keystroke.key.as_str() {
+                "down" if no_mods => {
+                    cx.stop_propagation();
+                    this.select_inline_trigger_delta(1, cx);
+                }
+                "up" if no_mods => {
+                    cx.stop_propagation();
+                    this.select_inline_trigger_delta(-1, cx);
+                }
+                "tab" if no_mods && no_shift => {
+                    cx.stop_propagation();
+                    this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
+                }
+                "enter" if no_mods && no_shift => {
+                    cx.stop_propagation();
+                    this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
+                }
+                "escape" => {
+                    cx.stop_propagation();
+                    this.dismiss_inline_triggers(cx);
+                }
+                _ => {}
+            }
+        }))
         .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(p.primary_tint()))
         .on_drop(
             cx.listener(|this, paths: &ExternalPaths, _window, cx| this.on_drop_paths(paths, cx)),
@@ -415,7 +449,217 @@ pub fn composer_card(
                             this.open_pop(Pop::Skills, window, cx)
                         }),
                 ),
+        );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(card)
+        .children(inline_trigger_popover(this, ui, s, cx))
+}
+
+fn inline_trigger_popover(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    if this.pop.is_some() || this.quick_form.is_some() || this.inline_triggers.token.is_none() {
+        return None;
+    }
+    let draft = this.composer_text(cx);
+    if this.inline_triggers.dismissed_draft.as_deref() == Some(draft.as_str()) {
+        return None;
+    }
+    let lookup = match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &draft)?;
+    let p = ui.p;
+    let sel = this
+        .inline_triggers
+        .selected
+        .min(lookup.matches.len().saturating_sub(1));
+
+    let rows: Vec<AnyElement> = lookup
+        .matches
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let active = sel == i;
+            let armed = this.is_armed(&format!("quick:{}", m.prompt.id));
+            let is_project = !m.prompt.scope.is_global();
+            let preview = if armed {
+                ui.l.t("ui.quick_confirm_armed").to_string()
+            } else {
+                quick_preview_line(&m.prompt.text, 64)
+            };
+            let scope_badge = if is_project {
+                ui.l.t("ui.quick_scope_badge_project")
+            } else {
+                ui.l.t("ui.quick_scope_global")
+            };
+
+            let mut badges = div().flex().flex_none().items_center().gap(px(4.));
+            badges = badges.child(ui.status_badge(
+                if is_project { p.primary() } else { p.text2() },
+                if is_project {
+                    p.primary_tint()
+                } else {
+                    p.hover()
+                },
+                scope_badge,
+            ));
+            if m.prompt.confirm_2_clicks {
+                badges = badges.child(ui.status_badge(
+                    p.danger(),
+                    p.danger_tint(),
+                    ui.l.t("ui.quick_confirm_2_badge"),
+                ));
+            }
+            if m.prompt.delivery_mode == DeliveryMode::Send {
+                badges = badges.child(ui.status_badge(
+                    p.warning(),
+                    p.warning_tint(),
+                    ui.l.t("ui.quick_badge_send"),
+                ));
+            } else if active && !m.prompt.confirm_2_clicks {
+                badges = badges.child(ui.status_badge(
+                    p.text2(),
+                    p.hover(),
+                    ui.l.t("ui.quick_badge_insert"),
+                ));
+            }
+            if active {
+                badges = badges.child(ui.kbd("↵"));
+            }
+
+            let trig_badge = div()
+                .flex_none()
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if armed {
+                    p.danger()
+                } else if active {
+                    p.primary()
+                } else {
+                    p.border()
+                })
+                .bg(if armed {
+                    p.danger_tint()
+                } else if active {
+                    p.primary_tint()
+                } else {
+                    p.surface()
+                })
+                .font_family(ui.fonts.mono.clone())
+                .text_size(px(TEXT_MICRO))
+                .line_height(px(15.))
+                .text_color(if armed {
+                    p.danger()
+                } else if active {
+                    p.primary()
+                } else {
+                    p.text2()
+                })
+                .child(m.trigger.to_string());
+
+            div()
+                .id(("inline-trigger-row", i))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(7.))
+                .cursor_pointer()
+                .when(i > 0, |d| d.border_t_1().border_color(p.border()))
+                .when(active && !armed, |d| {
+                    d.bg(p.primary_tint())
+                        .border_l_2()
+                        .border_color(p.primary())
+                })
+                .when(armed, |d| {
+                    d.bg(p.danger_tint()).border_l_2().border_color(p.danger())
+                })
+                .when(!active && !armed, |d| d.hover(move |s| s.bg(p.hover())))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.confirm_inline_trigger(i, window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(trig_badge)
+                        .child(
+                            ui.label(m.prompt.title.clone())
+                                .flex_none()
+                                .text_color(if armed { p.danger() } else { p.text() }),
+                        )
+                        .child(ui.micro(preview).min_w_0().truncate().text_color(if armed {
+                            p.danger()
+                        } else {
+                            p.muted()
+                        })),
+                )
+                .child(badges)
+                .into_any_element()
+        })
+        .collect();
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(6.))
+        .border_b_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .child(
+            div()
+                .text_size(px(TEXT_MICRO))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text2())
+                .child(ui.l.t("ui.trigger_pop_title").to_uppercase()),
         )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(ui.kbd("Tab"))
+                .child(ui.micro("/").text_color(p.muted()))
+                .child(ui.kbd("↵"))
+                .child(
+                    ui.micro(ui.l.t("ui.trigger_pop_expand"))
+                        .text_color(p.muted()),
+                )
+                .child(ui.micro("·").text_color(p.muted()))
+                .child(ui.kbd("Esc"))
+                .child(
+                    ui.micro(ui.l.t("ui.trigger_pop_close"))
+                        .text_color(p.muted()),
+                ),
+        );
+
+    Some(
+        ui.popover_surface()
+            .id("inline-trigger-popover")
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .children(rows)
+            .into_any_element(),
+    )
 }
 
 pub fn quick_pills(
@@ -3268,9 +3512,46 @@ pub fn quick_prompts_popover(
                     .min_w_0()
                     .gap(px(1.))
                     .child(
-                        ui.label(m.prompt.title.clone())
-                            .text_color(if armed { p.danger() } else { p.text() })
-                            .truncate(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .when_some(m.prompt.trigger.as_ref(), |d, trig| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .border_color(if armed {
+                                            p.danger()
+                                        } else if active {
+                                            p.primary()
+                                        } else {
+                                            p.border()
+                                        })
+                                        .bg(if armed {
+                                            p.danger_tint()
+                                        } else if active {
+                                            p.primary_tint()
+                                        } else {
+                                            p.surface()
+                                        })
+                                        .font_family(ui.fonts.mono.clone())
+                                        .text_size(px(TEXT_MICRO))
+                                        .line_height(px(14.))
+                                        .text_color(if armed { p.danger() } else { p.primary() })
+                                        .child(trig.clone()),
+                                )
+                            })
+                            .child(
+                                ui.label(m.prompt.title.clone())
+                                    .min_w_0()
+                                    .text_color(if armed { p.danger() } else { p.text() })
+                                    .truncate(),
+                            ),
                     )
                     .child(
                         ui.micro(preview)
