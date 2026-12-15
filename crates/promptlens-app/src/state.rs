@@ -254,6 +254,9 @@ pub struct FallbackLine {
 /// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
 pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
 
+/// Cadência grossa para atualizar o cronômetro decorrido quando o stream está ocioso.
+pub const STREAM_IDLE_CLOCK_CADENCE: Duration = Duration::from_millis(200);
+
 /// Estado efêmero da resposta em transmissão ao vivo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamingState {
@@ -310,6 +313,115 @@ impl StreamBatcher {
             self.last_flush = Some(now);
         }
         std::mem::take(&mut self.events)
+    }
+}
+
+enum Race2<A, B> {
+    First(A),
+    Second(B),
+}
+
+async fn race2<A, B>(
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> Race2<A, B> {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(a) = first.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::First(a));
+        }
+        if let std::task::Poll::Ready(b) = second.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::Second(b));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+enum StreamConsumerAction {
+    Batch(Vec<StreamEvent>),
+    IdleTick,
+}
+
+async fn drive_stream_consumer<FTimer, TimerFut, FAction>(
+    mut stream_rx: promptlens_core::stream::StreamReceiver,
+    cancel: CancellationToken,
+    mut make_timer: FTimer,
+    mut on_action: FAction,
+) where
+    FTimer: FnMut(Duration) -> TimerFut,
+    TimerFut: std::future::Future<Output = ()>,
+    FAction: FnMut(StreamConsumerAction) -> bool,
+{
+    let mut batcher = StreamBatcher::default();
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let timer_duration = if batcher.has_pending() {
+            STREAM_BATCH_CADENCE
+        } else {
+            STREAM_IDLE_CLOCK_CADENCE
+        };
+        match race2(
+            cancel.cancelled(),
+            race2(stream_rx.recv(), make_timer(timer_duration)),
+        )
+        .await
+        {
+            Race2::First(()) => break,
+            Race2::Second(Race2::First(None)) => {
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() {
+                        let _ = on_action(StreamConsumerAction::Batch(batch));
+                    }
+                }
+                break;
+            }
+            Race2::Second(Race2::First(Some(first_ev))) => {
+                let now = std::time::Instant::now();
+                let mut flush_now = batcher.push(first_ev, now);
+                let mut disconnected = false;
+                loop {
+                    match stream_rx.try_recv() {
+                        Ok(ev) => {
+                            if batcher.push(ev, now) {
+                                flush_now = true;
+                            }
+                        }
+                        Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                        Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if flush_now || (disconnected && batcher.has_pending()) {
+                    let batch = batcher.take_batch(now);
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                }
+                if disconnected || cancel.is_cancelled() {
+                    break;
+                }
+            }
+            Race2::Second(Race2::Second(())) => {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                } else if !on_action(StreamConsumerAction::IdleTick) {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -2654,7 +2766,7 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let (stream_tx, mut stream_rx) = stream_channel();
+            let (stream_tx, stream_rx) = stream_channel();
             let handle = promptlens_core::runtime::shared().spawn(run_job(
                 job,
                 cancel.clone(),
@@ -2663,72 +2775,36 @@ impl AppState {
             let stream_this = this.clone();
             let stream_cancel = cancel.clone();
             cx.spawn(async move |cx| {
-                let mut batcher = StreamBatcher::default();
-                let mut idle_ticks: u8 = 0;
-                loop {
-                    let mut disconnected = false;
-                    let now = std::time::Instant::now();
-                    let mut flush_now = false;
-                    loop {
-                        match stream_rx.try_recv() {
-                            Ok(ev) => {
-                                if batcher.push(ev, now) {
-                                    flush_now = true;
+                let executor = cx.background_executor().clone();
+                drive_stream_consumer(
+                    stream_rx,
+                    stream_cancel,
+                    |dur| executor.timer(dur),
+                    |action| match action {
+                        StreamConsumerAction::Batch(batch) => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation {
+                                    return false;
                                 }
-                            }
-                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
-                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
-                            }
-                        }
-                    }
-                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
-                    {
-                        let batch = batcher.take_batch(now);
-                        if !batch.is_empty() {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation {
-                                        return false;
-                                    }
-                                    if state.apply_stream_events(generation, &batch) {
-                                        cx.notify();
-                                    }
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    } else {
-                        idle_ticks = idle_ticks.saturating_add(1);
-                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
-                        if idle_ticks >= 4 {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation
-                                        || state.phase != Phase::Calling
-                                    {
-                                        return false;
-                                    }
+                                if state.apply_stream_events(generation, &batch) {
                                     cx.notify();
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    }
-                    if disconnected || stream_cancel.is_cancelled() {
-                        break;
-                    }
-                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
-                }
+                                }
+                                true
+                            })
+                            .unwrap_or(false),
+                        StreamConsumerAction::IdleTick => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation || state.phase != Phase::Calling
+                                {
+                                    return false;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false),
+                    },
+                )
+                .await;
             })
             .detach();
             let outcome = handle.await;
@@ -5154,6 +5230,126 @@ mod tests {
         assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
         assert!(batcher.push(StreamEvent::Reset, t2));
         assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+
+        // Started e Truncated liberam imediatamente, preservando delta pendente antes deles.
+        assert!(batcher.push(
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            t2,
+        ));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            }]
+        );
+        assert!(!batcher.push(StreamEvent::Delta("fim".into()), t2));
+        assert!(batcher.push(StreamEvent::Truncated, t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("fim".into()), StreamEvent::Truncated]
+        );
+    }
+
+    #[test]
+    fn stream_consumer_does_not_wake_at_30ms_when_idle_and_flushes_pending_deltas() {
+        let rt = promptlens_core::runtime::shared();
+        rt.block_on(async {
+            let (tx, rx) = stream_channel();
+            let cancel = CancellationToken::new();
+            let armed_timers = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+            let batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<StreamEvent>>::new()));
+            let idle_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let armed_timers_bg = Arc::clone(&armed_timers);
+            let batches_bg = Arc::clone(&batches);
+            let idle_ticks_bg = Arc::clone(&idle_ticks);
+
+            let consumer = rt.spawn(async move {
+                drive_stream_consumer(
+                    rx,
+                    cancel,
+                    |dur| {
+                        armed_timers_bg.lock().unwrap().push(dur);
+                        async move {
+                            // Use an async sleep via channel timeout on the shared runtime.
+                            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(dur);
+                                let _ = done_tx.try_send(());
+                            });
+                            let _ = done_rx.recv().await;
+                        }
+                    },
+                    |action| {
+                        match action {
+                            StreamConsumerAction::Batch(batch) => {
+                                batches_bg.lock().unwrap().push(batch);
+                            }
+                            StreamConsumerAction::IdleTick => {
+                                idle_ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        true
+                    },
+                )
+                .await;
+            });
+
+            // Wait 140 ms with no stream events: should arm only the 200 ms idle timer, never 30 ms.
+            std::thread::sleep(Duration::from_millis(140));
+            {
+                let timers = armed_timers.lock().unwrap();
+                assert!(
+                    !timers.contains(&STREAM_BATCH_CADENCE),
+                    "idle consumer must not arm 30 ms polling timers: {timers:?}"
+                );
+                assert_eq!(timers.as_slice(), &[STREAM_IDLE_CLOCK_CADENCE]);
+            }
+
+            // Wait past the 200 ms idle cadence to confirm the coarse elapsed-clock tick fires once.
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                idle_ticks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "expected coarse 200 ms idle clock tick"
+            );
+            assert!(
+                !armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "idle consumer still must not arm 30 ms timers"
+            );
+
+            // Emit Started (flushes immediately), then two rapid Deltas (coalesced via 30 ms timer).
+            tx.send(StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            tx.send(StreamEvent::Delta("Hel".into())).unwrap();
+            tx.send(StreamEvent::Delta("lo".into())).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            drop(tx);
+            consumer.await.unwrap();
+
+            assert!(
+                armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "pending deltas should arm the 30 ms flush timer"
+            );
+            let received = batches.lock().unwrap();
+            assert_eq!(
+                received.as_slice(),
+                &[
+                    vec![StreamEvent::Started {
+                        profile_id: "p1".into(),
+                        model: "m1".into(),
+                    }],
+                    vec![StreamEvent::Delta("Hello".into())],
+                ]
+            );
+        });
     }
 
     #[test]
