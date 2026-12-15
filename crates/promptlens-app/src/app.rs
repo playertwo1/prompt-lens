@@ -1281,6 +1281,16 @@ impl PromptLens {
                 },
             ));
         }
+        subs.push(cx.subscribe_in(
+            &inp.prov_max_tokens,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.clear_field_error("prov_max_tokens", cx);
+                    cx.notify();
+                }
+            },
+        ));
         for (field, entity) in [
             ("rule_body", &inp.rule_body),
             ("struct_sections", &inp.struct_sections),
@@ -1586,6 +1596,7 @@ impl PromptLens {
                     "prov_key" => draft.key_error.take(),
                     "prov_model" => draft.model_error.take(),
                     "prov_cmd" => draft.command_error.take(),
+                    "prov_max_tokens" => draft.max_tokens_error.take(),
                     _ => None,
                 }
             }),
@@ -1798,6 +1809,9 @@ impl PromptLens {
             s.on_tab_entered(tab, cx);
             cx.notify();
         });
+        if tab == Tab::Settings {
+            self.fill_settings_inputs(window, cx);
+        }
         self.set_mode(Mode::Workbench, window, cx);
     }
 
@@ -2075,6 +2089,9 @@ impl PromptLens {
             s.on_tab_entered(tab, cx);
             cx.notify();
         });
+        if tab == Tab::Settings {
+            self.fill_settings_inputs(window, cx);
+        }
         self.pop = None;
         self.refocus(window, cx);
         cx.notify();
