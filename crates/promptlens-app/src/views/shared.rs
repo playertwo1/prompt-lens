@@ -2,6 +2,7 @@
 //! composer, pills, preview de contexto, resultado, entrega e os popovers (T9–T12).
 
 use crate::app::{Pop, PromptLens, clipboard_image};
+use crate::i18n::L;
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -9,7 +10,7 @@ use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
     AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
-    WindowControlArea, canvas, div, point, prelude::*, px,
+    WindowControlArea, canvas, div, list, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -539,6 +540,9 @@ pub fn context_strip(
     limit: usize,
 ) -> impl IntoElement {
     let p = ui.p;
+    let used = s.context_chars();
+    let budget = s.level.budget();
+    let at_budget = used > 0 && used >= budget;
     let secrets = s.secrets_total();
     let expanded = this.context_strip_expanded;
     let pinned_count = s.context.iter().filter(|c| c.pinned).count();
@@ -568,7 +572,9 @@ pub fn context_strip(
                 .when(pinned && checked, |d| d.border_color(p.primary()))
                 .on_activate(cx, move |this, _window, cx| {
                     let id = id.clone();
-                    this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                    let prompt = this.composer_text(cx);
+                    this.st
+                        .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
                 })
             }))
             .when(s.context.is_empty(), |d| {
@@ -613,6 +619,23 @@ pub fn context_strip(
                     .py(px(3.))
                     .rounded(px(RADIUS_SM))
                     .border_1()
+                    .border_color(if at_budget { p.warning() } else { p.border() })
+                    .bg(if at_budget {
+                        p.warning_tint()
+                    } else {
+                        p.card()
+                    })
+                    .child(
+                        ui.mono(format_ctx_budget(ui.l, used, budget), TEXT_MICRO)
+                            .text_color(if at_budget { p.warning() } else { p.text2() }),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
                     .border_color(if secrets > 0 { p.warning() } else { p.border() })
                     .bg(if secrets > 0 {
                         p.warning_tint()
@@ -634,7 +657,8 @@ pub fn context_strip(
     )
 }
 
-/// Indicador do rodapé (`● Claude Code · haiku · Auto`). Clicável: abre a aba Modelos no Workbench.
+/// Indicador do rodapé (`● Claude Code · haiku · Auto`).
+/// No Flutuante/Mini abre `Pop::Model` inline; no Workbench abre a aba Modelos.
 pub fn model_indicator(
     this: &PromptLens,
     ui: &Ui,
@@ -644,6 +668,8 @@ pub fn model_indicator(
     let p = ui.p;
     let line = s.primary_model_line(ui.l.lang());
     let configured = line.is_some();
+    let inline_popover = matches!(s.mode, Mode::Floating | Mode::Mini);
+    let model_open = this.pop == Some(Pop::Model);
     let tip = [
         line.clone().unwrap_or_default(),
         s.chain_labels().join(" → "),
@@ -661,6 +687,11 @@ pub fn model_indicator(
         p.success()
     } else {
         p.danger()
+    };
+    let trailing = if inline_popover {
+        if model_open { "▾" } else { "▴" }
+    } else {
+        "⚙"
     };
     div()
         .id("model-indicator")
@@ -681,9 +712,14 @@ pub fn model_indicator(
         .focusable_ring(this.focus.get("model-indicator", cx), p)
         .child(div().size(px(6.)).flex_none().rounded(px(9999.)).bg(dot))
         .child(ui.micro(text).min_w_0().truncate())
-        .child(ui.micro("⚙").flex_none().text_color(p.muted()))
+        .child(ui.micro(trailing).flex_none().text_color(p.muted()))
         .on_activate(cx, |this, window, cx| {
-            this.open_workbench_at(Tab::Models, window, cx)
+            let mode = this.st.read(cx).mode;
+            if matches!(mode, Mode::Floating | Mode::Mini) {
+                this.open_pop(Pop::Model, window, cx);
+            } else {
+                this.open_workbench_at(Tab::Models, window, cx);
+            }
         })
 }
 
@@ -1220,6 +1256,15 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
             p.hover(),
             ui.l.f("ui.kept_as_is", &[("model", &ui.l.t("note.command_only"))]),
         )
+    } else if r.truncated {
+        (
+            p.warning(),
+            p.warning_tint(),
+            ui.l.f(
+                "ui.truncated_badge",
+                &[("secs", &secs), ("model", &r.model)],
+            ),
+        )
     } else if r.fell_back.is_some() {
         (
             p.warning(),
@@ -1249,30 +1294,34 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     )
 }
 
-/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
-pub fn result_card(
+/// Cabeçalho do resultado: badge do modo rápido + ações inline (`Back to input`, `Compare`,
+/// `Regenerate` no Modo Flutuante, além de `Undo` e `Edit draft`).
+pub fn result_header(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    floating_actions: bool,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let Some(result) = &s.result else {
         return div().into_any_element();
     };
-    let parsed = this.cached_markdown(&result.text);
-    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
-    let head = div()
+    div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
+        .gap(px(8.))
         .child(
             div()
                 .flex()
                 .items_center()
+                .min_w_0()
                 .gap(px(8.))
                 .child(
                     div()
+                        .flex_none()
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(9999.))
@@ -1282,13 +1331,52 @@ pub fn result_card(
                                 .text_color(p.primary()),
                         ),
                 )
-                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
+                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery")).truncate()),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(4.))
+                .when(floating_actions, |d| {
+                    d.child(
+                        ui.btn_ghost(
+                            "back-to-input",
+                            ui.l.t("ui.back_to_input"),
+                            this.focus.get("back-to-input", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| this.return_to_input(window, cx)),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "floating-compare",
+                            if this.comparing {
+                                ui.l.t("ui.result")
+                            } else {
+                                ui.l.t("ui.compare_short")
+                            },
+                            this.focus.get("floating-compare", cx),
+                        )
+                        .when(this.comparing, |b| {
+                            b.bg(p.primary_tint()).text_color(p.primary())
+                        })
+                        .on_activate(cx, |this, _window, cx| {
+                            this.commit_draft(cx);
+                            this.compare_previous = false;
+                            this.comparing = !this.comparing;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "floating-regenerate",
+                            ui.l.t("ui.regenerate"),
+                            this.focus.get("floating-regenerate", cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
+                    )
+                })
                 .child({
                     let can_undo = !s.undo.is_empty();
                     let undo_label = format!("↶ {}", ui.l.t("ui.undo"));
@@ -1317,7 +1405,18 @@ pub fn result_card(
                     )
                     .on_activate(cx, |this, window, cx| this.start_editing_draft(window, cx))
                 }),
-        );
+        )
+        .into_any_element()
+}
+
+/// Corpo rolável do cartão de resultado (markdown ou editor de rascunho) + dica de rolagem.
+pub fn result_body_card(this: &PromptLens, ui: &Ui, s: &AppState) -> AnyElement {
+    let p = ui.p;
+    let Some(result) = &s.result else {
+        return div().into_any_element();
+    };
+    let parsed = this.cached_markdown(&result.text);
+    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
     let body: AnyElement = if this.editing_draft {
         div()
             .w_full()
@@ -1336,8 +1435,7 @@ pub fn result_card(
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .gap(px(8.))
-        .child(head)
+        .gap(px(6.))
         .child(
             div()
                 .id("result-scroll")
@@ -1357,15 +1455,56 @@ pub fn result_card(
         .into_any_element()
 }
 
-/// Selo do topo enquanto transmite ao vivo: `● Claude Code · Sonnet · 1.8s`.
+/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
+pub fn result_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    if s.result.is_none() {
+        return div().into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .gap(px(8.))
+        .child(result_header(this, ui, s, false, cx))
+        .child(result_body_card(this, ui, s))
+        .into_any_element()
+}
+
+/// Selo do topo enquanto transmite ao vivo: `● Claude Code · Sonnet · 1.8s` ou âmbar quando truncado.
 pub fn streaming_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     if !s.phase.busy() {
         return None;
     }
     let st = s.stream.as_ref()?;
     let p = ui.p;
-    let secs = format!("{:.1}s", st.started_at.elapsed().as_secs_f64());
-    let label = format!("{} · {secs}", st.model);
+    let secs = format!("{:.1}", st.started_at.elapsed().as_secs_f64());
+    let (dot_color, border_color, bg_color, text_color, label) = if st.truncated {
+        (
+            p.warning(),
+            p.warning(),
+            p.warning_tint(),
+            p.warning(),
+            ui.l.f(
+                "ui.truncated_badge",
+                &[("secs", &secs), ("model", &st.model)],
+            ),
+        )
+    } else {
+        (
+            p.primary(),
+            p.border(),
+            p.card(),
+            p.text2(),
+            format!("{} · {secs}s", st.model),
+        )
+    };
     Some(
         div()
             .flex()
@@ -1375,27 +1514,35 @@ pub fn streaming_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
             .py(px(3.))
             .rounded(px(RADIUS_SM))
             .border_1()
-            .border_color(p.border())
-            .bg(p.card())
-            .child(div().size(px(6.)).rounded(px(9999.)).bg(p.primary()))
-            .child(ui.mono(label, TEXT_MICRO).text_color(p.text2()))
+            .border_color(border_color)
+            .bg(bg_color)
+            .child(div().size(px(6.)).rounded(px(9999.)).bg(dot_color))
+            .child(ui.mono(label, TEXT_MICRO).text_color(text_color))
             .into_any_element(),
     )
 }
 
 /// Banner âmbar exibido quando a resposta parou no limite de tokens e o texto foi preservado.
-pub fn truncation_banner(ui: &Ui, s: &AppState) -> Option<AnyElement> {
+pub fn truncation_banner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
     let result = s.result.as_ref()?;
     if !result.truncated {
         return None;
     }
     let p = ui.p;
+    let model_open = this.pop == Some(Pop::Model);
     Some(
         div()
             .flex()
-            .flex_col()
+            .flex_wrap()
             .flex_none()
-            .gap(px(3.))
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
             .rounded(px(RADIUS_SM))
@@ -1403,16 +1550,91 @@ pub fn truncation_banner(ui: &Ui, s: &AppState) -> Option<AnyElement> {
             .border_color(p.warning())
             .bg(p.warning_tint())
             .child(
-                ui.micro(ui.l.t("ui.truncated_title"))
-                    .text_color(p.warning())
-                    .font_weight(FontWeight::SEMIBOLD),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(
+                        ui.micro(ui.l.t("ui.truncated_title"))
+                            .text_color(p.warning())
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        ui.body_sm(ui.l.t("ui.truncated_desc"))
+                            .text_color(p.text2()),
+                    ),
             )
             .child(
-                ui.body_sm(ui.l.t("ui.truncated_desc"))
-                    .text_color(p.text2()),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        ui.btn_ghost(
+                            "truncate-regenerate",
+                            ui.l.t("ui.regenerate"),
+                            this.focus.get("truncate-regenerate", cx),
+                        )
+                        .border_1()
+                        .border_color(p.warning())
+                        .bg(p.warning_tint())
+                        .text_color(p.warning())
+                        .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
+                    )
+                    .child(
+                        ui.btn_secondary(
+                            "truncate-switch-model",
+                            format!("{} ▾", ui.l.t("ui.switch_model")),
+                            this.focus.get("truncate-switch-model", cx),
+                        )
+                        .when(model_open, |b| b.border_color(p.primary()))
+                        .on_activate_at(cx, |this, anchor, window, cx| {
+                            if let Some(pos) = anchor {
+                                this.open_pop_at(Pop::Model, pos, window, cx);
+                            } else {
+                                this.open_pop(Pop::Model, window, cx);
+                            }
+                        }),
+                    ),
             )
             .into_any_element(),
     )
+}
+
+/// Pílula compacta para voltar ao final do streaming quando o usuário rolou para cima.
+pub fn jump_to_latest_button(
+    this: &PromptLens,
+    ui: &Ui,
+    id: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(10.))
+        .py(px(3.))
+        .rounded(px(9999.))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.primary_tint())
+        .cursor_pointer()
+        .text_size(px(TEXT_MICRO))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.primary())
+        .hover(|h| h.bg(p.hover()))
+        .focusable_ring(this.focus.get(id, cx), p)
+        .child("↓")
+        .child(ui.l.t("ui.jump_to_latest"))
+        .on_activate(cx, |this, _window, cx| this.jump_stream_to_latest(cx))
+        .into_any_element()
 }
 
 pub fn progress_view(
@@ -1426,11 +1648,16 @@ pub fn progress_view(
     if s.phase == Phase::Calling
         && let Some(stream) = &s.stream
     {
-        let status_text = if stream.text.is_empty() {
+        let status_text = if stream.truncated {
+            ui.l.t("ui.truncated_title").to_string()
+        } else if stream.text.is_empty() {
             ui.l.f("ui.calling", &[("model", &stream.model)])
         } else {
             ui.l.t("ui.streaming").to_string()
         };
+        let show_jump_to_latest = !stream.text.is_empty()
+            && !this.stream_list.is_following_tail()
+            && this.stream_list_has_scroll_more();
         let head = div()
             .flex()
             .flex_none()
@@ -1455,7 +1682,16 @@ pub fn progress_view(
                                     .text_color(p.primary()),
                             ),
                     )
-                    .child(ui.body_sm(status_text).text_color(p.text2())),
+                    .when(stream.truncated, |d| {
+                        d.child(div().size(px(6.)).rounded(px(9999.)).bg(p.warning()))
+                    })
+                    .child(if stream.truncated {
+                        ui.body_sm(status_text)
+                            .text_color(p.warning())
+                            .font_weight(FontWeight::MEDIUM)
+                    } else {
+                        ui.body_sm(status_text).text_color(p.text2())
+                    }),
             )
             .when(show_cancel, |d| {
                 d.child(
@@ -1471,27 +1707,78 @@ pub fn progress_view(
                 )
             });
 
-        let content: AnyElement = if stream.text.is_empty() {
+        let scroll_body: AnyElement = if stream.text.is_empty() {
+            this.sync_stream_list(s.enhance_gen(), 0, 0);
             div()
-                .flex()
+                .id("stream-scroll")
                 .flex_1()
-                .items_center()
-                .gap(px(8.))
-                .py(px(12.))
-                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .min_h_0()
+                .overflow_y_scroll()
                 .child(
-                    ui.body_sm(ui.l.f("ui.calling", &[("model", &stream.model)]))
-                        .text_color(p.text2()),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(12.))
+                        .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                        .child(
+                            ui.body_sm(ui.l.t("ui.waiting_first_token"))
+                                .text_color(p.text2()),
+                        ),
                 )
                 .into_any_element()
         } else {
-            let parsed = this.cached_markdown(&stream.text);
+            let block_count = {
+                let parsed = this.cached_markdown(&stream.text);
+                parsed.blocks.len()
+            };
+            this.sync_stream_list(s.enhance_gen(), block_count, stream.text.len());
+            let view = cx.entity().downgrade();
+            let fonts = ui.fonts.clone();
             div()
+                .id("stream-scroll")
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(markdown::render_parsed(p, &ui.fonts, &parsed))
-                .child(div().w(px(2.)).h(px(15.)).bg(p.primary()))
+                .child(
+                    list(this.stream_list.clone(), move |ix, _window, cx| {
+                        let Some(view) = view.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        let this = view.read(cx);
+                        let s = this.st.read(cx);
+                        let Some(stream) = &s.stream else {
+                            return div().into_any_element();
+                        };
+                        let parsed = this.cached_markdown(&stream.text);
+                        if let Some(block) = parsed.blocks.get(ix) {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pb(px(4.))
+                                .child(markdown::render_block(p, &fonts, ix, block))
+                                .into_any_element()
+                        } else if ix == parsed.blocks.len() {
+                            let cursor_color = if stream.truncated {
+                                p.warning()
+                            } else {
+                                p.primary()
+                            };
+                            div()
+                                .w(px(2.))
+                                .h(px(15.))
+                                .bg(cursor_color)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    })
+                    .flex_1()
+                    .w_full()
+                    .min_h_0(),
+                )
                 .into_any_element()
         };
 
@@ -1503,18 +1790,24 @@ pub fn progress_view(
             .gap(px(10.))
             .rounded(px(RADIUS_MD))
             .border_1()
-            .border_color(p.border())
+            .border_color(if stream.truncated {
+                p.warning()
+            } else {
+                p.border()
+            })
             .bg(p.card())
             .p(px(14.))
             .child(head)
-            .child(
-                div()
-                    .id("stream-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(content),
-            )
+            .child(scroll_body)
+            .when(show_jump_to_latest, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .child(jump_to_latest_button(this, ui, "stream-jump-to-latest", cx)),
+                )
+            })
             .into_any_element();
     }
 
@@ -2174,7 +2467,12 @@ pub fn pop_apply_with_shift(
         Pop::Model => {
             let profile_id = this.st.read(cx).profiles.get(index).map(|p| p.id.clone());
             if let Some(pid) = profile_id {
-                this.enhance_with_profile(pid, cx);
+                this.st.update(cx, |s, cx| {
+                    s.set_active_profile_override(Some(pid.clone()), cx)
+                });
+                if shift {
+                    this.enhance_with_profile(pid, cx);
+                }
                 this.close_pop(window, cx);
             } else {
                 this.close_pop(window, cx);
@@ -2746,6 +3044,26 @@ pub fn quick_prompts_popover(
         .into_any_element()
 }
 
+fn format_budget_ktokens(used_chars: usize, budget_chars: usize) -> (String, String) {
+    let used = used_chars.div_ceil(4) as f64 / 1000.0;
+    let budget = (budget_chars / 4) as f64 / 1000.0;
+    (format!("{used:.2}"), format!("{budget:.2}"))
+}
+
+pub fn format_ctx_budget(l: L, used_chars: usize, budget_chars: usize) -> String {
+    let (used, budget) = format_budget_ktokens(used_chars, budget_chars);
+    l.f("ui.ctx_budget", &[("used", &used), ("budget", &budget)])
+}
+
+pub fn format_ctx_budget_chars(l: L, used_chars: usize, budget_chars: usize) -> String {
+    let (used, budget) = format_budget_ktokens(used_chars, budget_chars);
+    let chars = used_chars.to_string();
+    l.f(
+        "ui.ctx_budget_chars",
+        &[("used", &used), ("budget", &budget), ("chars", &chars)],
+    )
+}
+
 pub fn level_popover(
     this: &PromptLens,
     ui: &Ui,
@@ -2755,15 +3073,7 @@ pub fn level_popover(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let used = s.context_chars().div_ceil(4) as f64 / 1000.0;
-    let budget = (s.level.budget() / 4) as f64 / 1000.0;
-    let budget_text = ui.l.f(
-        "ui.ctx_budget",
-        &[
-            ("used", &format!("{used:.2}")),
-            ("budget", &format!("{budget:.2}")),
-        ],
-    );
+    let budget_text = format_ctx_budget(ui.l, s.context_chars(), s.level.budget());
     let checklist: [(&str, Level); 7] = [
         ("ui.ctx_basic", Level::Basic),
         ("ui.ctx_item_rules", Level::PROJECT_FILES),
@@ -3178,27 +3488,28 @@ enum PopoverFocusItem {
     Key(String),
 }
 
+#[derive(Default)]
+struct PopoverFocusQueries<'a> {
+    project_filter: &'a str,
+    pin_file_query: &'a str,
+    quick_search: &'a str,
+    quick_pop_scope: QuickScopeFilter,
+    style_query: &'a str,
+}
+
 fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
     !filter.trim().is_empty() && entries_empty
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure helper computes popover focus order from filter inputs without needing PromptLens"
-)]
 fn popover_focus_items(
     pop: Pop,
     ui: &Ui,
     s: &AppState,
-    project_filter: &str,
-    pin_file_query: &str,
-    quick_search: &str,
-    quick_pop_scope: QuickScopeFilter,
-    style_query: &str,
+    queries: PopoverFocusQueries<'_>,
 ) -> Vec<PopoverFocusItem> {
     match pop {
         Pop::Projects => {
-            let entries = project_entries(s, project_filter);
+            let entries = project_entries(s, queries.project_filter);
             let mut items = Vec::with_capacity(entries.len() * 2 + 3);
             items.push(PopoverFocusItem::ProjectFilter);
             for pr in entries
@@ -3215,7 +3526,7 @@ fn popover_focus_items(
         }
         Pop::PinFile => {
             let pinned_count = s.active_project_filters().always_include.len();
-            let entry_count = pin_file_entries(s, pin_file_query).len();
+            let entry_count = pin_file_entries(s, queries.pin_file_query).len();
             let mut items = Vec::with_capacity(1 + pinned_count + entry_count);
             items.push(PopoverFocusItem::PinFileQuery);
             for i in 0..pinned_count {
@@ -3231,8 +3542,8 @@ fn popover_focus_items(
             let matches = search_quick_prompts(
                 &s.quick_lib,
                 project_key.as_deref(),
-                quick_pop_scope,
-                quick_search,
+                queries.quick_pop_scope,
+                queries.quick_search,
             );
             let mut items = Vec::with_capacity(matches.len() + 4);
             items.push(PopoverFocusItem::QuickSearch);
@@ -3262,7 +3573,7 @@ fn popover_focus_items(
                 "pop-model-configure".into(),
             )))
             .collect(),
-        Pop::Style => (0..matching_styles(ui, s, style_query).len())
+        Pop::Style => (0..matching_styles(ui, s, queries.style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
             .collect(),
         other => (0..menu_items(ui, s, other).len())
@@ -3449,11 +3760,33 @@ pub fn model_popover(
         .max_h(px(max_height))
         .flex()
         .flex_col()
-        .child(popover_header(
-            ui,
-            ui.l.t("ui.switch_model_title"),
-            Some(ui.kbd("Esc").into_any_element()),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(p.border())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            ui.label(ui.l.t("ui.switch_model_title"))
+                                .text_color(p.text()),
+                        )
+                        .child(
+                            ui.micro(ui.l.t("ui.switch_model_subtitle"))
+                                .text_color(p.muted()),
+                        ),
+                )
+                .child(ui.kbd("Esc")),
+        )
         .child(
             div()
                 .id("model-pop-scroll")
@@ -3576,7 +3909,12 @@ pub fn overlay(
                     None,
                 )
             }
-            (Mode::Floating, Pop::Model) => (Some(160.), None, None, Some(52.)),
+            (Mode::Floating, Pop::Model) => (
+                Some(if s.has_visible_result() { 112. } else { 14. }),
+                None,
+                None,
+                Some(52.),
+            ),
             (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
             (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
@@ -3665,11 +4003,13 @@ pub fn overlay(
         pop,
         ui,
         s,
-        &project_filter_text,
-        &pin_file_query_text,
-        &quick_search_text,
-        this.quick_pop_scope,
-        &this.style_query,
+        PopoverFocusQueries {
+            project_filter: &project_filter_text,
+            pin_file_query: &pin_file_query_text,
+            quick_search: &quick_search_text,
+            quick_pop_scope: this.quick_pop_scope,
+            style_query: &this.style_query,
+        },
     )
     .into_iter()
     .map(|item| match item {
@@ -3808,16 +4148,7 @@ mod tests {
         ];
 
         assert_eq!(
-            popover_focus_items(
-                Pop::Projects,
-                &ui,
-                &s,
-                "",
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::Projects, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj:pin-1".into()),
@@ -3834,11 +4165,10 @@ mod tests {
                 Pop::Projects,
                 &ui,
                 &s,
-                "no-such-project",
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
+                PopoverFocusQueries {
+                    project_filter: "no-such-project",
+                    ..Default::default()
+                },
             ),
             vec![
                 PopoverFocusItem::ProjectFilter,
@@ -3854,7 +4184,7 @@ mod tests {
         let mut s = AppState::new();
 
         assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
             vec![PopoverFocusItem::PinFileQuery]
         );
 
@@ -3866,10 +4196,20 @@ mod tests {
                 ..Default::default()
             },
         );
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+            ]
+        );
+
         s.project_files = vec!["Cargo.toml".into(), "src/main.rs".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::PinFileQuery,
                 PopoverFocusItem::Key("pop-unpin:0".into()),
@@ -3884,11 +4224,10 @@ mod tests {
                 Pop::PinFile,
                 &ui,
                 &s,
-                "",
-                "custom/*.md",
-                "",
-                QuickScopeFilter::All,
-                ""
+                PopoverFocusQueries {
+                    pin_file_query: "custom/*.md",
+                    ..Default::default()
+                },
             ),
             vec![
                 PopoverFocusItem::PinFileQuery,
@@ -3919,19 +4258,19 @@ mod tests {
         s.history_models = vec!["claude-sonnet".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::Level, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Level, &ui, &s, PopoverFocusQueries::default()),
             (0..5)
                 .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Skills, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Skills, &ui, &s, PopoverFocusQueries::default()),
             (0..skill_entries(&ui, &s).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Cli, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Cli, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-cli:0".into()),
                 PopoverFocusItem::Key("pop-cli:1".into()),
@@ -3939,7 +4278,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Model, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Model, &ui, &s, PopoverFocusQueries::default()),
             s.profiles
                 .iter()
                 .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
@@ -3953,11 +4292,10 @@ mod tests {
                 Pop::QuickPrompts,
                 &ui,
                 &s,
-                "",
-                "",
-                "zzz-no-match",
-                QuickScopeFilter::All,
-                ""
+                PopoverFocusQueries {
+                    quick_search: "zzz-no-match",
+                    ..Default::default()
+                },
             ),
             vec![
                 PopoverFocusItem::QuickSearch,
@@ -3971,16 +4309,15 @@ mod tests {
                 Pop::Style,
                 &ui,
                 &s,
-                "",
-                "",
-                "",
-                QuickScopeFilter::All,
-                "zzz-no-match"
+                PopoverFocusQueries {
+                    style_query: "zzz-no-match",
+                    ..Default::default()
+                },
             ),
             Vec::<PopoverFocusItem>::new()
         );
         assert_eq!(
-            popover_focus_items(Pop::Output, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Output, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
@@ -3988,47 +4325,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(
-                Pop::Structure,
-                &ui,
-                &s,
-                "",
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::Structure, &ui, &s, PopoverFocusQueries::default()),
             (0..menu_items(&ui, &s, Pop::Structure).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(
-                Pop::HistoryProject,
-                &ui,
-                &s,
-                "",
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::HistoryProject, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
             ]
         );
         assert_eq!(
-            popover_focus_items(
-                Pop::HistoryModel,
-                &ui,
-                &s,
-                "",
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::HistoryModel, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
