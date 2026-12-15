@@ -1820,9 +1820,9 @@ pub fn truncation_banner(
         div()
             .flex()
             .flex_wrap()
-            .flex_none()
             .items_center()
             .justify_between()
+            .flex_none()
             .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
@@ -1858,9 +1858,9 @@ pub fn truncation_banner(
                 div()
                     .flex()
                     .flex_wrap()
-                    .flex_none()
                     .items_center()
                     .gap(px(6.))
+                    .flex_none()
                     .child(
                         ui.btn_primary(
                             "trunc-continue",

@@ -635,6 +635,7 @@ struct EnhanceRun {
     generation: u64,
     cancel: CancellationToken,
     prompt: String,
+    /// Texto exibido/registrado como original (difere de `prompt` ao continuar uma resposta truncada).
     original_prompt: String,
     profile_override: Option<String>,
     prior_result: Option<String>,
