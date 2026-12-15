@@ -6653,10 +6653,13 @@ mod tests {
         assert_eq!(state.history_count, 1);
         assert_eq!(state.history_match_count, 1);
         assert!(state.history_filters_dirty);
-        let remaining = h.search(&Query::default()).unwrap();
+        let remaining = h.search_summaries(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, new_id);
-        assert_eq!(remaining[0].original, "new prompt during undo window");
+        assert_eq!(
+            h.get(new_id).unwrap().original,
+            "new prompt during undo window"
+        );
     }
 
     #[test]
@@ -7934,7 +7937,7 @@ mod tests {
             crate::cache::await_history_clear_flushes(&mut cx).await;
 
             let h = backend_check.storage.history().unwrap();
-            let remaining = h.search(&Query::default()).unwrap();
+            let remaining = h.search_summaries(&Query::default()).unwrap();
             assert_eq!(remaining.len(), 1);
             assert_eq!(remaining[0].id, id_c);
             cx.update(|cx| {

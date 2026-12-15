@@ -872,10 +872,10 @@ mod tests {
             4
         );
         assert_eq!(h.count().unwrap(), 1);
-        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [newer]);
+        assert_eq!(ids(&h.search_summaries(&Query::default()).unwrap()), [newer]);
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("unfiltered".into()),
                     ..Default::default()
                 })
@@ -900,11 +900,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 2);
-        assert_eq!(ids(&h.search(&q).unwrap()), [newer]);
+        assert_eq!(ids(&h.search_summaries(&q).unwrap()), [newer]);
         assert_eq!(h.count().unwrap(), 3);
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("newer".into()),
                     ..Default::default()
                 })
@@ -930,7 +930,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 2);
-        assert_eq!(ids(&h.search(&q).unwrap()), [newer]);
+        assert_eq!(ids(&h.search_summaries(&q).unwrap()), [newer]);
         assert_eq!(h.count().unwrap(), 3);
         assert!(fts_integrity_ok(&h).unwrap());
 
