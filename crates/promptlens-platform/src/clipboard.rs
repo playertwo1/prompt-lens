@@ -1,8 +1,14 @@
 //! Portable multi-format clipboard snapshot types, format classification, byte-budget policy,
 //! and sequence-number restore guards (testable on any OS).
 
-/// Maximum total byte budget across all formats captured in a single [`ClipboardSnapshot`] (32 MiB).
+/// Maximum total byte budget across all formats captured in a single [`ClipboardSnapshot`] (32 MiB),
+/// used for paste-back clipboard preservation.
 pub const CLIPBOARD_SNAPSHOT_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum total byte budget for open-path `Ctrl+C` selection capture snapshots (2 MiB).
+/// Payloads above this ceiling skip destructive `Ctrl+C` fallback to stay within the floating bar
+/// open latency budget while keeping the user's clipboard untouched.
+pub const CLIPBOARD_OPEN_CAPTURE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 // Standard Win32 clipboard format IDs (from WinUser.h).
 pub const CF_TEXT: u32 = 1;
@@ -342,6 +348,27 @@ mod tests {
             builder.finish(),
             SnapshotCapture::Captured(ClipboardSnapshot::empty())
         );
+    }
+
+    #[test]
+    fn open_path_byte_limit_rejects_large_payload_while_paste_back_retains_32mib() {
+        let payload_len = CLIPBOARD_OPEN_CAPTURE_MAX_BYTES + 1;
+
+        let mut open_builder = ClipboardSnapshotBuilder::new(CLIPBOARD_OPEN_CAPTURE_MAX_BYTES);
+        assert!(!open_builder.can_fit(payload_len));
+        assert!(!open_builder.push_entry(CF_DIB, vec![0xAB; payload_len]));
+        assert_eq!(
+            open_builder.finish(),
+            SnapshotCapture::Unsafe(SnapshotSkipReason::BudgetExceeded)
+        );
+
+        let mut paste_back_builder = ClipboardSnapshotBuilder::new(CLIPBOARD_SNAPSHOT_MAX_BYTES);
+        assert!(paste_back_builder.can_fit(payload_len));
+        assert!(paste_back_builder.push_entry(CF_DIB, vec![0xAB; payload_len]));
+        let SnapshotCapture::Captured(snap) = paste_back_builder.finish() else {
+            panic!("paste-back snapshot should retain the 32 MiB budget");
+        };
+        assert_eq!(snap.total_bytes(), payload_len);
     }
 
     #[test]
