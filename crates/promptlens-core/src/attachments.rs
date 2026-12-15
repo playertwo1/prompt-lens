@@ -10,6 +10,7 @@ use crate::storage::{Storage, new_id};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const MAX_IMAGES: usize = 4;
@@ -113,6 +114,44 @@ fn looks_like_image_name(name: &str) -> bool {
 fn is_text(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(8192)];
     !head.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// Lê no máximo `max_bytes + 1` bytes de um leitor, rejeitando payloads acima do limite sem
+/// alocar memória sem teto.
+fn read_bounded_reader<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>, AttachmentError> {
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::new();
+    reader.take(cap as u64).read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(AttachmentError::TooLarge {
+            limit: max_bytes,
+            actual: buf.len(),
+        });
+    }
+    Ok(buf)
+}
+
+/// Lê um arquivo de anexo do disco de forma limitada: verifica o tamanho nos metadados antes de
+/// abrir/ler e limita a leitura a `MAX_ATTACHMENT_BYTES + 1` bytes para que arquivos grandes,
+/// links simbólicos ou arquivos em crescimento nunca aloquem memória sem limite.
+pub fn read_attachment_file(path: &Path) -> Result<Vec<u8>, AttachmentError> {
+    let meta = std::fs::metadata(path)?;
+    if meta.len() > MAX_ATTACHMENT_BYTES as u64 {
+        return Err(AttachmentError::TooLarge {
+            limit: MAX_ATTACHMENT_BYTES,
+            actual: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+        });
+    }
+    let file = std::fs::File::open(path)?;
+    if let Ok(file_meta) = file.metadata()
+        && file_meta.len() > MAX_ATTACHMENT_BYTES as u64
+    {
+        return Err(AttachmentError::TooLarge {
+            limit: MAX_ATTACHMENT_BYTES,
+            actual: usize::try_from(file_meta.len()).unwrap_or(usize::MAX),
+        });
+    }
+    read_bounded_reader(file, MAX_ATTACHMENT_BYTES)
 }
 
 /// Valida tamanho e tipo de um anexo (sem gravar nada).
@@ -392,16 +431,26 @@ impl AttachmentStore {
         &self,
         files: &[(&str, &[u8])],
     ) -> Result<Vec<SavedAttachment>, AttachmentError> {
+        self.save_all_with_existing_images(files, 0)
+    }
+
+    /// Valida o lote inteiro considerando `existing_images` imagens já anexadas na sessão
+    /// (tamanhos, tipos e no máximo `MAX_IMAGES` imagens no total) antes de gravar qualquer
+    /// arquivo: ou grava todos, ou nenhum.
+    pub fn save_all_with_existing_images(
+        &self,
+        files: &[(&str, &[u8])],
+        existing_images: usize,
+    ) -> Result<Vec<SavedAttachment>, AttachmentError> {
         let mut kinds = Vec::with_capacity(files.len());
         for (name, bytes) in files {
             kinds.push(classify(name, bytes)?);
         }
-        if kinds
+        let incoming_images = kinds
             .iter()
             .filter(|k| matches!(k, AttachmentKind::Image(_)))
-            .count()
-            > MAX_IMAGES
-        {
+            .count();
+        if incoming_images > 0 && existing_images.saturating_add(incoming_images) > MAX_IMAGES {
             return Err(AttachmentError::TooManyImages);
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -426,7 +475,18 @@ impl AttachmentStore {
     }
 
     pub fn save(&self, name: &str, bytes: &[u8]) -> Result<SavedAttachment, AttachmentError> {
-        Ok(self.save_all(&[(name, bytes)])?.remove(0))
+        self.save_with_existing_images(name, bytes, 0)
+    }
+
+    pub fn save_with_existing_images(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        existing_images: usize,
+    ) -> Result<SavedAttachment, AttachmentError> {
+        Ok(self
+            .save_all_with_existing_images(&[(name, bytes)], existing_images)?
+            .remove(0))
     }
 
     /// Remove um anexo (só vale para arquivos dentro da pasta de anexos).
@@ -932,5 +992,119 @@ mod tests {
                 "2-worker Tokio runtime starved during 10 MB attachment redaction: peak jitter {peak:?}"
             );
         });
+    }
+
+    #[test]
+    fn bounded_reader_stops_at_max_plus_one_bytes() {
+        struct CountingReader {
+            remaining: usize,
+            bytes_read: usize,
+        }
+
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(self.remaining);
+                buf[..n].fill(b'a');
+                self.remaining -= n;
+                self.bytes_read += n;
+                Ok(n)
+            }
+        }
+
+        let mut oversized = CountingReader {
+            remaining: MAX_ATTACHMENT_BYTES * 5,
+            bytes_read: 0,
+        };
+        let err = read_bounded_reader(&mut oversized, MAX_ATTACHMENT_BYTES).unwrap_err();
+        assert!(matches!(
+            err,
+            AttachmentError::TooLarge {
+                limit: MAX_ATTACHMENT_BYTES,
+                actual,
+            } if actual == MAX_ATTACHMENT_BYTES + 1
+        ));
+        assert_eq!(
+            oversized.bytes_read,
+            MAX_ATTACHMENT_BYTES + 1,
+            "bounded reader must never read past MAX_ATTACHMENT_BYTES + 1"
+        );
+
+        let mut exact = CountingReader {
+            remaining: MAX_ATTACHMENT_BYTES,
+            bytes_read: 0,
+        };
+        let ok = read_bounded_reader(&mut exact, MAX_ATTACHMENT_BYTES).unwrap();
+        assert_eq!(ok.len(), MAX_ATTACHMENT_BYTES);
+        assert_eq!(exact.bytes_read, MAX_ATTACHMENT_BYTES);
+    }
+
+    #[test]
+    fn read_attachment_file_rejects_oversized_file_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let oversized_path = dir.path().join("huge.log");
+        let file = std::fs::File::create(&oversized_path).unwrap();
+        file.set_len((MAX_ATTACHMENT_BYTES + 1) as u64).unwrap();
+        drop(file);
+
+        let err = read_attachment_file(&oversized_path).unwrap_err();
+        assert!(matches!(
+            err,
+            AttachmentError::TooLarge {
+                limit: MAX_ATTACHMENT_BYTES,
+                actual,
+            } if actual == MAX_ATTACHMENT_BYTES + 1
+        ));
+
+        let ok_path = dir.path().join("small.txt");
+        std::fs::write(&ok_path, b"hello bounded world").unwrap();
+        assert_eq!(
+            read_attachment_file(&ok_path).unwrap(),
+            b"hello bounded world"
+        );
+    }
+
+    #[test]
+    fn save_all_with_existing_images_enforces_cumulative_cap_and_writes_zero_files_on_reject() {
+        let (_d, s) = store();
+
+        // Save an initial batch of 3 images.
+        let initial: Vec<(&str, &[u8])> = vec![("1.png", PNG), ("2.jpg", JPEG), ("3.gif", GIF)];
+        let saved = s.save_all_with_existing_images(&initial, 0).unwrap();
+        assert_eq!(saved.len(), 3);
+        let before = std::fs::read_dir(s.dir()).unwrap().count();
+        assert_eq!(before, 3);
+
+        // Adding 2 more images (plus a text file) exceeds MAX_IMAGES (3 + 2 > 4): writes zero files.
+        let overflow: Vec<(&str, &[u8])> =
+            vec![("notes.txt", b"hello"), ("4.webp", WEBP), ("5.png", PNG)];
+        assert!(matches!(
+            s.save_all_with_existing_images(&overflow, 3),
+            Err(AttachmentError::TooManyImages)
+        ));
+        assert_eq!(
+            std::fs::read_dir(s.dir()).unwrap().count(),
+            before,
+            "rejected batch must write zero files"
+        );
+
+        // Adding 1 more image reaches MAX_IMAGES (3 + 1 == 4): succeeds.
+        let fourth = s.save_with_existing_images("4.webp", WEBP, 3).unwrap();
+        assert!(fourth.is_image());
+        assert_eq!(std::fs::read_dir(s.dir()).unwrap().count(), 4);
+
+        // At MAX_IMAGES (4), adding another image fails and writes nothing.
+        assert!(matches!(
+            s.save_with_existing_images("5.png", PNG, 4),
+            Err(AttachmentError::TooManyImages)
+        ));
+        assert_eq!(std::fs::read_dir(s.dir()).unwrap().count(), 4);
+
+        // At MAX_IMAGES (4), adding a text file still succeeds.
+        let text = s
+            .save_with_existing_images("notes.txt", b"still allowed", 4)
+            .unwrap();
+        assert!(!text.is_image());
+        assert_eq!(std::fs::read_dir(s.dir()).unwrap().count(), 5);
     }
 }
