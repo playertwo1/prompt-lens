@@ -709,7 +709,7 @@ pub struct AppState {
     pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
-    enhance_gen: u64,
+    pub(crate) enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
