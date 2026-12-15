@@ -2,19 +2,92 @@
 //! com editor markdown.
 
 use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input_state};
-use crate::state::{AppState, RulesTab};
-use crate::theme::{RADIUS_MD, TEXT_MICRO};
+use crate::state::{AppState, QuickSel, RulesTab};
+use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::editor_action_buttons;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, Point, Styled, Window, div,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, PathPromptOptions, Point, Styled,
+    Window, div,
     prelude::*, px,
 };
 use gpui_component::input::Textarea;
-use promptlens_core::rules::{Rule, Structure, built_in_structures, project_scope};
+use promptlens_core::prompts::{Style, SystemPromptInput, build_system_prompt};
+use promptlens_core::rules::{
+    MAX_STRUCTURES, Rule, Structure, applicable_rules, built_in_structures, find_structure,
+    project_scope,
+};
 
 fn is_built_in(id: &str) -> bool {
     built_in_structures().iter().any(|s| s.id == id)
+}
+
+/// Monta o estado inicial do editor ao duplicar uma estrutura (sem `id`, com sufixo localizado).
+pub(crate) fn cloned_structure_prefill(
+    lang: crate::i18n::Lang,
+    structure: &Structure,
+) -> (String, String, StructEdit) {
+    let base_label = crate::views::shared::structure_label(lang, &structure.id, &structure.label);
+    let suffix = crate::i18n::tx(lang, "rules.copy_suffix");
+    let label = format!("{} {}", base_label.trim(), suffix);
+    let sections = structure.sections.join("\n");
+    let edit = StructEdit {
+        id: None,
+        label_error: None,
+        sections_error: None,
+        initial_label: label.clone(),
+        initial_sections: sections.clone(),
+    };
+    (label, sections, edit)
+}
+
+/// Dados síncronos da pré-visualização do prompt de sistema na aba Regras & Estruturas.
+pub(crate) struct PromptPreview {
+    pub prompt: String,
+    pub structure_id: Option<String>,
+    pub structure_label: Option<String>,
+    pub style: Style,
+    pub active_rules_count: usize,
+    pub project_name: Option<String>,
+}
+
+/// Monta o prompt de sistema de forma 100% síncrona e sem I/O de disco, git ou rede.
+pub(crate) fn build_rules_prompt_preview(s: &AppState) -> PromptPreview {
+    let structure = match &s.quick {
+        QuickSel::Structure(id) => find_structure(id, &s.structures),
+        QuickSel::Auto => s
+            .settings
+            .structure_id
+            .as_deref()
+            .and_then(|id| find_structure(id, &s.structures)),
+        QuickSel::Style(_) => None,
+    };
+    let style = match &s.quick {
+        QuickSel::Style(st) => *st,
+        _ => Style::parse(&s.settings.style).unwrap_or(Style::Balanced),
+    };
+    let workspace_name = s.project.as_ref().map_or("", |p| p.name.as_str());
+    let project_key = s.project_key();
+    let rules = applicable_rules(&s.rules, workspace_name, project_key.as_deref());
+    let prompt = build_system_prompt(&SystemPromptInput {
+        style,
+        structure: structure.as_ref(),
+        agent: s.settings.agent.as_deref(),
+        active_command: None,
+        has_skills_catalog: false,
+        language: &s.settings.output_language,
+        request_for_lang: "",
+        custom: &s.settings.custom_instructions,
+        rules: &rules,
+    });
+    PromptPreview {
+        prompt,
+        structure_id: structure.as_ref().map(|st| st.id.clone()),
+        structure_label: structure.as_ref().map(|st| st.label.clone()),
+        style,
+        active_rules_count: rules.len(),
+        project_name: s.project.as_ref().map(|p| p.name.clone()),
+    }
 }
 
 impl PromptLens {
@@ -140,6 +213,44 @@ impl PromptLens {
         cx.notify();
     }
 
+    pub fn clone_structure(
+        &mut self,
+        structure: &Structure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.st.read(cx).structures.len() >= MAX_STRUCTURES {
+            let msg = self.st.read(cx).l().f(
+                "rules.struct_limit_reached",
+                &[("max", &MAX_STRUCTURES.to_string())],
+            );
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return;
+        }
+        if !self.confirm_discard_if_dirty(
+            self.is_struct_edit_dirty(cx),
+            "discard-struct-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
+            return;
+        }
+        let lang = self.st.read(cx).lang;
+        let (label, sections, edit) = cloned_structure_prefill(lang, structure);
+        self.struct_edit = Some(edit);
+        self.inp
+            .struct_label
+            .update(cx, |i, cx| i.set_value(label, window, cx));
+        self.inp
+            .struct_sections
+            .update(cx, |i, cx| i.set_value(sections, window, cx));
+        self.inp
+            .struct_label
+            .update(cx, |i, cx| i.focus(window, cx));
+        self.rules_scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
     pub fn cancel_struct_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dirty = self.is_struct_edit_dirty(cx);
         self.cancel_inline_edit(
@@ -189,6 +300,15 @@ impl PromptLens {
                     .update(cx, |i, cx| i.focus(window, cx));
             }
             cx.notify();
+            return;
+        }
+        let creating_new = self.struct_edit.as_ref().is_some_and(|e| e.id.is_none());
+        if creating_new && self.st.read(cx).structures.len() >= MAX_STRUCTURES {
+            let msg = self.st.read(cx).l().f(
+                "rules.struct_limit_reached",
+                &[("max", &MAX_STRUCTURES.to_string())],
+            );
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             return;
         }
         let Some(edit) = self.struct_edit.take() else {
@@ -274,36 +394,77 @@ impl PromptLens {
 }
 
 fn tabs(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
+    let p = ui.p;
+    let preview_on = this.show_prompt_preview;
     div()
         .flex()
-        .gap(px(8.))
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
         .child(
-            ui.pill(
-                "tab-rules",
-                ui.l.t("rules.tab_rules"),
-                s.rules_tab == RulesTab::Rules,
-                this.focus.get("tab-rules", cx),
-            )
-            .on_activate(cx, |this, _w, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.rules_tab = RulesTab::Rules;
-                    cx.notify();
-                })
-            }),
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    ui.pill(
+                        "tab-rules",
+                        ui.l.t("rules.tab_rules"),
+                        s.rules_tab == RulesTab::Rules,
+                        this.focus.get("tab-rules", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.rules_tab = RulesTab::Rules;
+                            cx.notify();
+                        })
+                    }),
+                )
+                .child(
+                    ui.pill(
+                        "tab-structs",
+                        ui.l.t("rules.tab_structures"),
+                        s.rules_tab == RulesTab::Structures,
+                        this.focus.get("tab-structs", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.rules_tab = RulesTab::Structures;
+                            cx.notify();
+                        })
+                    }),
+                ),
         )
         .child(
-            ui.pill(
-                "tab-structs",
-                ui.l.t("rules.tab_structures"),
-                s.rules_tab == RulesTab::Structures,
-                this.focus.get("tab-structs", cx),
-            )
-            .on_activate(cx, |this, _w, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.rules_tab = RulesTab::Structures;
-                    cx.notify();
+            div()
+                .id("rules-preview-toggle")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(TEXT_SMALL))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .when(preview_on, |d| {
+                    d.bg(p.primary_tint())
+                        .border_color(p.primary())
+                        .text_color(p.primary())
                 })
-            }),
+                .when(!preview_on, |d| {
+                    d.bg(p.card())
+                        .border_color(p.border_control())
+                        .text_color(p.text2())
+                        .hover(move |s| s.bg(p.hover()).text_color(p.text()))
+                })
+                .focusable_ring(this.focus.get("rules-preview-toggle", cx), p)
+                .child(ui.l.t("rules.preview_toggle"))
+                .on_activate(cx, |this, _w, cx| {
+                    this.show_prompt_preview = !this.show_prompt_preview;
+                    cx.notify();
+                }),
         )
 }
 
@@ -319,14 +480,19 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .collect();
     let editing = this.rule_edit.clone();
 
+    let count = visible.len();
     let list = ui.card().flex().flex_col().when(visible.is_empty(), |d| {
         d.child(div().p(px(16.)).child(ui.body_sm(ui.l.t("rules.empty"))))
     });
     let list = list.children(visible.into_iter().enumerate().map(|(i, rule)| {
+        let id_up = rule.id.clone();
+        let id_down = rule.id.clone();
         let id_toggle = rule.id.clone();
         let id_delete = rule.id.clone();
         let edit_rule = rule.clone();
         let scoped = !rule.scope.is_empty();
+        let can_up = i > 0;
+        let can_down = i + 1 < count;
         div()
             .flex()
             .items_center()
@@ -341,6 +507,43 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .items_center()
                     .gap(px(10.))
                     .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                ui.icon_btn(
+                                    ("rule-up", i),
+                                    "▲",
+                                    ui.l.t("ui.move_up"),
+                                    can_up,
+                                    this.focus.get(format!("rule-up:{}", rule.id), cx),
+                                )
+                                .when(can_up, |d| {
+                                    d.on_activate(cx, move |this, _w, cx| {
+                                        let id = id_up.clone();
+                                        this.st.update(cx, |s, cx| s.move_rule(&id, -1, cx));
+                                    })
+                                }),
+                            )
+                            .child(
+                                ui.icon_btn(
+                                    ("rule-down", i),
+                                    "▼",
+                                    ui.l.t("ui.move_down"),
+                                    can_down,
+                                    this.focus.get(format!("rule-down:{}", rule.id), cx),
+                                )
+                                .when(can_down, |d| {
+                                    d.on_activate(cx, move |this, _w, cx| {
+                                        let id = id_down.clone();
+                                        this.st.update(cx, |s, cx| s.move_rule(&id, 1, cx));
+                                    })
+                                }),
+                            ),
+                    )
                     .child(
                         ui.toggle(
                             ("rule-toggle", i),
@@ -543,6 +746,7 @@ fn structures_list(
             let is_default = default_id.as_deref() == Some(st.id.as_str());
             let id_default = st.id.clone();
             let id_delete = st.id.clone();
+            let clone_st = st.clone();
             let edit_st = st.clone();
             let label = crate::views::shared::structure_label(ui.l.lang(), &st.id, &st.label);
             div()
@@ -614,6 +818,16 @@ fn structures_list(
                                 ),
                             )
                         })
+                        .child(
+                            ui.btn_ghost(
+                                ("st-clone", i),
+                                ui.l.t("rules.duplicate"),
+                                this.focus.get(format!("st-clone:{}", st.id), cx),
+                            )
+                            .on_activate(cx, move |this, window, cx| {
+                                this.clone_structure(&clone_st, window, cx)
+                            }),
+                        )
                         .when(!builtin, |d| {
                             d.child(
                                 ui.btn_ghost(
@@ -734,6 +948,97 @@ fn structures_list(
         .into_any_element()
 }
 
+fn prompt_preview_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let preview = build_rules_prompt_preview(s);
+    let project_part = match &preview.project_name {
+        Some(name) => format!("{}: {name}", ui.l.t("context.project")),
+        None => ui.l.t("context.no_project").to_string(),
+    };
+    let rules_part = if preview.active_rules_count == 1 {
+        ui.l.t("rules.preview_rules_one").to_string()
+    } else {
+        ui.l.f(
+            "rules.preview_rules_many",
+            &[("count", &preview.active_rules_count.to_string())],
+        )
+    };
+    let meta = match (&preview.structure_id, &preview.structure_label) {
+        (Some(id), Some(fallback)) => {
+            let label = crate::views::shared::structure_label(ui.l.lang(), id, fallback);
+            ui.l.f(
+                "rules.preview_meta_structure",
+                &[
+                    ("project", &project_part),
+                    ("structure", &label),
+                    ("rules", &rules_part),
+                ],
+            )
+        }
+        _ => {
+            let style_label = ui.l.t(crate::views::shared::style_key(preview.style));
+            ui.l.f(
+                "rules.preview_meta_style",
+                &[
+                    ("project", &project_part),
+                    ("style", style_label.as_ref()),
+                    ("rules", &rules_part),
+                ],
+            )
+        }
+    };
+    let prompt_for_copy = preview.prompt.clone();
+    ui.card()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(14.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .min_w_0()
+                        .child(ui.title_md(ui.l.t("rules.preview_title")))
+                        .child(ui.body_sm(meta).text_color(p.muted())),
+                )
+                .child(
+                    ui.btn_ghost(
+                        "rules-preview-copy",
+                        ui.l.t("ui.copy"),
+                        this.focus.get("rules-preview-copy", cx),
+                    )
+                    .on_activate(cx, move |this, _w, cx| {
+                        this.copy_text(prompt_for_copy.clone(), cx);
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .id("rules-preview-body")
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .p(px(12.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.surface())
+                .child(ui.mono(preview.prompt, TEXT_SMALL).text_color(p.text())),
+        )
+        .into_any_element()
+}
+
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     div()
         .id("rules-scroll")
@@ -750,6 +1055,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .child(match s.rules_tab {
             RulesTab::Rules => rules_list(this, ui, s, cx),
             RulesTab::Structures => structures_list(this, ui, s, cx),
+        })
+        .when(this.show_prompt_preview, |d| {
+            d.child(prompt_preview_card(this, ui, s, cx))
         })
         .into_any_element()
 }
