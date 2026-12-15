@@ -740,9 +740,9 @@ impl ContextEngine {
             .clear();
     }
 
-    /// Remove entradas expiradas de todos os cinco caches do motor (estático, habilidades pessoais,
-    /// índice incremental de trigramas, conteúdo/redação e leitores confinados por raiz) — útil
-    /// quando o app fica ocioso na bandeja sem janelas abertas.
+    /// Remove entradas expiradas de todos os quatro caches do motor (estático, índice incremental
+    /// de trigramas, conteúdo/redação e leitores confinados por raiz) — útil quando o app fica
+    /// ocioso na bandeja sem janelas abertas.
     pub fn prune_expired(&self) -> usize {
         self.prune_older_than(STATIC_KEEP)
     }
@@ -755,15 +755,6 @@ impl ContextEngine {
             let before = cache.len();
             cache.retain(|_, (at, _)| at.elapsed() < max_age);
             removed += before - cache.len();
-        }
-        {
-            let mut map = self
-                .personal_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let before = map.len();
-            map.retain(|_, (at, _)| at.elapsed() < max_age);
-            removed += before - map.len();
         }
         {
             let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
