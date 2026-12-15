@@ -10,7 +10,7 @@ use crate::app::{
     framed_input_state,
 };
 use crate::i18n::L;
-use crate::state::{AppState, Mode, Phase, Tab};
+use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
@@ -1253,6 +1253,27 @@ impl PromptLens {
         })
         .detach();
     }
+
+    pub fn export_quick_snippets(&mut self, format: QuickExportFormat, cx: &mut Context<Self>) {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let default_name = match format {
+            QuickExportFormat::Json => "promptlens-snippets.json",
+            QuickExportFormat::Yaml => "promptlens-snippets.yaml",
+        };
+        let rx = cx.prompt_for_new_path(&home, Some(default_name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.export_quick_snippets(path, format, cx));
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2020,6 +2041,26 @@ pub fn render(
                                 this.focus.get("q-import", cx),
                             )
                             .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "q-export-json",
+                                ui.l.t("ui.quick_export_json"),
+                                this.focus.get("q-export-json", cx),
+                            )
+                            .on_activate(cx, |this, _w, cx| {
+                                this.export_quick_snippets(QuickExportFormat::Json, cx)
+                            }),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "q-export-yaml",
+                                ui.l.t("ui.quick_export_yaml"),
+                                this.focus.get("q-export-yaml", cx),
+                            )
+                            .on_activate(cx, |this, _w, cx| {
+                                this.export_quick_snippets(QuickExportFormat::Yaml, cx)
+                            }),
                         )
                         .child(
                             ui.btn_secondary(

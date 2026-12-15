@@ -209,13 +209,14 @@ pub struct RevalidationDelta {
     pub warnings: Vec<StorageLoadWarning>,
 }
 
-/// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`).
+/// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`, `project_filters`).
 /// Apenas os domínios efetivamente recarregados vêm preenchidos (`Some`).
 #[derive(Clone, Default)]
 pub struct SyncedDomains {
     pub rules: Option<Vec<Rule>>,
     pub structures: Option<Vec<Structure>>,
     pub quick: Option<QuickLibrary>,
+    pub project_filters: Option<BTreeMap<String, ProjectFilters>>,
     pub warnings: Vec<StorageLoadWarning>,
 }
 
@@ -409,7 +410,12 @@ impl Backend {
         }
     }
 
-    /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`).
+    /// Relê todos os domínios sincronizados (`rules`, `structures`, `quick`, `project_filters`).
+    pub fn synced_domains(&self) -> SyncedDomains {
+        self.synced_domains_for_scope(SyncScope::all())
+    }
+
+    /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`, `project_filters`).
     pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
         let mut warnings = Vec::new();
         let rules = scope.rules.then(|| {
@@ -436,10 +442,19 @@ impl Backend {
                 &mut warnings,
             )
         });
+        let project_filters = scope.any().then(|| {
+            self.load_store(
+                Some("project_filters.json"),
+                StorageDomain::ProjectFilters,
+                || self.storage.all_project_filters(),
+                &mut warnings,
+            )
+        });
         SyncedDomains {
             rules,
             structures,
             quick,
+            project_filters,
             warnings,
         }
     }

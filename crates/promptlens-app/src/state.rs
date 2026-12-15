@@ -40,15 +40,14 @@ use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, SLOT_COUNT, assign_slot,
-    merge_imported_library, merge_starter_pack, parse_imported_snippets, resolve_slots,
-    sanitize_library, starter_pack,
+    export_espanso_yaml, export_quick_library_json, merge_imported_library, merge_starter_pack,
+    parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, new_id,
-    normalize_project_key,
-    now_ms, sanitize_project_filters,
+    Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError, SyncScope, new_id,
+    normalize_project_key, now_ms, sanitize_project_filters, write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
@@ -699,6 +698,13 @@ impl HistoryRowMeta {
     }
 }
 
+/// Formato de exportação standalone de Quick Prompts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickExportFormat {
+    Json,
+    Yaml,
+}
+
 /// O que o botão de sync faz.
 #[derive(Debug, Clone)]
 pub enum SyncAction {
@@ -1020,6 +1026,10 @@ impl AppState {
         if let Some(quick) = domains.quick {
             self.quick_lib = quick;
         }
+        if let Some(project_filters) = domains.project_filters {
+            self.project_filters_gen += 1;
+            self.project_filters = project_filters.into_iter().collect();
+        }
         self.sync_process_cache(cx);
         let warnings: Vec<String> = domains
             .warnings
@@ -1058,7 +1068,7 @@ impl AppState {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let (saved, sync, domains, (rules_s, structures_s, quick_s)) = cx
+            let (saved, sync, domains, (rules_s, structures_s, quick_s, filters_s)) = cx
                 .background_executor()
                 .spawn(async move {
                     let saved = save(&backend);
@@ -1082,6 +1092,8 @@ impl AppState {
                             .then(|| FileStamp::read(&dir.join("structures.json"))),
                         (domain == SyncDomain::Quick || (sync.is_some() && scope.quick_prompts))
                             .then(|| FileStamp::read(&dir.join("quick.json"))),
+                        (sync.is_some() && scope.any())
+                            .then(|| FileStamp::read(&dir.join("project_filters.json"))),
                     );
                     (saved, sync, domains, stamps)
                 })
@@ -1105,6 +1117,9 @@ impl AppState {
                     if let Some(s) = quick_s {
                         stamps.quick = s;
                     }
+                    if let Some(s) = filters_s {
+                        stamps.project_filters = s;
+                    }
                 });
                 if state.synced_gen == generation
                     && let Some(domains) = domains.clone()
@@ -1125,6 +1140,9 @@ impl AppState {
                         if let Some(s) = quick_s {
                             stamps.quick = s;
                         }
+                        if let Some(s) = filters_s {
+                            stamps.project_filters = s;
+                        }
                     });
                     if let Some(domains) = domains {
                         mutate_cached_snapshot(cx, |snap| {
@@ -1136,6 +1154,9 @@ impl AppState {
                             }
                             if let Some(quick) = domains.quick {
                                 snap.quick = quick;
+                            }
+                            if let Some(project_filters) = domains.project_filters {
+                                snap.project_filters = project_filters;
                             }
                         });
                     }
@@ -1815,6 +1836,9 @@ impl AppState {
                         }
                         if let Some(quick) = domains.quick {
                             snap.quick = quick;
+                        }
+                        if let Some(project_filters) = domains.project_filters {
+                            snap.project_filters = project_filters;
                         }
                     });
                 });
@@ -3837,6 +3861,206 @@ impl AppState {
         self.persist_and_sync(SyncDomain::Rules, cx, move |b| b.storage.save_rules(rules));
     }
 
+    /// Exporta apenas as regras para um arquivo JSON em segundo plano.
+    pub fn export_rules_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        let file_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("promptlens-rules.json")
+            .to_string();
+        self.run_bg(
+            cx,
+            move |b| b.storage.export_rules_json(&path),
+            move |state, result, cx| match result {
+                Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
+                    let skipped = report.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.rules_export_all_secrets",
+                        &[("skipped", &skipped)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(report) if report.pushed == 0 => {
+                    let text = tx(lang, "ui.rules_export_empty").to_string();
+                    state.notify_user(text, cx);
+                }
+                Ok(report) if report.skipped_secrets > 0 => {
+                    let count = report.pushed.to_string();
+                    let skipped = report.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.rules_exported_skipped",
+                        &[
+                            ("count", &count),
+                            ("file", &file_label),
+                            ("skipped", &skipped),
+                        ],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(report) => {
+                    let count = report.pushed.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.rules_exported",
+                        &[("count", &count), ("file", &file_label)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Err(error) => {
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Importa apenas regras de um arquivo JSON em segundo plano.
+    pub fn import_rules_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        self.synced_gen += 1;
+        let generation = self.synced_gen;
+        self.run_bg(
+            cx,
+            move |b| {
+                let report = b.storage.import_rules_json(&path)?;
+                let domains = (report.pulled > 0).then(|| b.synced_domains());
+                Ok::<_, StorageError>((report, domains))
+            },
+            move |state, result, cx| match result {
+                Ok((report, domains)) => {
+                    if state.synced_gen == generation
+                        && let Some(domains) = domains
+                    {
+                        state.apply_synced_domains(domains, cx);
+                    }
+                    let text = if report.pulled == 0 {
+                        tx(lang, "ui.rules_import_empty").to_string()
+                    } else if report.skipped_secrets > 0 {
+                        let count = report.pulled.to_string();
+                        let skipped = report.skipped_secrets.to_string();
+                        trx(
+                            lang,
+                            "ui.rules_imported_skipped",
+                            &[("count", &count), ("skipped", &skipped)],
+                        )
+                    } else {
+                        let count = report.pulled.to_string();
+                        trx(lang, "ui.rules_imported", &[("count", &count)])
+                    };
+                    state.notify_user(text, cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Exporta apenas as estruturas personalizadas para um arquivo JSON em segundo plano.
+    pub fn export_structures_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        let file_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("promptlens-structures.json")
+            .to_string();
+        self.run_bg(
+            cx,
+            move |b| b.storage.export_structures_json(&path),
+            move |state, result, cx| match result {
+                Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
+                    let skipped = report.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.structures_export_all_secrets",
+                        &[("skipped", &skipped)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(report) if report.pushed == 0 => {
+                    let text = tx(lang, "ui.structures_export_empty").to_string();
+                    state.notify_user(text, cx);
+                }
+                Ok(report) if report.skipped_secrets > 0 => {
+                    let count = report.pushed.to_string();
+                    let skipped = report.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.structures_exported_skipped",
+                        &[
+                            ("count", &count),
+                            ("file", &file_label),
+                            ("skipped", &skipped),
+                        ],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(report) => {
+                    let count = report.pushed.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.structures_exported",
+                        &[("count", &count), ("file", &file_label)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Err(error) => {
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Importa apenas estruturas personalizadas de um arquivo JSON em segundo plano.
+    pub fn import_structures_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        self.synced_gen += 1;
+        let generation = self.synced_gen;
+        self.run_bg(
+            cx,
+            move |b| {
+                let report = b.storage.import_structures_json(&path)?;
+                let domains = (report.pulled > 0).then(|| b.synced_domains());
+                Ok::<_, StorageError>((report, domains))
+            },
+            move |state, result, cx| match result {
+                Ok((report, domains)) => {
+                    if state.synced_gen == generation
+                        && let Some(domains) = domains
+                    {
+                        state.apply_synced_domains(domains, cx);
+                    }
+                    let text = if report.pulled == 0 {
+                        tx(lang, "ui.structures_import_empty").to_string()
+                    } else if report.skipped_secrets > 0 {
+                        let count = report.pulled.to_string();
+                        let skipped = report.skipped_secrets.to_string();
+                        trx(
+                            lang,
+                            "ui.structures_imported_skipped",
+                            &[("count", &count), ("skipped", &skipped)],
+                        )
+                    } else {
+                        let count = report.pulled.to_string();
+                        trx(lang, "ui.structures_imported", &[("count", &count)])
+                    };
+                    state.notify_user(text, cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
     pub fn save_structure(
         &mut self,
         id: Option<String>,
@@ -4093,6 +4317,81 @@ impl AppState {
                 }
                 Err(error) => {
                     let text = trx(lang, "ui.quick_import_error", &[("error", &error)]);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Exporta Quick Prompts para JSON (`QuickLibrary`) ou YAML (Espanso) em segundo plano.
+    pub fn export_quick_snippets(
+        &mut self,
+        path: PathBuf,
+        format: QuickExportFormat,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang;
+        let lib = self.quick_lib.clone();
+        let file_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(match format {
+                QuickExportFormat::Json => "promptlens-snippets.json",
+                QuickExportFormat::Yaml => "promptlens-snippets.yaml",
+            })
+            .to_string();
+        self.run_bg(
+            cx,
+            move |_| {
+                let res = match format {
+                    QuickExportFormat::Json => export_quick_library_json(&lib),
+                    QuickExportFormat::Yaml => export_espanso_yaml(&lib),
+                };
+                if res.exported > 0 {
+                    write_text_atomic(&path, &res.content, Some(SecretGuardTarget::SyncFile))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok::<_, String>(res)
+            },
+            move |state, result, cx| match result {
+                Ok(res) if res.exported == 0 && res.skipped_secrets > 0 => {
+                    let skipped = res.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.quick_export_all_secrets",
+                        &[("skipped", &skipped)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(res) if res.exported == 0 => {
+                    let text = tx(lang, "ui.quick_export_empty").to_string();
+                    state.notify_user(text, cx);
+                }
+                Ok(res) if res.skipped_secrets > 0 => {
+                    let count = res.exported.to_string();
+                    let skipped = res.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.quick_exported_skipped",
+                        &[
+                            ("count", &count),
+                            ("file", &file_label),
+                            ("skipped", &skipped),
+                        ],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(res) => {
+                    let count = res.exported.to_string();
+                    let text = trx(
+                        lang,
+                        "ui.quick_exported",
+                        &[("count", &count), ("file", &file_label)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Err(error) => {
+                    let text = trx(lang, "ui.quick_export_error", &[("error", &error)]);
                     state.notify_user(text, cx);
                 }
             },
