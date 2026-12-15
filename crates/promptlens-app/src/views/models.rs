@@ -841,6 +841,16 @@ fn draft_uses_saved_secret(draft: &ProviderDraft, source: Option<KeySource>) -> 
     draft.keeps_original_preset() && source == Some(KeySource::Secret)
 }
 
+/// Erros de validação por campo do modal de provedor como chaves i18n:
+/// `(URL base, chave de API, modelo, comando, argumentos extras)`.
+type ProviderFieldErrors = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
 /// Campos obrigatórios/inválidos como chaves i18n:
 /// `(URL base, chave de API, modelo, comando, argumentos extras)`.
 #[expect(
@@ -857,13 +867,7 @@ fn validate_provider_fields(
     model: &str,
     cmd: &str,
     custom_args: &str,
-) -> (
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-) {
+) -> ProviderFieldErrors {
     let api = kind != ProviderKind::Cli;
     let trimmed_url = url.trim();
     let effective_url = if trimmed_url.is_empty() {

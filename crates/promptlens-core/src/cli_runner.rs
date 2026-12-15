@@ -1773,13 +1773,20 @@ mod tests {
         #[tokio::test]
         async fn custom_cli_passes_quoted_args_and_rejects_unsafe_cmd_shim_args() {
             let dir = tempfile::tempdir().unwrap();
-            let exe = script(dir.path(), "mytool", "more > nul\r\necho args=%~1|%~2|%~3");
+            let exe = script(
+                dir.path(),
+                "mytool",
+                "more > nul\r\necho args=[%~1][%~2][%~3]",
+            );
             let mut c = cfg(CliKind::CustomCli, exe.clone());
             c.custom_args = r#"--config "C:\Program Files\App\cfg.json" --quiet"#.into();
             let out = run_cli(&c, "S", "U", &CancellationToken::new())
                 .await
                 .unwrap();
-            assert_eq!(out, r"args=--config|C:\Program Files\App\cfg.json|--quiet");
+            assert_eq!(
+                out,
+                r"args=[--config][C:\Program Files\App\cfg.json][--quiet]"
+            );
 
             let mut bad_quote = cfg(CliKind::CustomCli, exe.clone());
             bad_quote.custom_args = r#"--config "unclosed"#.into();
