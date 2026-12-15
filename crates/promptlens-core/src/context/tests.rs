@@ -220,40 +220,6 @@ fn fit_budget_fixture_priority_order_and_tree_trim() {
 }
 
 #[test]
-fn fit_budget_fixture_terminal_keeps_newest_lines() {
-    let fx = fixture("ctx-budget-and-xml-injection");
-    let case = &fx["fitBudgetCases"][1];
-    let last = case["terminalLastLine"].as_str().unwrap();
-    let mut lines: Vec<String> = (0..case["terminalLines"].as_u64().unwrap() - 1)
-        .map(|n| format!("line {n}: {}", "·".repeat(60)))
-        .collect();
-    lines.push(last.to_string());
-    let items = vec![
-        Item::new(
-            "rules",
-            "rules",
-            "rules",
-            "r".repeat(case["rulesChars"].as_u64().unwrap() as usize),
-        ),
-        Item::new("terminal", "terminal", "Recent output", lines.join("\n")),
-    ];
-    let fitted = fit_budget(items, case["budget"].as_u64().unwrap() as usize);
-    let term = fitted
-        .iter()
-        .find(|i| i.kind == "terminal")
-        .expect("terminal mantido");
-    assert!(
-        term.content
-            .starts_with(case["expectedPrefix"].as_str().unwrap())
-    );
-    assert!(
-        term.content.ends_with(last),
-        "o terminal deve terminar na linha mais nova"
-    );
-    assert_eq!(term.note.as_deref(), Some("trimmed"));
-}
-
-#[test]
 fn fit_budget_drops_items_when_little_room_is_left() {
     let items = vec![
         Item::new("rules", "rules", "rules", "r".repeat(900)),
@@ -932,33 +898,6 @@ fn deep_selects_relevant_files_and_never_leaks_secrets() {
 }
 
 #[test]
-fn selectable_items_can_be_toggled_off() {
-    let d = sample_project();
-    let engine = ContextEngine::new();
-    let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
-    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(
-        before.items.iter().any(|i| i.id == "tree")
-            && before
-                .items
-                .iter()
-                .any(|i| i.id == "file:src/auth/session.ts")
-    );
-    req.options.exclude_ids.insert("tree".into());
-    req.options
-        .exclude_ids
-        .insert("file:src/auth/session.ts".into());
-    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(
-        !after
-            .items
-            .iter()
-            .any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts")
-    );
-    assert!(after.items.iter().any(|i| i.id == "workspace"));
-}
-
-#[test]
 fn invoked_capability_is_expanded_with_progressive_disclosure() {
     let d = sample_project();
     let b = ContextEngine::new()
@@ -1019,50 +958,49 @@ fn project_files_off_downgrades_to_basic_with_a_note() {
 }
 
 #[test]
-fn max_adds_terminal_and_other_agents_with_masking_before_slicing() {
-    let d = sample_project();
-    let mut req = request(&d.0, "fix validateSession", Level::Max);
-    req.options.now_ms = 600_000;
-    req.options.terminal = Some(TerminalInput {
-        title: "claude".into(),
-        output: format!("$ cargo test\nTOKEN={FAKE_OPENAI}\nFAIL x\n"),
-        lines: 0,
-    });
-    req.options.other_agents = Some(vec![
-        AgentSession {
-            terminal_id: "t2".into(),
-            title: Some("codex".into()),
-            agent: Some("codex".into()),
-            state: AgentState::Working,
-            state_started_at_ms: 540_000,
-            output: format!("Authorization: Bearer {FAKE_OPENAI}\nrunning\n"),
-        },
-        AgentSession {
-            terminal_id: "t3".into(),
-            title: None,
-            agent: None,
-            state: AgentState::Done,
-            state_started_at_ms: 0,
-            output: "done\n".into(),
-        },
-    ]);
-    let b = ContextEngine::new()
-        .gather(&req, &CancellationToken::new())
-        .unwrap();
-    let ids: Vec<&str> = b.items.iter().map(|i| i.id.as_str()).collect();
-    for want in ["terminal", "agents", "session:t2", "session:t3"] {
-        assert!(ids.contains(&want), "falta {want}: {ids:?}");
+fn max_level_gathers_desktop_context_with_expanded_limits() {
+    let d = TempDir::new("max_desktop_limits");
+    let block = (0..8)
+        .map(|l| {
+            format!(
+                "    let line_{l:02} = \"desktop context payload line with extra padding to exceed deep snippet limit\";\n"
+            )
+        })
+        .collect::<String>();
+    for i in 0..12 {
+        d.write(
+            &format!("src/mod_{i:02}.rs"),
+            &format!(
+                "pub fn fn_{i}() {{\n\
+                 {block}    let _ = \"validate_max_target\";\n\
+                 {block}    let _ = \"validate_max_target\";\n\
+                 {block}    let _ = \"validate_max_target\";\n\
+                 {block}}}\n"
+            ),
+        );
     }
-    let agents = b.items.iter().find(|i| i.id == "agents").unwrap();
+    for i in 0..30 {
+        d.write(
+            &format!("src/other_{i:02}.rs"),
+            &format!("pub fn other_{i}() {{\n    let _ = \"unrelated_worker\";\n}}\n"),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let req = request(&d.0, "fix validate_max_target across modules", Level::Max);
+    let b = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert_eq!(b.level, Some(Level::Max));
+    let files: Vec<&Item> = b.items.iter().filter(|i| i.kind == "file").collect();
     assert!(
-        agents
-            .content
-            .starts_with("- codex · codex · working for 1m"),
-        "{}",
-        agents.content
+        files.len() > Level::Deep.relevant_files() && files.len() <= Level::Max.relevant_files(),
+        "expected between 7 and 10 relevant files at Level::Max, got {}",
+        files.len()
     );
-    assert!(!b.to_xml().contains("sk-proj-abcdef"));
-    assert!(b.secrets_masked >= 2);
+    assert!(
+        files.iter().any(|f| f.chars > Level::Deep.snippet_chars()),
+        "Level::Max snippets should exceed Level::Deep's 1400-char limit"
+    );
+    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Max.budget());
 }
 
 #[test]
@@ -1567,7 +1505,7 @@ fn exclude_rules_cover_globs_anchors_and_folders() {
 
 #[test]
 fn trimmed_markers_fit_inside_budget() {
-    for kind in ["terminal", "file"] {
+    for kind in ["tree", "file"] {
         let items = fit_budget(
             vec![Item::new("example", kind, "label", "ç".repeat(1300))],
             1000,
@@ -3212,231 +3150,8 @@ fn mid_wave_cancellation_kills_concurrent_git_subprocesses_and_returns_cancelled
 }
 
 // ---------------------------------------------------------------------------
-// Personal skills TTL cache & precompiled scoped rule globs
+// Precompiled scoped rule globs
 // ---------------------------------------------------------------------------
-
-#[test]
-fn personal_skills_are_cached_within_ttl_and_invalidated_by_clear_cache() {
-    let proj = TempDir::new("personal_cache_proj");
-    proj.write("src/main.rs", "fn main() {}\n");
-
-    let home = TempDir::new("personal_cache_home");
-    home.write(
-        ".claude/skills/deploy/SKILL.md",
-        &format!(
-            "---\nname: deploy\ndescription: Initial deploy token {FAKE_OPENAI}\n---\nRun deploy.\n"
-        ),
-    );
-
-    let engine = ContextEngine::new();
-    let mut req = request(&proj.0, "plan release", Level::Basic);
-    req.options.allow_personal_skills = true;
-    req.options.mask_secrets = true;
-
-    ecosystem::with_test_home(Some(&home.0), || {
-        let first = engine.gather(&req, &CancellationToken::new()).unwrap();
-        let first_skill = first
-            .capabilities
-            .iter()
-            .find(|c| c.name == "deploy" && c.personal)
-            .expect("personal deploy skill discovered");
-        assert!(
-            first_skill.description.contains("Initial deploy"),
-            "got {:?}",
-            first_skill.description
-        );
-        assert!(!first_skill.description.contains(FAKE_OPENAI));
-        assert!(first.secrets_masked >= 1);
-
-        // Modify the skill on disk while the TTL cache entry is still warm.
-        home.write(
-            ".claude/skills/deploy/SKILL.md",
-            "---\nname: deploy\ndescription: Updated deploy without secrets\n---\nRun deploy v2.\n",
-        );
-
-        let second = engine.gather(&req, &CancellationToken::new()).unwrap();
-        let second_skill = second
-            .capabilities
-            .iter()
-            .find(|c| c.name == "deploy" && c.personal)
-            .expect("cached personal deploy skill");
-        assert_eq!(second_skill.description, first_skill.description);
-        assert_eq!(second.secrets_masked, first.secrets_masked);
-
-        // Clearing the cache forces a fresh home directory scan.
-        engine.clear_cache();
-        let third = engine.gather(&req, &CancellationToken::new()).unwrap();
-        let third_skill = third
-            .capabilities
-            .iter()
-            .find(|c| c.name == "deploy" && c.personal)
-            .expect("rescanned personal deploy skill");
-        assert!(
-            third_skill.description.contains("Updated deploy"),
-            "got {:?}",
-            third_skill.description
-        );
-        assert_eq!(third.secrets_masked, 0);
-    });
-}
-
-#[test]
-fn personal_skills_cache_isolates_mask_secrets_and_home_dir_keys() {
-    let proj = TempDir::new("personal_mask_proj");
-    proj.write("src/main.rs", "fn main() {}\n");
-
-    let home_a = TempDir::new("personal_mask_home_a");
-    home_a.write(
-        ".claude/skills/ops/SKILL.md",
-        &format!("---\nname: ops\ndescription: Ops key {FAKE_OPENAI}\n---\nBody.\n"),
-    );
-
-    let home_b = TempDir::new("personal_mask_home_b");
-    home_b.write(
-        ".claude/skills/other/SKILL.md",
-        "---\nname: other\ndescription: Home B skill\n---\nBody.\n",
-    );
-
-    let engine = ContextEngine::new();
-    let mut masked_req = request(&proj.0, "check ops", Level::Basic);
-    masked_req.options.allow_personal_skills = true;
-    masked_req.options.mask_secrets = true;
-
-    let mut unmasked_req = masked_req.clone();
-    unmasked_req.options.mask_secrets = false;
-
-    ecosystem::with_test_home(Some(&home_a.0), || {
-        let masked_a = engine
-            .gather(&masked_req, &CancellationToken::new())
-            .unwrap();
-        let skill_masked = masked_a
-            .capabilities
-            .iter()
-            .find(|c| c.name == "ops")
-            .expect("ops skill");
-        assert!(!skill_masked.description.contains(FAKE_OPENAI));
-        assert!(masked_a.secrets_masked >= 1);
-
-        let unmasked_a = engine
-            .gather(&unmasked_req, &CancellationToken::new())
-            .unwrap();
-        let skill_unmasked = unmasked_a
-            .capabilities
-            .iter()
-            .find(|c| c.name == "ops")
-            .expect("ops skill unmasked");
-        assert!(skill_unmasked.description.contains(FAKE_OPENAI));
-        assert_eq!(unmasked_a.secrets_masked, 0);
-
-        // Switching back to mask_secrets=true must hit the redacted cache entry and never leak.
-        let masked_again = engine
-            .gather(&masked_req, &CancellationToken::new())
-            .unwrap();
-        let skill_masked_again = masked_again
-            .capabilities
-            .iter()
-            .find(|c| c.name == "ops")
-            .expect("ops skill masked again");
-        assert!(!skill_masked_again.description.contains(FAKE_OPENAI));
-        assert_eq!(masked_again.secrets_masked, masked_a.secrets_masked);
-    });
-
-    ecosystem::with_test_home(Some(&home_b.0), || {
-        let block_b = engine
-            .gather(&masked_req, &CancellationToken::new())
-            .unwrap();
-        assert!(block_b.capabilities.iter().any(|c| c.name == "other"));
-        assert!(!block_b.capabilities.iter().any(|c| c.name == "ops"));
-    });
-
-    let cache_len = engine
-        .personal_cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .len();
-    assert_eq!(
-        cache_len, 3,
-        "expected distinct entries for (home_a, true), (home_a, false), (home_b, true)"
-    );
-}
-
-#[test]
-fn personal_skills_cache_respects_static_ttl_and_static_keep_eviction() {
-    let home_a = TempDir::new("personal_ttl_a");
-    home_a.write(
-        ".claude/skills/alpha/SKILL.md",
-        "---\nname: alpha\ndescription: Version 1\n---\nBody.\n",
-    );
-    let home_b = TempDir::new("personal_ttl_b");
-    home_b.write(
-        ".claude/skills/beta/SKILL.md",
-        "---\nname: beta\ndescription: Beta 1\n---\nBody.\n",
-    );
-
-    let engine = ContextEngine::new();
-    let cancel = CancellationToken::new();
-    let t0 = Instant::now();
-
-    let a1 = engine
-        .personal_capabilities_at(&home_a.0, true, t0, &cancel)
-        .unwrap();
-    assert_eq!(a1.capabilities[0].description, "Version 1");
-    let _b1 = engine
-        .personal_capabilities_at(&home_b.0, true, t0, &cancel)
-        .unwrap();
-
-    // Update home_a on disk.
-    home_a.write(
-        ".claude/skills/alpha/SKILL.md",
-        "---\nname: alpha\ndescription: Version 2\n---\nBody.\n",
-    );
-
-    // Still within STATIC_TTL -> cache hit.
-    let a2 = engine
-        .personal_capabilities_at(
-            &home_a.0,
-            true,
-            t0 + STATIC_TTL - Duration::from_secs(1),
-            &cancel,
-        )
-        .unwrap();
-    assert_eq!(a2.capabilities[0].description, "Version 1");
-
-    // Past STATIC_TTL -> rescan home_a, while home_b (< STATIC_KEEP) remains retained.
-    let a3 = engine
-        .personal_capabilities_at(
-            &home_a.0,
-            true,
-            t0 + STATIC_TTL + Duration::from_secs(1),
-            &cancel,
-        )
-        .unwrap();
-    assert_eq!(a3.capabilities[0].description, "Version 2");
-    assert!(
-        engine
-            .personal_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&(home_b.0.clone(), true))
-    );
-
-    // Past STATIC_KEEP -> home_b entry is evicted.
-    let _a4 = engine
-        .personal_capabilities_at(
-            &home_a.0,
-            true,
-            t0 + STATIC_KEEP + Duration::from_secs(1),
-            &cancel,
-        )
-        .unwrap();
-    assert!(
-        !engine
-            .personal_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&(home_b.0.clone(), true))
-    );
-}
 
 #[test]
 fn scoped_rules_use_precompiled_globs_ignore_invalid_and_cap_at_max_matches() {
@@ -3557,7 +3272,6 @@ fn concurrent_warm_refreshes_do_not_block_on_trigram_read_lock() {
     let mut req = request(&d.0, "fix concurrent_target_symbol", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let cancel = CancellationToken::new();
     let cold = engine.gather(&req, &cancel).unwrap();
@@ -3656,7 +3370,6 @@ fn warm_refresh_invalidates_text_cache_on_mtime_and_len_edits() {
     let mut req = request(&d.0, "inspect `src/target.rs` alpha_v1_marker", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let b1 = engine.gather(&req, &cancel).unwrap();
     let body1 = &b1
@@ -3731,7 +3444,6 @@ fn warm_refresh_rejects_cached_file_replaced_with_refused_or_escaping_symlink() 
     );
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     // Warm up caches with the regular file.
     let b1 = engine.gather(&req, &cancel).unwrap();
@@ -3787,7 +3499,6 @@ fn clear_cache_clears_trigrams_text_cache_and_readers() {
     let mut req = request(&d.0, "fix clear_cache_probe", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let _ = engine.gather(&req, &cancel).unwrap();
     assert!(!engine.cache.lock().unwrap().is_empty());
@@ -3838,7 +3549,6 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
     let mut req = request(&d.0, "fix cancel_probe_common", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let ok_cancel = CancellationToken::new();
     let st = build_static_for_test(&d.0, &req.options, &ok_cancel);
@@ -3887,5 +3597,53 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
             &cancelled
         )
         .is_err()
+    );
+}
+
+#[test]
+fn as_material_neutralizes_structural_tags_and_preserves_other_angles() {
+    assert_eq!(
+        format::as_material("<item>a</item>"),
+        "&lt;item>a&lt;/item>"
+    );
+    assert_eq!(
+        format::as_material("<Item kind=\"x\">mixed</ITEM> <PROJECT_CONTEXT></ReQuEsT>"),
+        "&lt;Item kind=\"x\">mixed&lt;/ITEM> &lt;PROJECT_CONTEXT>&lt;/ReQuEsT>"
+    );
+    assert_eq!(format::as_material("<item<item>"), "&lt;item&lt;item>");
+    assert_eq!(
+        format::as_material("<item_extra> <request2> <project_context_v2>"),
+        "<item_extra> <request2> <project_context_v2>"
+    );
+    assert_eq!(
+        format::as_material("fn f<T>(x: Vec<T>) -> <div>"),
+        "fn f<T>(x: Vec<T>) -> <div>"
+    );
+}
+
+#[test]
+fn detect_stack_makefile_targets_handle_assignments_double_colon_dots_crlf_and_eof() {
+    let d = TempDir::new("stack_make_targets");
+    d.write(
+        "Makefile",
+        concat!(
+            "CC:=gcc\r\n",
+            "CFLAGS := -O2\r\n",
+            ".PHONY: all build test\r\n",
+            ".DEFAULT_GOAL: build\r\n",
+            "all:: build test\r\n",
+            "build:\r\n",
+            "\tcargo build\r\n",
+            "test:\n",
+            "fmt:\n",
+            "lint:",
+        ),
+    );
+
+    let known = vec!["Makefile".to_string()];
+    let stack = stack::detect_stack_with_mask(&d.0, &known, &[], false);
+    assert_eq!(
+        stack.text.as_deref(),
+        Some("Makefile targets: all, build, test, fmt, lint")
     );
 }

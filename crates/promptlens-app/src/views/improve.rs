@@ -541,26 +541,18 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child(if busy {
-                    ui.btn_secondary(
-                        "improve-cancel",
-                        ui.l.t("improve.cancel"),
-                        this.focus.get("improve-cancel", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-                    })
-                    .into_any_element()
-                } else {
-                    ui.btn_primary(
+                .child(
+                    ui.btn_primary_state(
                         "improve",
                         ui.l.t("ui.improve"),
                         Some("Enter"),
+                        !busy,
                         this.focus.get("improve", cx),
                     )
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
-                    .into_any_element()
-                }),
+                    .when(!busy, |b| {
+                        b.on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    }),
+                ),
         )
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))
@@ -592,7 +584,7 @@ fn right_column(
             .flex_1()
             .min_h_0()
             .gap(px(8.))
-            .children(truncation_banner(ui, s))
+            .children(truncation_banner(this, ui, s, cx))
             .children(dropped_attachments_banner(this, ui, s, cx))
             .children(secrets_banner(this, ui, s, cx))
             .children(fallback_log(ui, s))

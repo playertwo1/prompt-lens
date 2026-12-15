@@ -4,12 +4,12 @@
 
 use super::files::read_text;
 use super::secrets::{RedactionEntry, redact_secrets_with_entries};
-use fancy_regex::Regex;
+use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
 
 static MAKE_TARGET: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^([A-Za-z0-9_.-]+):(?!=)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?m)^([A-Za-z0-9_.-]+):(?:[^=]|$)").unwrap());
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -212,7 +212,6 @@ pub(super) fn detect_stack_with_mask(
         if let Some(text) = read_text(root, file, 300_000) {
             let targets: Vec<String> = MAKE_TARGET
                 .captures_iter(&text)
-                .flatten()
                 .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
                 .filter(|t| !t.starts_with('.'))
                 .take(25)
