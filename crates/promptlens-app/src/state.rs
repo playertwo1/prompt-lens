@@ -7942,6 +7942,7 @@ mod tests {
             project: Some("c:/work/app".into()),
             model: "gpt-4o".into(),
             original_preview: "app prompt".into(),
+            pinned: false,
         };
         let api_row = EntrySummary {
             id: 2,
@@ -7949,6 +7950,7 @@ mod tests {
             project: Some("c:/work/api".into()),
             model: "claude-sonnet-4".into(),
             original_preview: "api prompt".into(),
+            pinned: false,
         };
         state.history_project = Some("c:/work/app".into());
         state.replace_history_page(vec![app_row.clone()], false);
@@ -7973,6 +7975,7 @@ mod tests {
             original: "app prompt".into(),
             enhanced: "App prompt.".into(),
             duration_ms: 10,
+            pinned: false,
         });
 
         let effects = state.apply_committed_history_clear(&pending, 1, 1);
@@ -7997,6 +8000,7 @@ mod tests {
                 project: Some("c:/work/a".into()),
                 model: "gpt-4o".into(),
                 original_preview: "first".into(),
+                pinned: false,
             },
             EntrySummary {
                 id: 20,
@@ -8004,6 +8008,7 @@ mod tests {
                 project: Some("c:/work/b".into()),
                 model: "gpt-4o".into(),
                 original_preview: "second".into(),
+                pinned: false,
             },
         ];
         state.replace_history_page(rows, false);
@@ -8066,6 +8071,7 @@ mod tests {
             original: "hello".into(),
             enhanced: "Hello!".into(),
             duration_ms: 25,
+            pinned: false,
         };
         let ok_outcome = state.apply_history_detail_result_for_gen(2, 7, Ok(entry.clone()));
         assert_eq!(ok_outcome, HistoryDetailOutcome::Loaded);
@@ -8083,6 +8089,7 @@ mod tests {
                 project: None,
                 model: "gpt-4o".into(),
                 original_preview: "keep me".into(),
+                pinned: false,
             }],
             false,
         );

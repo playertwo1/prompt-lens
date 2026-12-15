@@ -1517,8 +1517,7 @@ mod tests {
             let count_plan = explain_sql(&h, &count_sql, count_values);
             assert!(
                 count_plan.iter().any(|line| {
-                    line.contains("SEARCH")
-                        && expected_indexes.iter().any(|idx| line.contains(idx))
+                    line.contains("SEARCH") && expected_indexes.iter().any(|idx| line.contains(idx))
                 }),
                 "count_matching ({label}): expected SEARCH using one of {expected_indexes:?}, got: {count_plan:?}"
             );
@@ -1527,8 +1526,7 @@ mod tests {
             let delete_plan = explain_sql(&h, &delete_sql, delete_values);
             assert!(
                 delete_plan.iter().any(|line| {
-                    line.contains("SEARCH")
-                        && expected_indexes.iter().any(|idx| line.contains(idx))
+                    line.contains("SEARCH") && expected_indexes.iter().any(|idx| line.contains(idx))
                 }),
                 "clear_matching ({label}): expected SEARCH using one of {expected_indexes:?}, got: {delete_plan:?}"
             );
