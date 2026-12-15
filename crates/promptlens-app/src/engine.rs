@@ -233,6 +233,33 @@ struct PreparedInputs {
     total_secrets: usize,
 }
 
+impl PreparedInputs {
+    fn record_redacted_attachment(
+        &mut self,
+        attachment: &SavedAttachment,
+        result: Result<RedactedAttachment, AttachmentError>,
+    ) {
+        match result {
+            Ok(item) => {
+                if item.report.count > 0 {
+                    self.total_secrets += item.report.count;
+                    self.redactions.push(RedactionGroup {
+                        source: RedactionSource::Attachment(attachment.name.clone()),
+                        entries: item.report.entries.clone(),
+                    });
+                }
+                self.other_files
+                    .push(item.path.to_string_lossy().into_owned());
+                self.redacted_files.push(item);
+            }
+            Err(err) => {
+                self.dropped_attachments
+                    .push(DroppedAttachment::from_attachment(attachment, &err));
+            }
+        }
+    }
+}
+
 struct OwnedTextInputs {
     prompt: String,
     prior_result: Option<String>,
@@ -390,6 +417,19 @@ async fn cleanup_redacted_files(redacted_files: Vec<RedactedAttachment>) {
     }
 }
 
+async fn cancel_prepared_inputs(
+    mut prepared: PreparedInputs,
+    in_flight: Option<RedactedAttachment>,
+) -> PrepareOutcome {
+    if let Some(guard) = in_flight.and_then(RedactedAttachment::into_guard) {
+        guard.remove_async().await;
+    }
+    let created = std::mem::take(&mut prepared.redacted_files);
+    prepared.other_files.clear();
+    cleanup_redacted_files(created).await;
+    PrepareOutcome::Cancelled(prepared)
+}
+
 #[cfg(test)]
 fn prepare_inputs_with_refinement(
     inputs: OwnedTextInputs,
@@ -403,26 +443,7 @@ fn prepare_inputs_with_refinement(
     let mut prepared = prepare_text_inputs(&inputs);
     for a in attachments.iter().filter(|a| !a.is_image()) {
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
-        match RedactedAttachment::prepare(a) {
-            Ok(item) => {
-                if item.report.count > 0 {
-                    prepared.total_secrets += item.report.count;
-                    prepared.redactions.push(RedactionGroup {
-                        source: RedactionSource::Attachment(a.name.clone()),
-                        entries: item.report.entries.clone(),
-                    });
-                }
-                prepared
-                    .other_files
-                    .push(item.path.to_string_lossy().into_owned());
-                prepared.redacted_files.push(item);
-            }
-            Err(err) => {
-                prepared
-                    .dropped_attachments
-                    .push(DroppedAttachment::from_attachment(a, &err));
-            }
-        }
+        prepared.record_redacted_attachment(a, RedactedAttachment::prepare(a));
     }
     prepared
 }
@@ -504,48 +525,19 @@ async fn prepare_job_inputs_async(
 
     for a in attachments.iter().filter(|a| !a.is_image()) {
         if cancel.is_cancelled() {
-            let created = std::mem::take(&mut prepared.redacted_files);
-            prepared.other_files.clear();
-            cleanup_redacted_files(created).await;
-            return PrepareOutcome::Cancelled(prepared);
+            return cancel_prepared_inputs(prepared, None).await;
         }
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
         match RedactedAttachment::prepare_async(a).await {
-            Ok(item) => {
-                if cancel.is_cancelled() {
-                    if let Some(guard) = item.into_guard() {
-                        guard.remove_async().await;
-                    }
-                    let created = std::mem::take(&mut prepared.redacted_files);
-                    prepared.other_files.clear();
-                    cleanup_redacted_files(created).await;
-                    return PrepareOutcome::Cancelled(prepared);
-                }
-                if item.report.count > 0 {
-                    prepared.total_secrets += item.report.count;
-                    prepared.redactions.push(RedactionGroup {
-                        source: RedactionSource::Attachment(a.name.clone()),
-                        entries: item.report.entries.clone(),
-                    });
-                }
-                prepared
-                    .other_files
-                    .push(item.path.to_string_lossy().into_owned());
-                prepared.redacted_files.push(item);
+            Ok(item) if cancel.is_cancelled() => {
+                return cancel_prepared_inputs(prepared, Some(item)).await;
             }
-            Err(err) => {
-                prepared
-                    .dropped_attachments
-                    .push(DroppedAttachment::from_attachment(a, &err));
-            }
+            result => prepared.record_redacted_attachment(a, result),
         }
     }
 
     if cancel.is_cancelled() {
-        let created = std::mem::take(&mut prepared.redacted_files);
-        prepared.other_files.clear();
-        cleanup_redacted_files(created).await;
-        return PrepareOutcome::Cancelled(prepared);
+        return cancel_prepared_inputs(prepared, None).await;
     }
 
     PrepareOutcome::Ready(prepared)
@@ -1686,6 +1678,214 @@ mod tests {
             Err(EnhanceError { error, .. }) if error.code == ErrorCode::Cancelled
         ));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_prepared_inputs_removes_created_and_in_flight_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-cancel-helper-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let created_src = dir.join("created.txt");
+        let in_flight_src = dir.join("in-flight.txt");
+        let created_body = format!(
+            "GITHUB_TOKEN={}\n",
+            concat!("ghp_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8")
+        );
+        let in_flight_body = format!(
+            "OPENAI_API_KEY={}\n",
+            concat!("sk-proj-", "1111222233334444555566667777")
+        );
+        std::fs::write(&created_src, &created_body).unwrap();
+        std::fs::write(&in_flight_src, &in_flight_body).unwrap();
+
+        let created_att = SavedAttachment {
+            path: created_src.clone(),
+            name: "created.txt".into(),
+            bytes: created_body.len() as u64,
+            kind: AttachmentKind::Text,
+        };
+        let in_flight_att = SavedAttachment {
+            path: in_flight_src.clone(),
+            name: "in-flight.txt".into(),
+            bytes: in_flight_body.len() as u64,
+            kind: AttachmentKind::Text,
+        };
+
+        let created_redacted = RedactedAttachment::prepare(&created_att).unwrap();
+        let created_temp = created_redacted.path.clone();
+        assert_ne!(created_temp, created_src);
+        assert!(created_temp.exists());
+
+        let in_flight_redacted = RedactedAttachment::prepare(&in_flight_att).unwrap();
+        let in_flight_temp = in_flight_redacted.path.clone();
+        assert_ne!(in_flight_temp, in_flight_src);
+        assert!(in_flight_temp.exists());
+
+        let mut prepared = PreparedInputs::default();
+        prepared.record_redacted_attachment(&created_att, Ok(created_redacted));
+        assert_eq!(prepared.other_files.len(), 1);
+        assert_eq!(prepared.redacted_files.len(), 1);
+
+        let rt = promptlens_core::runtime::shared();
+        match rt.block_on(cancel_prepared_inputs(prepared, Some(in_flight_redacted))) {
+            PrepareOutcome::Cancelled(cancelled) => {
+                assert!(cancelled.other_files.is_empty());
+                assert!(cancelled.redacted_files.is_empty());
+                assert_eq!(cancelled.total_secrets, 1);
+                assert_eq!(cancelled.redactions.len(), 1);
+            }
+            PrepareOutcome::Ready(_) => panic!("expected cancelled outcome"),
+        }
+        assert!(!created_temp.exists());
+        assert!(!in_flight_temp.exists());
+        assert!(created_src.exists());
+        assert!(in_flight_src.exists());
+
+        // Also verify cancelling with no in-flight attachment cleans up already-created files.
+        let created_only = RedactedAttachment::prepare(&created_att).unwrap();
+        let created_only_temp = created_only.path.clone();
+        assert!(created_only_temp.exists());
+
+        let mut prepared_only = PreparedInputs::default();
+        prepared_only.record_redacted_attachment(&created_att, Ok(created_only));
+        match rt.block_on(cancel_prepared_inputs(prepared_only, None)) {
+            PrepareOutcome::Cancelled(cancelled) => {
+                assert!(cancelled.other_files.is_empty());
+                assert!(cancelled.redacted_files.is_empty());
+            }
+            PrepareOutcome::Ready(_) => panic!("expected cancelled outcome"),
+        }
+        assert!(!created_only_temp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_redacted_attachment_matches_between_sync_and_async_callers() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-record-helper-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret_token = concat!("ghp_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
+        let secret_path = dir.join("secret.txt");
+        let plain_path = dir.join("plain.txt");
+        let missing_path = dir.join("missing.txt");
+        let secret_body = format!("Auth with {secret_token}\n");
+        let plain_body = "no secrets here\n";
+        std::fs::write(&secret_path, &secret_body).unwrap();
+        std::fs::write(&plain_path, plain_body).unwrap();
+
+        let attachments = vec![
+            SavedAttachment {
+                path: secret_path.clone(),
+                name: "secret.txt".into(),
+                bytes: secret_body.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: plain_path.clone(),
+                name: "plain.txt".into(),
+                bytes: plain_body.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: missing_path,
+                name: "missing.txt".into(),
+                bytes: 0,
+                kind: AttachmentKind::Text,
+            },
+        ];
+
+        let sync_prepared = prepare_inputs_with_refinement(
+            OwnedTextInputs {
+                prompt: "Inspect attachments".into(),
+                prior_result: None,
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &attachments,
+            true,
+        );
+
+        let rt = promptlens_core::runtime::shared();
+        let cancel = CancellationToken::new();
+        let async_prepared = match rt.block_on(prepare_job_inputs_async(
+            OwnedTextInputs {
+                prompt: "Inspect attachments".into(),
+                prior_result: None,
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &attachments,
+            true,
+            &cancel,
+        )) {
+            PrepareOutcome::Ready(prepared) => prepared,
+            PrepareOutcome::Cancelled(_) => panic!("unexpected cancellation"),
+        };
+
+        assert_eq!(sync_prepared.total_secrets, 1);
+        assert_eq!(sync_prepared.total_secrets, async_prepared.total_secrets);
+        assert_eq!(sync_prepared.redactions, async_prepared.redactions);
+        assert_eq!(sync_prepared.redactions.len(), 1);
+        assert_eq!(
+            sync_prepared.redactions[0].source,
+            RedactionSource::Attachment("secret.txt".into())
+        );
+        assert_eq!(
+            sync_prepared.dropped_attachments,
+            async_prepared.dropped_attachments
+        );
+        assert_eq!(sync_prepared.dropped_attachments.len(), 1);
+        assert_eq!(sync_prepared.dropped_attachments[0].name, "missing.txt");
+        assert_eq!(
+            sync_prepared.dropped_attachments[0].reason,
+            DroppedAttachmentReason::NotFound
+        );
+
+        assert_eq!(sync_prepared.other_files.len(), 2);
+        assert_eq!(async_prepared.other_files.len(), 2);
+        assert_eq!(sync_prepared.redacted_files.len(), 2);
+        assert_eq!(async_prepared.redacted_files.len(), 2);
+
+        // First attachment was redacted to a distinct temp file; second kept its original path.
+        assert_ne!(
+            std::path::PathBuf::from(&sync_prepared.other_files[0]),
+            secret_path
+        );
+        assert_ne!(
+            std::path::PathBuf::from(&async_prepared.other_files[0]),
+            secret_path
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&sync_prepared.other_files[1]),
+            plain_path
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&async_prepared.other_files[1]),
+            plain_path
+        );
+
+        let sync_masked = std::fs::read_to_string(&sync_prepared.other_files[0]).unwrap();
+        let async_masked = std::fs::read_to_string(&async_prepared.other_files[0]).unwrap();
+        assert_eq!(sync_masked, async_masked);
+        assert!(sync_masked.contains("[REDACTED_GITHUB_TOKEN"));
+        assert!(!sync_masked.contains(secret_token));
+
+        rt.block_on(cleanup_redacted_files(sync_prepared.redacted_files));
+        rt.block_on(cleanup_redacted_files(async_prepared.redacted_files));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
