@@ -22,7 +22,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
-    append_to_draft, run_quick, search_quick_prompts, visible_folders, visible_prompts,
+    append_to_draft, run_quick, visible_folders, visible_prompts,
 };
 use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
@@ -1921,7 +1921,8 @@ pub fn render(
     let query_active = !query.trim().is_empty();
     let filtering = query_active || scope != QuickScopeFilter::All;
     let matched_ids: HashSet<&str> = if filtering {
-        search_quick_prompts(&s.quick_lib, key.as_deref(), scope, &query)
+        s.quick_search_index
+            .search(&s.quick_lib, key.as_deref(), scope, &query)
             .into_iter()
             .map(|m| m.prompt.id.as_str())
             .collect()

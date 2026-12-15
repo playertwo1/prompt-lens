@@ -410,12 +410,35 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     DesktopEvent::ToggleMode(target) => (target, true, false),
                     DesktopEvent::Mini(target) => (target, false, true),
                     DesktopEvent::Exit => {
-                        if let Some(open) = handle {
-                            let _ = open.update(cx, |root, _window, cx| {
-                                if let Ok(view) = root.view().clone().downcast::<PromptLens>() {
-                                    view.update(cx, |v, cx| v.flush_pending_history_clear(cx));
-                                }
-                            });
+                        let pending_draft = handle.and_then(|open| {
+                            open.update(cx, |root, _window, cx| {
+                                root.view()
+                                    .clone()
+                                    .downcast::<PromptLens>()
+                                    .ok()
+                                    .map(|view| {
+                                        view.update(cx, |v, cx| {
+                                            v.flush_pending_history_clear(cx);
+                                            v.capture_disk_draft_for_exit(cx)
+                                        })
+                                    })
+                            })
+                            .ok()
+                            .flatten()
+                        });
+                        if let Some((dir, draft)) = pending_draft {
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = match draft {
+                                        Some(draft) => {
+                                            promptlens_core::storage::save_session_draft(
+                                                &dir, &draft,
+                                            )
+                                        }
+                                        None => promptlens_core::storage::clear_session_draft(&dir),
+                                    };
+                                })
+                                .await;
                         }
                         break;
                     }
@@ -444,6 +467,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         }
     }
     pending_capture.cancel();
+    cache::await_history_clear_flushes(cx).await;
     cx.update(|cx| {
         cache::clear_process_cache(cx);
         theme::Fonts::clear_cache(cx);

@@ -11,13 +11,13 @@ use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
     expand_button, failure_view, fallback_log, level_pill, model_indicator, overlay,
     paste_recovery_banner, progress_view, project_pill, quick_pills, quick_prompts_trigger,
-    result_badge, result_card, secrets_banner, settings_button, setup_card, shortcut_hint,
-    streaming_badge, truncation_banner, window_controls,
+    result_badge, result_body_card, result_header, secrets_banner, settings_button, setup_card,
+    shortcut_hint, streaming_badge, truncation_banner, window_controls,
 };
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
-const FLOATING_BANNERS_MAX_H: f32 = 180.0;
+const FLOATING_BANNERS_MAX_H: f32 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatingFooterState {
@@ -99,8 +99,8 @@ pub fn render(
         FloatingFooterState::Result => {
             let can_deliver = this.has_delivery_text(cx);
             (
-                result_body(this, ui, s, cx),
-                footer_result(this, ui, can_deliver, cx).into_any_element(),
+                result_body(this, ui, s, window, cx),
+                footer_result(this, ui, s, can_deliver, cx).into_any_element(),
             )
         }
         FloatingFooterState::Failed => (
@@ -196,10 +196,16 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .into_any_element()
 }
 
-fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
+fn result_body(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    window: &Window,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let banners: Vec<AnyElement> = [
         paste_recovery_banner(this, ui, s, cx),
-        truncation_banner(ui, s),
+        truncation_banner(this, ui, s, cx),
         dropped_attachments_banner(this, ui, s, cx),
         secrets_banner(this, ui, s, cx),
         fallback_log(ui, s),
@@ -207,6 +213,12 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
     .into_iter()
     .flatten()
     .collect();
+    let pane_w = (f32::from(window.viewport_size().width) - 28.0).max(200.0);
+    let content: AnyElement = if this.comparing {
+        crate::views::improve::comparison::panel(this, ui, s, pane_w, cx)
+    } else {
+        result_body_card(this, ui, s, cx)
+    };
     div()
         .flex()
         .flex_col()
@@ -226,7 +238,8 @@ fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                     .children(banners),
             )
         })
-        .child(result_card(this, ui, s, cx))
+        .child(result_header(this, ui, s, true, cx))
+        .child(content)
         .into_any_element()
 }
 
@@ -313,6 +326,7 @@ fn footer_input(
 fn footer_result(
     this: &PromptLens,
     ui: &Ui,
+    s: &AppState,
     can_deliver: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
@@ -321,14 +335,29 @@ fn footer_result(
         .flex_none()
         .items_center()
         .justify_between()
+        .gap(px(12.))
         .px(px(14.))
         .py(px(8.))
         .border_t_1()
         .border_color(ui.p.border())
-        .child(shortcut_hint(ui, "Esc", ui.l.t("ui.close")))
         .child(
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(shortcut_hint(ui, "Esc", ui.l.t("ui.back"))),
+                )
+                .child(model_indicator(this, ui, s, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
                 .flex_col()
                 .items_end()
                 .gap(px(2.))
@@ -357,6 +386,30 @@ mod tests {
         assert!(
             remaining >= 200.0,
             "result_card remaining height {remaining}px < 200px floor"
+        );
+    }
+
+    #[test]
+    fn floating_result_scroll_retains_at_least_200px_with_followup_bar() {
+        let header = TITLEBAR_HEIGHT + 4.0 + 1.0;
+        let body_py = 24.0;
+        let footer = 64.0;
+        let banners_gap = 8.0;
+        let card_head = 28.0;
+        let card_gaps = 16.0;
+        let followup_bar = 38.0;
+        let scrollable = FLOATING_MAX_HEIGHT
+            - header
+            - body_py
+            - footer
+            - banners_gap
+            - FLOATING_BANNERS_MAX_H
+            - card_head
+            - card_gaps
+            - followup_bar;
+        assert!(
+            scrollable >= 200.0,
+            "result_scroll remaining height {scrollable}px < 200px floor"
         );
     }
 

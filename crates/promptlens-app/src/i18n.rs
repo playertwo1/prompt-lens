@@ -9,6 +9,7 @@ use crate::state::SaveError;
 use gpui::SharedString;
 use promptlens_core::attachments::{AttachmentError, MAX_IMAGES};
 pub use promptlens_core::i18n::Lang;
+use promptlens_core::storage::sync::DomainSyncReport;
 use promptlens_core::storage::{SecretGuardTarget, StorageError};
 use promptlens_platform::autostart::AutostartError;
 use promptlens_platform::terminal::TerminalMessages;
@@ -234,6 +235,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
+    ("ui.refine", "Refinar", "Refine"),
+    (
+        "ui.refine_placeholder",
+        "Ajustar resultado (ex.: deixe mais curto, adicione testes)…",
+        "Refine result (e.g., make it shorter, add tests)…",
+    ),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
     ("ui.done_editing", "Concluir edição", "Done editing"),
     ("ui.fire_cli", "Disparar CLI", "Launch CLI"),
@@ -257,9 +264,20 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.gathering", "Coletando contexto…", "Gathering context…"),
     ("ui.calling", "Chamando {model}…", "Calling {model}…"),
     (
+        "ui.waiting_first_token",
+        "Aguardando o primeiro token…",
+        "Waiting for the first token…",
+    ),
+    (
         "ui.streaming",
         "Transmitindo resposta…",
         "Streaming response…",
+    ),
+    ("ui.jump_to_latest", "Ir para o final", "Jump to latest"),
+    (
+        "ui.truncated_badge",
+        "Truncado · {secs}s · {model}",
+        "Truncated · {secs}s · {model}",
     ),
     (
         "ui.truncated_title",
@@ -306,7 +324,19 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.copy_error", "Copiar erro", "Copy error"),
     ("ui.switch_model", "Trocar modelo", "Switch model"),
-    ("ui.switch_model_title", "Selecionar modelo", "Select model"),
+    (
+        "ui.switch_model_title",
+        "Selecionar modelo ativo",
+        "Select active model",
+    ),
+    (
+        "ui.switch_model_subtitle",
+        "Atualiza próxima execução · Shift+Enter executa agora",
+        "Updates next run · Shift+Enter to run now",
+    ),
+    ("ui.back", "Voltar", "Back"),
+    ("ui.back_to_input", "Voltar ao prompt", "Back to input"),
+    ("ui.compare_short", "Comparar", "Compare"),
     ("ui.model_ready", "Pronto", "Ready"),
     ("ui.model_offline", "Offline", "Offline"),
     ("ui.dismiss_error", "Dispensar", "Dismiss"),
@@ -479,6 +509,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.fallback_compact", "Fallback → {to}", "Fallback → {to}"),
     ("ui.redact_src_prompt", "Prompt", "Prompt"),
+    (
+        "ui.redact_src_prior_result",
+        "Resultado anterior",
+        "Previous result",
+    ),
+    ("ui.redact_src_refinement", "Refinamento", "Refinement"),
     ("ui.redact_src_rules", "Regras", "Rules"),
     ("ui.redact_src_structure", "Estrutura", "Structure"),
     (
@@ -929,6 +965,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Unsaved draft edits. Press Esc again to discard.",
     ),
     (
+        "ui.draft_saved_on_navigation",
+        "Alterações do rascunho salvas.",
+        "Draft edits saved.",
+    ),
+    (
         "ui.confirm_discard_provider",
         "Alterações não salvas no provedor. Clique ou pressione Esc de novo para descartar.",
         "Unsaved provider edits. Click or press Esc again to discard.",
@@ -975,8 +1016,15 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.sync_note",
-        "Regras e estruturas, por data de alteração. Chaves de API nunca são sincronizadas.",
-        "Rules and structures, newest change wins. API keys are never synced.",
+        "Sincroniza os domínios selecionados (regras, estruturas, Quick Prompts, pastas e slots fixos) mantendo a alteração mais recente e exclusões por 90 dias. Chaves de API nunca são sincronizadas.",
+        "Syncs selected domains (rules, structures, Quick Prompts, folders, and pinned slots) using newest-wins and 90-day deletions. API keys are never synced.",
+    ),
+    ("ui.sync_scope_rules", "Regras", "Rules"),
+    ("ui.sync_scope_structures", "Estruturas", "Structures"),
+    (
+        "ui.sync_scope_quick",
+        "Quick Prompts e pastas (inclui slots fixos)",
+        "Quick Prompts & folders (includes pinned slots)",
     ),
     ("ui.sync_now", "Sincronizar agora", "Sync now"),
     ("ui.sync_export", "Exportar JSON…", "Export JSON…"),
@@ -988,8 +1036,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.sync_done",
-        "Sync concluído: {pulled} recebidos, {pushed} enviados, {skipped} ignorados por conter chave.",
-        "Sync done: {pulled} pulled, {pushed} pushed, {skipped} skipped for containing a key.",
+        "Sync concluído: regras {rules} · estruturas {structures} · Quick Prompts {quick} · {skipped} ignorados por conter chave.",
+        "Sync done: rules {rules} · structures {structures} · Quick Prompts {quick} · {skipped} skipped for containing a key.",
     ),
     (
         "ui.paste_shortcut",
@@ -1310,6 +1358,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Profiles => pick(lang, "perfis de modelos", "model profiles"),
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
+        SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
     }
 }
 
@@ -1511,6 +1560,16 @@ pub fn format_save_error(lang: Lang, error: &SaveError) -> String {
     match error {
         SaveError::Storage(e) => format_storage_save_error(lang, e),
         SaveError::Secret(e) => format_secret_error(lang, e),
+    }
+}
+
+pub fn format_sync_domain_status(lang: Lang, report: DomainSyncReport, enabled: bool) -> String {
+    if !enabled {
+        return pick(lang, "(pausado)", "(paused)").to_string();
+    }
+    match lang {
+        Lang::PtBr => format!("{} recebidos, {} enviados", report.pulled, report.pushed),
+        Lang::En => format!("{} pulled, {} pushed", report.pulled, report.pushed),
     }
 }
 
@@ -2112,6 +2171,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Profiles),
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
+            StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
             StorageError::UnsupportedSyncVersion(99),
@@ -2392,6 +2452,80 @@ mod tests {
             "term_hint",
         );
     }
+
+    #[test]
+    fn sync_note_and_done_report_cover_all_domains_in_both_languages() {
+        let pt_note = tx(Lang::PtBr, "ui.sync_note");
+        let en_note = tx(Lang::En, "ui.sync_note");
+        assert_clean_bilingual(pt_note, en_note, "sync_note");
+        for term in [
+            "regras",
+            "estruturas",
+            "Quick Prompts",
+            "pastas",
+            "slots fixos",
+            "90",
+        ] {
+            assert!(
+                pt_note.contains(term),
+                "PT-BR sync_note missing {term:?}: {pt_note}"
+            );
+        }
+        for term in [
+            "rules",
+            "structures",
+            "Quick Prompts",
+            "folders",
+            "pinned slots",
+            "90-day",
+        ] {
+            assert!(
+                en_note.contains(term),
+                "EN sync_note missing {term:?}: {en_note}"
+            );
+        }
+
+        let r = DomainSyncReport {
+            pulled: 3,
+            pushed: 1,
+            skipped_secrets: 0,
+        };
+        let s = DomainSyncReport {
+            pulled: 1,
+            pushed: 0,
+            skipped_secrets: 0,
+        };
+        let q = DomainSyncReport::default();
+
+        let pt_done = trx(
+            Lang::PtBr,
+            "ui.sync_done",
+            &[
+                ("rules", &format_sync_domain_status(Lang::PtBr, r, true)),
+                (
+                    "structures",
+                    &format_sync_domain_status(Lang::PtBr, s, true),
+                ),
+                ("quick", &format_sync_domain_status(Lang::PtBr, q, false)),
+                ("skipped", "0"),
+            ],
+        );
+        let en_done = trx(
+            Lang::En,
+            "ui.sync_done",
+            &[
+                ("rules", &format_sync_domain_status(Lang::En, r, true)),
+                ("structures", &format_sync_domain_status(Lang::En, s, true)),
+                ("quick", &format_sync_domain_status(Lang::En, q, false)),
+                ("skipped", "0"),
+            ],
+        );
+        assert_clean_bilingual(&pt_done, &en_done, "sync_done");
+        assert!(pt_done.contains("regras 3 recebidos, 1 enviados"));
+        assert!(pt_done.contains("Quick Prompts (pausado)"));
+        assert!(en_done.contains("rules 3 pulled, 1 pushed"));
+        assert!(en_done.contains("Quick Prompts (paused)"));
+    }
 }
 
 #[test]
@@ -2403,5 +2537,19 @@ fn rules_have_localized_labels() {
         for lang in [Lang::PtBr, Lang::En] {
             assert_ne!(tx(lang, token), token);
         }
+    }
+}
+
+#[test]
+fn ctx_budget_badges_format_without_unreplaced_placeholders() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        let full = crate::views::shared::format_ctx_budget_chars(l, 9_600, 28_000);
+        assert_eq!(full, "~2.40k / 7.00k tokens (9600 chars)");
+        assert!(!full.contains('{') && !full.contains('}'));
+
+        let compact = crate::views::shared::format_ctx_budget(l, 9_600, 28_000);
+        assert_eq!(compact, "~2.40k / 7.00k tokens");
+        assert!(!compact.contains('{') && !compact.contains('}'));
     }
 }
