@@ -3702,7 +3702,17 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     };
 
     // Warm TrigramIndex, then evict ContentCache.
-    let _ = relevant_files(&d.0, &st, &caches, &req, Level::Deep, &HashSet::new(), None, &ok).unwrap();
+    let _ = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        None,
+        &ok,
+    )
+    .unwrap();
     caches.contents.lock().unwrap().entries.clear();
     caches.contents.lock().unwrap().order.clear();
     caches.contents.lock().unwrap().approx_bytes = 0;
