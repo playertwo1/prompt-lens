@@ -1312,6 +1312,25 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_folder_label", "Pasta", "Folder"),
     ("ui.quick_folder_name", "Nome da pasta", "Folder name"),
     ("ui.quick_title_label", "Título", "Title"),
+    ("ui.quick_trigger_label", "Gatilho", "Trigger"),
+    (
+        "ui.quick_trigger_placeholder",
+        ":review (opcional)",
+        ":review (optional)",
+    ),
+    (
+        "ui.err_quick_trigger_whitespace",
+        "O gatilho não pode conter espaços.",
+        "Trigger cannot contain spaces.",
+    ),
+    (
+        "ui.err_quick_trigger_duplicate",
+        "Já existe outro snippet com este gatilho neste escopo.",
+        "Another snippet already uses this trigger in this scope.",
+    ),
+    ("ui.trigger_pop_title", "Triggers", "Triggers"),
+    ("ui.trigger_pop_expand", "expandir", "expand"),
+    ("ui.trigger_pop_close", "fechar", "close"),
     (
         "ui.quick_insert_placeholder",
         "Inserir marcador",

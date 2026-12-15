@@ -27,7 +27,7 @@ use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
-use promptlens_core::quick::QuickScopeFilter;
+use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers};
 use promptlens_core::storage::{
     Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
     load_session_draft, save_session_draft,
@@ -593,10 +593,24 @@ impl StructEdit {
     }
 }
 
+/// Estado do autocomplete inline de gatilhos no composer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InlineTriggerState {
+    /// Token ativo detectado no final do rascunho (ex.: `":rev"`), ou `None` quando fechado.
+    pub token: Option<String>,
+    /// Faixa de bytes no composer correspondente ao token ativo.
+    pub range: Option<std::ops::Range<usize>>,
+    /// Índice selecionado na lista de correspondências.
+    pub selected: usize,
+    /// Rascunho para o qual o usuário dispensou o popover com `Esc` (evita reabrir sem editar).
+    pub dismissed_draft: Option<String>,
+}
+
 /// Snapshot inicial dos campos de `QuickEdit` para detectar alterações não salvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickEditSnapshot {
     pub title: String,
+    pub trigger: String,
     pub text: String,
     pub folder_id: Option<String>,
     pub slot: Option<u8>,
@@ -607,7 +621,7 @@ pub struct QuickEditSnapshot {
     pub send: bool,
 }
 
-/// Editor de Quick Prompt aberto (título e texto vivem nos campos de `Inputs`).
+/// Editor de Quick Prompt aberto (título, gatilho e texto vivem nos campos de `Inputs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickEdit {
     pub id: Option<String>,
@@ -619,12 +633,14 @@ pub struct QuickEdit {
     pub confirm_2_clicks: bool,
     pub send: bool,
     pub error: Option<&'static str>,
+    pub trigger_error: Option<&'static str>,
     pub initial: QuickEditSnapshot,
 }
 
 impl QuickEdit {
-    pub fn is_dirty(&self, title: &str, text: &str) -> bool {
+    pub fn is_dirty(&self, title: &str, trigger: &str, text: &str) -> bool {
         title != self.initial.title
+            || trigger != self.initial.trigger
             || text != self.initial.text
             || self.folder_id != self.initial.folder_id
             || self.slot != self.initial.slot
@@ -680,6 +696,7 @@ pub struct Inputs {
     pub struct_label: Entity<InputState>,
     pub struct_sections: Entity<TextareaState>,
     pub quick_title: Entity<InputState>,
+    pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
     pub quick_folder: Entity<InputState>,
     pub prov_label: Entity<InputState>,
@@ -1023,6 +1040,7 @@ pub struct PromptLens {
     pub style_query: String,
     pub quick_pop_scope: QuickScopeFilter,
     pub quick_form: Option<crate::views::quick::PendingForm>,
+    pub inline_triggers: InlineTriggerState,
     pub compare_previous: bool,
     pub comparing: bool,
     pub filters_open: bool,
@@ -1152,6 +1170,7 @@ impl PromptLens {
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
             struct_sections: textarea(window, cx, "", (6, 12)),
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
+            quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
             quick_folder: input(window, cx, &lang.t("ui.quick_folder_name")),
             prov_label: input(window, cx, &lang.t("ui.display_name_placeholder")),
@@ -1223,6 +1242,7 @@ impl PromptLens {
                         }
                         s.refresh_context(text, cx);
                     });
+                    this.sync_inline_triggers(cx);
                     if !this.mini_hovered {
                         this.reconcile_mini_collapse(window, cx);
                     }
@@ -1230,7 +1250,13 @@ impl PromptLens {
                 InputEvent::PressEnter {
                     secondary: false,
                     shift: false,
-                } => this.enhance(window, cx),
+                } => {
+                    if this.has_active_inline_triggers(cx) {
+                        this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
+                    } else {
+                        this.enhance(window, cx);
+                    }
+                }
                 _ => {}
             },
         ));
@@ -1327,6 +1353,7 @@ impl PromptLens {
         // Digitar em um campo apaga o erro inline dele.
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
+            ("quick_trigger", &inp.quick_trigger),
             ("quick_folder", &inp.quick_folder),
             ("prov_url", &inp.prov_url),
             ("prov_key", &inp.prov_key),
@@ -1393,6 +1420,7 @@ impl PromptLens {
             style_query: String::new(),
             quick_pop_scope: QuickScopeFilter::All,
             quick_form: None,
+            inline_triggers: InlineTriggerState::default(),
             compare_previous: false,
             comparing: false,
             filters_open: false,
@@ -1602,6 +1630,9 @@ impl PromptLens {
         self.inp.quick_title.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
         });
+        self.inp.quick_trigger.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_trigger_placeholder"), window, cx)
+        });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
         });
@@ -1682,6 +1713,10 @@ impl PromptLens {
                 .as_mut()
                 .and_then(|e| e.sections_error.take()),
             "quick_text" => self.quick_edit.as_mut().and_then(|e| e.error.take()),
+            "quick_trigger" => self
+                .quick_edit
+                .as_mut()
+                .and_then(|e| e.trigger_error.take()),
             "quick_folder" => self.folder_edit.as_mut().and_then(|e| e.error.take()),
             provider => self.st.update(cx, |s, _| {
                 let draft = s.draft.as_mut()?;
@@ -2203,6 +2238,7 @@ impl PromptLens {
             return self.close_pop(window, cx);
         }
         self.style_query.clear();
+        self.clear_inline_triggers();
         self.pop = Some(pop);
         self.pop_anchor = anchor;
         self.pop_sel = 0;
@@ -2289,6 +2325,14 @@ impl PromptLens {
 
     pub fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hotkey_rec.is_some() {
+            return;
+        }
+        if should_dismiss_inline_trigger_on_escape(
+            self.quick_form.is_some(),
+            self.pop.is_some(),
+            self.has_active_inline_triggers(cx),
+        ) {
+            self.dismiss_inline_triggers(cx);
             return;
         }
         let (draft_open, mode, tab, rules_tab, has_visible_result, busy) = {
@@ -2743,10 +2787,113 @@ impl PromptLens {
         })
     }
 
+    pub fn sync_inline_triggers(&mut self, cx: &mut Context<Self>) {
+        if self.pop.is_some() || self.quick_form.is_some() {
+            self.clear_inline_triggers();
+            return;
+        }
+        let text = self.composer_text(cx);
+        if self.inline_triggers.dismissed_draft.as_deref() == Some(text.as_str()) {
+            self.inline_triggers.token = None;
+            self.inline_triggers.range = None;
+            self.inline_triggers.selected = 0;
+            return;
+        }
+        self.inline_triggers.dismissed_draft = None;
+        let matched = {
+            let s = self.st.read(cx);
+            match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text)
+                .map(|lookup| (lookup.token.to_string(), lookup.range, lookup.matches.len()))
+        };
+        match matched {
+            Some((token, range, count)) => {
+                if self.inline_triggers.token.as_deref() != Some(token.as_str())
+                    || self.inline_triggers.selected >= count
+                {
+                    self.inline_triggers.selected = 0;
+                }
+                self.inline_triggers.token = Some(token);
+                self.inline_triggers.range = Some(range);
+            }
+            None => {
+                self.inline_triggers.token = None;
+                self.inline_triggers.range = None;
+                self.inline_triggers.selected = 0;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn inline_trigger_count(&self, cx: &App) -> usize {
+        if self.pop.is_some() || self.quick_form.is_some() || self.inline_triggers.token.is_none() {
+            return 0;
+        }
+        let text = self.composer_text(cx);
+        if self.inline_triggers.dismissed_draft.as_deref() == Some(text.as_str()) {
+            return 0;
+        }
+        let s = self.st.read(cx);
+        match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text)
+            .map_or(0, |lookup| lookup.matches.len())
+    }
+
+    pub fn has_active_inline_triggers(&self, cx: &App) -> bool {
+        self.inline_trigger_count(cx) > 0
+    }
+
+    pub fn dismiss_inline_triggers(&mut self, cx: &mut Context<Self>) {
+        self.inline_triggers.dismissed_draft = Some(self.composer_text(cx));
+        self.inline_triggers.token = None;
+        self.inline_triggers.range = None;
+        self.inline_triggers.selected = 0;
+        cx.notify();
+    }
+
+    pub fn clear_inline_triggers(&mut self) {
+        self.inline_triggers.token = None;
+        self.inline_triggers.range = None;
+        self.inline_triggers.selected = 0;
+    }
+
+    pub fn select_inline_trigger_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.inline_trigger_count(cx);
+        if count == 0 {
+            return;
+        }
+        let next = (self.inline_triggers.selected as isize + delta).rem_euclid(count as isize);
+        self.inline_triggers.selected = next as usize;
+        cx.notify();
+    }
+
+    pub fn confirm_inline_trigger(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.composer_text(cx);
+        let picked = {
+            let s = self.st.read(cx);
+            match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text).and_then(
+                |lookup| {
+                    let chosen = lookup.matches.get(index)?;
+                    Some((chosen.prompt.id.clone(), lookup.range))
+                },
+            )
+        };
+        let Some((id, range)) = picked else {
+            self.clear_inline_triggers();
+            cx.notify();
+            return;
+        };
+        self.run_quick_inline_trigger(&id, range, window, cx);
+    }
+
     pub fn is_quick_edit_dirty(&self, cx: &App) -> bool {
         self.quick_edit.as_ref().is_some_and(|edit| {
             edit.is_dirty(
                 &self.inp.quick_title.read(cx).value(),
+                &self.inp.quick_trigger.read(cx).value(),
                 &self.inp.quick_text.read(cx).value(),
             )
         })
@@ -3275,7 +3422,14 @@ impl Render for PromptLens {
             (
                 s.mode,
                 s.notice.clone(),
-                (s.mode == Mode::Floating).then(|| floating_height(s, self.composer_lines(cx))),
+                (s.mode == Mode::Floating).then(|| {
+                    let base = floating_height(s, self.composer_lines(cx));
+                    if self.has_active_inline_triggers(cx) {
+                        (base + 140.0).min(FLOATING_MAX_HEIGHT)
+                    } else {
+                        base
+                    }
+                }),
                 changed,
                 stream_info,
             )
@@ -3930,6 +4084,16 @@ enum EscapeAction {
     ReturnToInput,
     CloseWindow,
     None,
+}
+
+/// `true` quando `Esc` deve dispensar o popover inline de gatilhos sem fechar a janela
+/// nem interferir com modais (`PendingForm`) ou popovers explícitos (`Pop`).
+pub(crate) fn should_dismiss_inline_trigger_on_escape(
+    quick_form_open: bool,
+    pop_open: bool,
+    inline_trigger_open: bool,
+) -> bool {
+    !quick_form_open && !pop_open && inline_trigger_open
 }
 
 #[expect(
@@ -5489,6 +5653,7 @@ mod tests {
     fn quick_and_folder_edit_dirty_checks() {
         let quick_initial = QuickEditSnapshot {
             title: "Review".into(),
+            trigger: ":rev".into(),
             text: "Review {{file}}".into(),
             folder_id: Some("f1".into()),
             slot: Some(1),
@@ -5508,33 +5673,42 @@ mod tests {
             confirm_2_clicks: quick_initial.confirm_2_clicks,
             send: quick_initial.send,
             error: None,
+            trigger_error: None,
             initial: quick_initial,
         };
-        assert!(!quick.is_dirty("Review", "Review {{file}}"));
-        assert!(quick.is_dirty("Review PR", "Review {{file}}"));
-        assert!(quick.is_dirty("Review", "Review {{file}} carefully"));
+        assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
+        assert!(quick.is_dirty("Review PR", ":rev", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}} carefully"));
         quick.folder_id = None;
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.folder_id = Some("f1".into());
         quick.slot = Some(2);
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.slot = Some(1);
         quick.icon = "⚡".into();
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.icon = "★".into();
         quick.color = "green".into();
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.color = "blue".into();
         quick.project_only = true;
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.project_only = false;
         quick.confirm_2_clicks = true;
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.confirm_2_clicks = false;
         quick.send = true;
-        assert!(quick.is_dirty("Review", "Review {{file}}"));
+        assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
         quick.send = false;
-        assert!(!quick.is_dirty("Review", "Review {{file}}"));
+        assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
+
+        assert!(should_dismiss_inline_trigger_on_escape(false, false, true));
+        assert!(!should_dismiss_inline_trigger_on_escape(true, false, true));
+        assert!(!should_dismiss_inline_trigger_on_escape(false, true, true));
+        assert!(!should_dismiss_inline_trigger_on_escape(
+            false, false, false
+        ));
 
         let folder_initial = FolderEditSnapshot {
             name: "Daily".into(),
