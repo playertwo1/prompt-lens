@@ -47,7 +47,7 @@ use promptlens_platform::windows::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -423,7 +423,7 @@ pub struct SessionSnapshot {
     pub quick: QuickSel,
     pub result: Option<Enhanced>,
     pub phase: Phase,
-    pub undo: Vec<UndoEntry>,
+    pub undo: VecDeque<UndoEntry>,
     pub paste_recovery: Option<PasteFailureReason>,
     pub manual_retry_only: bool,
 }
@@ -452,6 +452,41 @@ pub fn take_session_snapshot() -> Option<SessionSnapshot> {
 pub fn clear_session_snapshot() {
     if let Ok(mut slot) = SESSION_SNAPSHOT.lock() {
         *slot = None;
+    }
+}
+
+fn build_session_snapshot(
+    s: &AppState,
+    composer: String,
+    draft_override: Option<String>,
+) -> SessionSnapshot {
+    let mut result = s.result.clone();
+    if let Some(draft_text) = draft_override
+        && let Some(res) = result.as_mut()
+    {
+        res.text = draft_text;
+    }
+    let phase = if s.phase.busy() {
+        if result.is_some() {
+            Phase::Cancelled
+        } else {
+            Phase::Idle
+        }
+    } else {
+        s.phase.clone()
+    };
+    SessionSnapshot {
+        composer,
+        attachments: s.attachments.clone(),
+        excluded: s.excluded.clone(),
+        project: s.project.clone(),
+        level: s.level,
+        quick: s.quick.clone(),
+        result,
+        phase,
+        undo: VecDeque::new(),
+        paste_recovery: s.paste_recovery.clone(),
+        manual_retry_only: s.paste_manual_retry_only,
     }
 }
 
@@ -1597,35 +1632,10 @@ impl PromptLens {
 
     pub fn capture_session_snapshot(&self, cx: &App) -> SessionSnapshot {
         let s = self.st.read(cx);
-        let mut result = s.result.clone();
-        if self.editing_draft {
-            let draft_text = self.inp.draft.read(cx).value().to_string();
-            if let Some(res) = result.as_mut() {
-                res.text = draft_text;
-            }
-        }
-        let phase = if s.phase.busy() {
-            if result.is_some() {
-                Phase::Cancelled
-            } else {
-                Phase::Idle
-            }
-        } else {
-            s.phase.clone()
-        };
-        SessionSnapshot {
-            composer: self.composer_text(cx),
-            attachments: s.attachments.clone(),
-            excluded: s.excluded.clone(),
-            project: s.project.clone(),
-            level: s.level,
-            quick: s.quick.clone(),
-            result,
-            phase,
-            undo: s.undo.clone(),
-            paste_recovery: s.paste_recovery.clone(),
-            manual_retry_only: s.paste_manual_retry_only,
-        }
+        let draft_override = self
+            .editing_draft
+            .then(|| self.inp.draft.read(cx).value().to_string());
+        build_session_snapshot(s, self.composer_text(cx), draft_override)
     }
 
     fn storage_dir(&self, cx: &App) -> std::path::PathBuf {
@@ -4133,7 +4143,7 @@ mod tests {
             quick: QuickSel::Auto,
             result: None,
             phase: Phase::Idle,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             paste_recovery: None,
             manual_retry_only: false,
         });
@@ -4143,6 +4153,52 @@ mod tests {
         assert!(taken.paste_recovery.is_none());
         assert!(!taken.manual_retry_only);
         assert!(take_session_snapshot().is_none());
+    }
+
+    #[test]
+    fn build_session_snapshot_clears_undo_history_on_tray_hide() {
+        let mut state = AppState::new();
+        state.result = Some(Enhanced {
+            text: "active enhanced".into(),
+            original: "original prompt".into(),
+            model: "Claude".into(),
+            profile_id: None,
+            ms: 42,
+            bypassed: false,
+            truncated: false,
+            quick: QuickSel::Auto,
+            fell_back: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            redactions: Vec::new(),
+            notes: Vec::new(),
+            redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
+        });
+        state.phase = Phase::Done;
+        for i in 0..5 {
+            state.push_undo(UndoEntry {
+                text: format!("prompt-{i}"),
+                result: state.result.clone(),
+            });
+        }
+        assert_eq!(state.undo.len(), 5);
+
+        let snap = build_session_snapshot(
+            &state,
+            "current composer".into(),
+            Some("edited draft".into()),
+        );
+        assert!(
+            snap.undo.is_empty(),
+            "hiding to tray should release undo history from SessionSnapshot"
+        );
+        assert_eq!(snap.composer, "current composer");
+        assert_eq!(
+            snap.result.as_ref().map(|r| r.text.as_str()),
+            Some("edited draft")
+        );
+        assert_eq!(snap.phase, Phase::Done);
     }
 
     #[test]
@@ -4338,7 +4394,7 @@ mod tests {
                 dropped_attachments: Vec::new(),
             }),
             phase: Phase::Done,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             paste_recovery: None,
             manual_retry_only: false,
         };
@@ -4393,7 +4449,7 @@ mod tests {
             quick: QuickSel::Auto,
             result: None,
             phase: Phase::Idle,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             paste_recovery: None,
             manual_retry_only: false,
         });
@@ -4420,7 +4476,7 @@ mod tests {
             quick: QuickSel::Auto,
             result: None,
             phase: Phase::Idle,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             paste_recovery: None,
             manual_retry_only: false,
         });
