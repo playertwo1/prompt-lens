@@ -17,7 +17,7 @@ use crate::views::shared::{
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
-const FLOATING_BANNERS_MAX_H: f32 = 180.0;
+const FLOATING_BANNERS_MAX_H: f32 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatingFooterState {
@@ -217,7 +217,7 @@ fn result_body(
     let content: AnyElement = if this.comparing {
         crate::views::improve::comparison::panel(this, ui, s, pane_w, cx)
     } else {
-        result_body_card(this, ui, s)
+        result_body_card(this, ui, s, cx)
     };
     div()
         .flex()
@@ -386,6 +386,30 @@ mod tests {
         assert!(
             remaining >= 200.0,
             "result_card remaining height {remaining}px < 200px floor"
+        );
+    }
+
+    #[test]
+    fn floating_result_scroll_retains_at_least_200px_with_followup_bar() {
+        let header = TITLEBAR_HEIGHT + 4.0 + 1.0;
+        let body_py = 24.0;
+        let footer = 64.0;
+        let banners_gap = 8.0;
+        let card_head = 28.0;
+        let card_gaps = 16.0;
+        let followup_bar = 38.0;
+        let scrollable = FLOATING_MAX_HEIGHT
+            - header
+            - body_py
+            - footer
+            - banners_gap
+            - FLOATING_BANNERS_MAX_H
+            - card_head
+            - card_gaps
+            - followup_bar;
+        assert!(
+            scrollable >= 200.0,
+            "result_scroll remaining height {scrollable}px < 200px floor"
         );
     }
 

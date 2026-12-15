@@ -623,6 +623,7 @@ impl FolderEdit {
 pub struct Inputs {
     pub composer: Entity<TextareaState>,
     pub draft: Entity<TextareaState>,
+    pub followup: Entity<InputState>,
     pub project_filter: Entity<InputState>,
     pub pin_file_query: Entity<InputState>,
     pub exclude_glob: Entity<InputState>,
@@ -1074,6 +1075,7 @@ impl PromptLens {
         let inp = Inputs {
             composer,
             draft: textarea(window, cx, "", (8, 16)),
+            followup: input(window, cx, &lang.t("ui.refine_placeholder")),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
             exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
@@ -1119,6 +1121,12 @@ impl PromptLens {
                 }
                 StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
                 StateEvent::EnhanceFinished => {
+                    let succeeded = this.st.read(cx).phase == Phase::Done;
+                    if succeeded {
+                        this.inp
+                            .followup
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    }
                     this.st.update(cx, |s, _| {
                         if matches!(s.phase, Phase::Done | Phase::Failed(_)) {
                             s.mini_review_pending = true;
@@ -1151,6 +1159,18 @@ impl PromptLens {
                     secondary: false,
                     shift: false,
                 } => this.enhance(cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.followup,
+            window,
+            |this, _, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => this.refine(cx),
                 _ => {}
             },
         ));
@@ -1452,6 +1472,9 @@ impl PromptLens {
         let l = self.st.read(cx).l();
         self.inp.composer.update(cx, |i, cx| {
             i.set_placeholder(l.t("improve.placeholder"), window, cx)
+        });
+        self.inp.followup.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.refine_placeholder"), window, cx)
         });
         self.inp.project_filter.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_search"), window, cx)
@@ -2344,6 +2367,21 @@ impl PromptLens {
             s.mini_review_pending = false;
             // `enhance` empilha o resultado atual no desfazer: regenerar também pode ser desfeito.
             s.enhance(text, cx);
+        });
+    }
+
+    pub fn refine(&mut self, cx: &mut Context<Self>) {
+        let instruction = self.inp.followup.read(cx).value().to_string();
+        if instruction.trim().is_empty() {
+            return;
+        }
+        // Comita edições do rascunho antes de enviar o refinamento para o modelo partir do texto editado.
+        self.commit_draft(cx);
+        self.pop = None;
+        self.comparing = false;
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.refine(instruction, cx);
         });
     }
 
