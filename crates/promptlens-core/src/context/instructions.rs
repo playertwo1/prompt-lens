@@ -5,7 +5,7 @@ use super::Item;
 use super::cancel::{CancellationToken, Cancelled};
 use super::files::{basename, read_text};
 use super::secrets::{RedactionEntry, redact_file_with_entries};
-use fancy_regex::Regex;
+use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -63,7 +63,7 @@ static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwra
 static MD_IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
 
 pub fn is_modular_rule(file: &str) -> bool {
-    MODULAR.is_match(file).unwrap_or(false)
+    MODULAR.is_match(file)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -186,7 +186,7 @@ pub fn readme_digest(text: &str, max: usize) -> String {
     let mut seen_h1 = false;
     while i < lines.len() {
         let line = lines[i];
-        if let Ok(Some(c)) = HEADING.captures(line) {
+        if let Some(c) = HEADING.captures(line) {
             let level = c.get(1).map_or(0, |m| m.as_str().len());
             if level == 1 && !seen_h1 {
                 seen_h1 = true;
@@ -205,9 +205,9 @@ pub fn readme_digest(text: &str, max: usize) -> String {
     let mut keep = false;
     while i < lines.len() {
         let line = lines[i];
-        if let Ok(Some(c)) = HEADING.captures(line) {
+        if let Some(c) = HEADING.captures(line) {
             let title = c.get(2).map_or("", |m| m.as_str());
-            keep = WANTED_HEADING.is_match(title).unwrap_or(false);
+            keep = WANTED_HEADING.is_match(title);
             if keep {
                 out.push_str(&format!("\n\n{line}"));
             }
@@ -440,7 +440,7 @@ pub(super) fn read_project_rules_with_mask(
         let readme = known
             .iter()
             .filter(|f| !f.contains('/'))
-            .find(|f| README_NAME.is_match(basename(f)).unwrap_or(false));
+            .find(|f| README_NAME.is_match(basename(f)));
         if let Some(rel) = readme
             && let Some((text, n, entries)) =
                 read_masked(root, rel, 200_000, mask_secrets, &mut out.masked)

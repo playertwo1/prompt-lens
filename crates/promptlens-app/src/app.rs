@@ -45,6 +45,7 @@ use promptlens_platform::windows::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1777,6 +1778,13 @@ impl PromptLens {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
+        if pop == Pop::PinFile {
+            self.st
+                .update(cx, |s, cx| s.load_project_files_if_needed(cx));
+            self.inp
+                .pin_file_query
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
         if pop == Pop::QuickPrompts {
             self.inp
                 .quick_search
@@ -1800,12 +1808,17 @@ impl PromptLens {
                     .update(cx, |input, cx| input.focus(window, cx));
             }
         } else if pop == Pop::PinFile {
-            self.st
-                .update(cx, |s, cx| s.load_project_files_if_needed(cx));
-            self.inp.pin_file_query.update(cx, |input, cx| {
-                input.set_value(String::new(), window, cx);
-                input.focus(window, cx);
-            });
+            if !self
+                .inp
+                .pin_file_query
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                self.inp
+                    .pin_file_query
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
         } else if pop == Pop::QuickPrompts {
             if !self
                 .inp
@@ -2420,6 +2433,29 @@ impl PromptLens {
         .detach();
     }
 
+    pub(crate) fn pick_single_file(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st.update(cx, |s, cx| on_pick(s, path, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn on_drop_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let list = paths.paths().to_vec();
         if !list.is_empty() {
@@ -2480,6 +2516,11 @@ impl PromptLens {
                         self.overlay_focus.is_focused(window),
                         self.inp
                             .project_filter
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                        self.inp
+                            .pin_file_query
                             .read(cx)
                             .focus_handle(cx)
                             .is_focused(window),
@@ -3125,10 +3166,12 @@ fn should_capture_popover_enter(
     pop: Pop,
     overlay_focused: bool,
     project_filter_focused: bool,
+    pin_file_query_focused: bool,
     quick_search_focused: bool,
 ) -> bool {
     overlay_focused
         || (pop == Pop::Projects && project_filter_focused)
+        || (pop == Pop::PinFile && pin_file_query_focused)
         || (pop == Pop::QuickPrompts && quick_search_focused)
 }
 
@@ -3376,22 +3419,69 @@ mod tests {
             Pop::Projects,
             false,
             true,
+            false,
             false
         ));
         assert!(should_capture_popover_enter(
             Pop::Projects,
             true,
             false,
+            false,
             false
         ));
         assert!(!should_capture_popover_enter(
             Pop::Projects,
             false,
             false,
+            false,
             false
         ));
         assert!(!should_capture_popover_enter(
             Pop::Projects,
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Projects,
+            false,
+            false,
+            false,
+            true
+        ));
+
+        assert!(should_capture_popover_enter(
+            Pop::PinFile,
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(should_capture_popover_enter(
+            Pop::PinFile,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::PinFile,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::PinFile,
+            false,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::PinFile,
+            false,
             false,
             false,
             true
@@ -3401,16 +3491,19 @@ mod tests {
             Pop::QuickPrompts,
             false,
             false,
+            false,
             true
         ));
         assert!(should_capture_popover_enter(
             Pop::QuickPrompts,
             true,
             false,
+            false,
             false
         ));
         assert!(!should_capture_popover_enter(
             Pop::QuickPrompts,
+            false,
             false,
             false,
             false
@@ -3419,12 +3512,27 @@ mod tests {
             Pop::QuickPrompts,
             false,
             true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::QuickPrompts,
+            false,
+            false,
+            true,
             false
         ));
 
-        assert!(should_capture_popover_enter(Pop::Level, true, false, false));
+        assert!(should_capture_popover_enter(
+            Pop::Level,
+            true,
+            false,
+            false,
+            false
+        ));
         assert!(!should_capture_popover_enter(
             Pop::Level,
+            false,
             false,
             false,
             false
@@ -3433,11 +3541,31 @@ mod tests {
             Pop::Level,
             false,
             true,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Level,
+            false,
+            false,
+            true,
             false
         ));
 
-        assert!(should_capture_popover_enter(Pop::Cli, true, false, false));
-        assert!(!should_capture_popover_enter(Pop::Cli, false, false, false));
+        assert!(should_capture_popover_enter(
+            Pop::Cli,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_capture_popover_enter(
+            Pop::Cli,
+            false,
+            false,
+            false,
+            false
+        ));
     }
 
     #[test]
