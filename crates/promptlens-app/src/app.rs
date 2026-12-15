@@ -990,6 +990,7 @@ pub struct PromptLens {
     pub inspect_dropped: bool,
     pub rule_edit: Option<RuleEdit>,
     pub struct_edit: Option<StructEdit>,
+    pub show_prompt_preview: bool,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
     pub rules_scroll: ScrollHandle,
@@ -1324,6 +1325,7 @@ impl PromptLens {
             inspect_dropped: false,
             rule_edit: None,
             struct_edit: None,
+            show_prompt_preview: false,
             quick_edit: None,
             folder_edit: None,
             rules_scroll: ScrollHandle::new(),
@@ -5125,5 +5127,114 @@ mod tests {
             reconcile_stream_follow(true, 100.0, -100.0, -280.0),
             (true, None)
         );
+    }
+
+    #[test]
+    fn clone_structure_prefill_uses_localized_copy_suffix_and_clears_id() {
+        use promptlens_core::rules::{Structure, built_in_structures};
+
+        let brief = built_in_structures()
+            .into_iter()
+            .find(|s| s.id == "brief")
+            .expect("built-in brief structure");
+
+        let (label_en, sections_en, edit_en) =
+            crate::views::rules::cloned_structure_prefill(Lang::En, &brief);
+        assert_eq!(edit_en.id, None);
+        assert_eq!(label_en, "Task brief (copy)");
+        assert_eq!(sections_en, brief.sections.join("\n"));
+        assert!(!edit_en.is_dirty(&label_en, &sections_en));
+
+        let (label_pt, sections_pt, edit_pt) =
+            crate::views::rules::cloned_structure_prefill(Lang::PtBr, &brief);
+        assert_eq!(edit_pt.id, None);
+        assert_eq!(label_pt, "Resumo da tarefa (cópia)");
+        assert_eq!(sections_pt, brief.sections.join("\n"));
+
+        let custom = Structure {
+            id: "custom-123".into(),
+            label: "API RFC".into(),
+            sections: vec!["Summary".into(), "Endpoints".into()],
+        };
+        let (custom_label, custom_sections, custom_edit) =
+            crate::views::rules::cloned_structure_prefill(Lang::En, &custom);
+        assert_eq!(custom_edit.id, None);
+        assert_eq!(custom_label, "API RFC (copy)");
+        assert_eq!(custom_sections, "Summary\nEndpoints");
+    }
+
+    #[test]
+    fn rules_prompt_preview_assembles_synchronously_with_scoped_rules_and_no_project_fallback() {
+        use promptlens_core::prompts::Style;
+        use promptlens_core::rules::{Rule, project_scope};
+
+        let mut state = AppState::new();
+        state.quick = QuickSel::Structure("steps".into());
+        state.settings.structure_id = Some("steps".into());
+        state.settings.output_language = "en".into();
+        state.settings.custom_instructions = "Be concise.".into();
+        state.project = Some(Project {
+            key: "c:/work/demo".into(),
+            name: "demo".into(),
+            path: "C:/Work/demo".into(),
+            pinned: false,
+            last_used_ms: 0,
+        });
+        state.rules = vec![
+            Rule {
+                id: "r1".into(),
+                text: "First global rule".into(),
+                scope: String::new(),
+                enabled: true,
+            },
+            Rule {
+                id: "r2".into(),
+                text: "Disabled rule".into(),
+                scope: String::new(),
+                enabled: false,
+            },
+            Rule {
+                id: "r3".into(),
+                text: "Demo project rule".into(),
+                scope: project_scope("c:/work/demo"),
+                enabled: true,
+            },
+            Rule {
+                id: "r4".into(),
+                text: "Other project rule".into(),
+                scope: project_scope("c:/work/other"),
+                enabled: true,
+            },
+        ];
+
+        let with_project = crate::views::rules::build_rules_prompt_preview(&state);
+        assert_eq!(with_project.project_name.as_deref(), Some("demo"));
+        assert_eq!(with_project.active_rules_count, 2);
+        assert_eq!(with_project.structure_id.as_deref(), Some("steps"));
+        assert!(with_project.prompt.contains("1. Goal\n2. Steps\n3. Verify"));
+        assert!(with_project.prompt.contains("Be concise."));
+        let idx_global = with_project
+            .prompt
+            .find("- First global rule")
+            .expect("global rule in preview");
+        let idx_proj = with_project
+            .prompt
+            .find("- Demo project rule")
+            .expect("project rule in preview");
+        assert!(idx_global < idx_proj, "rules must preserve order");
+        assert!(!with_project.prompt.contains("Disabled rule"));
+        assert!(!with_project.prompt.contains("Other project rule"));
+
+        // With no active project and style mode, preview uses global rules only.
+        state.project = None;
+        state.quick = QuickSel::Style(Style::Concise);
+        state.settings.structure_id = None;
+        let global_only = crate::views::rules::build_rules_prompt_preview(&state);
+        assert_eq!(global_only.project_name, None);
+        assert_eq!(global_only.structure_id, None);
+        assert_eq!(global_only.style, Style::Concise);
+        assert_eq!(global_only.active_rules_count, 1);
+        assert!(global_only.prompt.contains("- First global rule"));
+        assert!(!global_only.prompt.contains("Demo project rule"));
     }
 }

@@ -57,6 +57,24 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.struct_sections", "Sections, one per line"),
     ("rules.default", "Default"),
     ("rules.set_default", "Set as default"),
+    ("rules.duplicate", "Duplicate"),
+    ("rules.copy_suffix", "(copy)"),
+    ("rules.preview_toggle", "Preview prompt"),
+    ("rules.preview_title", "System prompt preview"),
+    (
+        "rules.preview_meta_structure",
+        "{project} · Structure: {structure} · {rules}",
+    ),
+    (
+        "rules.preview_meta_style",
+        "{project} · Style: {style} · {rules}",
+    ),
+    ("rules.preview_rules_one", "1 active rule"),
+    ("rules.preview_rules_many", "{count} active rules"),
+    (
+        "rules.struct_limit_reached",
+        "Limit of {max} custom structures reached.",
+    ),
     ("rules.title", "Rules"),
     (
         "rules.placeholder",

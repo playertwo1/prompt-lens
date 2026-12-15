@@ -4201,6 +4201,45 @@ impl AppState {
         self.persist_rules(rules, cx);
     }
 
+    /// Reordena uma regra visível no escopo do projeto atual trocando-a com a vizinha visível.
+    /// Retorna `true` quando a ordem efetivamente muda.
+    pub fn move_rule_in_scope(&mut self, id: &str, delta: isize) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let scope_key = self.project_key().map(|k| project_scope(&k));
+        let visible_indices: Vec<usize> = self
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, r)| {
+                (r.scope.is_empty() || scope_key.as_deref() == Some(r.scope.as_str()))
+                    .then_some(idx)
+            })
+            .collect();
+        let Some(pos) = visible_indices
+            .iter()
+            .position(|&idx| self.rules[idx].id == id)
+        else {
+            return false;
+        };
+        let target_pos = pos as isize + delta;
+        if target_pos < 0 || target_pos as usize >= visible_indices.len() {
+            return false;
+        }
+        let from = visible_indices[pos];
+        let to = visible_indices[target_pos as usize];
+        self.rules.swap(from, to);
+        true
+    }
+
+    pub fn move_rule(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        if self.move_rule_in_scope(id, delta) {
+            let rules = self.rules.clone();
+            self.persist_rules(rules, cx);
+        }
+    }
+
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
         self.persist_and_sync(SyncDomain::Rules, cx, move |b| b.storage.save_rules(rules));
@@ -7536,4 +7575,83 @@ fn quick_sel_draft_str_round_trips() {
         assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
     }
     assert_eq!(QuickSel::from_draft_str("unknown"), QuickSel::Auto);
+}
+
+#[test]
+fn move_rule_swaps_across_interleaved_project_scopes_and_respects_boundaries() {
+    let mut state = AppState::new();
+    state.project = Some(Project {
+        key: "c:/work/alpha".into(),
+        name: "alpha".into(),
+        path: "C:/Work/alpha".into(),
+        pinned: false,
+        last_used_ms: 0,
+    });
+    state.rules = vec![
+        Rule {
+            id: "g1".into(),
+            text: "global one".into(),
+            scope: String::new(),
+            enabled: true,
+        },
+        Rule {
+            id: "b1".into(),
+            text: "beta only".into(),
+            scope: project_scope("c:/work/beta"),
+            enabled: true,
+        },
+        Rule {
+            id: "a1".into(),
+            text: "alpha one".into(),
+            scope: project_scope("c:/work/alpha"),
+            enabled: true,
+        },
+        Rule {
+            id: "b2".into(),
+            text: "beta two".into(),
+            scope: project_scope("c:/work/beta"),
+            enabled: true,
+        },
+        Rule {
+            id: "a2".into(),
+            text: "alpha two".into(),
+            scope: project_scope("c:/work/alpha"),
+            enabled: true,
+        },
+    ];
+
+    // Boundary no-ops and invisible/unknown rule ids.
+    assert!(!state.move_rule_in_scope("g1", -1));
+    assert!(!state.move_rule_in_scope("a2", 1));
+    assert!(!state.move_rule_in_scope("a1", 0));
+    assert!(!state.move_rule_in_scope("b1", -1));
+    assert!(!state.move_rule_in_scope("missing", 1));
+
+    // Moving a1 up swaps with g1 across hidden b1.
+    assert!(state.move_rule_in_scope("a1", -1));
+    let ids: Vec<&str> = state.rules.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a1", "b1", "g1", "b2", "a2"]);
+
+    // Moving g1 down swaps with a2 across hidden b2.
+    assert!(state.move_rule_in_scope("g1", 1));
+    let ids: Vec<&str> = state.rules.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a1", "b1", "a2", "b2", "g1"]);
+
+    // With no active project, only global rules are visible and movable.
+    state.project = None;
+    state.rules.push(Rule {
+        id: "g2".into(),
+        text: "global two".into(),
+        scope: String::new(),
+        enabled: true,
+    });
+    assert!(!state.move_rule_in_scope("a1", 1));
+    assert!(state.move_rule_in_scope("g2", -1));
+    let global_ids: Vec<&str> = state
+        .rules
+        .iter()
+        .filter(|r| r.scope.is_empty())
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(global_ids, ["g2", "g1"]);
 }
