@@ -2,6 +2,7 @@
 //! composer, pills, preview de contexto, resultado, entrega e os popovers (T9–T12).
 
 use crate::app::{Pop, PromptLens, clipboard_image};
+use crate::i18n;
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -2727,15 +2728,8 @@ pub fn level_popover(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let used = s.context_chars().div_ceil(4) as f64 / 1000.0;
-    let budget = (s.level.budget() / 4) as f64 / 1000.0;
-    let budget_text = ui.l.f(
-        "ui.ctx_budget",
-        &[
-            ("used", &format!("{used:.2}")),
-            ("budget", &format!("{budget:.2}")),
-        ],
-    );
+    let budget_text =
+        i18n::format_context_budget(ui.l.lang(), s.context_chars(), s.level.budget(), false);
     let checklist: [(&str, Level); 7] = [
         ("ui.ctx_basic", Level::Basic),
         ("ui.ctx_item_rules", Level::PROJECT_FILES),

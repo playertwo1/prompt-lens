@@ -1958,6 +1958,30 @@ pub fn format_hotkey_failed(lang: Lang, error: &HotkeyRebindError) -> String {
     }
 }
 
+pub fn format_context_budget(
+    lang: Lang,
+    used_chars: usize,
+    budget_chars: usize,
+    include_chars: bool,
+) -> String {
+    let used_k = format!("{:.2}", used_chars.div_ceil(4) as f64 / 1000.0);
+    let budget_k = format!("{:.2}", (budget_chars / 4) as f64 / 1000.0);
+    if include_chars {
+        let chars = used_chars.to_string();
+        trx(
+            lang,
+            "ui.ctx_budget_chars",
+            &[("used", &used_k), ("budget", &budget_k), ("chars", &chars)],
+        )
+    } else {
+        trx(
+            lang,
+            "ui.ctx_budget",
+            &[("used", &used_k), ("budget", &budget_k)],
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2011,13 +2035,29 @@ mod tests {
                     stack.push(p);
                     continue;
                 }
-                if p.extension().is_none_or(|e| e != "rs")
-                    || p.file_name().is_some_and(|n| n == "i18n.rs")
-                {
+                if p.extension().is_none_or(|e| e != "rs") {
                     continue;
                 }
                 let text = std::fs::read_to_string(&p).unwrap();
-                let mut rest = text.as_str();
+                let scan: String;
+                let mut rest = if p.file_name().is_some_and(|n| n == "i18n.rs") {
+                    let after_table = text
+                        .split_once("\nfn find(")
+                        .map(|(_, tail)| tail)
+                        .unwrap_or("");
+                    let before_tests = after_table
+                        .split_once("\n#[cfg(test)]")
+                        .map(|(head, _)| head)
+                        .unwrap_or(after_table);
+                    scan = before_tests
+                        .lines()
+                        .filter(|line| !line.trim_start().starts_with("//"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    scan.as_str()
+                } else {
+                    text.as_str()
+                };
                 while let Some(i) = rest.find("\"ui.") {
                     let after = &rest[i + 1..];
                     let end = after.find('"').unwrap_or(after.len());
@@ -2381,6 +2421,46 @@ mod tests {
             &en_term.prompt_copied_hint,
             "term_hint",
         );
+    }
+
+    #[test]
+    fn format_context_budget_scales_tokens_and_matches_across_locales() {
+        use promptlens_core::context::Level;
+
+        let cases = [
+            (Level::Off, 0usize, "~0.00k / 0.00k tokens"),
+            (Level::Basic, 1, "~0.00k / 0.25k tokens"),
+            (Level::Basic, 4, "~0.00k / 0.25k tokens"),
+            (Level::Basic, 1_000, "~0.25k / 0.25k tokens"),
+            (Level::Standard, 6_000, "~1.50k / 3.00k tokens"),
+            (Level::Deep, 14_001, "~3.50k / 7.00k tokens"),
+            (Level::Max, 45_000, "~11.25k / 11.25k tokens"),
+            (Level::Basic, 2_500, "~0.62k / 0.25k tokens"),
+            (Level::Max, 60_000, "~15.00k / 11.25k tokens"),
+        ];
+
+        for lang in [Lang::PtBr, Lang::En] {
+            for (level, used_chars, expected_base) in cases {
+                let budget_chars = level.budget();
+                let without_chars = format_context_budget(lang, used_chars, budget_chars, false);
+                let with_chars = format_context_budget(lang, used_chars, budget_chars, true);
+
+                assert_eq!(without_chars, expected_base);
+                assert_eq!(with_chars, format!("{expected_base} ({used_chars} chars)"));
+                assert!(
+                    !without_chars.contains('{') && !without_chars.contains('}'),
+                    "unexpanded placeholder in {without_chars:?}"
+                );
+                assert!(
+                    !with_chars.contains('{') && !with_chars.contains('}'),
+                    "unexpanded placeholder in {with_chars:?}"
+                );
+                assert!(
+                    with_chars.starts_with(&without_chars),
+                    "with_chars {with_chars:?} should share prefix with {without_chars:?}"
+                );
+            }
+        }
     }
 }
 

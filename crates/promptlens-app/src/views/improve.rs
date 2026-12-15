@@ -2,6 +2,7 @@
 //! esquerda; resultado, progresso, desfazer e entrega à direita.
 
 use crate::app::{Pop, PromptLens};
+use crate::i18n;
 use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
@@ -351,13 +352,11 @@ fn context_checklist(
                                     p.hover()
                                 })
                                 .child(
-                                    ui.micro(ui.l.f(
-                                        "ui.ctx_budget_chars",
-                                        &[
-                                            ("used", &used.to_string()),
-                                            ("budget", &s.level.budget().to_string()),
-                                            ("tokens", &used.div_ceil(4).to_string()),
-                                        ],
+                                    ui.micro(i18n::format_context_budget(
+                                        ui.l.lang(),
+                                        used,
+                                        s.level.budget(),
+                                        true,
                                     ))
                                     .text_color(
                                         if used > 0 && used >= s.level.budget() {
