@@ -294,8 +294,6 @@ pub fn assign_slot(prompts: &mut [QuickPrompt], id: &str, slot: Option<u8>, now:
 pub struct QuickRun {
     pub text: String,
     pub mode: DeliveryMode,
-    /// O disparo exige dois cliques.
-    pub needs_confirmation: bool,
 }
 
 /// Expande as variáveis vivas e devolve o que entregar. Sem I/O: o custo é só o do texto.
@@ -303,7 +301,6 @@ pub fn run_quick(prompt: &QuickPrompt, vars: &Variables) -> QuickRun {
     QuickRun {
         text: expand(&prompt.text, vars),
         mode: prompt.delivery_mode,
-        needs_confirmation: prompt.confirm_2_clicks,
     }
 }
 
@@ -1303,7 +1300,6 @@ mod tests {
         );
         assert_eq!(run.text, "Revise feat/x em prompt-lens:\ndiff");
         assert_eq!(run.mode, DeliveryMode::Send);
-        assert!(run.needs_confirmation);
     }
 
     #[test]
