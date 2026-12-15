@@ -3985,12 +3985,22 @@ fn warm_git_gather_tracks_dirty_edit_and_revert_to_head() {
     );
 
     // Revert the file in-place back to its HEAD content (simulating editor undo):
-    // `.git/index` and `HEAD` stay unchanged while `git status` becomes clean,
-    // so `last_dirty_paths` must trigger a single stat to restore clean indexed text.
+    // bump mtime beyond `.git/index` so any index-refreshing read-only git command
+    // would deterministically rewrite `.git/index` on both Linux and Windows.
+    // `.git/index` and `HEAD` must stay unchanged while `git status` becomes clean,
+    // so `last_dirty_paths` triggers a single stat to restore clean indexed text.
     d.write(
         "src/mod_042.rs",
         "pub fn f_42() { let _ = \"background_filler\"; }\n",
     );
+    let reverted_path = d.0.join("src/mod_042.rs");
+    let bumped_mtime = std::time::SystemTime::now() + Duration::from_secs(2);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&reverted_path)
+        .unwrap()
+        .set_modified(bumped_mtime)
+        .unwrap();
     engine.stats.stat_calls.store(0, Ordering::Relaxed);
     let after_revert = engine.gather(&req, &cancel).unwrap();
     assert_eq!(

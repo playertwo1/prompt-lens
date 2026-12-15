@@ -65,12 +65,15 @@ fn run_git_raw(
     cancel.check()?;
     let mut cmd = Command::new("git");
     cmd.args([
+        "--no-optional-locks",
         "-c",
         "core.quotepath=off",
         "-c",
         "color.ui=never",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "diff.autoRefreshIndex=false",
     ])
     .args(args)
     .current_dir(root)
@@ -1339,6 +1342,76 @@ mod tests {
         assert_ne!(
             fp1, fp3,
             "commit in linked worktree must change fingerprint"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_only_git_commands_do_not_mutate_index_on_mtime_bump() {
+        let base = std::env::temp_dir().join(format!(
+            "promptlens-git-no-index-mutate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let run = |args: &[&str]| {
+            let st = Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&base)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            st.is_ok_and(|s| s.success())
+        };
+        if !run(&["init", "-b", "main"]) {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let tracked = base.join("a.rs");
+        std::fs::write(&tracked, "pub fn a() { let _ = \"baseline\"; }\n").unwrap();
+        assert!(run(&["add", "."]));
+        assert!(run(&["commit", "-m", "init"]));
+
+        let fp_before = GitStateFingerprint::capture(&base).expect("initial fingerprint");
+
+        // Rewrite with identical HEAD content and a strictly newer mtime so Git's
+        // stat-cache refresh path is triggered deterministically on Linux and Windows.
+        std::fs::write(&tracked, "pub fn a() { let _ = \"baseline\"; }\n").unwrap();
+        let bumped = std::time::SystemTime::now() + Duration::from_secs(2);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tracked)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+
+        let cancel = CancellationToken::new();
+        let excludes = Excludes::default();
+        let status = git_status(&base, &excludes, &cancel)
+            .unwrap()
+            .expect("git_status");
+        assert!(!status.has_tracked_changes);
+        assert!(status.changed.is_empty());
+
+        let diff = run_combined_diff(&base, &[], &cancel).unwrap();
+        assert!(matches!(diff, GitOutput::Ok(ref s) if s.trim().is_empty()));
+        assert!(git_files(&base, &cancel).unwrap().is_some());
+        assert!(git_log(&base, &cancel).unwrap().is_some());
+
+        let fp_after = GitStateFingerprint::capture(&base).expect("post-read fingerprint");
+        assert_eq!(
+            fp_before, fp_after,
+            "read-only git commands must not rewrite .git/index when a tracked file's mtime changes back to HEAD content"
         );
 
         let _ = std::fs::remove_dir_all(&base);
