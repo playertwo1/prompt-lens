@@ -1803,11 +1803,7 @@ pub fn truncation_banner(
                         .flex_none()
                         .when(model_open, |b| b.border_color(p.primary()))
                         .on_activate_at(cx, |this, anchor, window, cx| {
-                            if let Some(pos) = anchor {
-                                this.open_pop_at(Pop::Model, pos, window, cx);
-                            } else {
-                                this.open_pop(Pop::Model, window, cx);
-                            }
+                            this.open_pop_at(Pop::Model, anchor, window, cx);
                         }),
                     )
                     .child(
@@ -2084,6 +2080,47 @@ pub fn progress_view(
         .into_any_element()
 }
 
+fn failure_retry_button(
+    this: &PromptLens,
+    ui: &Ui,
+    primary: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let focus = this.focus.get("retry", cx);
+    let btn = if primary {
+        ui.btn_primary("retry", ui.l.t("common.retry"), Some("Ctrl+R"), focus)
+    } else {
+        ui.btn_secondary("retry", ui.l.t("common.retry"), focus)
+            .child(ui.kbd("Ctrl+R"))
+    };
+    btn.flex_none()
+        .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+        .into_any_element()
+}
+
+fn failure_switch_model_button(
+    this: &PromptLens,
+    ui: &Ui,
+    primary: bool,
+    model_open: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let label = format!("{} ▾", ui.l.t("ui.switch_model"));
+    let focus = this.focus.get("switch-model", cx);
+    let btn = if primary {
+        ui.btn_primary("switch-model", label, Some("Ctrl+Shift+R"), focus)
+    } else {
+        ui.btn_secondary("switch-model", label, focus)
+            .child(ui.kbd("Ctrl+Shift+R"))
+            .when(model_open, |b| b.border_color(ui.p.primary()))
+    };
+    btn.flex_none()
+        .on_activate_at(cx, |this, anchor, window, cx| {
+            this.open_pop_at(Pop::Model, anchor, window, cx);
+        })
+        .into_any_element()
+}
+
 pub fn failure_view(
     this: &PromptLens,
     ui: &Ui,
@@ -2128,31 +2165,8 @@ pub fn failure_view(
                 })
                 .into_any_element(),
             );
-            actions.push(
-                ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
-                    .child(ui.kbd("Ctrl+R"))
-                    .flex_none()
-                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                    .into_any_element(),
-            );
-            actions.push(
-                ui.btn_secondary(
-                    "switch-model",
-                    format!("{} ▾", ui.l.t("ui.switch_model")),
-                    this.focus.get("switch-model", cx),
-                )
-                .child(ui.kbd("Ctrl+Shift+R"))
-                .flex_none()
-                .when(model_open, |b| b.border_color(p.primary()))
-                .on_activate_at(cx, |this, anchor, window, cx| {
-                    if let Some(pos) = anchor {
-                        this.open_pop_at(Pop::Model, pos, window, cx);
-                    } else {
-                        this.open_pop(Pop::Model, window, cx);
-                    }
-                })
-                .into_any_element(),
-            );
+            actions.push(failure_retry_button(this, ui, false, cx));
+            actions.push(failure_switch_model_button(this, ui, false, model_open, cx));
         }
         Some(ErrorClass::Timeout) => {
             actions.push(
@@ -2168,88 +2182,16 @@ pub fn failure_view(
                 })
                 .into_any_element(),
             );
-            actions.push(
-                ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
-                    .child(ui.kbd("Ctrl+R"))
-                    .flex_none()
-                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                    .into_any_element(),
-            );
-            actions.push(
-                ui.btn_secondary(
-                    "switch-model",
-                    format!("{} ▾", ui.l.t("ui.switch_model")),
-                    this.focus.get("switch-model", cx),
-                )
-                .child(ui.kbd("Ctrl+Shift+R"))
-                .flex_none()
-                .when(model_open, |b| b.border_color(p.primary()))
-                .on_activate_at(cx, |this, anchor, window, cx| {
-                    if let Some(pos) = anchor {
-                        this.open_pop_at(Pop::Model, pos, window, cx);
-                    } else {
-                        this.open_pop(Pop::Model, window, cx);
-                    }
-                })
-                .into_any_element(),
-            );
+            actions.push(failure_retry_button(this, ui, false, cx));
+            actions.push(failure_switch_model_button(this, ui, false, model_open, cx));
         }
         Some(ErrorClass::RateLimited) => {
-            actions.push(
-                ui.btn_primary(
-                    "switch-model",
-                    format!("{} ▾", ui.l.t("ui.switch_model")),
-                    Some("Ctrl+Shift+R"),
-                    this.focus.get("switch-model", cx),
-                )
-                .flex_none()
-                .on_activate_at(cx, |this, anchor, window, cx| {
-                    if let Some(pos) = anchor {
-                        this.open_pop_at(Pop::Model, pos, window, cx);
-                    } else {
-                        this.open_pop(Pop::Model, window, cx);
-                    }
-                })
-                .into_any_element(),
-            );
-            actions.push(
-                ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
-                    .child(ui.kbd("Ctrl+R"))
-                    .flex_none()
-                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                    .into_any_element(),
-            );
+            actions.push(failure_switch_model_button(this, ui, true, model_open, cx));
+            actions.push(failure_retry_button(this, ui, false, cx));
         }
         _ => {
-            actions.push(
-                ui.btn_primary(
-                    "retry",
-                    ui.l.t("common.retry"),
-                    Some("Ctrl+R"),
-                    this.focus.get("retry", cx),
-                )
-                .flex_none()
-                .on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                .into_any_element(),
-            );
-            actions.push(
-                ui.btn_secondary(
-                    "switch-model",
-                    format!("{} ▾", ui.l.t("ui.switch_model")),
-                    this.focus.get("switch-model", cx),
-                )
-                .child(ui.kbd("Ctrl+Shift+R"))
-                .flex_none()
-                .when(model_open, |b| b.border_color(p.primary()))
-                .on_activate_at(cx, |this, anchor, window, cx| {
-                    if let Some(pos) = anchor {
-                        this.open_pop_at(Pop::Model, pos, window, cx);
-                    } else {
-                        this.open_pop(Pop::Model, window, cx);
-                    }
-                })
-                .into_any_element(),
-            );
+            actions.push(failure_retry_button(this, ui, true, cx));
+            actions.push(failure_switch_model_button(this, ui, false, model_open, cx));
         }
     }
 
