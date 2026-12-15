@@ -1668,7 +1668,36 @@ pub fn secrets_banner(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
-    secrets_banner_inner(this, ui, s, false, cx)
+    let data = secrets_banner_data(s)?;
+    secrets_banner_from_data(
+        this,
+        ui,
+        data.count,
+        &data.redactions,
+        &data.masked_labels,
+        data.pre_send,
+        false,
+        cx,
+    )
+}
+
+/// Banner de segredos mascarados durante uma comparação A/B ativa.
+pub fn secrets_banner_for_ab(
+    this: &PromptLens,
+    ui: &Ui,
+    ab: &crate::state::AbCompareState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    secrets_banner_from_data(
+        this,
+        ui,
+        ab.secrets,
+        &ab.redactions,
+        &ab.masked_labels,
+        false,
+        false,
+        cx,
+    )
 }
 
 /// Versão compacta do banner de segredos para o Modo Mini (`380×320`).
@@ -1678,20 +1707,38 @@ pub fn secrets_banner_compact(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
-    secrets_banner_inner(this, ui, s, true, cx)
+    let data = secrets_banner_data(s)?;
+    secrets_banner_from_data(
+        this,
+        ui,
+        data.count,
+        &data.redactions,
+        &data.masked_labels,
+        data.pre_send,
+        true,
+        cx,
+    )
 }
 
-fn secrets_banner_inner(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares rendering between post-result, pre-send, compact, and A/B banners"
+)]
+fn secrets_banner_from_data(
     this: &PromptLens,
     ui: &Ui,
-    s: &AppState,
+    secrets: usize,
+    redactions: &[crate::engine::RedactionGroup],
+    masked_labels: &[String],
+    pre_send: bool,
     compact: bool,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
-    let data = secrets_banner_data(s)?;
+    if secrets == 0 {
+        return None;
+    }
     let p = ui.p;
-    let count = data.count.to_string();
-    let pre_send = data.pre_send;
+    let count = secrets.to_string();
     let expanded = if pre_send {
         this.inspect_pre_send_secrets
     } else {
@@ -1701,7 +1748,7 @@ fn secrets_banner_inner(
         ui.l.f("ui.secrets_banner_compact", &[("count", &count)])
     } else {
         let base_summary = ui.l.f("ui.secrets_banner", &[("count", &count)]);
-        let label_summary = summarize_secret_labels(&data.redactions);
+        let label_summary = summarize_secret_labels(redactions);
         if label_summary.is_empty() {
             base_summary
         } else {
@@ -1711,13 +1758,13 @@ fn secrets_banner_inner(
     let detail: Option<AnyElement> = if expanded {
         if compact {
             let lang = ui.l.lang();
-            let lines: Vec<String> = if !data.redactions.is_empty() {
-                format_redaction_groups(&data.redactions, lang)
+            let lines: Vec<String> = if !redactions.is_empty() {
+                format_redaction_groups(redactions, lang)
                     .into_iter()
                     .map(|(source, entries)| format!("{source}: {entries}"))
                     .collect()
-            } else if !data.masked_labels.is_empty() {
-                vec![data.masked_labels.join(", ")]
+            } else if !masked_labels.is_empty() {
+                vec![masked_labels.join(", ")]
             } else {
                 vec![ui.l.t("ui.inspect_none").to_string()]
             };
@@ -1739,7 +1786,7 @@ fn secrets_banner_inner(
                     )
                     .into_any_element(),
             )
-        } else if !data.redactions.is_empty() {
+        } else if !redactions.is_empty() {
             let lang = ui.l.lang();
             Some(
                 div()
@@ -1752,29 +1799,27 @@ fn secrets_banner_inner(
                     .pt(px(4.))
                     .border_t_1()
                     .border_color(p.border())
-                    .children(
-                        format_redaction_groups(&data.redactions, lang)
-                            .into_iter()
-                            .map(|(source, items)| {
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        ui.micro(source)
-                                            .text_color(p.text())
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(ui.mono(items, TEXT_MICRO).text_color(p.text2()))
-                            }),
-                    )
+                    .children(format_redaction_groups(redactions, lang).into_iter().map(
+                        |(source, items)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    ui.micro(source)
+                                        .text_color(p.text())
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(ui.mono(items, TEXT_MICRO).text_color(p.text2()))
+                        },
+                    ))
                     .into_any_element(),
             )
         } else {
-            let names = if data.masked_labels.is_empty() {
+            let names = if masked_labels.is_empty() {
                 ui.l.t("ui.inspect_none").to_string()
             } else {
-                data.masked_labels.join(", ")
+                masked_labels.join(", ")
             };
             Some(
                 div()
@@ -2190,10 +2235,7 @@ pub fn result_header(
                             b.bg(p.primary_tint()).text_color(p.primary())
                         })
                         .on_activate(cx, |this, _window, cx| {
-                            this.commit_draft(cx);
-                            this.compare_previous = false;
-                            this.comparing = !this.comparing;
-                            cx.notify();
+                            this.toggle_comparing(cx);
                         }),
                     )
                     .child(
@@ -3299,6 +3341,42 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
             }
             items
         }
+        Pop::AbModelA | Pop::AbModelB => {
+            let (eff_a, eff_b) = s.effective_ab_models();
+            let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
+            s.profiles
+                .iter()
+                .map(|profile| {
+                    let model = promptlens_core::presets::effective_model(profile);
+                    let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+                    let display = if model.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name} · {model}")
+                    };
+                    (display, active_id.as_deref() == Some(profile.id.as_str()))
+                })
+                .collect()
+        }
+        Pop::CompareBase => crate::views::improve::comparison::compare_base_choices(ui, s)
+            .into_iter()
+            .map(|c| (c.menu_label, c.base == s.compare_base))
+            .collect(),
+        Pop::EvalStructureA | Pop::EvalStructureB => {
+            let (eff_a, eff_b) = s.effective_eval_structures();
+            let active_id = if pop == Pop::EvalStructureA {
+                eff_a.map(|x| x.id)
+            } else {
+                eff_b.map(|x| x.id)
+            };
+            s.all_structures()
+                .into_iter()
+                .map(|st| {
+                    let label = structure_label(ui.l.lang(), &st.id, &st.label);
+                    (label, active_id.as_deref() == Some(st.id.as_str()))
+                })
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -3492,6 +3570,53 @@ pub fn pop_apply_with_shift(
                 this.close_pop(window, cx);
                 this.open_workbench_at(Tab::Models, window, cx);
             }
+            return;
+        }
+        Pop::AbModelA | Pop::AbModelB => {
+            let slot = if pop == Pop::AbModelA {
+                crate::state::AbSlotId::A
+            } else {
+                crate::state::AbSlotId::B
+            };
+            if let Some(pid) = this.st.read(cx).profiles.get(index).map(|p| p.id.clone()) {
+                this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
+            }
+            this.close_pop(window, cx);
+            return;
+        }
+        Pop::CompareBase => {
+            let chosen = {
+                let s = this.st.read(cx);
+                crate::views::improve::comparison::compare_base_choices(&items_ui, s)
+                    .get(index)
+                    .map(|c| c.base.clone())
+            };
+            if let Some(base) = chosen {
+                this.st.update(cx, |s, cx| {
+                    s.compare_base = base;
+                    cx.notify();
+                });
+            }
+            this.close_pop(window, cx);
+            return;
+        }
+        Pop::EvalStructureA | Pop::EvalStructureB => {
+            let chosen = {
+                let s = this.st.read(cx);
+                s.all_structures().get(index).map(|st| st.id.clone())
+            };
+            if let Some(id) = chosen {
+                this.st.update(cx, |s, cx| {
+                    if pop == Pop::EvalStructureA {
+                        s.eval_struct_a = Some(id);
+                    } else {
+                        s.eval_struct_b = Some(id);
+                    }
+                    s.eval_report = None;
+                    cx.notify();
+                });
+            }
+            this.close_pop(window, cx);
             return;
         }
         Pop::Style => {
@@ -4957,7 +5082,13 @@ pub fn overlay(
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
         Pop::Cli => (320.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
-        Pop::Model => (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 }),
+        Pop::Model | Pop::AbModelA | Pop::AbModelB => {
+            (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 })
+        }
+        Pop::CompareBase => (340.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
+        Pop::EvalStructureA | Pop::EvalStructureB => {
+            (320.0, if mode == Mode::Mini { 258.0 } else { 300.0 })
+        }
         _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
@@ -4983,6 +5114,11 @@ pub fn overlay(
                 Some(52.),
             ),
             (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
+            (Mode::Workbench, Pop::AbModelA) => (Some(240.), Some(220.), None, None),
+            (Mode::Workbench, Pop::AbModelB) => (Some(380.), Some(220.), None, None),
+            (Mode::Workbench, Pop::CompareBase) => (None, Some(120.), Some(24.), None),
+            (Mode::Workbench, Pop::EvalStructureA) => (Some(280.), Some(220.), None, None),
+            (Mode::Workbench, Pop::EvalStructureB) => (Some(460.), Some(220.), None, None),
             (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
             (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
@@ -5452,6 +5588,20 @@ mod tests {
                 PopoverFocusItem::Key("pop-menu:1".into()),
             ]
         );
+        for pop in [
+            Pop::AbModelA,
+            Pop::AbModelB,
+            Pop::CompareBase,
+            Pop::EvalStructureA,
+            Pop::EvalStructureB,
+        ] {
+            assert_eq!(
+                popover_focus_items(pop, &ui, &s, PopoverFocusQueries::default()),
+                (0..menu_items(&ui, &s, pop).len())
+                    .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

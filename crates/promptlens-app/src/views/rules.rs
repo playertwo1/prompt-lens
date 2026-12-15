@@ -909,6 +909,220 @@ fn structures_list(
             )
     });
 
+    let (eval_a, eval_b) = s.effective_eval_structures();
+    let eval_a_label = eval_a.as_ref().map_or_else(
+        || ui.l.t("ui.structure_none").to_string(),
+        |st| crate::views::shared::structure_label(ui.l.lang(), &st.id, &st.label),
+    );
+    let eval_b_label = eval_b.as_ref().map_or_else(
+        || ui.l.t("ui.structure_none").to_string(),
+        |st| crate::views::shared::structure_label(ui.l.lang(), &st.id, &st.label),
+    );
+    let can_eval = eval_a.is_some() && eval_b.is_some();
+
+    let eval_select =
+        |id: &'static str, title_key: &'static str, value: String, pop: crate::app::Pop| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(ui.micro(ui.l.t(title_key)).text_color(p.muted()))
+                .child(
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border_control())
+                        .bg(p.surface())
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(p.hover()))
+                        .focusable_ring(this.focus.get(id, cx), p)
+                        .child(ui.label(value).text_color(p.text()).min_w_0().truncate())
+                        .child(ui.micro("▾").text_color(p.muted()).flex_none())
+                        .on_activate(cx, move |this, window, cx| this.open_pop(pop, window, cx)),
+                )
+        };
+
+    let render_eval_card = |report: &promptlens_core::eval_structure::StructureEvalReport| {
+        let passed = report.passed();
+        let display_label = crate::views::shared::structure_label(
+            ui.l.lang(),
+            &report.structure_id,
+            &report.structure_label,
+        );
+        let check_badge = |ok: bool, key: &'static str| {
+            let fg = if ok { p.success() } else { p.danger() };
+            let bg = if ok {
+                p.success_tint()
+            } else {
+                p.danger_tint()
+            };
+            let glyph = if ok { "✓" } else { "✕" };
+            div()
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(fg)
+                .bg(bg)
+                .child(ui.micro(format!("{glyph} {}", ui.l.t(key))).text_color(fg))
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(ui.title_md(display_label).truncate())
+                    .child(ui.status_badge(
+                        if passed { p.success() } else { p.danger() },
+                        if passed {
+                            p.success_tint()
+                        } else {
+                            p.danger_tint()
+                        },
+                        if passed {
+                            ui.l.t("rules.eval_pass")
+                        } else {
+                            ui.l.t("rules.eval_fail")
+                        },
+                    )),
+            )
+            .children(report.cases.iter().map(|case| {
+                let chars_text = ui.l.f(
+                    "rules.eval_chars",
+                    &[("count", &case.system_chars.to_string())],
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                ui.mono(case.language_code.to_uppercase(), TEXT_MICRO)
+                                    .text_color(p.text2()),
+                            )
+                            .child(ui.mono(chars_text, TEXT_MICRO).text_color(p.muted())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .child(check_badge(case.keeps_file, "rules.eval_check_file"))
+                            .child(check_badge(
+                                case.keeps_constraint,
+                                "rules.eval_check_constraint",
+                            ))
+                            .child(check_badge(
+                                case.keeps_language,
+                                "rules.eval_check_language",
+                            ))
+                            .child(check_badge(
+                                case.keeps_sections,
+                                "rules.eval_check_sections",
+                            )),
+                    )
+            }))
+    };
+
+    let evaluator_panel = ui
+        .card()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(14.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(ui.title_md(ui.l.t("rules.eval_title")))
+                        .child(ui.body_sm(ui.l.t("rules.eval_sub")).text_color(p.muted())),
+                )
+                .child(ui.status_badge(
+                    p.success(),
+                    p.success_tint(),
+                    ui.l.t("rules.eval_offline_badge"),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap(px(10.))
+                .child(eval_select(
+                    "eval-struct-a",
+                    "rules.eval_struct_a",
+                    eval_a_label,
+                    crate::app::Pop::EvalStructureA,
+                ))
+                .child(eval_select(
+                    "eval-struct-b",
+                    "rules.eval_struct_b",
+                    eval_b_label,
+                    crate::app::Pop::EvalStructureB,
+                ))
+                .child(
+                    ui.btn_primary_state(
+                        "eval-struct-run",
+                        ui.l.t("rules.eval_run"),
+                        None,
+                        can_eval,
+                        this.focus.get("eval-struct-run", cx),
+                    )
+                    .when(can_eval, |b| {
+                        b.on_activate(cx, |this, _w, cx| {
+                            this.st.update(cx, |s, cx| s.run_structure_eval(cx));
+                        })
+                    }),
+                ),
+        )
+        .when_some(s.eval_report.as_ref(), |d, (rep_a, rep_b)| {
+            d.child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(render_eval_card(rep_a))
+                    .child(render_eval_card(rep_b)),
+            )
+        });
+
     div()
         .flex()
         .flex_col()
@@ -944,6 +1158,7 @@ fn structures_list(
         )
         .children(editor)
         .child(list)
+        .child(evaluator_panel)
         .into_any_element()
 }
 

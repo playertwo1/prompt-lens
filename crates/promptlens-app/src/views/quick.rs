@@ -963,13 +963,13 @@ impl PromptLens {
         if has_visible_result {
             self.editing_draft = false;
             self.comparing = false;
-            self.compare_previous = false;
         }
         self.st.update(cx, |s, cx| {
             // O composer só aparece fora da tela de resultado.
             if s.has_visible_result() {
                 s.result = None;
                 s.phase = Phase::Idle;
+                s.compare_base = crate::state::CompareBase::Original;
             }
             cx.notify();
         });

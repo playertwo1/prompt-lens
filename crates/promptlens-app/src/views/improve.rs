@@ -8,8 +8,8 @@ use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
     format_ctx_budget_chars, level_summary, packed_context_preview_panel, paste_recovery_banner,
     pre_send_redactions_panel, progress_view, quick_pills, redacted_code_preview, result_badge,
-    result_card, secrets_banner, setup_card, streaming_badge, structure_label, style_key,
-    truncation_banner,
+    result_card, secrets_banner, secrets_banner_for_ab, setup_card, streaming_badge,
+    structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -788,6 +788,112 @@ fn context_checklist(
         })
 }
 
+fn ab_model_pair_bar(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    let (model_a_id, model_b_id) = s.effective_ab_models();
+    let label_a = s
+        .ab_model_label(model_a_id.as_deref())
+        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+    let label_b = s
+        .ab_model_label(model_b_id.as_deref())
+        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+    let has_two = model_a_id.is_some() && model_b_id.is_some();
+    let can_compare = s.can_start_ab_compare();
+
+    let slot_btn = |id: &'static str, prefix_key: &'static str, value: String, pop: Pop| {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border_control())
+            .bg(p.surface())
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.hover()))
+            .focusable_ring(this.focus.get(id, cx), p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .min_w_0()
+                    .child(
+                        ui.micro(format!("{}:", ui.l.t(prefix_key)))
+                            .text_color(p.muted())
+                            .flex_none(),
+                    )
+                    .child(ui.label(value).text_color(p.text()).min_w_0().truncate()),
+            )
+            .child(ui.micro("▾").text_color(p.muted()).flex_none())
+            .on_activate(cx, move |this, window, cx| this.open_pop(pop, window, cx))
+    };
+
+    ui.card()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(slot_btn(
+                    "ab-model-a",
+                    "improve.ab_model_a",
+                    label_a,
+                    Pop::AbModelA,
+                ))
+                .child(ui.micro("vs").text_color(p.muted()).flex_none())
+                .child(slot_btn(
+                    "ab-model-b",
+                    "improve.ab_model_b",
+                    label_b,
+                    Pop::AbModelB,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .when(!has_two, |d| {
+                    d.child(
+                        ui.micro(ui.l.t("improve.ab_need_two_models"))
+                            .text_color(p.muted())
+                            .min_w_0(),
+                    )
+                })
+                .child(
+                    ui.btn_secondary_state(
+                        "ab-compare-run",
+                        format!("⇄  {}", ui.l.t("improve.ab_compare")),
+                        can_compare,
+                        this.focus.get("ab-compare-run", cx),
+                    )
+                    .when(has_two, |b| b.w_full().justify_center())
+                    .when(can_compare, |b| {
+                        b.border_color(p.primary())
+                            .text_color(p.primary())
+                            .on_activate(cx, |this, _window, cx| this.start_ab_compare(cx))
+                    }),
+                ),
+        )
+}
+
 fn left_column(
     this: &PromptLens,
     ui: &Ui,
@@ -863,6 +969,7 @@ fn left_column(
                     .into_any_element()
                 }),
         )
+        .child(ab_model_pair_bar(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))
 }
@@ -888,7 +995,7 @@ fn right_column(
     if let Some(banner) = paste_recovery_banner(this, ui, s, cx) {
         banners.push(banner);
     }
-    if !s.phase.busy() && has_result {
+    if s.ab_compare.is_none() && !s.phase.busy() && has_result {
         banners.extend(
             [
                 truncation_banner(this, ui, s, cx),
@@ -900,7 +1007,17 @@ fn right_column(
             .flatten(),
         );
     }
-    let body: AnyElement = if s.phase.busy() {
+    let body: AnyElement = if let Some(ab) = &s.ab_compare {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .children(secrets_banner_for_ab(this, ui, ab, cx))
+            .child(comparison::ab_panel(this, ui, ab, pane_w, cx))
+            .into_any_element()
+    } else if s.phase.busy() {
         progress_view(this, ui, s, true, cx)
     } else if has_result {
         div()
@@ -925,10 +1042,7 @@ fn right_column(
                             this.focus.get("compare", cx),
                         )
                         .on_activate(cx, |this, _, cx| {
-                            this.commit_draft(cx);
-                            this.compare_previous = false;
-                            this.comparing = !this.comparing;
-                            cx.notify();
+                            this.toggle_comparing(cx);
                         }),
                     )
                     .child(
