@@ -1,6 +1,6 @@
 //! Busca de relevância de código (port de `src/context/relevance.ts`).
 
-use fancy_regex::Regex;
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -242,10 +242,6 @@ static EXT_END: LazyLock<Regex> = LazyLock::new(|| {
 static IDENT_SHAPE: LazyLock<Regex> = LazyLock::new(|| re(r"[a-z][A-Z]|_|^[A-Z][a-z]+[A-Z]"));
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| re(r"^\d+$"));
 
-fn is_match(r: &Regex, s: &str) -> bool {
-    r.is_match(s).unwrap_or(false)
-}
-
 /// Ideogramas CJK/kana separam palavras (o texto chinês não tem espaços).
 fn is_cjk(c: char) -> bool {
     matches!(c as u32,
@@ -295,7 +291,7 @@ struct Acc(HashMap<String, u8>);
 impl Acc {
     fn add(&mut self, word: &str, weight: u8) {
         let key = word.trim().to_lowercase();
-        if key.chars().count() < 3 || STOP.contains(key.as_str()) || is_match(&DIGITS, &key) {
+        if key.chars().count() < 3 || STOP.contains(key.as_str()) || DIGITS.is_match(&key) {
             return;
         }
         let e = self.0.entry(key).or_insert(0);
@@ -314,12 +310,12 @@ pub fn weighted_keywords(prompt: &str, max: usize) -> Vec<Weighted> {
         .collect();
     let mut acc = Acc(HashMap::new());
 
-    for c in BACKTICK.captures_iter(&text).flatten() {
+    for c in BACKTICK.captures_iter(&text) {
         if let Some(m) = c.get(1) {
             acc.add(m.as_str(), 5);
         }
     }
-    for m in PATH_RE.find_iter(&flat).flatten() {
+    for m in PATH_RE.find_iter(&flat) {
         let path = m.as_str().replace('\\', "/");
         let path = path.trim_start_matches("./").trim_matches('/');
         if path.is_empty() {
@@ -334,12 +330,12 @@ pub fn weighted_keywords(prompt: &str, max: usize) -> Vec<Weighted> {
             acc.add(dir, 2);
         }
     }
-    for m in FILE_RE.find_iter(&flat).flatten() {
+    for m in FILE_RE.find_iter(&flat) {
         acc.add(m.as_str(), 5);
     }
-    for m in DOTTED.find_iter(&flat).flatten() {
+    for m in DOTTED.find_iter(&flat) {
         let s = m.as_str();
-        if !is_match(&EXT_END, s) {
+        if !EXT_END.is_match(s) {
             acc.add(s, 5);
         }
     }
@@ -347,7 +343,7 @@ pub fn weighted_keywords(prompt: &str, max: usize) -> Vec<Weighted> {
         if tok.chars().count() < 3 {
             continue;
         }
-        if is_match(&IDENT_SHAPE, &tok) {
+        if IDENT_SHAPE.is_match(&tok) {
             acc.add(&tok, 4);
             for part in split_identifier(&tok) {
                 acc.add(&part, 2);
@@ -383,6 +379,11 @@ pub fn grep_targets(keywords: &[Weighted]) -> Vec<Weighted> {
         .collect()
 }
 
+/// Limite de document frequency acima do qual um termo é comum demais para pontuar.
+pub(crate) fn max_content_df(total_files: usize) -> usize {
+    20f64.max(total_files as f64 * 0.05).floor() as usize
+}
+
 /// Pontuação por conteúdo (TF-IDF simplificado): `per_word` traz, para cada
 /// palavra, a contagem de linhas com acerto por arquivo.
 pub fn content_scores(
@@ -391,9 +392,10 @@ pub fn content_scores(
 ) -> HashMap<String, f64> {
     let mut scores: HashMap<String, f64> = HashMap::new();
     let total = total_files as f64;
+    let max_df = max_content_df(total_files);
     for (kw, counts) in per_word {
         let df = counts.len();
-        if df == 0 || df as f64 > 20f64.max(total * 0.05) {
+        if df == 0 || df > max_df {
             continue;
         }
         let k = keyword_factor(kw.weight);
@@ -417,12 +419,12 @@ static SPEC_OR_DOC: LazyLock<Regex> =
 static TESTS_IN_PROMPT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\btest|spec|kiểm thử"));
 
 pub fn prompt_mentions_tests(prompt: &str) -> bool {
-    is_match(&TESTS_IN_PROMPT, prompt)
+    TESTS_IN_PROMPT.is_match(prompt)
 }
 
 /// Arquivos de prosa só entram no pool quando estão em pastas de docs/specs.
 pub fn is_candidate(path: &str) -> bool {
-    !super::files::is_binary_path(path) && (!is_match(&PROSE, path) || is_match(&SPEC_OR_DOC, path))
+    !super::files::is_binary_path(path) && (!PROSE.is_match(path) || SPEC_OR_DOC.is_match(path))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -477,10 +479,10 @@ pub fn score_files(
         if score <= 0.0 {
             continue;
         }
-        if is_match(&LOW_VALUE, path) {
+        if LOW_VALUE.is_match(path) {
             score *= 0.4;
         }
-        if is_match(&TEST_FILE, path) && !prompt_mentions_tests {
+        if TEST_FILE.is_match(path) && !prompt_mentions_tests {
             score *= 0.6;
         }
         out.push(Scored {

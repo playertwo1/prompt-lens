@@ -23,7 +23,8 @@ use crate::prefs::Prefs;
 use crate::theme::ThemePref;
 use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, px};
 use promptlens_core::attachments::{
-    AttachmentError, AttachmentStore, RedactedFileGuard, SavedAttachment,
+    AttachmentError, AttachmentStore, MAX_IMAGES, RedactedFileGuard, SavedAttachment,
+    read_attachment_file,
 };
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
@@ -45,8 +46,8 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, StorageError, new_id, normalize_project_key, now_ms,
-    sanitize_project_filters,
+    Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, new_id,
+    normalize_project_key, now_ms, sanitize_project_filters,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
@@ -253,6 +254,9 @@ pub struct FallbackLine {
 /// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
 pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
 
+/// Cadência grossa para atualizar o cronômetro decorrido quando o stream está ocioso.
+pub const STREAM_IDLE_CLOCK_CADENCE: Duration = Duration::from_millis(200);
+
 /// Estado efêmero da resposta em transmissão ao vivo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamingState {
@@ -309,6 +313,115 @@ impl StreamBatcher {
             self.last_flush = Some(now);
         }
         std::mem::take(&mut self.events)
+    }
+}
+
+enum Race2<A, B> {
+    First(A),
+    Second(B),
+}
+
+async fn race2<A, B>(
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> Race2<A, B> {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(a) = first.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::First(a));
+        }
+        if let std::task::Poll::Ready(b) = second.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::Second(b));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+enum StreamConsumerAction {
+    Batch(Vec<StreamEvent>),
+    IdleTick,
+}
+
+async fn drive_stream_consumer<FTimer, TimerFut, FAction>(
+    mut stream_rx: promptlens_core::stream::StreamReceiver,
+    cancel: CancellationToken,
+    mut make_timer: FTimer,
+    mut on_action: FAction,
+) where
+    FTimer: FnMut(Duration) -> TimerFut,
+    TimerFut: std::future::Future<Output = ()>,
+    FAction: FnMut(StreamConsumerAction) -> bool,
+{
+    let mut batcher = StreamBatcher::default();
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let timer_duration = if batcher.has_pending() {
+            STREAM_BATCH_CADENCE
+        } else {
+            STREAM_IDLE_CLOCK_CADENCE
+        };
+        match race2(
+            cancel.cancelled(),
+            race2(stream_rx.recv(), make_timer(timer_duration)),
+        )
+        .await
+        {
+            Race2::First(()) => break,
+            Race2::Second(Race2::First(None)) => {
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() {
+                        let _ = on_action(StreamConsumerAction::Batch(batch));
+                    }
+                }
+                break;
+            }
+            Race2::Second(Race2::First(Some(first_ev))) => {
+                let now = std::time::Instant::now();
+                let mut flush_now = batcher.push(first_ev, now);
+                let mut disconnected = false;
+                loop {
+                    match stream_rx.try_recv() {
+                        Ok(ev) => {
+                            if batcher.push(ev, now) {
+                                flush_now = true;
+                            }
+                        }
+                        Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                        Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if flush_now || (disconnected && batcher.has_pending()) {
+                    let batch = batcher.take_batch(now);
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                }
+                if disconnected || cancel.is_cancelled() {
+                    break;
+                }
+            }
+            Race2::Second(Race2::Second(())) => {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                } else if !on_action(StreamConsumerAction::IdleTick) {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -504,7 +617,7 @@ pub struct AppState {
     pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
-    enhance_gen: u64,
+    pub(crate) enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
@@ -651,6 +764,23 @@ pub enum StateEvent {
     EnhanceStarted,
     /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
     EnhanceFinished,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncDomain {
+    Rules,
+    Structures,
+    Quick,
+}
+
+impl SyncDomain {
+    fn is_enabled(self, scope: SyncScope) -> bool {
+        match self {
+            Self::Rules => scope.rules,
+            Self::Structures => scope.structures,
+            Self::Quick => scope.quick_prompts,
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -880,9 +1010,15 @@ impl AppState {
 
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
         self.synced_gen += 1;
-        self.rules = domains.rules;
-        self.structures = domains.structures;
-        self.quick_lib = domains.quick;
+        if let Some(rules) = domains.rules {
+            self.rules = rules;
+        }
+        if let Some(structures) = domains.structures {
+            self.structures = structures;
+        }
+        if let Some(quick) = domains.quick {
+            self.quick_lib = quick;
+        }
         self.sync_process_cache(cx);
         let warnings: Vec<String> = domains
             .warnings
@@ -900,12 +1036,13 @@ impl AppState {
         mutate_cached_stamps(cx, update);
     }
 
-    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
-    /// reporta erros de gravação/sync e recarrega os domínios sincronizados se houve erro na
-    /// gravação ou se há sync configurado. Recarregar só quando `pulled > 0` perderia itens puxados
-    /// por uma gravação anterior descartada pela geração (e o próximo save os apagaria).
+    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`
+    /// apenas quando o domínio está ativo em `settings.sync_scope`, reporta erros de gravação/sync
+    /// e recarrega somente os domínios sincronizados (ou o domínio cuja gravação falhou) para não
+    /// sobrescrever domínios desativados em memória.
     fn persist_and_sync(
         &mut self,
+        domain: SyncDomain,
         cx: &mut Context<Self>,
         save: impl FnOnce(&Backend) -> Result<(), StorageError> + Send + 'static,
     ) {
@@ -913,6 +1050,8 @@ impl AppState {
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let lang = self.lang;
+        let scope = self.settings.sync_scope;
+        let domain_enabled = domain.is_enabled(scope);
         let Some(backend) = self.backend.clone() else {
             cx.notify();
             return;
@@ -922,14 +1061,26 @@ impl AppState {
                 .background_executor()
                 .spawn(async move {
                     let saved = save(&backend);
-                    let sync = backend.auto_sync();
-                    let domains =
-                        (saved.is_err() || sync.is_some()).then(|| backend.synced_domains());
+                    let sync = domain_enabled.then(|| backend.auto_sync(scope)).flatten();
+                    let reload_scope = SyncScope {
+                        rules: (saved.is_err() && domain == SyncDomain::Rules)
+                            || (sync.is_some() && scope.rules),
+                        structures: (saved.is_err() && domain == SyncDomain::Structures)
+                            || (sync.is_some() && scope.structures),
+                        quick_prompts: (saved.is_err() && domain == SyncDomain::Quick)
+                            || (sync.is_some() && scope.quick_prompts),
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
                     let dir = backend.storage.dir();
                     let stamps = (
-                        FileStamp::read(&dir.join("rules.json")),
-                        FileStamp::read(&dir.join("structures.json")),
-                        FileStamp::read(&dir.join("quick.json")),
+                        (domain == SyncDomain::Rules || (sync.is_some() && scope.rules))
+                            .then(|| FileStamp::read(&dir.join("rules.json"))),
+                        (domain == SyncDomain::Structures || (sync.is_some() && scope.structures))
+                            .then(|| FileStamp::read(&dir.join("structures.json"))),
+                        (domain == SyncDomain::Quick || (sync.is_some() && scope.quick_prompts))
+                            .then(|| FileStamp::read(&dir.join("quick.json"))),
                     );
                     (saved, sync, domains, stamps)
                 })
@@ -944,9 +1095,15 @@ impl AppState {
                     state.notify_user(text, cx);
                 }
                 state.sync_warm_stamps(cx, |stamps| {
-                    stamps.rules = rules_s;
-                    stamps.structures = structures_s;
-                    stamps.quick = quick_s;
+                    if let Some(s) = rules_s {
+                        stamps.rules = s;
+                    }
+                    if let Some(s) = structures_s {
+                        stamps.structures = s;
+                    }
+                    if let Some(s) = quick_s {
+                        stamps.quick = s;
+                    }
                 });
                 if state.synced_gen == generation
                     && let Some(domains) = domains.clone()
@@ -958,15 +1115,27 @@ impl AppState {
             if updated.is_err() {
                 cx.update(|cx| {
                     mutate_cached_stamps(cx, |stamps| {
-                        stamps.rules = rules_s;
-                        stamps.structures = structures_s;
-                        stamps.quick = quick_s;
+                        if let Some(s) = rules_s {
+                            stamps.rules = s;
+                        }
+                        if let Some(s) = structures_s {
+                            stamps.structures = s;
+                        }
+                        if let Some(s) = quick_s {
+                            stamps.quick = s;
+                        }
                     });
                     if let Some(domains) = domains {
                         mutate_cached_snapshot(cx, |snap| {
-                            snap.rules = domains.rules;
-                            snap.structures = domains.structures;
-                            snap.quick = domains.quick;
+                            if let Some(rules) = domains.rules {
+                                snap.rules = rules;
+                            }
+                            if let Some(structures) = domains.structures {
+                                snap.structures = structures;
+                            }
+                            if let Some(quick) = domains.quick {
+                                snap.quick = quick;
+                            }
                         });
                     }
                 });
@@ -1518,13 +1687,23 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_sync_scope(&mut self, scope: SyncScope, cx: &mut Context<Self>) {
+        if self.settings.sync_scope == scope {
+            return;
+        }
+        self.settings.sync_scope = scope;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// Sync ao abrir: puxa o que as outras máquinas mudaram (silencioso se nada mudou).
     fn startup_sync(&mut self, cx: &mut Context<Self>) {
-        if self
-            .settings
-            .sync_file_path
-            .as_deref()
-            .is_none_or(|p| p.trim().is_empty())
+        if !self.settings.sync_scope.any()
+            || self
+                .settings
+                .sync_file_path
+                .as_deref()
+                .is_none_or(|p| p.trim().is_empty())
         {
             return;
         }
@@ -1543,6 +1722,7 @@ impl AppState {
             return;
         }
         let lang = self.lang;
+        let scope = self.settings.sync_scope;
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let Some(backend) = self.backend.clone() else {
@@ -1554,16 +1734,28 @@ impl AppState {
                 .spawn(async move {
                     let is_export = matches!(&action, SyncAction::Export(_));
                     let result = match (&action, &configured) {
-                        (SyncAction::Now, Some(path)) => {
-                            backend.storage.sync_with_file(Path::new(path))
+                        (SyncAction::Now, Some(path)) => backend
+                            .storage
+                            .sync_with_file_with_scope(Path::new(path), scope),
+                        (SyncAction::Export(path), _) => {
+                            backend.storage.export_json_with_scope(path, scope)
                         }
-                        (SyncAction::Export(path), _) => backend.storage.export_json(path),
-                        (SyncAction::Import(path), _) => backend.storage.import_json(path),
+                        (SyncAction::Import(path), _) => {
+                            backend.storage.import_json_with_scope(path, scope)
+                        }
                         (SyncAction::Now, None) => return Err(StorageError::NotFound),
                     };
                     let report = result?;
-                    let domains =
-                        (!is_export && report.pulled > 0).then(|| backend.synced_domains());
+                    let reload_scope = SyncScope {
+                        rules: !is_export && scope.rules && report.rules.pulled > 0,
+                        structures: !is_export && scope.structures && report.structures.pulled > 0,
+                        quick_prompts: !is_export
+                            && scope.quick_prompts
+                            && report.quick_prompts.pulled > 0,
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
                     Ok::<_, StorageError>((report, domains))
                 })
                 .await;
@@ -1571,12 +1763,25 @@ impl AppState {
             let updated = this.update(cx, |state, cx| match result {
                 Ok((report, domains)) => {
                     if announce || report.pulled > 0 {
+                        let rules_status =
+                            crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
+                        let structures_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.structures,
+                            scope.structures,
+                        );
+                        let quick_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.quick_prompts,
+                            scope.quick_prompts,
+                        );
                         let text = trx(
                             lang,
                             "ui.sync_done",
                             &[
-                                ("pulled", &report.pulled.to_string()),
-                                ("pushed", &report.pushed.to_string()),
+                                ("rules", &rules_status),
+                                ("structures", &structures_status),
+                                ("quick", &quick_status),
                                 ("skipped", &report.skipped_secrets.to_string()),
                             ],
                         );
@@ -1601,9 +1806,15 @@ impl AppState {
             {
                 cx.update(|cx| {
                     mutate_cached_snapshot(cx, |snap| {
-                        snap.rules = domains.rules;
-                        snap.structures = domains.structures;
-                        snap.quick = domains.quick;
+                        if let Some(rules) = domains.rules {
+                            snap.rules = rules;
+                        }
+                        if let Some(structures) = domains.structures {
+                            snap.structures = structures;
+                        }
+                        if let Some(quick) = domains.quick {
+                            snap.quick = quick;
+                        }
                     });
                 });
             }
@@ -2168,47 +2379,45 @@ impl AppState {
     // Anexos
     // ------------------------------------------------------------------------------------
 
+    fn attached_image_count(&self) -> usize {
+        self.attachments.iter().filter(|a| a.is_image()).count()
+    }
+
     pub fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let existing_images = self.attached_image_count();
         self.run_bg(
             cx,
-            move |b| {
-                let store = AttachmentStore::new(&b.storage);
-                let mut files = Vec::new();
-                for path in &paths {
-                    if !path.is_file() {
-                        continue;
-                    }
-                    let name = path
-                        .file_name()
-                        .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
-                    match std::fs::read(path) {
-                        Ok(bytes) => files.push((name, bytes)),
-                        Err(e) => return Err(AttachmentError::Io(e)),
-                    }
-                }
-                if files.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let refs: Vec<(&str, &[u8])> = files
-                    .iter()
-                    .map(|(n, b)| (n.as_str(), b.as_slice()))
-                    .collect();
-                store.save_all(&refs)
-            },
+            move |b| ingest_attachment_paths(&b.storage, &paths, existing_images),
             |state, result, cx| state.finish_attach(result, cx),
         );
     }
 
     pub fn add_attachment_bytes(&mut self, name: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let existing_images = self.attached_image_count();
         self.run_bg(
             cx,
-            move |b| {
-                AttachmentStore::new(&b.storage)
-                    .save(&name, &bytes)
-                    .map(|a| vec![a])
-            },
+            move |b| ingest_attachment_bytes(&b.storage, &name, &bytes, existing_images),
             |state, result, cx| state.finish_attach(result, cx),
         );
+    }
+
+    fn apply_attach_result(
+        &mut self,
+        result: Result<Vec<SavedAttachment>, AttachmentError>,
+    ) -> Result<(), (AttachmentError, Vec<SavedAttachment>)> {
+        match result {
+            Ok(saved) => {
+                let incoming_images = saved.iter().filter(|a| a.is_image()).count();
+                if incoming_images > 0
+                    && self.attached_image_count().saturating_add(incoming_images) > MAX_IMAGES
+                {
+                    return Err((AttachmentError::TooManyImages, saved));
+                }
+                self.attachments.extend(saved);
+                Ok(())
+            }
+            Err(error) => Err((error, Vec::new())),
+        }
     }
 
     fn finish_attach(
@@ -2216,12 +2425,18 @@ impl AppState {
         result: Result<Vec<SavedAttachment>, AttachmentError>,
         cx: &mut Context<Self>,
     ) {
-        match result {
-            Ok(saved) => {
-                self.attachments.extend(saved);
+        match self.apply_attach_result(result) {
+            Ok(()) => {
                 cx.notify();
             }
-            Err(error) => {
+            Err((error, rejected)) => {
+                if !rejected.is_empty() {
+                    self.run_bg(
+                        cx,
+                        move |b| remove_rejected_attachments(&b.storage, &rejected),
+                        |_, (), _| {},
+                    );
+                }
                 eprintln!("PromptLens: attachment failed: {error}");
                 let text = crate::i18n::format_attachment_error(self.lang, &error);
                 self.notify_user(text, cx);
@@ -2551,7 +2766,7 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let (stream_tx, mut stream_rx) = stream_channel();
+            let (stream_tx, stream_rx) = stream_channel();
             let handle = promptlens_core::runtime::shared().spawn(run_job(
                 job,
                 cancel.clone(),
@@ -2560,72 +2775,36 @@ impl AppState {
             let stream_this = this.clone();
             let stream_cancel = cancel.clone();
             cx.spawn(async move |cx| {
-                let mut batcher = StreamBatcher::default();
-                let mut idle_ticks: u8 = 0;
-                loop {
-                    let mut disconnected = false;
-                    let now = std::time::Instant::now();
-                    let mut flush_now = false;
-                    loop {
-                        match stream_rx.try_recv() {
-                            Ok(ev) => {
-                                if batcher.push(ev, now) {
-                                    flush_now = true;
+                let executor = cx.background_executor().clone();
+                drive_stream_consumer(
+                    stream_rx,
+                    stream_cancel,
+                    |dur| executor.timer(dur),
+                    |action| match action {
+                        StreamConsumerAction::Batch(batch) => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation {
+                                    return false;
                                 }
-                            }
-                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
-                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
-                            }
-                        }
-                    }
-                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
-                    {
-                        let batch = batcher.take_batch(now);
-                        if !batch.is_empty() {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation {
-                                        return false;
-                                    }
-                                    if state.apply_stream_events(generation, &batch) {
-                                        cx.notify();
-                                    }
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    } else {
-                        idle_ticks = idle_ticks.saturating_add(1);
-                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
-                        if idle_ticks >= 4 {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation
-                                        || state.phase != Phase::Calling
-                                    {
-                                        return false;
-                                    }
+                                if state.apply_stream_events(generation, &batch) {
                                     cx.notify();
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    }
-                    if disconnected || stream_cancel.is_cancelled() {
-                        break;
-                    }
-                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
-                }
+                                }
+                                true
+                            })
+                            .unwrap_or(false),
+                        StreamConsumerAction::IdleTick => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation || state.phase != Phase::Calling
+                                {
+                                    return false;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false),
+                    },
+                )
+                .await;
             })
             .detach();
             let outcome = handle.await;
@@ -3073,46 +3252,16 @@ impl AppState {
         true
     }
 
-    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
-        self.history_selected = id;
-        self.history_detail_gen += 1;
-        let generation = self.history_detail_gen;
-        let Some(id) = id else {
-            self.history_detail = None;
-            cx.notify();
-            return;
-        };
-        if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
-            cx.notify();
-            return;
-        }
-        self.history_detail = None;
-        cx.notify();
-        self.run_bg(
-            cx,
-            move |b| {
-                b.storage
-                    .history()
-                    .and_then(|h| h.get(id))
-                    .map_err(|e| e.to_string())
-            },
-            move |state, result, cx| {
-                if let Ok(entry) = result {
-                    state.apply_history_detail_for_gen(generation, entry);
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+    fn load_history_detail(&mut self, id: i64, reuse_in_composer: bool, cx: &mut Context<Self>) {
         self.history_selected = Some(id);
         self.history_detail_gen += 1;
         let generation = self.history_detail_gen;
         if let Some(entry) = self.history_detail.as_ref().filter(|e| e.id == id) {
-            let text = entry.original.clone();
-            self.tab = Tab::Improve;
-            cx.emit(StateEvent::SetComposer(text));
+            if reuse_in_composer {
+                let text = entry.original.clone();
+                self.tab = Tab::Improve;
+                cx.emit(StateEvent::SetComposer(text));
+            }
             cx.notify();
             return;
         }
@@ -3128,8 +3277,10 @@ impl AppState {
             },
             move |state, result, cx| {
                 if let Ok(entry) = result {
-                    let text = entry.original.clone();
-                    if state.apply_history_detail_for_gen(generation, entry) {
+                    let text = reuse_in_composer.then(|| entry.original.clone());
+                    if state.apply_history_detail_for_gen(generation, entry)
+                        && let Some(text) = text
+                    {
                         state.tab = Tab::Improve;
                         cx.emit(StateEvent::SetComposer(text));
                     }
@@ -3137,6 +3288,21 @@ impl AppState {
                 cx.notify();
             },
         );
+    }
+
+    pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            self.history_selected = None;
+            self.history_detail_gen += 1;
+            self.history_detail = None;
+            cx.notify();
+            return;
+        };
+        self.load_history_detail(id, false, cx);
+    }
+
+    pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.load_history_detail(id, true, cx);
     }
 
     fn apply_history_search_result(
@@ -3654,7 +3820,7 @@ impl AppState {
 
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_rules(rules));
+        self.persist_and_sync(SyncDomain::Rules, cx, move |b| b.storage.save_rules(rules));
     }
 
     pub fn save_structure(
@@ -3699,7 +3865,9 @@ impl AppState {
 
     fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
         self.structures = list.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_structures(list));
+        self.persist_and_sync(SyncDomain::Structures, cx, move |b| {
+            b.storage.save_structures(list)
+        });
     }
 
     pub fn set_default_structure(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -3845,7 +4013,7 @@ impl AppState {
             self.save_prefs(cx);
         }
         self.quick_lib = lib.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_quick(lib));
+        self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 
     /// Semeia o pacote inicial de Quick Prompts no primeiro uso, respeitando exclusão do usuário.
@@ -5062,6 +5230,126 @@ mod tests {
         assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
         assert!(batcher.push(StreamEvent::Reset, t2));
         assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+
+        // Started e Truncated liberam imediatamente, preservando delta pendente antes deles.
+        assert!(batcher.push(
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            t2,
+        ));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            }]
+        );
+        assert!(!batcher.push(StreamEvent::Delta("fim".into()), t2));
+        assert!(batcher.push(StreamEvent::Truncated, t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("fim".into()), StreamEvent::Truncated]
+        );
+    }
+
+    #[test]
+    fn stream_consumer_does_not_wake_at_30ms_when_idle_and_flushes_pending_deltas() {
+        let rt = promptlens_core::runtime::shared();
+        rt.block_on(async {
+            let (tx, rx) = stream_channel();
+            let cancel = CancellationToken::new();
+            let armed_timers = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+            let batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<StreamEvent>>::new()));
+            let idle_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let armed_timers_bg = Arc::clone(&armed_timers);
+            let batches_bg = Arc::clone(&batches);
+            let idle_ticks_bg = Arc::clone(&idle_ticks);
+
+            let consumer = rt.spawn(async move {
+                drive_stream_consumer(
+                    rx,
+                    cancel,
+                    |dur| {
+                        armed_timers_bg.lock().unwrap().push(dur);
+                        async move {
+                            // Use an async sleep via channel timeout on the shared runtime.
+                            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(dur);
+                                let _ = done_tx.try_send(());
+                            });
+                            let _ = done_rx.recv().await;
+                        }
+                    },
+                    |action| {
+                        match action {
+                            StreamConsumerAction::Batch(batch) => {
+                                batches_bg.lock().unwrap().push(batch);
+                            }
+                            StreamConsumerAction::IdleTick => {
+                                idle_ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        true
+                    },
+                )
+                .await;
+            });
+
+            // Wait 140 ms with no stream events: should arm only the 200 ms idle timer, never 30 ms.
+            std::thread::sleep(Duration::from_millis(140));
+            {
+                let timers = armed_timers.lock().unwrap();
+                assert!(
+                    !timers.contains(&STREAM_BATCH_CADENCE),
+                    "idle consumer must not arm 30 ms polling timers: {timers:?}"
+                );
+                assert_eq!(timers.as_slice(), &[STREAM_IDLE_CLOCK_CADENCE]);
+            }
+
+            // Wait past the 200 ms idle cadence to confirm the coarse elapsed-clock tick fires once.
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                idle_ticks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "expected coarse 200 ms idle clock tick"
+            );
+            assert!(
+                !armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "idle consumer still must not arm 30 ms timers"
+            );
+
+            // Emit Started (flushes immediately), then two rapid Deltas (coalesced via 30 ms timer).
+            tx.send(StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            tx.send(StreamEvent::Delta("Hel".into())).unwrap();
+            tx.send(StreamEvent::Delta("lo".into())).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            drop(tx);
+            consumer.await.unwrap();
+
+            assert!(
+                armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "pending deltas should arm the 30 ms flush timer"
+            );
+            let received = batches.lock().unwrap();
+            assert_eq!(
+                received.as_slice(),
+                &[
+                    vec![StreamEvent::Started {
+                        profile_id: "p1".into(),
+                        model: "m1".into(),
+                    }],
+                    vec![StreamEvent::Delta("Hello".into())],
+                ]
+            );
+        });
     }
 
     #[test]
@@ -5469,14 +5757,14 @@ mod tests {
         assert!(state.pending_history_clear.is_none());
         assert_eq!(h.count().unwrap(), 1);
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("app".into()),
                 ..Default::default()
             })
             .unwrap()
             .is_empty()
         );
-        let remaining = h.search(&Query::default()).unwrap();
+        let remaining = h.search_summaries(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
     }
@@ -5706,6 +5994,162 @@ mod tests {
 
         assert_eq!(restored.level, Level::Max);
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
+    }
+
+    #[test]
+    fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_files() {
+        const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-state-attach-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(dir.join("data")).unwrap();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let p1 = src.join("1.png");
+        let p2 = src.join("2.png");
+        let p3 = src.join("3.png");
+        let p4 = src.join("4.png");
+        let txt = src.join("notes.txt");
+        for p in [&p1, &p2, &p3, &p4] {
+            std::fs::write(p, PNG).unwrap();
+        }
+        std::fs::write(&txt, b"hello").unwrap();
+
+        let mut state = AppState::new();
+
+        // Sequential: 2 images via paths.
+        let batch1 =
+            ingest_attachment_paths(&storage, &[p1, p2], state.attached_image_count()).unwrap();
+        assert!(state.apply_attach_result(Ok(batch1)).is_ok());
+        assert_eq!(state.attached_image_count(), 2);
+
+        // Sequential: 1 image via bytes (clipboard paste) -> total 3.
+        let batch2 =
+            ingest_attachment_bytes(&storage, "paste.png", PNG, state.attached_image_count())
+                .unwrap();
+        assert!(state.apply_attach_result(Ok(batch2)).is_ok());
+        assert_eq!(state.attached_image_count(), 3);
+
+        // Sequential: 2 more images via paths exceeds MAX_IMAGES (3 + 2 > 4) -> rejected, 0 files written.
+        let files_before = std::fs::read_dir(storage.attachments_dir())
+            .unwrap()
+            .count();
+        let overflow = ingest_attachment_paths(
+            &storage,
+            &[p3.clone(), p4.clone()],
+            state.attached_image_count(),
+        );
+        assert!(matches!(overflow, Err(AttachmentError::TooManyImages)));
+        assert_eq!(
+            std::fs::read_dir(storage.attachments_dir())
+                .unwrap()
+                .count(),
+            files_before
+        );
+
+        // Racing completions: two background tasks both start when attached_image_count() == 3.
+        let existing_at_start = state.attached_image_count();
+        let race_a = ingest_attachment_paths(&storage, &[p3], existing_at_start).unwrap();
+        let race_b =
+            ingest_attachment_paths(&storage, &[txt.clone(), p4], existing_at_start).unwrap();
+        let race_b_paths: Vec<PathBuf> = race_b.iter().map(|a| a.path.clone()).collect();
+        assert!(race_b_paths.iter().all(|p| p.exists()));
+
+        // First completion succeeds (3 + 1 == 4).
+        assert!(state.apply_attach_result(Ok(race_a)).is_ok());
+        assert_eq!(state.attached_image_count(), MAX_IMAGES);
+
+        // Second completion races past MAX_IMAGES (4 + 1 > 4) -> rejected and cleaned up on disk.
+        let (err, rejected) = state.apply_attach_result(Ok(race_b)).unwrap_err();
+        assert!(matches!(err, AttachmentError::TooManyImages));
+        assert_eq!(state.attached_image_count(), MAX_IMAGES);
+        assert_eq!(rejected.len(), 2);
+        remove_rejected_attachments(&storage, &rejected);
+        for path in &race_b_paths {
+            assert!(
+                !path.exists(),
+                "rejected racing attachment must be removed from disk: {}",
+                path.display()
+            );
+        }
+
+        // Text-only attachment is still permitted when 4 images are already attached.
+        let text_batch =
+            ingest_attachment_paths(&storage, &[txt], state.attached_image_count()).unwrap();
+        assert!(state.apply_attach_result(Ok(text_batch)).is_ok());
+        assert_eq!(state.attached_image_count(), MAX_IMAGES);
+        assert_eq!(state.attachments.len(), MAX_IMAGES + 1);
+
+        // Oversized file via path ingestion fails fast with TooLarge without saving anything.
+        let oversized = src.join("huge.bin");
+        let f = std::fs::File::create(&oversized).unwrap();
+        f.set_len((promptlens_core::attachments::MAX_ATTACHMENT_BYTES + 1) as u64)
+            .unwrap();
+        drop(f);
+        let count_before = std::fs::read_dir(storage.attachments_dir())
+            .unwrap()
+            .count();
+        let big_err = ingest_attachment_paths(&storage, &[oversized], state.attached_image_count())
+            .unwrap_err();
+        assert!(matches!(big_err, AttachmentError::TooLarge { .. }));
+        assert_eq!(
+            std::fs::read_dir(storage.attachments_dir())
+                .unwrap()
+                .count(),
+            count_before
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn ingest_attachment_paths(
+    storage: &Storage,
+    paths: &[PathBuf],
+    existing_images: usize,
+) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    let store = AttachmentStore::new(storage);
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
+        let bytes = read_attachment_file(path)?;
+        files.push((name, bytes));
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    store.save_all_with_existing_images(&refs, existing_images)
+}
+
+fn ingest_attachment_bytes(
+    storage: &Storage,
+    name: &str,
+    bytes: &[u8],
+    existing_images: usize,
+) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    AttachmentStore::new(storage)
+        .save_with_existing_images(name, bytes, existing_images)
+        .map(|a| vec![a])
+}
+
+fn remove_rejected_attachments(storage: &Storage, rejected: &[SavedAttachment]) {
+    let store = AttachmentStore::new(storage);
+    for item in rejected {
+        store.remove(item);
     }
 }
 

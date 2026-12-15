@@ -151,7 +151,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         ui,
         s,
         false,
-        Some(quick_prompts_trigger(this, ui, cx)),
+        Some(quick_prompts_trigger(this, ui, false, cx)),
         cx,
     );
     let has_slots = slots.is_some();
@@ -182,7 +182,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .justify_between()
                         .gap(px(8.))
                         .child(quick_pills(this, ui, s, cx))
-                        .child(quick_prompts_trigger(this, ui, cx))
+                        .child(quick_prompts_trigger(this, ui, false, cx))
                         .into_any_element()
                 })
                 .children(slots)
@@ -199,7 +199,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let banners: Vec<AnyElement> = [
         paste_recovery_banner(this, ui, s, cx),
-        truncation_banner(ui, s),
+        truncation_banner(this, ui, s, cx),
         dropped_attachments_banner(this, ui, s, cx),
         secrets_banner(this, ui, s, cx),
         fallback_log(ui, s),

@@ -126,7 +126,7 @@ impl Level {
 // Entrada e saída
 // ---------------------------------------------------------------------------
 
-/// Um bloco selecionável do contexto (a UI pode desmarcá-lo via `Options::exclude_ids`).
+/// Um bloco de contexto coletado para compor `<project_context>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     /// Identificador estável (`tree`, `rules:AGENTS.md`, `file:src/a.rs`, `git:diff`...).
@@ -170,78 +170,15 @@ impl Item {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentState {
-    Working,
-    Blocked,
-    Waiting,
-    Done,
-}
-
-impl AgentState {
-    fn rank(self) -> u8 {
-        match self {
-            AgentState::Working => 0,
-            AgentState::Blocked => 1,
-            AgentState::Waiting => 2,
-            AgentState::Done => 3,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            AgentState::Working => "working",
-            AgentState::Blocked => "blocked",
-            AgentState::Waiting => "waiting",
-            AgentState::Done => "done",
-        }
-    }
-}
-
-/// Sessão de outro agente (só `Max`, e só se `Options::other_agents` for `Some`).
-#[derive(Debug, Clone)]
-pub struct AgentSession {
-    pub terminal_id: String,
-    pub title: Option<String>,
-    pub agent: Option<String>,
-    pub state: AgentState,
-    pub state_started_at_ms: u64,
-    pub output: String,
-}
-
-/// Saída do terminal do agente alvo (só `Max`).
-#[derive(Debug, Clone)]
-pub struct TerminalInput {
-    pub title: String,
-    pub output: String,
-    /// Padrão 100, máximo 400.
-    pub lines: usize,
-}
-
 #[derive(Debug, Clone)]
 pub struct Options {
     pub allow_git: bool,
     pub allow_project_files: bool,
-    pub allow_personal_skills: bool,
     /// Quando `true` (padrão), mascara segredos reconhecidos durante a coleta.
     pub mask_secrets: bool,
     pub exclude_patterns: Vec<String>,
-    /// Ids desmarcados na UI.
-    pub exclude_ids: HashSet<String>,
     /// Arquivos "Always include" (relativos à raiz).
     pub always_include: Vec<String>,
-    /// Arquivos salvos no editor nos últimos 45 min (já filtrados pelo chamador).
-    pub editor_saves: Vec<String>,
-    /// Entradas recentes de atividade de agentes (já dentro da janela de 45 min).
-    pub activity: Vec<String>,
-    pub terminal: Option<TerminalInput>,
-    pub other_agents: Option<Vec<AgentSession>>,
-    /// Relógio injetável (ms) para os "há quanto tempo" dos agentes; 0 = não informado.
-    pub now_ms: u64,
-    /// 1..=8 (padrão 4).
-    pub max_sessions: usize,
-    /// 10..=300 (padrão 80).
-    pub session_lines: usize,
 }
 
 impl Default for Options {
@@ -249,18 +186,9 @@ impl Default for Options {
         Self {
             allow_git: true,
             allow_project_files: true,
-            allow_personal_skills: false,
             mask_secrets: true,
             exclude_patterns: DEFAULT_EXCLUDES.lines().map(str::to_string).collect(),
-            exclude_ids: HashSet::new(),
             always_include: Vec::new(),
-            editor_saves: Vec::new(),
-            activity: Vec::new(),
-            terminal: None,
-            other_agents: None,
-            now_ms: 0,
-            max_sessions: 4,
-            session_lines: 80,
         }
     }
 }
@@ -750,13 +678,6 @@ fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
         .map(|name| file_stamp(&root.join(name)))
         .collect()
 }
-struct PersonalCapabilities {
-    capabilities: Vec<Capability>,
-    masked: usize,
-}
-
-type PersonalCacheKey = (PathBuf, bool);
-type PersonalCache = HashMap<PersonalCacheKey, (Instant, Arc<PersonalCapabilities>)>;
 type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>)>;
 type ContentCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<ContentCache>>)>;
 type ReaderCacheMap = HashMap<(PathBuf, Option<PathBuf>), (Instant, Arc<files::Reader>)>;
@@ -776,37 +697,16 @@ struct RelevantCaches {
     stats: Arc<RelevantStats>,
 }
 
-/// Mantém o cache das partes estáticas, habilidades pessoais, o índice incremental de trigramas,
+/// Mantém o cache das partes estáticas, o índice incremental de trigramas,
 /// o cache limitado de conteúdo/redação e os leitores confinados por raiz.
 #[derive(Default)]
 pub struct ContextEngine {
     cache: Mutex<HashMap<CacheKey, (Instant, Arc<Static>)>>,
-    personal_cache: Mutex<PersonalCache>,
     trigrams: Mutex<TrigramCache>,
     contents: Mutex<ContentCacheMap>,
     readers: Mutex<ReaderCacheMap>,
     #[cfg(test)]
     stats: Arc<RelevantStats>,
-}
-
-fn split_lines(s: &str, n: usize) -> String {
-    let all: Vec<&str> = s
-        .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.is_empty())
-        .collect();
-    all[all.len().saturating_sub(n)..].join("\n")
-}
-
-fn since(ms: u64) -> String {
-    let secs = ms / 1000;
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m", secs / 60)
-    } else {
-        format!("{}h", secs / 3600)
-    }
 }
 
 impl ContextEngine {
@@ -817,10 +717,6 @@ impl ContextEngine {
     /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.personal_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
         self.trigrams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -909,49 +805,6 @@ impl ContextEngine {
             .insert(key, (Instant::now(), st));
     }
 
-    fn personal_capabilities(
-        &self,
-        home: &Path,
-        mask_secrets: bool,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<PersonalCapabilities>, Cancelled> {
-        self.personal_capabilities_at(home, mask_secrets, Instant::now(), cancel)
-    }
-
-    fn personal_capabilities_at(
-        &self,
-        home: &Path,
-        mask_secrets: bool,
-        now: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<PersonalCapabilities>, Cancelled> {
-        let key: PersonalCacheKey = (home.to_path_buf(), mask_secrets);
-        {
-            let mut cache = self
-                .personal_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            cache.retain(|_, (at, _)| now.saturating_duration_since(*at) < STATIC_KEEP);
-            if let Some((at, entry)) = cache.get(&key)
-                && now.saturating_duration_since(*at) < STATIC_TTL
-            {
-                return Ok(Arc::clone(entry));
-            }
-        }
-        let files = ecosystem::personal_files(home, cancel)?;
-        let (capabilities, masked) =
-            ecosystem::discover_capabilities_with_mask(home, &files, true, mask_secrets, cancel)?;
-        let entry = Arc::new(PersonalCapabilities {
-            capabilities,
-            masked,
-        });
-        self.personal_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, (now, Arc::clone(&entry)));
-        Ok(entry)
-    }
-
     fn trigram_index(&self, root: &Path) -> Arc<RwLock<TrigramIndex>> {
         let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
@@ -1023,7 +876,7 @@ impl ContextEngine {
             Some(req.workspace_name.clone())
         };
 
-        // ---- Básico: workspace/branch, agente alvo e skill pessoal invocada.
+        // ---- Básico: workspace/branch, agente alvo e skill invocada.
         let mut st: Option<Arc<Static>> = None;
         let mut prefetched_git: Option<PrefetchedGit> = None;
         let mut is_git = false;
@@ -1122,51 +975,17 @@ impl ContextEngine {
             ));
         }
 
-        let personal_caps = if opts.allow_personal_skills {
-            match ecosystem::home_dir() {
-                Some(home) => {
-                    let cached = self.personal_capabilities(&home, opts.mask_secrets, cancel)?;
-                    masked += cached.masked;
-                    Some((home, cached))
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-
         if let Some(st) = &st {
             capabilities = st.capabilities.clone();
         }
-        if let Some((_, cached)) = &personal_caps {
-            let known: HashSet<String> = capabilities
-                .iter()
-                .map(|c| format!("{}:{}", c.kind.as_str(), c.name.to_lowercase()))
-                .collect();
-            capabilities.extend(
-                cached
-                    .capabilities
-                    .iter()
-                    .filter(|c| {
-                        !known.contains(&format!("{}:{}", c.kind.as_str(), c.name.to_lowercase()))
-                    })
-                    .cloned(),
-            );
-        }
-        if let Some(cap_) = ecosystem::find_invoked(&req.prompt, &capabilities) {
-            let base = if cap_.personal {
-                personal_caps.as_ref().map(|(h, _)| h.clone())
-            } else {
-                root.map(Path::to_path_buf)
-            };
-            if let Some(base) = base
-                && let Some((item, m)) =
-                    ecosystem::read_capability_body_with_mask(&base, cap_, opts.mask_secrets)
-            {
-                masked += m;
-                invoked_capability = Some(cap_.path.clone());
-                items.push(item);
-            }
+        if let Some(cap_) = ecosystem::find_invoked(&req.prompt, &capabilities)
+            && let Some(base) = root
+            && let Some((item, m)) =
+                ecosystem::read_capability_body_with_mask(base, cap_, opts.mask_secrets)
+        {
+            masked += m;
+            invoked_capability = Some(cap_.path.clone());
+            items.push(item);
         }
         cancel.check()?;
 
@@ -1179,11 +998,9 @@ impl ContextEngine {
             items.extend(st.readme.clone());
             items.extend(st.catalog.clone());
             items.extend(st.stack.clone());
-            if !opts.exclude_ids.contains("tree") {
-                items.extend(st.tree.clone());
-            }
+            items.extend(st.tree.clone());
 
-            // ---- Deep: branch specs, git, arquivos relevantes, regras por escopo, saves, atividade.
+            // ---- Deep: branch specs, git, arquivos relevantes e regras por escopo.
             if level.at_least(Level::GIT_CHANGES) {
                 let excludes = &st.excludes;
                 if let Some(b) = &branch {
@@ -1261,53 +1078,6 @@ impl ContextEngine {
                         );
                     }
                 }
-                if !opts.editor_saves.is_empty() {
-                    let saved: Vec<&String> = opts
-                        .editor_saves
-                        .iter()
-                        .filter(|p| !files::is_sensitive(p) && excludes.allows(p))
-                        .take(20)
-                        .collect();
-                    if !saved.is_empty() {
-                        changed.extend(saved.iter().map(|p| p.to_string()));
-                        let body: Vec<String> = saved.iter().map(|p| format!("- {p}")).collect();
-                        items.push(Item::new(
-                            "saved",
-                            "saved",
-                            "Recently saved files",
-                            body.join("\n"),
-                        ));
-                    }
-                }
-                if !opts.activity.is_empty() {
-                    let start = opts.activity.len().saturating_sub(60);
-                    let mut act_masked = 0usize;
-                    let mut act_entries = Vec::new();
-                    let rows: Vec<String> = opts.activity[start..]
-                        .iter()
-                        .map(|a| {
-                            let t = if opts.mask_secrets {
-                                let r = redact_secrets_with_entries(a);
-                                act_masked += r.count;
-                                act_entries.extend(r.entries);
-                                r.text
-                            } else {
-                                a.clone()
-                            };
-                            format!("- {}", t.chars().take(160).collect::<String>())
-                        })
-                        .collect();
-                    masked += act_masked;
-                    items.push(
-                        Item::new(
-                            "activity",
-                            "activity",
-                            "Recent agent activity",
-                            rows.join("\n"),
-                        )
-                        .with_redactions(act_masked, act_entries),
-                    );
-                }
 
                 let caches = RelevantCaches {
                     index: self.trigram_index(root),
@@ -1337,15 +1107,9 @@ impl ContextEngine {
                         .with_redactions(rule.secrets_masked, rule.masked_secrets.clone()),
                     );
                 }
-
-                // ---- Max: terminal e outros agentes.
-                if level == Level::Max {
-                    masked += max_extras(opts, &mut items);
-                }
             }
         }
 
-        items.retain(|i| !opts.exclude_ids.contains(&i.id));
         let items = fit_budget(items, level.budget());
         let (ignore_files, discovered_files) = match &st {
             Some(s) => (s.ignore_files.clone(), s.files.clone()),
@@ -1363,98 +1127,6 @@ impl ContextEngine {
             files: discovered_files,
         })
     }
-}
-
-/// Itens do nível `Max`: terminal do agente alvo, resumo e sessões de outros agentes.
-fn max_extras(opts: &Options, items: &mut Vec<Item>) -> usize {
-    let mut masked = 0usize;
-    if let Some(t) = &opts.terminal {
-        let lines = if t.lines == 0 { 100 } else { t.lines.min(400) };
-        let joined = split_lines(&t.output, lines);
-        if !joined.is_empty() {
-            let (text, m, entries) = if opts.mask_secrets {
-                let r = redact_secrets_with_entries(&joined);
-                (r.text, r.count, r.entries)
-            } else {
-                (joined, 0, Vec::new())
-            };
-            masked += m;
-            items.push(
-                Item::new(
-                    "terminal",
-                    "terminal",
-                    &format!("Recent output: {}", t.title),
-                    text,
-                )
-                .with_redactions(m, entries),
-            );
-        }
-    }
-    if let Some(agents) = &opts.other_agents {
-        let mut sorted: Vec<&AgentSession> = agents.iter().collect();
-        sorted.sort_by(|a, b| {
-            a.state
-                .rank()
-                .cmp(&b.state.rank())
-                .then(b.state_started_at_ms.cmp(&a.state_started_at_ms))
-        });
-        sorted.truncate(opts.max_sessions.clamp(1, 8));
-        if !sorted.is_empty() {
-            let summary: Vec<String> = sorted
-                .iter()
-                .map(|a| {
-                    format!(
-                        "- {} · {} · {} for {}",
-                        a.agent.as_deref().unwrap_or("agent"),
-                        a.title.as_deref().unwrap_or(&a.terminal_id),
-                        a.state.label(),
-                        since(opts.now_ms.saturating_sub(a.state_started_at_ms))
-                    )
-                })
-                .collect();
-            items.push(Item::new(
-                "agents",
-                "agents",
-                "Other agents",
-                summary.join("\n"),
-            ));
-        }
-        let lines = opts.session_lines.clamp(10, 300);
-        let max_chars = if lines <= 80 {
-            2500
-        } else {
-            8000.min(lines * 32)
-        };
-        for a in sorted {
-            // Mascarar ANTES de fatiar as últimas linhas.
-            let (masked_all, m, entries) = if opts.mask_secrets {
-                let r = redact_secrets_with_entries(&a.output);
-                (r.text, r.count, r.entries)
-            } else {
-                (a.output.clone(), 0, Vec::new())
-            };
-            masked += m;
-            let tail = split_lines(&masked_all, lines);
-            let tail = if tail.chars().count() > max_chars {
-                let skip = tail.chars().count() - max_chars;
-                format!("…\n{}", tail.chars().skip(skip).collect::<String>())
-            } else {
-                tail
-            };
-            if !tail.is_empty() {
-                items.push(
-                    Item::new(
-                        &format!("session:{}", a.terminal_id),
-                        "session",
-                        &format!("Session: {}", a.title.as_deref().unwrap_or(&a.terminal_id)),
-                        tail,
-                    )
-                    .with_redactions(m, entries),
-                );
-            }
-        }
-    }
-    masked
 }
 
 struct PrefetchedGit {
@@ -1668,7 +1340,6 @@ fn relevant_files(
 
     if !targets.is_empty() {
         let mut overflow_paths: Vec<String> = Vec::new();
-        let mut candidate_set: HashSet<String> = HashSet::new();
         let threads = std::thread::available_parallelism()
             .map_or(2, |n| n.get())
             .min(8);
@@ -1854,19 +1525,24 @@ fn relevant_files(
             }
         }
 
-        {
+        let mut per_target_candidates: Vec<Vec<String>> = {
             let idx = caches.index.read().unwrap_or_else(|e| e.into_inner());
-            for t in &targets {
-                for cand in idx.query_candidates(&t.word) {
-                    candidate_set.insert(cand);
-                }
+            targets
+                .iter()
+                .map(|t| idx.query_candidates(&t.word))
+                .collect()
+        };
+        for cands in &mut per_target_candidates {
+            if !overflow_paths.is_empty() {
+                cands.extend(overflow_paths.iter().cloned());
             }
-        }
-        for p in overflow_paths {
-            candidate_set.insert(p);
+            cands.sort();
+            cands.dedup();
         }
 
-        if !candidate_set.is_empty() {
+        if per_target_candidates.iter().any(|c| !c.is_empty()) {
+            debug_assert!(targets.len() <= 8);
+
             enum LineMatcher {
                 Ascii(Vec<u8>),
                 Unicode(Regex),
@@ -1898,76 +1574,216 @@ fn relevant_files(
 
             let matchers: Vec<LineMatcher> =
                 targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
-            let mut candidates: Vec<String> = candidate_set.into_iter().collect();
-            candidates.sort();
+            let max_df = relevance::max_content_df(st.files.len());
 
-            // Reaproveita textos do ContentCache validados por FileStamp antes de ler do disco.
-            let mut missing_reads: Vec<(String, Option<usize>)> = Vec::new();
-            {
-                let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
-                for path in &candidates {
-                    if read_cache.contains_key(path) {
-                        continue;
+            type LoadedChunk = Vec<(String, Option<FileStamp>, Arc<str>)>;
+            let load_chunk = |part: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
+                let mut loaded = Vec::with_capacity(part.len());
+                for (path, idx_opt) in part {
+                    cancel.check()?;
+                    #[cfg(test)]
+                    caches.stats.disk_reads.fetch_add(1, Ordering::Relaxed);
+                    let meta_entry =
+                        idx_opt.and_then(|i| pool_meta.get(i).and_then(Option::as_ref));
+                    let (stamp_opt, text_opt) = match meta_entry {
+                        Some((stamp, meta)) => (
+                            Some(*stamp),
+                            caches.reader.read_text_with_meta(path, meta, 200_000),
+                        ),
+                        None => (
+                            idx_opt.and_then(|i| pool_stamps.get(i).copied().flatten()),
+                            caches.reader.read_text(path, 200_000),
+                        ),
+                    };
+                    if let Some(text) = text_opt {
+                        loaded.push((path.clone(), stamp_opt, Arc::<str>::from(text)));
                     }
-                    let idx_opt = pool_pos.get(path.as_str()).copied();
-                    if let Some(i) = idx_opt
-                        && let Some(stamp) = pool_stamps.get(i).copied().flatten()
-                        && let Some(cached) = cc.get_raw(path, stamp)
+                }
+                Ok(loaded)
+            };
+            let load_missing =
+                |missing: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
+                    if missing.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let batches = if missing.len() < 32 || threads < 2 {
+                        vec![load_chunk(missing)]
+                    } else {
+                        let chunk = missing.len().div_ceil(threads);
+                        std::thread::scope(|scope| {
+                            let handles: Vec<_> = missing
+                                .chunks(chunk)
+                                .map(|part| scope.spawn(|| load_chunk(part)))
+                                .collect();
+                            handles
+                                .into_iter()
+                                .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                                .collect()
+                        })
+                    };
+                    let mut out = Vec::with_capacity(missing.len());
+                    for b in batches {
+                        out.extend(b?);
+                    }
+                    Ok(out)
+                };
+
+            // Cache efêmero apenas para sondagem de alvos com alta DF, sem tocar no ContentCache.
+            const PROBE_BATCH_SIZE: usize = 64;
+            const MAX_PROBE_CACHE_BYTES: usize = 4 * 1024 * 1024;
+            let mut probe_cache: HashMap<String, (Option<FileStamp>, Arc<str>)> = HashMap::new();
+            let mut probe_cache_bytes: usize = 0;
+
+            let mut candidate_masks: BTreeMap<String, u8> = BTreeMap::new();
+            for (ti, cands) in per_target_candidates.into_iter().enumerate() {
+                if cands.is_empty() {
+                    continue;
+                }
+                let bit = 1u8 << ti;
+                if cands.len() <= max_df {
+                    for path in cands {
+                        *candidate_masks.entry(path).or_insert(0) |= bit;
+                    }
+                    continue;
+                }
+
+                // Alvo acima de `max_df`: sonda em lotes limitados usando apenas seu matcher.
+                let matcher = &matchers[ti];
+                let mut verified: Vec<String> = Vec::new();
+                let mut probe_hits: Vec<(String, Option<FileStamp>, Arc<str>, bool)> = Vec::new();
+                let mut cursor = 0usize;
+                let mut exceeded = false;
+
+                while cursor < cands.len() {
+                    let remaining_needed = (max_df + 1).saturating_sub(verified.len());
+                    if remaining_needed == 0 {
+                        exceeded = true;
+                        break;
+                    }
+                    let batch_end =
+                        (cursor + remaining_needed.min(PROBE_BATCH_SIZE)).min(cands.len());
+                    let batch = &cands[cursor..batch_end];
+                    cursor = batch_end;
+
+                    let mut in_memory: Vec<(String, Option<FileStamp>, Arc<str>, bool)> =
+                        Vec::new();
+                    let mut batch_misses: Vec<(String, Option<usize>)> = Vec::new();
                     {
-                        read_cache.insert(path.clone(), cached);
-                        continue;
+                        let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
+                        for path in batch {
+                            cancel.check()?;
+                            if let Some(text) = read_cache.get(path) {
+                                in_memory.push((path.clone(), None, Arc::clone(text), false));
+                                continue;
+                            }
+                            if let Some((stamp_opt, text)) = probe_cache.get(path) {
+                                in_memory.push((path.clone(), *stamp_opt, Arc::clone(text), true));
+                                continue;
+                            }
+                            let idx_opt = pool_pos.get(path.as_str()).copied();
+                            if let Some(i) = idx_opt
+                                && let Some(stamp) = pool_stamps.get(i).copied().flatten()
+                                && let Some(cached) = cc.get_raw(path, stamp)
+                            {
+                                in_memory.push((path.clone(), Some(stamp), cached, false));
+                                continue;
+                            }
+                            batch_misses.push((path.clone(), idx_opt));
+                        }
                     }
-                    missing_reads.push((path.clone(), idx_opt));
+
+                    for (path, stamp_opt, text, from_disk) in in_memory {
+                        cancel.check()?;
+                        if matcher.matches(&text) {
+                            verified.push(path.clone());
+                            probe_hits.push((path, stamp_opt, text, from_disk));
+                            if verified.len() > max_df {
+                                exceeded = true;
+                                break;
+                            }
+                        }
+                    }
+                    if exceeded {
+                        break;
+                    }
+
+                    if !batch_misses.is_empty() {
+                        let loaded = load_missing(&batch_misses)?;
+                        for (path, stamp_opt, text) in loaded {
+                            cancel.check()?;
+                            if probe_cache_bytes.saturating_add(text.len()) <= MAX_PROBE_CACHE_BYTES
+                                && !probe_cache.contains_key(&path)
+                            {
+                                probe_cache_bytes += text.len();
+                                probe_cache.insert(path.clone(), (stamp_opt, Arc::clone(&text)));
+                            }
+                            if matcher.matches(&text) {
+                                verified.push(path.clone());
+                                probe_hits.push((path, stamp_opt, text, true));
+                                if verified.len() > max_df {
+                                    exceeded = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if exceeded {
+                            break;
+                        }
+                    }
+                }
+
+                if !exceeded && !verified.is_empty() {
+                    let mut disk_survivors: Vec<(String, FileStamp, Arc<str>)> = Vec::new();
+                    for (path, stamp_opt, text, from_disk) in probe_hits {
+                        if from_disk && let Some(stamp) = stamp_opt {
+                            disk_survivors.push((path.clone(), stamp, Arc::clone(&text)));
+                        }
+                        read_cache.entry(path).or_insert(text);
+                    }
+                    if !disk_survivors.is_empty() {
+                        let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
+                        for (path, stamp, text) in disk_survivors {
+                            cc.insert_raw(path, stamp, text);
+                        }
+                    }
+                    for path in verified {
+                        *candidate_masks.entry(path).or_insert(0) |= bit;
+                    }
                 }
             }
 
-            if !missing_reads.is_empty() {
-                type LoadedChunk = Vec<(String, Option<FileStamp>, Arc<str>)>;
-                let load_chunk =
-                    |part: &[(String, Option<usize>)]| -> Result<LoadedChunk, Cancelled> {
-                        let mut loaded = Vec::new();
-                        for (path, idx_opt) in part {
-                            cancel.check()?;
-                            #[cfg(test)]
-                            caches.stats.disk_reads.fetch_add(1, Ordering::Relaxed);
-                            let meta_entry =
-                                idx_opt.and_then(|i| pool_meta.get(i).and_then(Option::as_ref));
-                            let (stamp_opt, text_opt) = match meta_entry {
-                                Some((stamp, meta)) => (
-                                    Some(*stamp),
-                                    caches.reader.read_text_with_meta(path, meta, 200_000),
-                                ),
-                                None => (
-                                    idx_opt.and_then(|i| pool_stamps.get(i).copied().flatten()),
-                                    caches.reader.read_text(path, 200_000),
-                                ),
-                            };
-                            if let Some(text) = text_opt {
-                                loaded.push((path.clone(), stamp_opt, Arc::<str>::from(text)));
-                            }
-                        }
-                        Ok(loaded)
-                    };
-                let batches = if missing_reads.len() < 32 || threads < 2 {
-                    vec![load_chunk(&missing_reads)]
-                } else {
-                    let chunk = missing_reads.len().div_ceil(threads);
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = missing_reads
-                            .chunks(chunk)
-                            .map(|part| scope.spawn(|| load_chunk(part)))
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|h| h.join().unwrap_or(Err(Cancelled)))
-                            .collect()
-                    })
-                };
-                let mut freshly_loaded = Vec::new();
-                for b in batches {
-                    freshly_loaded.extend(b?);
-                }
+            if !candidate_masks.is_empty() {
+                let candidates: Vec<(String, u8)> = candidate_masks.into_iter().collect();
+
+                // Reaproveita textos do ContentCache validados por FileStamp antes de ler do disco.
+                let mut missing_reads: Vec<(String, Option<usize>)> = Vec::new();
                 {
+                    let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
+                    for (path, _) in &candidates {
+                        if read_cache.contains_key(path) {
+                            continue;
+                        }
+                        if let Some((stamp_opt, text)) = probe_cache.remove(path) {
+                            if let Some(st) = stamp_opt {
+                                cc.insert_raw(path.clone(), st, Arc::clone(&text));
+                            }
+                            read_cache.insert(path.clone(), text);
+                            continue;
+                        }
+                        let idx_opt = pool_pos.get(path.as_str()).copied();
+                        if let Some(i) = idx_opt
+                            && let Some(stamp) = pool_stamps.get(i).copied().flatten()
+                            && let Some(cached) = cc.get_raw(path, stamp)
+                        {
+                            read_cache.insert(path.clone(), cached);
+                            continue;
+                        }
+                        missing_reads.push((path.clone(), idx_opt));
+                    }
+                }
+
+                if !missing_reads.is_empty() {
+                    let freshly_loaded = load_missing(&missing_reads)?;
                     let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
                     for (p, stamp_opt, t) in freshly_loaded {
                         if let Some(st) = stamp_opt {
@@ -1976,52 +1792,55 @@ fn relevant_files(
                         read_cache.insert(p, t);
                     }
                 }
-            }
 
-            let count_chunk = |part: &[String]| -> Result<Vec<(String, Vec<usize>)>, Cancelled> {
-                let mut out = Vec::new();
-                for path in part {
-                    cancel.check()?;
-                    let Some(text) = read_cache.get(path) else {
-                        continue;
-                    };
-                    let counts: Vec<usize> = matchers
-                        .iter()
-                        .map(|m| {
-                            if !m.matches(text) {
-                                return 0;
+                type FileHitCounts = (String, Vec<(usize, usize)>);
+                let count_chunk = |part: &[(String, u8)]| -> Result<Vec<FileHitCounts>, Cancelled> {
+                    let mut out = Vec::new();
+                    for (path, mask) in part {
+                        cancel.check()?;
+                        let Some(text) = read_cache.get(path) else {
+                            continue;
+                        };
+                        let mut hits = Vec::new();
+                        for (ti, m) in matchers.iter().enumerate() {
+                            if (*mask & (1u8 << ti)) == 0 {
+                                continue;
                             }
-                            text.lines().filter(|l| m.matches(l)).count()
-                        })
-                        .collect();
-                    if counts.iter().any(|&n| n > 0) {
-                        out.push((path.clone(), counts));
+                            if !m.matches(text) {
+                                continue;
+                            }
+                            let count = text.lines().filter(|l| m.matches(l)).count();
+                            if count > 0 {
+                                hits.push((ti, count));
+                            }
+                        }
+                        if !hits.is_empty() {
+                            out.push((path.clone(), hits));
+                        }
                     }
-                }
-                Ok(out)
-            };
+                    Ok(out)
+                };
 
-            let results = if candidates.len() < 64 || threads < 2 {
-                vec![count_chunk(&candidates)]
-            } else {
-                let chunk = candidates.len().div_ceil(threads);
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = candidates
-                        .chunks(chunk)
-                        .map(|part| scope.spawn(|| count_chunk(part)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or(Err(Cancelled)))
-                        .collect()
-                })
-            };
+                let results = if candidates.len() < 64 || threads < 2 {
+                    vec![count_chunk(&candidates)]
+                } else {
+                    let chunk = candidates.len().div_ceil(threads);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = candidates
+                            .chunks(chunk)
+                            .map(|part| scope.spawn(|| count_chunk(part)))
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                            .collect()
+                    })
+                };
 
-            for r in results {
-                for (path, counts) in r? {
-                    for (i, n) in counts.into_iter().enumerate() {
-                        if n > 0 {
-                            per_word[i].1.insert(path.clone(), n);
+                for r in results {
+                    for (path, hits) in r? {
+                        for (ti, n) in hits {
+                            per_word[ti].1.insert(path.clone(), n);
                         }
                     }
                 }

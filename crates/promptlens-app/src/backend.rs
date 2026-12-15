@@ -4,7 +4,7 @@
 //! plano (`background_executor` ou runtime do núcleo), nunca na thread de UI do GPUI.
 
 use crate::prefs::Prefs;
-use promptlens_core::attachments::RedactedAttachment;
+use promptlens_core::attachments::{AttachmentStore, RedactedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
 use promptlens_core::error::LlmError;
@@ -17,7 +17,7 @@ use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, Storage, StorageError, backup_corrupt_file,
+    Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, backup_corrupt_file,
     canonical_project_key,
 };
 use promptlens_platform::autostart::is_autostart_enabled;
@@ -26,12 +26,26 @@ use promptlens_platform::traits::SecretStore;
 use promptlens_platform::windows::RegistryRunKey;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime};
 
 const REDACTED_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const ATTACHMENTS_MAX_AGE: Duration = REDACTED_TEMP_MAX_AGE;
 
 static LAST_REDACTED_PRUNE: Mutex<Option<Instant>> = Mutex::new(None);
+static ATTACHMENTS_PRUNE_ONCE: Once = Once::new();
+
+fn prune_attachments_with(once: &Once, storage: &Storage) -> Option<usize> {
+    let mut removed = None;
+    once.call_once(|| {
+        removed = Some(AttachmentStore::new(storage).prune_older_than(ATTACHMENTS_MAX_AGE));
+    });
+    removed
+}
+
+fn prune_attachments_once(storage: &Storage) {
+    let _ = prune_attachments_with(&ATTACHMENTS_PRUNE_ONCE, storage);
+}
 
 fn should_prune_redacted_at(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|prev| now.saturating_duration_since(prev) >= REDACTED_TEMP_MAX_AGE)
@@ -196,11 +210,12 @@ pub struct RevalidationDelta {
 }
 
 /// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`).
-#[derive(Clone)]
+/// Apenas os domínios efetivamente recarregados vêm preenchidos (`Some`).
+#[derive(Clone, Default)]
 pub struct SyncedDomains {
-    pub rules: Vec<Rule>,
-    pub structures: Vec<Structure>,
-    pub quick: QuickLibrary,
+    pub rules: Option<Vec<Rule>>,
+    pub structures: Option<Vec<Structure>>,
+    pub quick: Option<QuickLibrary>,
     pub warnings: Vec<StorageLoadWarning>,
 }
 
@@ -227,6 +242,7 @@ impl Backend {
     pub fn open() -> Result<(Arc<Backend>, Snapshot, StorageFileStamps), StorageError> {
         prune_redacted_if_due();
         let storage = Storage::open(Storage::default_dir())?;
+        prune_attachments_once(&storage);
         let backend = Arc::new(Backend {
             storage,
             secrets: WindowsSecretStore::new(),
@@ -352,15 +368,22 @@ impl Backend {
     }
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
-    /// configurado, ou `Some(Result)` para a UI reportar falhas e reagir a itens recebidos.
-    pub fn auto_sync(&self) -> Option<Result<SyncReport, StorageError>> {
+    /// configurado ou nenhum domínio está ativo em `scope`, ou `Some(Result)` para a UI reportar
+    /// falhas e reagir a itens recebidos.
+    pub fn auto_sync(&self, scope: SyncScope) -> Option<Result<SyncReport, StorageError>> {
+        if !scope.any() {
+            return None;
+        }
         let path = self
             .storage
             .settings()
             .ok()?
             .sync_file_path
             .filter(|p| !p.trim().is_empty())?;
-        Some(self.storage.sync_with_file(std::path::Path::new(&path)))
+        Some(
+            self.storage
+                .sync_with_file_with_scope(std::path::Path::new(&path), scope),
+        )
     }
 
     fn load_store<T: Default>(
@@ -386,27 +409,33 @@ impl Backend {
         }
     }
 
-    /// Relê apenas os domínios sincronizados (`rules`, `structures`, `quick`).
-    pub fn synced_domains(&self) -> SyncedDomains {
+    /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`).
+    pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
         let mut warnings = Vec::new();
-        let rules = self.load_store(
-            Some("rules.json"),
-            StorageDomain::Rules,
-            || self.storage.rules(),
-            &mut warnings,
-        );
-        let structures = self.load_store(
-            Some("structures.json"),
-            StorageDomain::Structures,
-            || self.storage.structures(),
-            &mut warnings,
-        );
-        let quick = self.load_store(
-            Some("quick.json"),
-            StorageDomain::Quick,
-            || self.storage.quick(),
-            &mut warnings,
-        );
+        let rules = scope.rules.then(|| {
+            self.load_store(
+                Some("rules.json"),
+                StorageDomain::Rules,
+                || self.storage.rules(),
+                &mut warnings,
+            )
+        });
+        let structures = scope.structures.then(|| {
+            self.load_store(
+                Some("structures.json"),
+                StorageDomain::Structures,
+                || self.storage.structures(),
+                &mut warnings,
+            )
+        });
+        let quick = scope.quick_prompts.then(|| {
+            self.load_store(
+                Some("quick.json"),
+                StorageDomain::Quick,
+                || self.storage.quick(),
+                &mut warnings,
+            )
+        });
         SyncedDomains {
             rules,
             structures,
@@ -452,24 +481,8 @@ impl Backend {
             || self.storage.all_project_filters(),
             &mut warnings,
         );
-        let rules = self.load_store(
-            Some("rules.json"),
-            StorageDomain::Rules,
-            || self.storage.rules(),
-            &mut warnings,
-        );
-        let structures = self.load_store(
-            Some("structures.json"),
-            StorageDomain::Structures,
-            || self.storage.structures(),
-            &mut warnings,
-        );
-        let quick = self.load_store(
-            Some("quick.json"),
-            StorageDomain::Quick,
-            || self.storage.quick(),
-            &mut warnings,
-        );
+        let synced = self.synced_domains_for_scope(SyncScope::default());
+        warnings.extend(synced.warnings);
         let telemetry = self.load_store(
             Some("telemetry.json"),
             StorageDomain::Telemetry,
@@ -486,9 +499,9 @@ impl Backend {
             prefs,
             projects,
             project_filters,
-            rules,
-            structures,
-            quick,
+            rules: synced.rules.unwrap_or_default(),
+            structures: synced.structures.unwrap_or_default(),
+            quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,
             history_count,
@@ -640,6 +653,59 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_records_synced_domain_warnings_between_project_filters_and_telemetry() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-warning-order-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        for name in [
+            "project_filters.json",
+            "rules.json",
+            "structures.json",
+            "quick.json",
+            "telemetry.json",
+        ] {
+            std::fs::write(storage.dir().join(name), "{broken").unwrap();
+        }
+        let backend = Backend {
+            storage,
+            secrets: WindowsSecretStore::new(),
+            engine: Arc::new(ContextEngine::new()),
+            http_client: Mutex::new(None),
+        };
+        let snap = backend.snapshot();
+        let domains: Vec<_> = snap.warnings.iter().map(|w| w.domain).collect();
+        assert_eq!(
+            domains,
+            [
+                StorageDomain::ProjectFilters,
+                StorageDomain::Rules,
+                StorageDomain::Structures,
+                StorageDomain::Quick,
+                StorageDomain::Telemetry,
+            ],
+            "{:?}",
+            snap.warnings
+        );
+        assert!(
+            snap.warnings
+                .iter()
+                .all(|w| w.kind == StorageWarningKind::Json),
+            "{:?}",
+            snap.warnings
+        );
+        let backups: Vec<_> = std::fs::read_dir(backend.storage.dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".corrupt.bak"))
+            .collect();
+        assert_eq!(backups.len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn redacted_prune_runs_once_then_waits_24_hours() {
         let now = Instant::now();
         assert!(should_prune_redacted_at(None, now));
@@ -652,6 +718,46 @@ mod tests {
             Some(now),
             now + REDACTED_TEMP_MAX_AGE
         ));
+    }
+
+    #[test]
+    fn attachments_prune_runs_once_per_guard_and_keeps_recent_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-attach-prune-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let store = AttachmentStore::new(&storage);
+
+        let expired = store.save("old.txt", b"expired attachment").unwrap();
+        let fresh = store.save("fresh.txt", b"recent attachment").unwrap();
+        let old_mtime = SystemTime::now() - (ATTACHMENTS_MAX_AGE + Duration::from_secs(60));
+        std::fs::File::options()
+            .write(true)
+            .open(&expired.path)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+
+        let once = Once::new();
+        assert_eq!(prune_attachments_with(&once, &storage), Some(1));
+        assert!(!expired.path.exists(), "expired attachment must be pruned");
+        assert!(fresh.path.exists(), "recent attachment must be preserved");
+
+        // Second call with the same Once guard is a no-op even if another expired file appears.
+        let second_expired = store.save("old2.txt", b"second expired").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&second_expired.path)
+            .unwrap()
+            .set_modified(old_mtime)
+            .unwrap();
+        assert_eq!(prune_attachments_with(&once, &storage), None);
+        assert!(second_expired.path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -903,6 +1009,57 @@ mod tests {
         });
 
         assert!(backend.http_client.lock().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sync_and_synced_domains_respect_sync_scope() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-sync-scope-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let sync_path = dir.join("shared-sync.json");
+        let scope = SyncScope {
+            rules: true,
+            structures: false,
+            quick_prompts: false,
+        };
+        storage
+            .save_settings(&Settings {
+                sync_file_path: Some(sync_path.to_string_lossy().into_owned()),
+                sync_scope: scope,
+                ..Settings::default()
+            })
+            .unwrap();
+        storage
+            .save_rules(vec![Rule {
+                id: "r1".into(),
+                text: "keep diffs clean".into(),
+                scope: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        let backend = Backend::for_test(storage);
+
+        let none_report = backend.auto_sync(SyncScope {
+            rules: false,
+            structures: false,
+            quick_prompts: false,
+        });
+        assert!(none_report.is_none());
+
+        let report = backend.auto_sync(scope).unwrap().unwrap();
+        assert_eq!(report.rules.pushed, 1);
+        assert_eq!(report.structures.pushed, 0);
+        assert_eq!(report.quick_prompts.pushed, 0);
+
+        let reloaded = backend.synced_domains_for_scope(scope);
+        assert!(reloaded.rules.is_some());
+        assert!(reloaded.structures.is_none());
+        assert!(reloaded.quick.is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

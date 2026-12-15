@@ -12,11 +12,12 @@ use crate::app::{
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
+use crate::views::shared::quick_preview_line;
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Pixels, Point, Rgba, Size, Styled,
-    StyledText, Subscription, Window, div, prelude::*, px,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Rgba, Size, Styled, StyledText,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
@@ -68,19 +69,6 @@ pub fn plan_delivery(draft: &str, run: QuickRun, append: bool) -> Delivery {
         (_, true) => Delivery::Composer(append_to_draft(draft, &run.text)),
         (_, false) => Delivery::Composer(run.text),
     }
-}
-
-fn first_line(text: &str, max: usize) -> String {
-    let line = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or_default()
-        .trim();
-    let mut out: String = line.chars().take(max).collect();
-    if line.chars().count() > max {
-        out.push('…');
-    }
-    out
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1223,23 +1211,7 @@ impl PromptLens {
     }
 
     pub fn import_quick_snippets(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.import_quick_snippets(path, cx));
-                });
-            }
-        })
-        .detach();
+        self.pick_single_file(cx, |s, path, cx| s.import_quick_snippets(path, cx));
     }
 }
 
@@ -1280,7 +1252,7 @@ pub fn slots_bar(
             let id = slot.as_ref().map(|q| q.id.clone());
             let label = slot.as_ref().map_or_else(
                 || ui.l.t("ui.quick_slot_empty").to_string(),
-                |q| first_line(&q.title, 14),
+                |q| quick_preview_line(&q.title, 14),
             );
             let accent = slot.as_ref().map_or(p.primary(), |q| tone(p, &q.color));
             Some(
@@ -1471,7 +1443,7 @@ fn item_card(
             )
         })
         .child(
-            ui.mono(first_line(&q.text, 90), TEXT_MICRO)
+            ui.mono(quick_preview_line(&q.text, 90), TEXT_MICRO)
                 .text_color(p.muted())
                 .truncate(),
         )
@@ -2374,7 +2346,6 @@ mod tests {
         QuickRun {
             text: text.into(),
             mode,
-            needs_confirmation: false,
         }
     }
 
@@ -2408,8 +2379,11 @@ mod tests {
 
     #[test]
     fn slot_label_uses_the_first_non_empty_line() {
-        assert_eq!(first_line("\n  Revisar PR  \nresto", 40), "Revisar PR");
-        assert_eq!(first_line("abcdefghij", 4), "abcd…");
+        assert_eq!(
+            quick_preview_line("\n  Revisar PR  \nresto", 40),
+            "Revisar PR"
+        );
+        assert_eq!(quick_preview_line("abcdefghij", 4), "abcd…");
     }
 
     #[test]
