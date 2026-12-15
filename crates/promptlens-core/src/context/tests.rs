@@ -2101,6 +2101,75 @@ fn bench_context_gather_repo_and_2000_files() {
     );
 }
 
+#[test]
+#[ignore]
+fn bench_high_df_pruning_2000_files() {
+    let d = TempDir::new("bench_high_df_2000");
+    d.write("AGENTS.md", "# Rules\nBe concise.\n");
+    d.write("README.md", "# Bench\n");
+    d.write(
+        "package.json",
+        r#"{"name":"bench","scripts":{"test":"vitest"}}"#,
+    );
+    for i in 0..2000 {
+        let body: String = (0..30)
+            .map(|l| {
+                format!("export const state_{i}_{l} = compute({i}, {l}); // error config token\n")
+            })
+            .collect();
+        d.write(&format!("src/pkg{}/mod{i}.ts", i % 40), &body);
+    }
+    d.write("src/auth/session.ts", SESSION_TS);
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix validateSession error state config token compute",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    // Cold run builds TrigramIndex and ContentCache.
+    let c0 = Instant::now();
+    let b_cold = engine.gather(&req, &cancel).unwrap();
+    let cold_elapsed = c0.elapsed();
+    let cold_reads = engine.stats.disk_reads.swap(0, Ordering::Relaxed);
+
+    // Warm run with hot ContentCache.
+    let w0 = Instant::now();
+    let b_warm = engine.gather(&req, &cancel).unwrap();
+    let warm_elapsed = w0.elapsed();
+    let warm_reads = engine.stats.disk_reads.swap(0, Ordering::Relaxed);
+
+    // Warm TrigramIndex with evicted ContentCache (simulating >32 MB repos).
+    engine.contents.lock().unwrap().clear();
+    let e0 = Instant::now();
+    let b_evicted = engine.gather(&req, &cancel).unwrap();
+    let evicted_elapsed = e0.elapsed();
+    let evicted_reads = engine.stats.disk_reads.swap(0, Ordering::Relaxed);
+
+    assert!(
+        b_evicted
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/auth/session.ts")
+    );
+    eprintln!(
+        "BENCH 2000-file high-DF Deep: cold={:.2} ms (reads={}, items={}), warm={:.2} ms (reads={}, items={}), evicted_cache={:.2} ms (reads={}, items={})",
+        cold_elapsed.as_secs_f64() * 1000.0,
+        cold_reads,
+        b_cold.items.len(),
+        warm_elapsed.as_secs_f64() * 1000.0,
+        warm_reads,
+        b_warm.items.len(),
+        evicted_elapsed.as_secs_f64() * 1000.0,
+        evicted_reads,
+        b_evicted.items.len(),
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Regressões da integração da PR #13: nada que a main mascarava pode voltar a vazar
 // ---------------------------------------------------------------------------
@@ -3646,6 +3715,344 @@ fn detect_stack_makefile_targets_handle_assignments_double_colon_dots_crlf_and_e
         stack.text.as_deref(),
         Some("Makefile targets: all, build, test, fmt, lint")
     );
+}
+
+#[test]
+fn max_content_df_matches_content_scores_cutoff() {
+    assert_eq!(relevance::max_content_df(0), 20);
+    assert_eq!(relevance::max_content_df(100), 20);
+    assert_eq!(relevance::max_content_df(400), 20);
+    assert_eq!(relevance::max_content_df(401), 20);
+    assert_eq!(relevance::max_content_df(419), 20);
+    assert_eq!(relevance::max_content_df(420), 21);
+    assert_eq!(relevance::max_content_df(2000), 100);
+}
+
+#[test]
+fn high_df_target_is_pruned_with_bounded_disk_reads() {
+    let d = TempDir::new("high_df_pruning_reads");
+    for i in 0..120 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn worker_{i}() {{ let _ = \"common_state_token\"; }}\n"),
+        );
+    }
+    d.write(
+        "src/rare_a.rs",
+        "pub fn rare_needle_alpha() { let _ = 1; }\n",
+    );
+    d.write(
+        "src/rare_b.rs",
+        "pub fn rare_needle_alpha_helper() { let _ = 2; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix common_state_token and rare_needle_alpha",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Cold pass warms TrigramIndex.
+    let _ = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+
+    // Evict ContentCache to simulate a large repo where hot cache doesn't hold all files.
+    caches.contents.lock().unwrap().entries.clear();
+    caches.contents.lock().unwrap().order.clear();
+    caches.contents.lock().unwrap().approx_bytes = 0;
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+
+    let (items, _) = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+
+    let reads = engine.stats.disk_reads.load(Ordering::Relaxed);
+    let max_df = relevance::max_content_df(st.files.len());
+    // At most (max_df + 1) probe reads for the high-DF target + 2 reads for the rare target.
+    assert!(
+        reads <= max_df + 1 + 2,
+        "expected bounded disk_reads <= {}, got {reads}",
+        max_df + 1 + 2
+    );
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert!(ids.contains(&"file:src/rare_a.rs"), "got: {ids:?}");
+    assert!(ids.contains(&"file:src/rare_b.rs"), "got: {ids:?}");
+}
+
+#[test]
+fn high_df_probing_preserves_hot_content_cache_entries() {
+    let d = TempDir::new("high_df_cache_preserve");
+    let filler = "x".repeat(1024);
+    for i in 0..50 {
+        d.write(
+            &format!("src/noise_{i:02}.rs"),
+            &format!("pub fn noise_{i}() {{ let _ = \"common_evict_probe\"; /* {filler} */ }}\n"),
+        );
+    }
+    d.write("src/hot_keep.rs", "pub fn unrelated_hot_file() {}\n");
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "inspect common_evict_probe", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let small_cache = Arc::new(Mutex::new(ContentCache::with_max_bytes(4096)));
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: Arc::clone(&small_cache),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Cold pass indexes all files into TrigramIndex.
+    let _ = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+
+    // Seed small ContentCache with only the hot file.
+    {
+        let mut cc = small_cache.lock().unwrap();
+        cc.entries.clear();
+        cc.order.clear();
+        cc.approx_bytes = 0;
+        let hot_stamp = file_stamp(&d.0.join("src/hot_keep.rs")).unwrap();
+        assert!(cc.insert_raw(
+            "src/hot_keep.rs".to_string(),
+            hot_stamp,
+            Arc::from("pub fn unrelated_hot_file() {}\n"),
+        ));
+    }
+
+    // Warm pass probes common_evict_probe (> max_df) from disk and must not evict hot_keep.rs.
+    let _ = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+
+    let cc = small_cache.lock().unwrap();
+    assert!(
+        cc.entries.contains_key("src/hot_keep.rs"),
+        "hot ContentCache entry was evicted by high-DF probing"
+    );
+    assert_eq!(
+        cc.entries.len(),
+        1,
+        "probe reads for pruned high-DF target must not insert into ContentCache"
+    );
+}
+
+#[test]
+fn trigram_false_positives_do_not_drop_rare_keyword() {
+    let d = TempDir::new("trigram_fp_survival");
+    // Contains all trigrams of `zxqk_rare_pair` without containing the substring itself.
+    for i in 0..40 {
+        d.write(
+            &format!("src/fp_{i:02}.rs"),
+            &format!("pub fn fp_{i}() {{ let _ = \"zxqk_r k_rare_p e_pair\"; }}\n"),
+        );
+    }
+    d.write(
+        "src/true_hit_a.rs",
+        "pub fn zxqk_rare_pair() { let _ = 1; }\n",
+    );
+    d.write(
+        "src/true_hit_b.rs",
+        "pub fn call_zxqk_rare_pair() { zxqk_rare_pair(); }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix zxqk_rare_pair", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Cold pass warms TrigramIndex.
+    let (cold_items, _) = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+    // Confirm TrigramIndex indeed returned > max_df candidates (including false positives).
+    let trigram_cands = caches
+        .index
+        .read()
+        .unwrap()
+        .query_candidates("zxqk_rare_pair");
+    assert!(
+        trigram_cands.len() > relevance::max_content_df(st.files.len()),
+        "expected > max_df trigram candidates, got {}",
+        trigram_cands.len()
+    );
+
+    let cold_ids: Vec<&str> = cold_items.iter().map(|i| i.id.as_str()).collect();
+    assert!(cold_ids.contains(&"file:src/true_hit_a.rs"), "{cold_ids:?}");
+    assert!(cold_ids.contains(&"file:src/true_hit_b.rs"), "{cold_ids:?}");
+
+    // Warm pass with evicted ContentCache must still keep the true matches after probing.
+    caches.contents.lock().unwrap().entries.clear();
+    caches.contents.lock().unwrap().order.clear();
+    caches.contents.lock().unwrap().approx_bytes = 0;
+
+    let (warm_items, _) = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+    let warm_ids: Vec<&str> = warm_items.iter().map(|i| i.id.as_str()).collect();
+    assert!(warm_ids.contains(&"file:src/true_hit_a.rs"), "{warm_ids:?}");
+    assert!(warm_ids.contains(&"file:src/true_hit_b.rs"), "{warm_ids:?}");
+}
+
+#[test]
+fn overflow_paths_remain_searchable_per_target() {
+    let d = TempDir::new("trigram_overflow_per_target");
+    d.write("src/other.rs", "pub fn unrelated_fn() {}\n");
+    d.write(
+        "src/overflow_rare.rs",
+        "pub fn overflow_unique_marker() { let _ = 42; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix overflow_unique_marker", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Simulate a TrigramIndex already at its byte budget so dirty files fall into overflow_paths.
+    caches.index.write().unwrap().approx_bytes = MAX_TRIGRAM_INDEX_BYTES;
+
+    let (items, _) = relevant_files(
+        &d.0,
+        &st,
+        &caches,
+        &req,
+        Level::Deep,
+        &HashSet::new(),
+        &cancel,
+    )
+    .unwrap();
+
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert!(
+        ids.contains(&"file:src/overflow_rare.rs"),
+        "overflow_paths entry must remain in per-target candidates; got: {ids:?}"
+    );
+}
+
+#[test]
+fn cancellation_aborts_warm_high_df_probing_without_reads() {
+    let d = TempDir::new("cancel_high_df_probe");
+    for i in 0..60 {
+        d.write(
+            &format!("src/item_{i:02}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"cancel_high_df_marker\"; }}\n"),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let ok = CancellationToken::new();
+    let mut req = request(&d.0, "fix cancel_high_df_marker", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &ok);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Warm TrigramIndex, then evict ContentCache.
+    let _ = relevant_files(&d.0, &st, &caches, &req, Level::Deep, &HashSet::new(), &ok).unwrap();
+    caches.contents.lock().unwrap().entries.clear();
+    caches.contents.lock().unwrap().order.clear();
+    caches.contents.lock().unwrap().approx_bytes = 0;
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(
+        relevant_files(
+            &d.0,
+            &st,
+            &caches,
+            &req,
+            Level::Deep,
+            &HashSet::new(),
+            &cancelled
+        )
+        .is_err()
+    );
+    assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
 }
 
 #[test]
