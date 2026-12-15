@@ -21,13 +21,13 @@ CREATE TABLE IF NOT EXISTS history (
     enhanced    TEXT NOT NULL,
     duration_ms INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS history_created ON history(created_ms DESC);
-CREATE INDEX IF NOT EXISTS history_project ON history(project);
-CREATE INDEX IF NOT EXISTS history_model ON history(model);
 CREATE INDEX IF NOT EXISTS history_created_id ON history(created_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS history_project_created ON history(project, created_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS history_model_created ON history(model, created_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS history_project_model_created ON history(project, model, created_ms DESC, id DESC);
+DROP INDEX IF EXISTS history_created;
+DROP INDEX IF EXISTS history_project;
+DROP INDEX IF EXISTS history_model;
 CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
     original, enhanced,
     content='history', content_rowid='id',
@@ -132,6 +132,30 @@ fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<EntrySummary> {
 const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms";
 const SUMMARY_COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, substr(h.original, 1, 240)";
 
+fn append_project_model_filters(
+    clauses: &mut Vec<&'static str>,
+    values: &mut Vec<Value>,
+    q: &Query,
+    qualified: bool,
+) {
+    if let Some(project) = &q.project {
+        clauses.push(if qualified {
+            "h.project = ?"
+        } else {
+            "project = ?"
+        });
+        values.push(Value::Text(project.clone()));
+    }
+    if let Some(model) = &q.model {
+        clauses.push(if qualified {
+            "h.model = ?"
+        } else {
+            "model = ?"
+        });
+        values.push(Value::Text(model.clone()));
+    }
+}
+
 fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
     let limit = i64::try_from(if q.limit == 0 { 50 } else { q.limit }).unwrap_or(50);
     let offset = i64::try_from(q.offset).unwrap_or(0);
@@ -139,14 +163,7 @@ fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
     if let Some(fts) = fts {
         let mut clauses = vec!["history_fts MATCH ?"];
         let mut values = vec![Value::Text(fts)];
-        if let Some(project) = &q.project {
-            clauses.push("h.project = ?");
-            values.push(Value::Text(project.clone()));
-        }
-        if let Some(model) = &q.model {
-            clauses.push("h.model = ?");
-            values.push(Value::Text(model.clone()));
-        }
+        append_project_model_filters(&mut clauses, &mut values, q, true);
         values.push(Value::Integer(limit));
         values.push(Value::Integer(offset));
         let sql = format!(
@@ -161,14 +178,7 @@ fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
     } else {
         let mut clauses: Vec<&'static str> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
-        if let Some(project) = &q.project {
-            clauses.push("h.project = ?");
-            values.push(Value::Text(project.clone()));
-        }
-        if let Some(model) = &q.model {
-            clauses.push("h.model = ?");
-            values.push(Value::Text(model.clone()));
-        }
+        append_project_model_filters(&mut clauses, &mut values, q, true);
         if let Some((created_ms, id)) = q.before {
             clauses.push("(h.created_ms, h.id) < (?, ?)");
             values.push(Value::Integer(created_ms));
@@ -192,6 +202,55 @@ fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
         );
         Some((sql, values))
     }
+}
+
+fn build_count_sql(q: &Query) -> Option<(String, Vec<Value>)> {
+    let fts = q.text.as_deref().and_then(fts_query);
+    if let Some(fts) = fts {
+        let mut clauses = vec!["history_fts MATCH ?"];
+        let mut values = vec![Value::Text(fts)];
+        append_project_model_filters(&mut clauses, &mut values, q, true);
+        let sql = format!(
+            "SELECT COUNT(*) FROM history_fts f JOIN history h ON h.id = f.rowid WHERE {}",
+            clauses.join(" AND ")
+        );
+        Some((sql, values))
+    } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+        None
+    } else {
+        let mut clauses: Vec<&'static str> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        append_project_model_filters(&mut clauses, &mut values, q, true);
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        Some((format!("SELECT COUNT(*) FROM history h{where_sql}"), values))
+    }
+}
+
+fn build_clear_fts_ids_sql(fts: String, q: &Query) -> (String, Vec<Value>) {
+    let mut clauses = vec!["history_fts MATCH ?"];
+    let mut values = vec![Value::Text(fts)];
+    append_project_model_filters(&mut clauses, &mut values, q, true);
+    let sql = format!(
+        "SELECT h.id FROM history_fts f JOIN history h ON h.id = f.rowid WHERE {}",
+        clauses.join(" AND ")
+    );
+    (sql, values)
+}
+
+fn build_clear_delete_sql(q: &Query) -> (String, Vec<Value>) {
+    let mut clauses: Vec<&'static str> = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
+    append_project_model_filters(&mut clauses, &mut values, q, false);
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (format!("DELETE FROM history{where_sql}"), values)
 }
 
 /// Palavras da busca viram `"palavra"*` (todas obrigatórias, prefixo). Sem palavras = `None`.
@@ -283,25 +342,11 @@ impl History {
 
     /// Conta itens que casam com os filtros de `q` (ignora `limit` e `offset`).
     pub fn count_matching(&self, q: &Query) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
-        let fts = q.text.as_deref().and_then(fts_query);
-        let count = if let Some(fts) = fts {
-            conn.query_row(
-                "SELECT COUNT(*) FROM history_fts f JOIN history h ON h.id = f.rowid
-                 WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
-                params![fts, q.project, q.model],
-                |r| r.get(0),
-            )?
-        } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            0
-        } else {
-            conn.query_row(
-                "SELECT COUNT(*) FROM history h
-                 WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2)",
-                params![q.project, q.model],
-                |r| r.get(0),
-            )?
+        let Some((sql, values)) = build_count_sql(q) else {
+            return Ok(0);
         };
+        let conn = self.conn.lock().unwrap();
+        let count = conn.query_row(&sql, params_from_iter(values), |r| r.get(0))?;
         Ok(count)
     }
 
@@ -312,14 +357,12 @@ impl History {
         }
         let fts = q.text.as_deref().and_then(fts_query);
         if let Some(fts) = fts {
+            let (sql, values) = build_clear_fts_ids_sql(fts, q);
             let conn = self.conn.lock().unwrap();
             let tx = conn.unchecked_transaction()?;
             let ids: Vec<i64> = {
-                let mut stmt = tx.prepare(
-                    "SELECT h.id FROM history_fts f JOIN history h ON h.id = f.rowid
-                     WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
-                )?;
-                stmt.query_map(params![fts, q.project, q.model], |r| r.get(0))?
+                let mut stmt = tx.prepare(&sql)?;
+                stmt.query_map(params_from_iter(values), |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut deleted = 0usize;
@@ -334,12 +377,9 @@ impl History {
         } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
             Ok(0)
         } else {
+            let (sql, values) = build_clear_delete_sql(q);
             let conn = self.conn.lock().unwrap();
-            let n = conn.execute(
-                "DELETE FROM history
-                 WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR model = ?2)",
-                params![q.project, q.model],
-            )?;
+            let n = conn.execute(&sql, params_from_iter(values))?;
             Ok(n)
         }
     }
@@ -902,7 +942,7 @@ mod tests {
         let path = dir.path().join("history.sqlite");
         // Esquema anterior ao índice por modelo, em rollback journal (sem WAL).
         let legacy = SCHEMA.replace(
-            "CREATE INDEX IF NOT EXISTS history_model ON history(model);",
+            "CREATE INDEX IF NOT EXISTS history_model_created ON history(model, created_ms DESC, id DESC);",
             "",
         );
         assert_ne!(legacy, SCHEMA);
@@ -1006,14 +1046,18 @@ mod tests {
         assert_eq!(writer.count().unwrap(), 40);
     }
 
-    fn explain_plan(h: &History, columns: &str, q: &Query) -> Vec<String> {
-        let (sql, values) = build_search_sql(columns, q).expect("query should produce SQL");
+    fn explain_sql(h: &History, sql: &str, values: Vec<Value>) -> Vec<String> {
         let conn = h.conn.lock().unwrap();
         let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         stmt.query_map(params_from_iter(values), |r| r.get::<_, String>(3))
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap()
+    }
+
+    fn explain_plan(h: &History, columns: &str, q: &Query) -> Vec<String> {
+        let (sql, values) = build_search_sql(columns, q).expect("query should produce SQL");
+        explain_sql(h, &sql, values)
     }
 
     #[test]
@@ -1123,6 +1167,81 @@ mod tests {
                     "{label}: expected SEARCH using {expected_index}, got: {plan:?}"
                 );
             }
+        }
+
+        // Unfiltered count_matching emits no WHERE clause.
+        let (unfiltered_count_sql, unfiltered_count_values) =
+            build_count_sql(&Query::default()).expect("unfiltered count SQL");
+        assert_eq!(unfiltered_count_sql, "SELECT COUNT(*) FROM history h");
+        assert!(unfiltered_count_values.is_empty());
+
+        // Filtered count_matching and clear_matching seek composite indexes.
+        let filter_cases: &[(&str, Query, &str)] = &[
+            (
+                "project filter",
+                Query {
+                    project: Some("c:/work/app".into()),
+                    ..Default::default()
+                },
+                "history_project_created",
+            ),
+            (
+                "model filter",
+                Query {
+                    model: Some("gpt-4.1-mini".into()),
+                    ..Default::default()
+                },
+                "history_model_created",
+            ),
+            (
+                "project+model filter",
+                Query {
+                    project: Some("c:/work/app".into()),
+                    model: Some("gpt-4.1-mini".into()),
+                    ..Default::default()
+                },
+                "history_project_model_created",
+            ),
+        ];
+
+        for (label, q, expected_index) in filter_cases {
+            let (count_sql, count_values) =
+                build_count_sql(q).expect("filtered count query should produce SQL");
+            let count_plan = explain_sql(&h, &count_sql, count_values);
+            assert!(
+                count_plan
+                    .iter()
+                    .any(|line| line.contains("SEARCH") && line.contains(expected_index)),
+                "count_matching ({label}): expected SEARCH using {expected_index}, got: {count_plan:?}"
+            );
+
+            let (delete_sql, delete_values) = build_clear_delete_sql(q);
+            let delete_plan = explain_sql(&h, &delete_sql, delete_values);
+            assert!(
+                delete_plan
+                    .iter()
+                    .any(|line| line.contains("SEARCH") && line.contains(expected_index)),
+                "clear_matching ({label}): expected SEARCH using {expected_index}, got: {delete_plan:?}"
+            );
+        }
+
+        // projects() and models() use composite indexes without a temp B-tree.
+        for (column, expected_index) in [
+            ("project", "history_project_created"),
+            ("model", "history_model_created"),
+        ] {
+            let sql = format!(
+                "SELECT DISTINCT {column} FROM history WHERE {column} IS NOT NULL AND {column} <> '' ORDER BY {column}"
+            );
+            let plan = explain_sql(&h, &sql, Vec::new());
+            assert!(
+                !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+                "distinct({column}): unexpected temp B-tree in plan: {plan:?}"
+            );
+            assert!(
+                plan.iter().any(|line| line.contains(expected_index)),
+                "distinct({column}): expected {expected_index}, got: {plan:?}"
+            );
         }
     }
 
@@ -1247,6 +1366,35 @@ mod tests {
         drop(conn);
 
         let h = History::open(&path).unwrap();
+        let indexes: Vec<String> = {
+            let conn = h.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'history'",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        for redundant in ["history_created", "history_project", "history_model"] {
+            assert!(
+                !indexes.iter().any(|name| name == redundant),
+                "expected redundant index {redundant} to be dropped, got: {indexes:?}"
+            );
+        }
+        for composite in [
+            "history_created_id",
+            "history_project_created",
+            "history_model_created",
+            "history_project_model_created",
+        ] {
+            assert!(
+                indexes.iter().any(|name| name == composite),
+                "expected composite index {composite} to exist, got: {indexes:?}"
+            );
+        }
         let plan = explain_plan(
             &h,
             SUMMARY_COLUMNS,
@@ -1393,5 +1541,58 @@ mod tests {
             "10k benchmark: zero-match {legacy_zero_ms:.2}ms -> {opt_zero_ms:.2}ms | deep-page {legacy_offset_ms:.2}ms ({legacy_bytes} B) -> {opt_keyset_ms:.2}ms ({opt_bytes} B)"
         );
         assert!(opt_bytes * 10 < legacy_bytes);
+
+        // Legacy OR count_matching vs dynamic WHERE count_matching
+        let t4 = std::time::Instant::now();
+        let legacy_count: i64 = {
+            let conn = h.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM history h \
+                 WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2)",
+                params![Some("c:/work/proj-7"), Option::<String>::None],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let legacy_count_ms = t4.elapsed().as_secs_f64() * 1000.0;
+
+        let t5 = std::time::Instant::now();
+        let opt_count = h
+            .count_matching(&Query {
+                project: Some("c:/work/proj-7".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let opt_count_ms = t5.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(legacy_count, 500);
+        assert_eq!(opt_count, legacy_count);
+
+        // Legacy OR clear_matching vs dynamic WHERE clear_matching (zero-match seek)
+        let t6 = std::time::Instant::now();
+        let legacy_clear: usize = {
+            let conn = h.conn.lock().unwrap();
+            conn.execute(
+                "DELETE FROM history \
+                 WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR model = ?2)",
+                params![Some("c:/work/missing"), Option::<String>::None],
+            )
+            .unwrap()
+        };
+        let legacy_clear_ms = t6.elapsed().as_secs_f64() * 1000.0;
+
+        let t7 = std::time::Instant::now();
+        let opt_clear = h
+            .clear_matching(&Query {
+                project: Some("c:/work/missing".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let opt_clear_ms = t7.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(legacy_clear, 0);
+        assert_eq!(opt_clear, 0);
+
+        eprintln!(
+            "10k count/clear benchmark: count_matching {legacy_count_ms:.2}ms -> {opt_count_ms:.2}ms | clear_matching {legacy_clear_ms:.2}ms -> {opt_clear_ms:.2}ms"
+        );
     }
 }
