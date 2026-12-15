@@ -308,6 +308,16 @@ fn resolve_common_dir(git_dir: &Path) -> std::path::PathBuf {
     }
 }
 
+/// Subconjunto de `GitStateFingerprint` que identifica exclusivamente o estado de `HEAD`
+/// (sem `index_stamp`), para cachear `git log` sem invalidar em `git add`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GitHeadKey {
+    git_dir: std::path::PathBuf,
+    head: String,
+    resolved_ref: Option<(Option<String>, Option<GitMetaStamp>)>,
+    packed_refs_stamp: Option<GitMetaStamp>,
+}
+
 /// Impressão digital leve (O(1) syscalls) do estado do repositório Git:
 /// `HEAD`, referência resolvida (conteúdo + metadados), `packed-refs` e `index`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,6 +330,15 @@ pub(super) struct GitStateFingerprint {
 }
 
 impl GitStateFingerprint {
+    pub(super) fn head_key(&self) -> GitHeadKey {
+        GitHeadKey {
+            git_dir: self.git_dir.clone(),
+            head: self.head.clone(),
+            resolved_ref: self.resolved_ref.clone(),
+            packed_refs_stamp: self.packed_refs_stamp.clone(),
+        }
+    }
+
     pub(super) fn capture(root: &Path) -> Option<Self> {
         if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some() {
             return None;
