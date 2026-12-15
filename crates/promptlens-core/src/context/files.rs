@@ -4,7 +4,7 @@
 //! Nada aqui escreve no repositório alvo: só leitura.
 
 use super::cancel::{CancellationToken, Cancelled};
-use fancy_regex::Regex;
+use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::io::Read;
@@ -66,10 +66,6 @@ pub const AGENT_DIR_MAX_DEPTH: usize = 4;
 // ---------------------------------------------------------------------------
 // Filtros de caminho
 // ---------------------------------------------------------------------------
-
-fn is_match(r: &Regex, s: &str) -> bool {
-    r.is_match(s).unwrap_or(false)
-}
 
 fn norm(path: &str) -> String {
     path.replace('\\', "/")
@@ -352,7 +348,7 @@ fn glob_source(pattern: &str) -> String {
             out.push_str("[^/]");
             i += 1;
         } else {
-            out.push_str(&fancy_regex::escape(&c.to_string()));
+            out.push_str(&regex::escape(&c.to_string()));
             i += 1;
         }
     }
@@ -423,7 +419,7 @@ impl Excludes {
                 }
                 false
             }
-            Rule::Re(r) => is_match(r, &p),
+            Rule::Re(r) => r.is_match(&p),
         })
     }
 
