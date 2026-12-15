@@ -30,6 +30,3 @@ pub mod variables;
 
 #[cfg(test)]
 mod evals;
-
-/// Identificador da versão inicial do núcleo.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
