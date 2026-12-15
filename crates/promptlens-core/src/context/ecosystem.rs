@@ -6,7 +6,7 @@ use super::cancel::{CancellationToken, Cancelled};
 use super::files::{read_agent_config, read_text};
 use super::instructions::{CUT, cap, parse_frontmatter};
 use super::secrets::{redact_code_with_entries, redact_file_counted, redact_file_with_entries};
-use fancy_regex::Regex;
+use regex::Regex;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -112,8 +112,6 @@ fn short_description(text: &str) -> String {
     let desc = fm.description.or_else(|| {
         TOML_DESC
             .captures(text)
-            .ok()
-            .flatten()
             .and_then(|c| c.get(1))
             .map(|m| m.as_str().to_string())
     });
@@ -291,11 +289,7 @@ pub fn discover_mcp_servers(root: &Path) -> Vec<String> {
             continue;
         };
         if let Some(obj) = value.get("mcpServers").and_then(|v| v.as_object()) {
-            names.extend(
-                obj.keys()
-                    .filter(|k| SERVER_NAME.is_match(k).unwrap_or(false))
-                    .cloned(),
-            );
+            names.extend(obj.keys().filter(|k| SERVER_NAME.is_match(k)).cloned());
         }
     }
     names.sort();

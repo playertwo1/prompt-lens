@@ -2,7 +2,7 @@
 //! (port de `fitBudget` em `index.ts` e de `prompts.ts` / `images.ts`).
 
 use super::Item;
-use fancy_regex::Regex;
+use regex::Regex;
 use std::sync::LazyLock;
 
 /// Prioridade por `kind`; quanto menor, mais cedo entra no orçamento.
@@ -57,12 +57,12 @@ pub fn escape_attr(s: &str) -> String {
 }
 
 static STRUCT_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<(?=/?(?:item|project_context|request)\b)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)<(/?(?:item|project_context|request)\b)").unwrap());
 
 /// Neutraliza as tags estruturais dentro do conteúdo (anti prompt injection),
 /// preservando código comum como `<T>` ou `<div>`.
 pub fn as_material(content: &str) -> String {
-    STRUCT_TAG.replace_all(content, "&lt;").into_owned()
+    STRUCT_TAG.replace_all(content, "&lt;$1").into_owned()
 }
 
 /// `<project_context>…</project_context>`; vazio se não há itens.
