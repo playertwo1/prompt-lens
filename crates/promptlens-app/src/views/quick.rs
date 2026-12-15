@@ -2386,7 +2386,6 @@ mod tests {
         QuickRun {
             text: text.into(),
             mode,
-            needs_confirmation: false,
         }
     }
 
