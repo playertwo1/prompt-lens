@@ -3769,6 +3769,13 @@ mod tests {
             true,
             false
         ));
+        assert!(!should_capture_popover_enter(
+            Pop::Level,
+            false,
+            false,
+            false,
+            true
+        ));
 
         assert!(should_capture_popover_enter(
             Pop::Cli,
