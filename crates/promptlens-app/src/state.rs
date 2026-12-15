@@ -15,8 +15,8 @@ use crate::cache::{
     sync_cached_snapshot, sync_cached_stamps, track_history_clear_flush,
 };
 use crate::engine::{
-    DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
-    test_connection,
+    DroppedAttachment, DroppedAttachmentReason, RedactionGroup, RedactionSource, RunJob,
+    RunOutcome, run_job, test_connection,
 };
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -57,7 +57,7 @@ use promptlens_platform::autostart::{AutostartError, is_autostart_enabled, set_a
 use promptlens_platform::opener::OpenRequest;
 use promptlens_platform::traits::{FileOpener as _, PasteError, SecretError, SecretStore};
 use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -630,6 +630,75 @@ pub struct UndoEntry {
     pub result: Option<Enhanced>,
 }
 
+impl Enhanced {
+    /// Estimativa aproximada de memória (stack + heap) usada por este resultado.
+    pub(crate) fn approx_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(self.text.len())
+            .saturating_add(self.original.len())
+            .saturating_add(self.model.len())
+            .saturating_add(self.profile_id.as_ref().map_or(0, String::len));
+        if let QuickSel::Structure(id) = &self.quick {
+            bytes = bytes.saturating_add(id.len());
+        }
+        if let Some((lines, winner)) = &self.fell_back {
+            bytes = bytes.saturating_add(winner.len());
+            for line in lines {
+                bytes = bytes
+                    .saturating_add(std::mem::size_of::<FallbackLine>())
+                    .saturating_add(line.profile_id.len())
+                    .saturating_add(line.from.len())
+                    .saturating_add(line.reason.len())
+                    .saturating_add(line.next_target.len());
+            }
+        }
+        for label in &self.masked_labels {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<String>())
+                .saturating_add(label.len());
+        }
+        for group in &self.redactions {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<RedactionGroup>())
+                .saturating_add(match &group.source {
+                    RedactionSource::Attachment(s) | RedactionSource::Context(s) => s.len(),
+                    _ => 0,
+                })
+                .saturating_add(
+                    group
+                        .entries
+                        .len()
+                        .saturating_mul(std::mem::size_of::<RedactionEntry>()),
+                );
+        }
+        for note in &self.notes {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<String>())
+                .saturating_add(note.len());
+        }
+        for dropped in &self.dropped_attachments {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<DroppedAttachment>())
+                .saturating_add(dropped.name.len())
+                .saturating_add(dropped.path.len())
+                .saturating_add(match &dropped.reason {
+                    DroppedAttachmentReason::Io(msg) => msg.len(),
+                    _ => 0,
+                });
+        }
+        bytes
+    }
+}
+
+impl UndoEntry {
+    /// Estimativa aproximada de memória (stack + heap) usada por esta entrada de desfazer.
+    pub(crate) fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.text.len())
+            .saturating_add(self.result.as_ref().map_or(0, Enhanced::approx_bytes))
+    }
+}
+
 struct EnhanceRun {
     backend: Arc<Backend>,
     generation: u64,
@@ -765,7 +834,7 @@ pub struct AppState {
     pub phase: Phase,
     pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
-    pub undo: Vec<UndoEntry>,
+    pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
@@ -1023,7 +1092,7 @@ impl AppState {
             phase: Phase::Idle,
             stream: None,
             result: None,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             enhance_gen: 0,
             cancel: None,
             history: Vec::new(),
@@ -2105,19 +2174,24 @@ impl AppState {
     // Projeto, nível e modo rápido
     // ------------------------------------------------------------------------------------
 
+    fn apply_select_project_state(&mut self, project: Option<Project>) {
+        self.live_vars_gen = self.live_vars_gen.wrapping_add(1);
+        self.live_vars = Variables::default();
+        self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
+        self.project = project;
+        self.excluded.clear();
+        self.project_files.clear();
+        self.ignore_files = IgnoreFilesInfo::default();
+        self.undo.clear();
+    }
+
     pub fn select_project(
         &mut self,
         project: Option<Project>,
         prompt: String,
         cx: &mut Context<Self>,
     ) {
-        self.live_vars_gen = self.live_vars_gen.wrapping_add(1);
-        self.live_vars = Variables::default();
-        self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
-        self.project = project.clone();
-        self.excluded.clear();
-        self.project_files.clear();
-        self.ignore_files = IgnoreFilesInfo::default();
+        self.apply_select_project_state(project.clone());
         self.save_prefs(cx);
         if let Some(p) = project {
             self.projects_gen += 1;
@@ -2744,7 +2818,7 @@ impl AppState {
         self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
-            if let Some(entry) = self.undo.pop() {
+            if let Some(entry) = self.undo.pop_back() {
                 self.result = entry.result;
             }
         }
@@ -2758,7 +2832,7 @@ impl AppState {
         self.stream = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
-            if let Some(entry) = self.undo.pop() {
+            if let Some(entry) = self.undo.pop_back() {
                 self.result = entry.result;
             }
         }
@@ -2859,7 +2933,7 @@ impl AppState {
         self.stream = None;
         self.phase = Phase::failed(error);
         self.mini_review_pending = true;
-        if let Some(entry) = self.undo.pop() {
+        if let Some(entry) = self.undo.pop_back() {
             self.result = entry.result;
         }
         true
@@ -2924,9 +2998,10 @@ impl AppState {
         let generation = self.enhance_gen;
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
-        self.undo.push(UndoEntry {
+        let previous = self.result.take();
+        self.push_undo(UndoEntry {
             text: prompt,
-            result: self.result.take(),
+            result: previous,
         });
         self.stream = None;
         self.paste_recovery = None;
@@ -3267,7 +3342,7 @@ impl AppState {
                     };
                     self.mini_review_pending = true;
                 }
-                if let Some(entry) = self.undo.pop() {
+                if let Some(entry) = self.undo.pop_back() {
                     self.result = entry.result;
                 }
                 None
@@ -3432,8 +3507,37 @@ impl AppState {
         .detach();
     }
 
+    /// Limite padrão de entradas retidas na pilha de desfazer.
+    pub const UNDO_MAX_ENTRIES: usize = 20;
+    /// Orçamento padrão de memória aproximada (2 MiB) para a pilha de desfazer.
+    pub const UNDO_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    pub(crate) fn undo_bytes(&self) -> usize {
+        self.undo.iter().fold(0usize, |acc, entry| {
+            acc.saturating_add(entry.approx_bytes())
+        })
+    }
+
+    /// Empilha uma entrada de desfazer removendo `redacted_files` do snapshot e
+    /// descartando as entradas mais antigas quando os limites de quantidade ou bytes forem excedidos.
+    pub(crate) fn push_undo(&mut self, mut entry: UndoEntry) {
+        if let Some(result) = &mut entry.result {
+            result.redacted_files.clear();
+        }
+        self.undo.push_back(entry);
+        while self.undo.len() > Self::UNDO_MAX_ENTRIES {
+            self.undo.pop_front();
+        }
+        let mut total_bytes = self.undo_bytes();
+        while self.undo.len() > 1 && total_bytes > Self::UNDO_MAX_BYTES {
+            if let Some(evicted) = self.undo.pop_front() {
+                total_bytes = total_bytes.saturating_sub(evicted.approx_bytes());
+            }
+        }
+    }
+
     fn undo_state(&mut self) -> Option<String> {
-        let entry = self.undo.pop()?;
+        let entry = self.undo.pop_back()?;
         self.result = entry.result;
         self.phase = if self.result.is_some() {
             Phase::Done
@@ -3467,6 +3571,21 @@ impl AppState {
             .sum()
     }
 
+    /// Substitui o resultado ativo por uma versão anterior empilhando o estado atual em `undo`.
+    pub fn switch_result_version_undoable(&mut self, next: Enhanced, cx: &mut Context<Self>) {
+        self.switch_result_version_state(next);
+        cx.notify();
+    }
+
+    pub(crate) fn switch_result_version_state(&mut self, next: Enhanced) {
+        if let Some(current) = self.result.replace(next) {
+            self.push_undo(UndoEntry {
+                text: current.original.clone(),
+                result: Some(current),
+            });
+        }
+    }
+
     /// Substitui o texto do resultado empilhando o estado atual em `undo` (usado por reversões do diff).
     pub fn replace_result_text_undoable(&mut self, text: String, cx: &mut Context<Self>) {
         if self.push_result_undo_and_replace(text) {
@@ -3481,7 +3600,7 @@ impl AppState {
         if current.text == text {
             return false;
         }
-        self.undo.push(UndoEntry {
+        self.push_undo(UndoEntry {
             text: current.original.clone(),
             result: Some(current),
         });
@@ -5829,7 +5948,7 @@ mod tests {
         // Run 1 starts
         state.enhance_gen = 1;
         state.cancel = Some(CancellationToken::new());
-        state.undo.push(UndoEntry {
+        state.push_undo(UndoEntry {
             text: "first".into(),
             result: None,
         });
@@ -5846,7 +5965,7 @@ mod tests {
         // Run 2 starts immediately -> gen becomes 3
         state.enhance_gen = 3;
         state.cancel = Some(CancellationToken::new());
-        state.undo.push(UndoEntry {
+        state.push_undo(UndoEntry {
             text: "second".into(),
             result: None,
         });
@@ -6519,7 +6638,7 @@ mod tests {
     fn streaming_state_handles_deltas_fallback_reset_and_cancel_restoration() {
         let mut state = AppState::new();
         let previous = sample_enhanced("anterior", "orig");
-        state.undo.push(UndoEntry {
+        state.push_undo(UndoEntry {
             text: "novo".into(),
             result: Some(previous.clone()),
         });
@@ -6704,19 +6823,37 @@ mod tests {
             "redacted file should stay alive while held by AppState.result"
         );
 
-        // Pushing to undo keeps the file alive even after result is replaced.
+        // Pushing to undo strips redacted_files from the undo snapshot while the active result
+        // keeps its guard alive.
         assert!(state.push_result_undo_and_replace("edited".into()));
-        state.result = None;
+        assert!(
+            state
+                .undo
+                .back()
+                .and_then(|entry| entry.result.as_ref())
+                .is_some_and(|res| res.redacted_files.is_empty()),
+            "undo snapshot should strip redacted_files guards"
+        );
         assert!(
             live_path.exists(),
-            "redacted file should stay alive while held by AppState.undo"
+            "redacted file should stay alive while held by active AppState.result"
         );
 
-        // Clearing undo drops the final reference and deletes the temp file.
-        state.undo.clear();
+        // Replacing/clearing the active result deletes the temp file immediately without
+        // requiring undo.clear().
+        state.result = None;
         assert!(
             !live_path.exists(),
-            "redacted file should be deleted once result and undo are cleared"
+            "redacted file should be deleted as soon as no active or delivered reference remains"
+        );
+
+        // Undoing restores text and metadata without recreating the deleted temp file.
+        assert_eq!(state.undo_state().as_deref(), Some("fresh"));
+        assert_eq!(state.result.as_ref().unwrap().text, "fresh");
+        assert!(state.result.as_ref().unwrap().redacted_files.is_empty());
+        assert!(
+            !live_path.exists(),
+            "undoing should not recreate stripped temporary redacted files"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -8137,7 +8274,7 @@ mod tests {
         assert!(state.result.is_none());
         assert_eq!(state.undo.len(), 2);
         assert_eq!(
-            state.undo.last().unwrap().result.as_ref().unwrap().text,
+            state.undo.back().unwrap().result.as_ref().unwrap().text,
             "v1 enhanced"
         );
 
@@ -8643,7 +8780,7 @@ fn return_to_input_state_hides_result_without_destroying_result_or_undo() {
         redacted_files: vec![],
         dropped_attachments: vec![],
     });
-    state.undo.push(UndoEntry {
+    state.push_undo(UndoEntry {
         text: "older".into(),
         result: None,
     });
@@ -8670,4 +8807,156 @@ fn quick_sel_draft_str_round_trips() {
         assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
     }
     assert_eq!(QuickSel::from_draft_str("unknown"), QuickSel::Auto);
+}
+
+#[test]
+fn undo_ring_buffer_evicts_oldest_entries_above_count_cap_across_all_push_sites() {
+    let mut state = AppState::new();
+    state.result = Some(Enhanced {
+        text: "v0".into(),
+        original: "orig".into(),
+        model: "m".into(),
+        profile_id: None,
+        ms: 10,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: Vec::new(),
+        redactions: Vec::new(),
+        notes: Vec::new(),
+        redacted_files: Vec::new(),
+        dropped_attachments: Vec::new(),
+    });
+
+    // Push 10 via begin_enhance_state
+    for i in 0..10 {
+        let _ = state.begin_enhance_state(format!("enhance-{i}"));
+        state.result = Some(Enhanced {
+            text: format!("after-enhance-{i}"),
+            original: "orig".into(),
+            model: "m".into(),
+            profile_id: None,
+            ms: 10,
+            bypassed: false,
+            truncated: false,
+            quick: QuickSel::Auto,
+            fell_back: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            redactions: Vec::new(),
+            notes: Vec::new(),
+            redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
+        });
+        state.phase = Phase::Done;
+    }
+
+    // Push 10 via push_result_undo_and_replace
+    for i in 0..10 {
+        assert!(state.push_result_undo_and_replace(format!("replace-{i}")));
+    }
+
+    // Push 5 via switch_result_version_state (total 25 pushes -> capped at 20)
+    for i in 0..5 {
+        state.switch_result_version_state(Enhanced {
+            text: format!("switch-{i}"),
+            original: "orig".into(),
+            model: "m".into(),
+            profile_id: None,
+            ms: 10,
+            bypassed: false,
+            truncated: false,
+            quick: QuickSel::Auto,
+            fell_back: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            redactions: Vec::new(),
+            notes: Vec::new(),
+            redacted_files: Vec::new(),
+            dropped_attachments: Vec::new(),
+        });
+    }
+
+    assert_eq!(state.undo.len(), AppState::UNDO_MAX_ENTRIES);
+    // Oldest 5 entries (enhance-0..=4) must have been evicted; front is enhance-5.
+    assert_eq!(state.undo.front().unwrap().text, "enhance-5");
+    // Most recent entry is the result replaced by switch-4 (which was switch-3).
+    assert_eq!(
+        state.undo.back().unwrap().result.as_ref().unwrap().text,
+        "switch-3"
+    );
+}
+
+#[test]
+fn undo_ring_buffer_evicts_oldest_entries_above_byte_cap_and_keeps_inflight_rollback() {
+    let mut state = AppState::new();
+    let chunk = "x".repeat(600 * 1024); // ~600 KB per entry
+
+    // 4 entries * ~600 KB = ~2.4 MB -> oldest entry evicted to stay within 2 MB.
+    for i in 0..4 {
+        state.push_undo(UndoEntry {
+            text: format!("p-{i}-{chunk}"),
+            result: None,
+        });
+    }
+    assert!(
+        state.undo_bytes() <= AppState::UNDO_MAX_BYTES,
+        "undo bytes {} should stay within 2 MiB budget",
+        state.undo_bytes()
+    );
+    assert!(state.undo.len() <= 3);
+    assert!(state.undo.back().unwrap().text.starts_with("p-3-"));
+
+    // Even when a single active result exceeds the byte budget, begin_enhance_state keeps
+    // the single in-flight rollback snapshot intact so cancel/failure restores it cleanly.
+    let huge_text = "y".repeat(AppState::UNDO_MAX_BYTES + 1024);
+    state.result = Some(Enhanced {
+        text: huge_text.clone(),
+        original: "huge-orig".into(),
+        model: "m".into(),
+        profile_id: None,
+        ms: 10,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: Vec::new(),
+        redactions: Vec::new(),
+        notes: Vec::new(),
+        redacted_files: Vec::new(),
+        dropped_attachments: Vec::new(),
+    });
+    let _ = state.begin_enhance_state("huge-orig".into());
+    assert_eq!(state.undo.len(), 1);
+    assert!(state.result.is_none());
+
+    state.begin_cancel_enhance();
+    assert_eq!(state.phase, Phase::Cancelled);
+    assert_eq!(state.result.as_ref().unwrap().text, huge_text);
+    assert!(state.undo.is_empty());
+}
+
+#[test]
+fn select_project_clears_undo_buffer() {
+    let mut state = AppState::new();
+    state.push_undo(UndoEntry {
+        text: "before-switch".into(),
+        result: None,
+    });
+    assert_eq!(state.undo.len(), 1);
+
+    state.apply_select_project_state(Some(Project {
+        key: "proj-a".into(),
+        path: "C:/Work/ProjA".into(),
+        name: "ProjA".into(),
+        pinned: false,
+        last_used_ms: 1,
+    }));
+    assert!(
+        state.undo.is_empty(),
+        "switching projects must clear AppState::undo"
+    );
 }

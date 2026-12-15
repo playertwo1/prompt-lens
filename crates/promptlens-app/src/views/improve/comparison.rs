@@ -198,13 +198,7 @@ pub(crate) fn panel(
                         )
                         .on_activate(cx, move |this, _, cx| {
                             this.st.update(cx, |s, cx| {
-                                if let Some(current) = s.result.replace(other.clone()) {
-                                    s.undo.push(crate::state::UndoEntry {
-                                        text: current.original.clone(),
-                                        result: Some(current),
-                                    });
-                                }
-                                cx.notify();
+                                s.switch_result_version_undoable(other.clone(), cx);
                             });
                             this.comparing = false;
                             cx.notify();
