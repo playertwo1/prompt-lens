@@ -941,6 +941,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Não foi possível carregar mais itens do histórico.",
         "Could not load more history entries.",
     ),
+    (
+        "ui.history_detail_error_title",
+        "Não foi possível carregar este item.",
+        "Could not load this entry.",
+    ),
+    (
+        "ui.history_detail_error_desc",
+        "Não foi possível ler este prompt no banco local. Tente carregar novamente.",
+        "Could not read this prompt from the local database. Try loading it again.",
+    ),
     ("ui.retry", "Tentar novamente", "Retry"),
     ("ui.ago_now", "agora", "now"),
     ("ui.ago_min", "há {n} min", "{n} min ago"),
