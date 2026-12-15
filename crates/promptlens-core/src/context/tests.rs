@@ -1080,20 +1080,35 @@ fn static_parts_are_cached_between_gathers() {
 #[test]
 fn prune_expired_keeps_fresh_and_prune_older_than_evicts_stale() {
     let d = sample_project();
+    let home = TempDir::new("prune_home");
+    home.write(
+        ".claude/skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Deploy helper\n---\nRun deploy.\n",
+    );
     let engine = ContextEngine::new();
-    let req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
-    let _ = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
+    req.options.allow_personal_skills = true;
+
+    ecosystem::with_test_home(Some(&home.0), || {
+        let _ = engine.gather(&req, &CancellationToken::new()).unwrap();
+    });
 
     // Fresh entries survive prune_expired (within STATIC_KEEP).
     assert_eq!(engine.prune_expired(), 0);
     assert_eq!(engine.cache.lock().unwrap().len(), 1);
+    assert_eq!(engine.personal_cache.lock().unwrap().len(), 1);
     assert_eq!(engine.trigrams.lock().unwrap().len(), 1);
+    assert_eq!(engine.contents.lock().unwrap().len(), 1);
+    assert_eq!(engine.readers.lock().unwrap().len(), 1);
 
-    // Pruning with zero max_age evicts both static cache and trigram index entries.
+    // Pruning with zero max_age evicts entries from all five context caches.
     let removed = engine.prune_older_than(Duration::ZERO);
-    assert_eq!(removed, 2);
+    assert_eq!(removed, 5);
     assert!(engine.cache.lock().unwrap().is_empty());
+    assert!(engine.personal_cache.lock().unwrap().is_empty());
     assert!(engine.trigrams.lock().unwrap().is_empty());
+    assert!(engine.contents.lock().unwrap().is_empty());
+    assert!(engine.readers.lock().unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------------------
