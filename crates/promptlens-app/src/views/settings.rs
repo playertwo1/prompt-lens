@@ -639,6 +639,48 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             cx,
         )
         .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-sync-rules",
+            "ui.sync_scope_rules",
+            s.settings.sync_scope.rules,
+            |this, _w, cx| {
+                let mut scope = this.st.read(cx).settings.sync_scope;
+                scope.rules = !scope.rules;
+                this.st.update(cx, |s, cx| s.set_sync_scope(scope, cx));
+            },
+            cx,
+        )
+        .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-sync-structures",
+            "ui.sync_scope_structures",
+            s.settings.sync_scope.structures,
+            |this, _w, cx| {
+                let mut scope = this.st.read(cx).settings.sync_scope;
+                scope.structures = !scope.structures;
+                this.st.update(cx, |s, cx| s.set_sync_scope(scope, cx));
+            },
+            cx,
+        )
+        .into_any_element(),
+        toggle_row(
+            this,
+            ui,
+            "t-sync-quick",
+            "ui.sync_scope_quick",
+            s.settings.sync_scope.quick_prompts,
+            |this, _w, cx| {
+                let mut scope = this.st.read(cx).settings.sync_scope;
+                scope.quick_prompts = !scope.quick_prompts;
+                this.st.update(cx, |s, cx| s.set_sync_scope(scope, cx));
+            },
+            cx,
+        )
+        .into_any_element(),
         div()
             .flex()
             .flex_wrap()
