@@ -3,7 +3,7 @@ use crate::clipboard::{
     CF_UNICODETEXT, ClipboardFormatKind, ClipboardSnapshotBuilder, classify_clipboard_format,
 };
 use crate::geometry::{
-    Corner, Rect, STANDARD_DPI, centered_rect, corner_rect, resolve_active_monitor,
+    Corner, Rect, STANDARD_DPI, centered_rect_clamped, corner_rect, resolve_active_monitor,
     scale_factor_from_dpi,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
@@ -81,10 +81,11 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
                 GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
-                HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, MINMAXINFO, SPI_GETWORKAREA,
-                SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SetForegroundWindow,
-                SetWindowPos, ShowWindowAsync, SystemParametersInfoW, WINDOW_EX_STYLE,
-                WINDOW_STYLE, WM_GETMINMAXINFO, WM_NCDESTROY,
+                HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MINMAXINFO,
+                SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING,
+                SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
+                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
+                WM_NCDESTROY,
             },
         },
     },
@@ -1099,6 +1100,16 @@ fn outer_window_size(hwnd: HWND, width: i32, height: i32) -> Result<(i32, i32), 
     Ok((width + insets_x, height + insets_y))
 }
 
+/// Restaura uma janela maximizada para o estado normal antes de medir ou reposicionar,
+/// garantindo que transições de Workbench maximizado para Flutuante/Mini não fiquem maximizadas.
+fn restore_if_maximized(window: HWND) {
+    unsafe {
+        if IsZoomed(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+    }
+}
+
 /// Encaixa a janela `hwnd` no `corner` da área de trabalho `work_area` com área interna de
 /// `width_px × height_px` físicos, `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou
 /// `HWND_NOTOPMOST`. Não rouba o foco.
@@ -1112,6 +1123,7 @@ pub fn position_window_corner(
     topmost: bool,
 ) -> Result<(), WindowError> {
     let window = HWND(hwnd as *mut _);
+    restore_if_maximized(window);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
     let rect = corner_rect(work_area, corner, width, height, margin_px);
     unsafe {
@@ -1137,7 +1149,7 @@ pub fn position_window_corner(
 }
 
 /// Centraliza a janela na área de trabalho `work_area` com área interna de `width_px × height_px`
-/// e tira o "sempre por cima" (saída do Modo Mini para o Flutuante/Workbench).
+/// (restaurando antes se estiver maximizada) e tira o "sempre por cima" (Flutuante/Workbench).
 pub fn center_window(
     hwnd: isize,
     work_area: Rect,
@@ -1145,8 +1157,9 @@ pub fn center_window(
     height_px: i32,
 ) -> Result<(), WindowError> {
     let window = HWND(hwnd as *mut _);
+    restore_if_maximized(window);
     let (width, height) = outer_window_size(window, width_px, height_px)?;
-    let rect = centered_rect(work_area, width, height);
+    let rect = centered_rect_clamped(work_area, width, height);
     unsafe {
         SetWindowPos(
             window,

@@ -17,7 +17,7 @@ use promptlens_core::quick::QuickLibrary;
 use promptlens_core::rules::{Rule, Structure};
 use promptlens_core::storage::sync::SyncReport;
 use promptlens_core::storage::{
-    Project, ProjectFilters, Settings, Storage, StorageError, backup_corrupt_file,
+    Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, backup_corrupt_file,
     canonical_project_key,
 };
 use promptlens_platform::autostart::is_autostart_enabled;
@@ -210,12 +210,13 @@ pub struct RevalidationDelta {
 }
 
 /// Domínios sincronizados por arquivo (`rules`, `structures`, `quick`, `project_filters`).
-#[derive(Clone)]
+/// Apenas os domínios efetivamente recarregados vêm preenchidos (`Some`).
+#[derive(Clone, Default)]
 pub struct SyncedDomains {
-    pub rules: Vec<Rule>,
-    pub structures: Vec<Structure>,
-    pub quick: QuickLibrary,
-    pub project_filters: BTreeMap<String, ProjectFilters>,
+    pub rules: Option<Vec<Rule>>,
+    pub structures: Option<Vec<Structure>>,
+    pub quick: Option<QuickLibrary>,
+    pub project_filters: Option<BTreeMap<String, ProjectFilters>>,
     pub warnings: Vec<StorageLoadWarning>,
 }
 
@@ -368,15 +369,22 @@ impl Backend {
     }
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
-    /// configurado, ou `Some(Result)` para a UI reportar falhas e reagir a itens recebidos.
-    pub fn auto_sync(&self) -> Option<Result<SyncReport, StorageError>> {
+    /// configurado ou nenhum domínio está ativo em `scope`, ou `Some(Result)` para a UI reportar
+    /// falhas e reagir a itens recebidos.
+    pub fn auto_sync(&self, scope: SyncScope) -> Option<Result<SyncReport, StorageError>> {
+        if !scope.any() {
+            return None;
+        }
         let path = self
             .storage
             .settings()
             .ok()?
             .sync_file_path
             .filter(|p| !p.trim().is_empty())?;
-        Some(self.storage.sync_with_file(std::path::Path::new(&path)))
+        Some(
+            self.storage
+                .sync_with_file_with_scope(std::path::Path::new(&path), scope),
+        )
     }
 
     fn load_store<T: Default>(
@@ -402,33 +410,41 @@ impl Backend {
         }
     }
 
-    /// Relê apenas os domínios sincronizados (`rules`, `structures`, `quick`, `project_filters`).
-    pub fn synced_domains(&self) -> SyncedDomains {
+    /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`, `project_filters`).
+    pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
         let mut warnings = Vec::new();
-        let rules = self.load_store(
-            Some("rules.json"),
-            StorageDomain::Rules,
-            || self.storage.rules(),
-            &mut warnings,
-        );
-        let structures = self.load_store(
-            Some("structures.json"),
-            StorageDomain::Structures,
-            || self.storage.structures(),
-            &mut warnings,
-        );
-        let quick = self.load_store(
-            Some("quick.json"),
-            StorageDomain::Quick,
-            || self.storage.quick(),
-            &mut warnings,
-        );
-        let project_filters = self.load_store(
-            Some("project_filters.json"),
-            StorageDomain::ProjectFilters,
-            || self.storage.all_project_filters(),
-            &mut warnings,
-        );
+        let rules = scope.rules.then(|| {
+            self.load_store(
+                Some("rules.json"),
+                StorageDomain::Rules,
+                || self.storage.rules(),
+                &mut warnings,
+            )
+        });
+        let structures = scope.structures.then(|| {
+            self.load_store(
+                Some("structures.json"),
+                StorageDomain::Structures,
+                || self.storage.structures(),
+                &mut warnings,
+            )
+        });
+        let quick = scope.quick_prompts.then(|| {
+            self.load_store(
+                Some("quick.json"),
+                StorageDomain::Quick,
+                || self.storage.quick(),
+                &mut warnings,
+            )
+        });
+        let project_filters = scope.project_filters.then(|| {
+            self.load_store(
+                Some("project_filters.json"),
+                StorageDomain::ProjectFilters,
+                || self.storage.all_project_filters(),
+                &mut warnings,
+            )
+        });
         SyncedDomains {
             rules,
             structures,
@@ -469,13 +485,7 @@ impl Backend {
             &mut warnings,
         );
         backfill_project_keys(&mut projects);
-        let project_filters = self.load_store(
-            Some("project_filters.json"),
-            StorageDomain::ProjectFilters,
-            || self.storage.all_project_filters(),
-            &mut warnings,
-        );
-        let synced = self.synced_domains();
+        let synced = self.synced_domains_for_scope(SyncScope::default());
         warnings.extend(synced.warnings);
         let telemetry = self.load_store(
             Some("telemetry.json"),
@@ -492,10 +502,10 @@ impl Backend {
         Snapshot {
             prefs,
             projects,
-            project_filters,
-            rules: synced.rules,
-            structures: synced.structures,
-            quick: synced.quick,
+            project_filters: synced.project_filters.unwrap_or_default(),
+            rules: synced.rules.unwrap_or_default(),
+            structures: synced.structures.unwrap_or_default(),
+            quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,
             history_count,
@@ -1003,6 +1013,61 @@ mod tests {
         });
 
         assert!(backend.http_client.lock().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sync_and_synced_domains_respect_sync_scope() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-sync-scope-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        let sync_path = dir.join("shared-sync.json");
+        let scope = SyncScope {
+            rules: true,
+            structures: false,
+            quick_prompts: false,
+            project_filters: false,
+        };
+        storage
+            .save_settings(&Settings {
+                sync_file_path: Some(sync_path.to_string_lossy().into_owned()),
+                sync_scope: scope,
+                ..Settings::default()
+            })
+            .unwrap();
+        storage
+            .save_rules(vec![Rule {
+                id: "r1".into(),
+                text: "keep diffs clean".into(),
+                scope: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        let backend = Backend::for_test(storage);
+
+        let none_report = backend.auto_sync(SyncScope {
+            rules: false,
+            structures: false,
+            quick_prompts: false,
+            project_filters: false,
+        });
+        assert!(none_report.is_none());
+
+        let report = backend.auto_sync(scope).unwrap().unwrap();
+        assert_eq!(report.rules.pushed, 1);
+        assert_eq!(report.structures.pushed, 0);
+        assert_eq!(report.quick_prompts.pushed, 0);
+        assert_eq!(report.project_filters.pushed, 0);
+
+        let reloaded = backend.synced_domains_for_scope(scope);
+        assert!(reloaded.rules.is_some());
+        assert!(reloaded.structures.is_none());
+        assert!(reloaded.quick.is_none());
+        assert!(reloaded.project_filters.is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

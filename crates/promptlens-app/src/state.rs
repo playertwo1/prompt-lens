@@ -46,7 +46,7 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError, new_id,
+    Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError, SyncScope, new_id,
     normalize_project_key, now_ms, sanitize_project_filters, write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
@@ -254,6 +254,9 @@ pub struct FallbackLine {
 /// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
 pub const STREAM_BATCH_CADENCE: Duration = Duration::from_millis(30);
 
+/// Cadência grossa para atualizar o cronômetro decorrido quando o stream está ocioso.
+pub const STREAM_IDLE_CLOCK_CADENCE: Duration = Duration::from_millis(200);
+
 /// Estado efêmero da resposta em transmissão ao vivo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamingState {
@@ -310,6 +313,115 @@ impl StreamBatcher {
             self.last_flush = Some(now);
         }
         std::mem::take(&mut self.events)
+    }
+}
+
+enum Race2<A, B> {
+    First(A),
+    Second(B),
+}
+
+async fn race2<A, B>(
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> Race2<A, B> {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(a) = first.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::First(a));
+        }
+        if let std::task::Poll::Ready(b) = second.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Race2::Second(b));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+enum StreamConsumerAction {
+    Batch(Vec<StreamEvent>),
+    IdleTick,
+}
+
+async fn drive_stream_consumer<FTimer, TimerFut, FAction>(
+    mut stream_rx: promptlens_core::stream::StreamReceiver,
+    cancel: CancellationToken,
+    mut make_timer: FTimer,
+    mut on_action: FAction,
+) where
+    FTimer: FnMut(Duration) -> TimerFut,
+    TimerFut: std::future::Future<Output = ()>,
+    FAction: FnMut(StreamConsumerAction) -> bool,
+{
+    let mut batcher = StreamBatcher::default();
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let timer_duration = if batcher.has_pending() {
+            STREAM_BATCH_CADENCE
+        } else {
+            STREAM_IDLE_CLOCK_CADENCE
+        };
+        match race2(
+            cancel.cancelled(),
+            race2(stream_rx.recv(), make_timer(timer_duration)),
+        )
+        .await
+        {
+            Race2::First(()) => break,
+            Race2::Second(Race2::First(None)) => {
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() {
+                        let _ = on_action(StreamConsumerAction::Batch(batch));
+                    }
+                }
+                break;
+            }
+            Race2::Second(Race2::First(Some(first_ev))) => {
+                let now = std::time::Instant::now();
+                let mut flush_now = batcher.push(first_ev, now);
+                let mut disconnected = false;
+                loop {
+                    match stream_rx.try_recv() {
+                        Ok(ev) => {
+                            if batcher.push(ev, now) {
+                                flush_now = true;
+                            }
+                        }
+                        Err(promptlens_core::stream::TryRecvError::Empty) => break,
+                        Err(promptlens_core::stream::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if flush_now || (disconnected && batcher.has_pending()) {
+                    let batch = batcher.take_batch(now);
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                }
+                if disconnected || cancel.is_cancelled() {
+                    break;
+                }
+            }
+            Race2::Second(Race2::Second(())) => {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if batcher.has_pending() {
+                    let batch = batcher.take_batch(std::time::Instant::now());
+                    if !batch.is_empty() && !on_action(StreamConsumerAction::Batch(batch)) {
+                        break;
+                    }
+                } else if !on_action(StreamConsumerAction::IdleTick) {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -505,7 +617,7 @@ pub struct AppState {
     pub stream: Option<StreamingState>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
-    enhance_gen: u64,
+    pub(crate) enhance_gen: u64,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
@@ -659,6 +771,23 @@ pub enum StateEvent {
     EnhanceStarted,
     /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
     EnhanceFinished,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncDomain {
+    Rules,
+    Structures,
+    Quick,
+}
+
+impl SyncDomain {
+    fn is_enabled(self, scope: SyncScope) -> bool {
+        match self {
+            Self::Rules => scope.rules,
+            Self::Structures => scope.structures,
+            Self::Quick => scope.quick_prompts,
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -888,11 +1017,19 @@ impl AppState {
 
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
         self.synced_gen += 1;
-        self.project_filters_gen += 1;
-        self.rules = domains.rules;
-        self.structures = domains.structures;
-        self.quick_lib = domains.quick;
-        self.project_filters = domains.project_filters.into_iter().collect();
+        if let Some(rules) = domains.rules {
+            self.rules = rules;
+        }
+        if let Some(structures) = domains.structures {
+            self.structures = structures;
+        }
+        if let Some(quick) = domains.quick {
+            self.quick_lib = quick;
+        }
+        if let Some(project_filters) = domains.project_filters {
+            self.project_filters_gen += 1;
+            self.project_filters = project_filters.into_iter().collect();
+        }
         self.sync_process_cache(cx);
         let warnings: Vec<String> = domains
             .warnings
@@ -910,12 +1047,13 @@ impl AppState {
         mutate_cached_stamps(cx, update);
     }
 
-    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`,
-    /// reporta erros de gravação/sync e recarrega os domínios sincronizados se houve erro na
-    /// gravação ou se há sync configurado. Recarregar só quando `pulled > 0` perderia itens puxados
-    /// por uma gravação anterior descartada pela geração (e o próximo save os apagaria).
+    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`
+    /// apenas quando o domínio está ativo em `settings.sync_scope`, reporta erros de gravação/sync
+    /// e recarrega somente os domínios sincronizados (ou o domínio cuja gravação falhou) para não
+    /// sobrescrever domínios desativados em memória.
     fn persist_and_sync(
         &mut self,
+        domain: SyncDomain,
         cx: &mut Context<Self>,
         save: impl FnOnce(&Backend) -> Result<(), StorageError> + Send + 'static,
     ) {
@@ -923,6 +1061,8 @@ impl AppState {
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let lang = self.lang;
+        let scope = self.settings.sync_scope;
+        let domain_enabled = domain.is_enabled(scope);
         let Some(backend) = self.backend.clone() else {
             cx.notify();
             return;
@@ -932,15 +1072,29 @@ impl AppState {
                 .background_executor()
                 .spawn(async move {
                     let saved = save(&backend);
-                    let sync = backend.auto_sync();
-                    let domains =
-                        (saved.is_err() || sync.is_some()).then(|| backend.synced_domains());
+                    let sync = domain_enabled.then(|| backend.auto_sync(scope)).flatten();
+                    let reload_scope = SyncScope {
+                        rules: (saved.is_err() && domain == SyncDomain::Rules)
+                            || (sync.is_some() && scope.rules),
+                        structures: (saved.is_err() && domain == SyncDomain::Structures)
+                            || (sync.is_some() && scope.structures),
+                        quick_prompts: (saved.is_err() && domain == SyncDomain::Quick)
+                            || (sync.is_some() && scope.quick_prompts),
+                        project_filters: sync.is_some() && scope.project_filters,
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
                     let dir = backend.storage.dir();
                     let stamps = (
-                        FileStamp::read(&dir.join("rules.json")),
-                        FileStamp::read(&dir.join("structures.json")),
-                        FileStamp::read(&dir.join("quick.json")),
-                        FileStamp::read(&dir.join("project_filters.json")),
+                        (domain == SyncDomain::Rules || (sync.is_some() && scope.rules))
+                            .then(|| FileStamp::read(&dir.join("rules.json"))),
+                        (domain == SyncDomain::Structures || (sync.is_some() && scope.structures))
+                            .then(|| FileStamp::read(&dir.join("structures.json"))),
+                        (domain == SyncDomain::Quick || (sync.is_some() && scope.quick_prompts))
+                            .then(|| FileStamp::read(&dir.join("quick.json"))),
+                        (sync.is_some() && scope.project_filters)
+                            .then(|| FileStamp::read(&dir.join("project_filters.json"))),
                     );
                     (saved, sync, domains, stamps)
                 })
@@ -955,10 +1109,18 @@ impl AppState {
                     state.notify_user(text, cx);
                 }
                 state.sync_warm_stamps(cx, |stamps| {
-                    stamps.rules = rules_s;
-                    stamps.structures = structures_s;
-                    stamps.quick = quick_s;
-                    stamps.project_filters = filters_s;
+                    if let Some(s) = rules_s {
+                        stamps.rules = s;
+                    }
+                    if let Some(s) = structures_s {
+                        stamps.structures = s;
+                    }
+                    if let Some(s) = quick_s {
+                        stamps.quick = s;
+                    }
+                    if let Some(s) = filters_s {
+                        stamps.project_filters = s;
+                    }
                 });
                 if state.synced_gen == generation
                     && let Some(domains) = domains.clone()
@@ -970,17 +1132,33 @@ impl AppState {
             if updated.is_err() {
                 cx.update(|cx| {
                     mutate_cached_stamps(cx, |stamps| {
-                        stamps.rules = rules_s;
-                        stamps.structures = structures_s;
-                        stamps.quick = quick_s;
-                        stamps.project_filters = filters_s;
+                        if let Some(s) = rules_s {
+                            stamps.rules = s;
+                        }
+                        if let Some(s) = structures_s {
+                            stamps.structures = s;
+                        }
+                        if let Some(s) = quick_s {
+                            stamps.quick = s;
+                        }
+                        if let Some(s) = filters_s {
+                            stamps.project_filters = s;
+                        }
                     });
                     if let Some(domains) = domains {
                         mutate_cached_snapshot(cx, |snap| {
-                            snap.rules = domains.rules;
-                            snap.structures = domains.structures;
-                            snap.quick = domains.quick;
-                            snap.project_filters = domains.project_filters;
+                            if let Some(rules) = domains.rules {
+                                snap.rules = rules;
+                            }
+                            if let Some(structures) = domains.structures {
+                                snap.structures = structures;
+                            }
+                            if let Some(quick) = domains.quick {
+                                snap.quick = quick;
+                            }
+                            if let Some(project_filters) = domains.project_filters {
+                                snap.project_filters = project_filters;
+                            }
                         });
                     }
                 });
@@ -1532,13 +1710,23 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_sync_scope(&mut self, scope: SyncScope, cx: &mut Context<Self>) {
+        if self.settings.sync_scope == scope {
+            return;
+        }
+        self.settings.sync_scope = scope;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// Sync ao abrir: puxa o que as outras máquinas mudaram (silencioso se nada mudou).
     fn startup_sync(&mut self, cx: &mut Context<Self>) {
-        if self
-            .settings
-            .sync_file_path
-            .as_deref()
-            .is_none_or(|p| p.trim().is_empty())
+        if !self.settings.sync_scope.any()
+            || self
+                .settings
+                .sync_file_path
+                .as_deref()
+                .is_none_or(|p| p.trim().is_empty())
         {
             return;
         }
@@ -1557,6 +1745,7 @@ impl AppState {
             return;
         }
         let lang = self.lang;
+        let scope = self.settings.sync_scope;
         self.synced_gen += 1;
         let generation = self.synced_gen;
         let Some(backend) = self.backend.clone() else {
@@ -1568,16 +1757,31 @@ impl AppState {
                 .spawn(async move {
                     let is_export = matches!(&action, SyncAction::Export(_));
                     let result = match (&action, &configured) {
-                        (SyncAction::Now, Some(path)) => {
-                            backend.storage.sync_with_file(Path::new(path))
+                        (SyncAction::Now, Some(path)) => backend
+                            .storage
+                            .sync_with_file_with_scope(Path::new(path), scope),
+                        (SyncAction::Export(path), _) => {
+                            backend.storage.export_json_with_scope(path, scope)
                         }
-                        (SyncAction::Export(path), _) => backend.storage.export_json(path),
-                        (SyncAction::Import(path), _) => backend.storage.import_json(path),
+                        (SyncAction::Import(path), _) => {
+                            backend.storage.import_json_with_scope(path, scope)
+                        }
                         (SyncAction::Now, None) => return Err(StorageError::NotFound),
                     };
                     let report = result?;
-                    let domains =
-                        (!is_export && report.pulled > 0).then(|| backend.synced_domains());
+                    let reload_scope = SyncScope {
+                        rules: !is_export && scope.rules && report.rules.pulled > 0,
+                        structures: !is_export && scope.structures && report.structures.pulled > 0,
+                        quick_prompts: !is_export
+                            && scope.quick_prompts
+                            && report.quick_prompts.pulled > 0,
+                        project_filters: !is_export
+                            && scope.project_filters
+                            && report.project_filters.pulled > 0,
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
                     Ok::<_, StorageError>((report, domains))
                 })
                 .await;
@@ -1585,12 +1789,31 @@ impl AppState {
             let updated = this.update(cx, |state, cx| match result {
                 Ok((report, domains)) => {
                     if announce || report.pulled > 0 {
+                        let rules_status =
+                            crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
+                        let structures_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.structures,
+                            scope.structures,
+                        );
+                        let quick_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.quick_prompts,
+                            scope.quick_prompts,
+                        );
+                        let filters_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.project_filters,
+                            scope.project_filters,
+                        );
                         let text = trx(
                             lang,
                             "ui.sync_done",
                             &[
-                                ("pulled", &report.pulled.to_string()),
-                                ("pushed", &report.pushed.to_string()),
+                                ("rules", &rules_status),
+                                ("structures", &structures_status),
+                                ("quick", &quick_status),
+                                ("filters", &filters_status),
                                 ("skipped", &report.skipped_secrets.to_string()),
                             ],
                         );
@@ -1615,10 +1838,18 @@ impl AppState {
             {
                 cx.update(|cx| {
                     mutate_cached_snapshot(cx, |snap| {
-                        snap.rules = domains.rules;
-                        snap.structures = domains.structures;
-                        snap.quick = domains.quick;
-                        snap.project_filters = domains.project_filters;
+                        if let Some(rules) = domains.rules {
+                            snap.rules = rules;
+                        }
+                        if let Some(structures) = domains.structures {
+                            snap.structures = structures;
+                        }
+                        if let Some(quick) = domains.quick {
+                            snap.quick = quick;
+                        }
+                        if let Some(project_filters) = domains.project_filters {
+                            snap.project_filters = project_filters;
+                        }
                     });
                 });
             }
@@ -1938,6 +2169,7 @@ impl AppState {
             });
         }
         if filters.always_include.len() != before {
+            self.excluded.remove(&format!("extra:{path_or_pattern}"));
             self.save_active_project_filters(filters, prompt, cx);
         }
     }
@@ -2056,6 +2288,7 @@ impl AppState {
         let filters = self.active_project_filters();
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
+        req.options.exclude_ids = self.excluded.clone();
 
         req
     }
@@ -2144,6 +2377,14 @@ impl AppState {
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
+        if self.level != Level::Off && block.level != Some(Level::Off) {
+            let present: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+            for prev in self.context.drain(..) {
+                if self.excluded.contains(&prev.id) && !present.contains(&prev.id) {
+                    entries.push(prev);
+                }
+            }
+        }
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
@@ -2154,13 +2395,15 @@ impl AppState {
         }
     }
 
-    pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn toggle_context(&mut self, id: &str, prompt: String, cx: &mut Context<Self>) {
         if self.phase.busy() {
             return;
         }
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
+        self.preview = None;
+        self.refresh_context(prompt, cx);
         cx.notify();
     }
 
@@ -2570,7 +2813,7 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
             };
-            let (stream_tx, mut stream_rx) = stream_channel();
+            let (stream_tx, stream_rx) = stream_channel();
             let handle = promptlens_core::runtime::shared().spawn(run_job(
                 job,
                 cancel.clone(),
@@ -2579,72 +2822,36 @@ impl AppState {
             let stream_this = this.clone();
             let stream_cancel = cancel.clone();
             cx.spawn(async move |cx| {
-                let mut batcher = StreamBatcher::default();
-                let mut idle_ticks: u8 = 0;
-                loop {
-                    let mut disconnected = false;
-                    let now = std::time::Instant::now();
-                    let mut flush_now = false;
-                    loop {
-                        match stream_rx.try_recv() {
-                            Ok(ev) => {
-                                if batcher.push(ev, now) {
-                                    flush_now = true;
+                let executor = cx.background_executor().clone();
+                drive_stream_consumer(
+                    stream_rx,
+                    stream_cancel,
+                    |dur| executor.timer(dur),
+                    |action| match action {
+                        StreamConsumerAction::Batch(batch) => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation {
+                                    return false;
                                 }
-                            }
-                            Err(promptlens_core::stream::TryRecvError::Empty) => break,
-                            Err(promptlens_core::stream::TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
-                            }
-                        }
-                    }
-                    if flush_now || (disconnected && batcher.has_pending()) || batcher.has_pending()
-                    {
-                        let batch = batcher.take_batch(now);
-                        if !batch.is_empty() {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation {
-                                        return false;
-                                    }
-                                    if state.apply_stream_events(generation, &batch) {
-                                        cx.notify();
-                                    }
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    } else {
-                        idle_ticks = idle_ticks.saturating_add(1);
-                        // Atualiza o cronômetro decorrido (~120 ms) mesmo sem novos deltas.
-                        if idle_ticks >= 4 {
-                            idle_ticks = 0;
-                            let alive = stream_this
-                                .update(cx, |state, cx| {
-                                    if state.enhance_gen != generation
-                                        || state.phase != Phase::Calling
-                                    {
-                                        return false;
-                                    }
+                                if state.apply_stream_events(generation, &batch) {
                                     cx.notify();
-                                    true
-                                })
-                                .unwrap_or(false);
-                            if !alive {
-                                break;
-                            }
-                        }
-                    }
-                    if disconnected || stream_cancel.is_cancelled() {
-                        break;
-                    }
-                    cx.background_executor().timer(STREAM_BATCH_CADENCE).await;
-                }
+                                }
+                                true
+                            })
+                            .unwrap_or(false),
+                        StreamConsumerAction::IdleTick => stream_this
+                            .update(cx, |state, cx| {
+                                if state.enhance_gen != generation || state.phase != Phase::Calling
+                                {
+                                    return false;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false),
+                    },
+                )
+                .await;
             })
             .detach();
             let outcome = handle.await;
@@ -3660,7 +3867,7 @@ impl AppState {
 
     fn persist_rules(&mut self, rules: Vec<Rule>, cx: &mut Context<Self>) {
         self.rules = rules.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_rules(rules));
+        self.persist_and_sync(SyncDomain::Rules, cx, move |b| b.storage.save_rules(rules));
     }
 
     /// Exporta apenas as regras para um arquivo JSON em segundo plano.
@@ -3728,7 +3935,14 @@ impl AppState {
             cx,
             move |b| {
                 let report = b.storage.import_rules_json(&path)?;
-                let domains = (report.pulled > 0).then(|| b.synced_domains());
+                let domains = (report.pulled > 0).then(|| {
+                    b.synced_domains_for_scope(SyncScope {
+                        rules: true,
+                        structures: false,
+                        quick_prompts: false,
+                        project_filters: false,
+                    })
+                });
                 Ok::<_, StorageError>((report, domains))
             },
             move |state, result, cx| match result {
@@ -3828,7 +4042,14 @@ impl AppState {
             cx,
             move |b| {
                 let report = b.storage.import_structures_json(&path)?;
-                let domains = (report.pulled > 0).then(|| b.synced_domains());
+                let domains = (report.pulled > 0).then(|| {
+                    b.synced_domains_for_scope(SyncScope {
+                        rules: false,
+                        structures: true,
+                        quick_prompts: false,
+                        project_filters: false,
+                    })
+                });
                 Ok::<_, StorageError>((report, domains))
             },
             move |state, result, cx| match result {
@@ -3905,7 +4126,9 @@ impl AppState {
 
     fn persist_structures(&mut self, list: Vec<Structure>, cx: &mut Context<Self>) {
         self.structures = list.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_structures(list));
+        self.persist_and_sync(SyncDomain::Structures, cx, move |b| {
+            b.storage.save_structures(list)
+        });
     }
 
     pub fn set_default_structure(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -4051,7 +4274,7 @@ impl AppState {
             self.save_prefs(cx);
         }
         self.quick_lib = lib.clone();
-        self.persist_and_sync(cx, move |b| b.storage.save_quick(lib));
+        self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 
     /// Semeia o pacote inicial de Quick Prompts no primeiro uso, respeitando exclusão do usuário.
@@ -5343,6 +5566,126 @@ mod tests {
         assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
         assert!(batcher.push(StreamEvent::Reset, t2));
         assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+
+        // Started e Truncated liberam imediatamente, preservando delta pendente antes deles.
+        assert!(batcher.push(
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            t2,
+        ));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            }]
+        );
+        assert!(!batcher.push(StreamEvent::Delta("fim".into()), t2));
+        assert!(batcher.push(StreamEvent::Truncated, t2));
+        assert_eq!(
+            batcher.take_batch(t2),
+            vec![StreamEvent::Delta("fim".into()), StreamEvent::Truncated]
+        );
+    }
+
+    #[test]
+    fn stream_consumer_does_not_wake_at_30ms_when_idle_and_flushes_pending_deltas() {
+        let rt = promptlens_core::runtime::shared();
+        rt.block_on(async {
+            let (tx, rx) = stream_channel();
+            let cancel = CancellationToken::new();
+            let armed_timers = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+            let batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<StreamEvent>>::new()));
+            let idle_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let armed_timers_bg = Arc::clone(&armed_timers);
+            let batches_bg = Arc::clone(&batches);
+            let idle_ticks_bg = Arc::clone(&idle_ticks);
+
+            let consumer = rt.spawn(async move {
+                drive_stream_consumer(
+                    rx,
+                    cancel,
+                    |dur| {
+                        armed_timers_bg.lock().unwrap().push(dur);
+                        async move {
+                            // Use an async sleep via channel timeout on the shared runtime.
+                            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(dur);
+                                let _ = done_tx.try_send(());
+                            });
+                            let _ = done_rx.recv().await;
+                        }
+                    },
+                    |action| {
+                        match action {
+                            StreamConsumerAction::Batch(batch) => {
+                                batches_bg.lock().unwrap().push(batch);
+                            }
+                            StreamConsumerAction::IdleTick => {
+                                idle_ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        true
+                    },
+                )
+                .await;
+            });
+
+            // Wait 140 ms with no stream events: should arm only the 200 ms idle timer, never 30 ms.
+            std::thread::sleep(Duration::from_millis(140));
+            {
+                let timers = armed_timers.lock().unwrap();
+                assert!(
+                    !timers.contains(&STREAM_BATCH_CADENCE),
+                    "idle consumer must not arm 30 ms polling timers: {timers:?}"
+                );
+                assert_eq!(timers.as_slice(), &[STREAM_IDLE_CLOCK_CADENCE]);
+            }
+
+            // Wait past the 200 ms idle cadence to confirm the coarse elapsed-clock tick fires once.
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                idle_ticks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "expected coarse 200 ms idle clock tick"
+            );
+            assert!(
+                !armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "idle consumer still must not arm 30 ms timers"
+            );
+
+            // Emit Started (flushes immediately), then two rapid Deltas (coalesced via 30 ms timer).
+            tx.send(StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            tx.send(StreamEvent::Delta("Hel".into())).unwrap();
+            tx.send(StreamEvent::Delta("lo".into())).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            drop(tx);
+            consumer.await.unwrap();
+
+            assert!(
+                armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+                "pending deltas should arm the 30 ms flush timer"
+            );
+            let received = batches.lock().unwrap();
+            assert_eq!(
+                received.as_slice(),
+                &[
+                    vec![StreamEvent::Started {
+                        profile_id: "p1".into(),
+                        model: "m1".into(),
+                    }],
+                    vec![StreamEvent::Delta("Hello".into())],
+                ]
+            );
+        });
     }
 
     #[test]
@@ -5987,6 +6330,60 @@ mod tests {
 
         assert_eq!(restored.level, Level::Max);
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
+    }
+
+    #[test]
+    fn context_request_forwards_excluded_ids_pre_budget() {
+        let mut state = AppState::new();
+        state.excluded.insert("git:diff".into());
+        state.excluded.insert("file:src/main.rs".into());
+
+        let req = state.context_request("refactor context");
+        assert!(req.options.exclude_ids.contains("git:diff"));
+        assert!(req.options.exclude_ids.contains("file:src/main.rs"));
+        assert_eq!(req.options.exclude_ids.len(), 2);
+    }
+
+    #[test]
+    fn apply_block_retains_excluded_entries_for_reenabling() {
+        use promptlens_core::context::Item;
+
+        let initial = ContextBlock {
+            items: vec![
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+                Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+            ],
+            ..Default::default()
+        };
+        let mut state = AppState::new();
+        state.apply_block(&initial);
+        state.excluded.insert("git:diff".into());
+
+        // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
+        // e liberou orçamento para `file:README.md`.
+        let refreshed = ContextBlock {
+            items: vec![
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+                Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+            ],
+            ..Default::default()
+        };
+        state.apply_block(&refreshed);
+
+        let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids[0], "extra:AGENTS.md");
+        assert!(ids.contains(&"git:diff"));
+        assert!(ids.contains(&"file:src/lib.rs"));
+        assert!(ids.contains(&"file:README.md"));
+        assert_eq!(state.active_context_count(), 3);
+        assert_eq!(state.context_chars(), 1200);
+
+        // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
+        state.excluded.clear();
+        state.apply_block(&refreshed);
+        assert!(!state.context.iter().any(|c| c.id == "git:diff"));
     }
 
     #[test]
