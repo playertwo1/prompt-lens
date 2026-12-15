@@ -464,6 +464,11 @@ fn session_draft_from_snapshot(snap: &SessionSnapshot) -> SessionDraft {
     }
 }
 
+fn disk_draft_for_snapshot(draft_delivered: bool, snap: &SessionSnapshot) -> Option<SessionDraft> {
+    (!draft_delivered && !snap.composer.trim().is_empty())
+        .then(|| session_draft_from_snapshot(snap))
+}
+
 fn persist_session_draft_in_background(
     dir: std::path::PathBuf,
     draft: Option<SessionDraft>,
@@ -1642,15 +1647,13 @@ impl PromptLens {
         cx: &App,
     ) -> (std::path::PathBuf, Option<SessionDraft>) {
         let snapshot = self.capture_session_snapshot(cx);
-        let draft = (!self.draft_delivered && !snapshot.composer.trim().is_empty())
-            .then(|| session_draft_from_snapshot(&snapshot));
+        let draft = disk_draft_for_snapshot(self.draft_delivered, &snapshot);
         (self.storage_dir(cx), draft)
     }
 
     pub fn save_session(&self, cx: &App) {
         let snapshot = self.capture_session_snapshot(cx);
-        let disk_draft = (!self.draft_delivered && !snapshot.composer.trim().is_empty())
-            .then(|| session_draft_from_snapshot(&snapshot));
+        let disk_draft = disk_draft_for_snapshot(self.draft_delivered, &snapshot);
         save_session_snapshot(snapshot);
         persist_session_draft_in_background(self.storage_dir(cx), disk_draft, cx);
     }
@@ -2442,6 +2445,7 @@ impl PromptLens {
         self.commit_draft(cx);
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.refine(instruction, cx);
@@ -2454,6 +2458,7 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.continue_truncated(cx);
@@ -5125,5 +5130,52 @@ mod tests {
             reconcile_stream_follow(true, 100.0, -100.0, -280.0),
             (true, None)
         );
+    }
+
+    #[test]
+    fn refine_and_continue_truncated_reset_draft_delivered_for_disk_persistence() {
+        let snap = SessionSnapshot {
+            composer: "improve parser error handling".into(),
+            attachments: Vec::new(),
+            excluded: HashSet::new(),
+            project: None,
+            level: Level::Standard,
+            quick: QuickSel::Auto,
+            result: None,
+            phase: Phase::Done,
+            undo: Vec::new(),
+            paste_recovery: None,
+            manual_retry_only: false,
+        };
+        assert!(disk_draft_for_snapshot(true, &snap).is_none());
+        let saved = disk_draft_for_snapshot(false, &snap).expect("unsaved draft persisted");
+        assert_eq!(saved.composer, "improve parser error handling");
+
+        let empty_snap = SessionSnapshot {
+            composer: "   ".into(),
+            ..snap
+        };
+        assert!(disk_draft_for_snapshot(false, &empty_snap).is_none());
+
+        let src = include_str!("app.rs");
+        for (sig, end_marker) in [
+            (
+                "    pub fn refine(&mut self, cx: &mut Context<Self>) {",
+                "\n    /// Continua uma resposta truncada",
+            ),
+            (
+                "    pub fn continue_truncated(&mut self, cx: &mut Context<Self>) {",
+                "\n    /// Texto que será entregue:",
+            ),
+        ] {
+            let start = src.find(sig).expect("missing prompt entrypoint");
+            let rest = &src[start..];
+            let end = rest.find(end_marker).expect("missing delimiter");
+            let body = &rest[..end];
+            assert!(
+                body.contains("self.draft_delivered = false;"),
+                "{sig} must reset self.draft_delivered = false"
+            );
+        }
     }
 }
