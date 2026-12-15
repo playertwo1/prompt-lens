@@ -199,6 +199,26 @@ pub fn should_restore_clipboard(expected_sequence: u32, current_sequence: u32) -
     current_sequence == expected_sequence
 }
 
+/// Decodes a bounded `CF_UNICODETEXT` (UTF-16LE) clipboard byte slice up to the first NUL
+/// code unit or the end of the slice.
+///
+/// Returns `None` when fewer than 2 bytes are available (no complete UTF-16 code unit).
+/// Any trailing odd byte is ignored, and unpaired UTF-16 surrogates are replaced lossily.
+pub fn decode_utf16le_clipboard_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < size_of::<u16>() {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .take_while(|&unit| unit != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +367,73 @@ mod tests {
         assert!(should_restore_clipboard(42, 42));
         assert!(!should_restore_clipboard(42, 43));
         assert!(!should_restore_clipboard(42, 41));
+    }
+
+    fn to_utf16le_bytes(units: &[u16]) -> Vec<u8> {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn decode_utf16le_handles_nul_terminated_text() {
+        let mut units: Vec<u16> = "Olá, PromptLens! 😀".encode_utf16().collect();
+        units.push(0);
+        let bytes = to_utf16le_bytes(&units);
+        assert_eq!(
+            decode_utf16le_clipboard_bytes(&bytes),
+            Some("Olá, PromptLens! 😀".to_string())
+        );
+
+        // NUL-terminated empty string still decodes to an empty String.
+        assert_eq!(
+            decode_utf16le_clipboard_bytes(&[0x00, 0x00]),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn decode_utf16le_handles_missing_terminator() {
+        let units: Vec<u16> = "no terminator".encode_utf16().collect();
+        let bytes = to_utf16le_bytes(&units);
+        assert_eq!(
+            decode_utf16le_clipboard_bytes(&bytes),
+            Some("no terminator".to_string())
+        );
+    }
+
+    #[test]
+    fn decode_utf16le_rejects_empty_and_single_byte_buffers() {
+        assert_eq!(decode_utf16le_clipboard_bytes(&[]), None);
+        assert_eq!(decode_utf16le_clipboard_bytes(&[0x00]), None);
+        assert_eq!(decode_utf16le_clipboard_bytes(b"A"), None);
+    }
+
+    #[test]
+    fn decode_utf16le_ignores_odd_trailing_byte() {
+        let units: Vec<u16> = "abc".encode_utf16().collect();
+        let mut bytes = to_utf16le_bytes(&units);
+        bytes.push(0xFF);
+        assert_eq!(
+            decode_utf16le_clipboard_bytes(&bytes),
+            Some("abc".to_string())
+        );
+    }
+
+    #[test]
+    fn decode_utf16le_stops_at_embedded_nul() {
+        let bytes = to_utf16le_bytes(&[b'h' as u16, b'i' as u16, 0, b'x' as u16, b'y' as u16, 0]);
+        assert_eq!(
+            decode_utf16le_clipboard_bytes(&bytes),
+            Some("hi".to_string())
+        );
+    }
+
+    #[test]
+    fn decode_utf16le_replaces_unpaired_surrogates_lossily() {
+        // Lone high surrogate (0xD800) and lone low surrogate (0xDC00).
+        let bytes = to_utf16le_bytes(&[b'a' as u16, 0xD800, b'b' as u16, 0xDC00, b'c' as u16, 0]);
+        assert_eq!(
+            decode_utf16le_clipboard_bytes(&bytes),
+            Some("a\u{FFFD}b\u{FFFD}c".to_string())
+        );
     }
 }

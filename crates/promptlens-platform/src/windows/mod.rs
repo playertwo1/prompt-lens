@@ -1,6 +1,7 @@
 use crate::autostart::{AutostartError, RUN_KEY_PATH, RunKeyStore};
 use crate::clipboard::{
     CF_UNICODETEXT, ClipboardFormatKind, ClipboardSnapshotBuilder, classify_clipboard_format,
+    decode_utf16le_clipboard_bytes,
 };
 use crate::geometry::{
     Corner, Rect, STANDARD_DPI, centered_rect_clamped, corner_rect, resolve_active_monitor,
@@ -929,18 +930,22 @@ pub fn read_clipboard_text() -> Option<String> {
         }
         let text = (|| {
             let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            if handle.0.is_null() {
+                return None;
+            }
             let global = HGLOBAL(handle.0);
-            let ptr = GlobalLock(global).cast::<u16>();
+            let size = GlobalSize(global);
+            if size < size_of::<u16>() {
+                return None;
+            }
+            let ptr = GlobalLock(global);
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0;
-            while *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), size);
+            let text = decode_utf16le_clipboard_bytes(bytes);
             let _ = GlobalUnlock(global);
-            Some(text)
+            text
         })();
         let _ = CloseClipboard();
         text
