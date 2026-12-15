@@ -2548,6 +2548,22 @@ impl PromptLens {
         true
     }
 
+    pub(crate) fn cancel_inline_edit(
+        &mut self,
+        dirty: bool,
+        confirm_id: &str,
+        clear: impl FnOnce(&mut Self),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.confirm_discard_if_dirty(dirty, confirm_id, "ui.confirm_discard_edit", cx) {
+            return;
+        }
+        clear(self);
+        self.refocus(window, cx);
+        cx.notify();
+    }
+
     pub fn is_armed(&self, id: &str) -> bool {
         self.armed.as_deref() == Some(id)
     }

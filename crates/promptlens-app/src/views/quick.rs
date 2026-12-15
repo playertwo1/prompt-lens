@@ -12,7 +12,7 @@ use crate::app::{
 use crate::i18n::L;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::quick_preview_line;
+use crate::views::shared::{editor_action_buttons, quick_preview_line};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
@@ -1034,17 +1034,14 @@ impl PromptLens {
     }
 
     pub fn cancel_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.confirm_discard_if_dirty(
-            self.is_quick_edit_dirty(cx),
+        let dirty = self.is_quick_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
             "discard-quick-edit",
-            "ui.confirm_discard_edit",
+            |this| this.quick_edit = None,
+            window,
             cx,
-        ) {
-            return;
-        }
-        self.quick_edit = None;
-        self.refocus(window, cx);
-        cx.notify();
+        );
     }
 
     pub fn save_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1158,17 +1155,14 @@ impl PromptLens {
     }
 
     pub fn cancel_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.confirm_discard_if_dirty(
-            self.is_folder_edit_dirty(cx),
+        let dirty = self.is_folder_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
             "discard-folder-edit",
-            "ui.confirm_discard_edit",
+            |this| this.folder_edit = None,
+            window,
             cx,
-        ) {
-            return;
-        }
-        self.folder_edit = None;
-        self.refocus(window, cx);
-        cx.notify();
+        );
     }
 
     pub fn save_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1752,36 +1746,20 @@ fn quick_editor(
                 }),
         )
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    if this.is_armed("discard-quick-edit") {
-                        ui.btn_confirm(
-                            "qe-cancel",
-                            ui.l.t("ui.cancel"),
-                            true,
-                            this.focus.get("qe-cancel", cx),
-                        )
-                    } else {
-                        ui.btn_secondary(
-                            "qe-cancel",
-                            ui.l.t("ui.cancel"),
-                            this.focus.get("qe-cancel", cx),
-                        )
-                    }
-                    .on_activate(cx, |this, window, cx| this.cancel_quick_edit(window, cx)),
-                )
-                .child(
-                    ui.btn_primary(
-                        "qe-save",
-                        ui.l.t("ui.save"),
-                        None,
-                        this.focus.get("qe-save", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| this.save_quick_edit(window, cx)),
-                ),
+            editor_action_buttons(
+                this,
+                ui,
+                "discard-quick-edit",
+                "qe-cancel",
+                "qe-save",
+                ui.l.t("ui.save"),
+                this.focus.get("qe-cancel", cx),
+                this.focus.get("qe-save", cx),
+                |this, window, cx| this.cancel_quick_edit(window, cx),
+                |this, window, cx| this.save_quick_edit(window, cx),
+                cx,
+            )
+            .justify_end(),
         )
         .into_any_element()
 }
@@ -1849,36 +1827,20 @@ fn folder_editor(
             ),
         )
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    if this.is_armed("discard-folder-edit") {
-                        ui.btn_confirm(
-                            "fe-cancel",
-                            ui.l.t("ui.cancel"),
-                            true,
-                            this.focus.get("fe-cancel", cx),
-                        )
-                    } else {
-                        ui.btn_secondary(
-                            "fe-cancel",
-                            ui.l.t("ui.cancel"),
-                            this.focus.get("fe-cancel", cx),
-                        )
-                    }
-                    .on_activate(cx, |this, window, cx| this.cancel_folder_edit(window, cx)),
-                )
-                .child(
-                    ui.btn_primary(
-                        "fe-save",
-                        ui.l.t("ui.save"),
-                        None,
-                        this.focus.get("fe-save", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| this.save_folder_edit(window, cx)),
-                ),
+            editor_action_buttons(
+                this,
+                ui,
+                "discard-folder-edit",
+                "fe-cancel",
+                "fe-save",
+                ui.l.t("ui.save"),
+                this.focus.get("fe-cancel", cx),
+                this.focus.get("fe-save", cx),
+                |this, window, cx| this.cancel_folder_edit(window, cx),
+                |this, window, cx| this.save_folder_edit(window, cx),
+                cx,
+            )
+            .justify_end(),
         )
         .into_any_element()
 }

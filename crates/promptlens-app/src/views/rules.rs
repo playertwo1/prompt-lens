@@ -4,6 +4,7 @@
 use crate::app::{PromptLens, RuleEdit, StructEdit, framed_input_state};
 use crate::state::{AppState, RulesTab};
 use crate::theme::{RADIUS_MD, TEXT_MICRO};
+use crate::views::shared::editor_action_buttons;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Point, Styled, Window, div, prelude::*, px,
@@ -60,17 +61,14 @@ impl PromptLens {
     }
 
     pub fn cancel_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.confirm_discard_if_dirty(
-            self.is_rule_edit_dirty(cx),
+        let dirty = self.is_rule_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
             "discard-rule-edit",
-            "ui.confirm_discard_edit",
+            |this| this.rule_edit = None,
+            window,
             cx,
-        ) {
-            return;
-        }
-        self.rule_edit = None;
-        self.refocus(window, cx);
-        cx.notify();
+        );
     }
 
     pub fn save_rule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,17 +140,14 @@ impl PromptLens {
     }
 
     pub fn cancel_struct_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.confirm_discard_if_dirty(
-            self.is_struct_edit_dirty(cx),
+        let dirty = self.is_struct_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
             "discard-struct-edit",
-            "ui.confirm_discard_edit",
+            |this| this.struct_edit = None,
+            window,
             cx,
-        ) {
-            return;
-        }
-        self.struct_edit = None;
-        self.refocus(window, cx);
-        cx.notify();
+        );
     }
 
     pub fn save_structure_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -388,41 +383,19 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                if this.is_armed("discard-rule-edit") {
-                                    ui.btn_confirm(
-                                        "rule-cancel",
-                                        ui.l.t("ui.cancel"),
-                                        true,
-                                        this.focus.get("rule-cancel", cx),
-                                    )
-                                } else {
-                                    ui.btn_secondary(
-                                        "rule-cancel",
-                                        ui.l.t("ui.cancel"),
-                                        this.focus.get("rule-cancel", cx),
-                                    )
-                                }
-                                .on_activate(cx, |this, window, cx| {
-                                    this.cancel_rule_edit(window, cx)
-                                }),
-                            )
-                            .child(
-                                ui.btn_primary(
-                                    "rule-save",
-                                    ui.l.t("ui.save"),
-                                    None,
-                                    this.focus.get("rule-save", cx),
-                                )
-                                .on_activate(cx, |this, window, cx| {
-                                    this.save_rule_edit(window, cx)
-                                }),
-                            ),
-                    ),
+                    .child(editor_action_buttons(
+                        this,
+                        ui,
+                        "discard-rule-edit",
+                        "rule-cancel",
+                        "rule-save",
+                        ui.l.t("ui.save"),
+                        this.focus.get("rule-cancel", cx),
+                        this.focus.get("rule-save", cx),
+                        |this, window, cx| this.cancel_rule_edit(window, cx),
+                        |this, window, cx| this.save_rule_edit(window, cx),
+                        cx,
+                    )),
             )
     });
 
@@ -619,36 +592,20 @@ fn structures_list(
                 d.child(ui.field_error(ui.l.t(key)))
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        if this.is_armed("discard-struct-edit") {
-                            ui.btn_confirm(
-                                "st-cancel",
-                                ui.l.t("ui.cancel"),
-                                true,
-                                this.focus.get("st-cancel", cx),
-                            )
-                        } else {
-                            ui.btn_secondary(
-                                "st-cancel",
-                                ui.l.t("ui.cancel"),
-                                this.focus.get("st-cancel", cx),
-                            )
-                        }
-                        .on_activate(cx, |this, window, cx| this.cancel_struct_edit(window, cx)),
-                    )
-                    .child(
-                        ui.btn_primary(
-                            "st-save",
-                            ui.l.t("ui.save"),
-                            None,
-                            this.focus.get("st-save", cx),
-                        )
-                        .on_activate(cx, |this, window, cx| this.save_structure_edit(window, cx)),
-                    ),
+                editor_action_buttons(
+                    this,
+                    ui,
+                    "discard-struct-edit",
+                    "st-cancel",
+                    "st-save",
+                    ui.l.t("ui.save"),
+                    this.focus.get("st-cancel", cx),
+                    this.focus.get("st-save", cx),
+                    |this, window, cx| this.cancel_struct_edit(window, cx),
+                    |this, window, cx| this.save_structure_edit(window, cx),
+                    cx,
+                )
+                .justify_end(),
             )
     });
 
