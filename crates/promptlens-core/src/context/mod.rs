@@ -1294,42 +1294,170 @@ fn finish_build_static(
 /// O chamador garante o invariante de mascarar o arquivo INTEIRO antes de recortar o trecho:
 /// uma janela isolada perde o contexto (nome da variável linhas acima, cauda de chave privada
 /// sem cabeçalho).
-fn snippet_from_text(text: &str, hit_regex: Option<&Regex>, max_chars: usize) -> String {
-    let hits: Vec<usize> = hit_regex.map_or_else(Vec::new, |re| {
+fn snippet_from_text(text: &str, matcher: &SnippetMatcher, max_chars: usize) -> String {
+    let hits: Vec<usize> = if matcher.is_empty() {
+        Vec::new()
+    } else {
         text.lines()
             .enumerate()
-            .filter(|(_, l)| re.is_match(l))
+            .filter(|(_, l)| matcher.matches_line(l))
             .map(|(i, _)| i + 1)
             .take(6)
             .collect()
-    });
+    };
     files::snippet(text, &hits, max_chars)
 }
 
-fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+fn find_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
     let n = needle_lower.len();
     if n == 0 {
-        return true;
+        return Some(0);
     }
     if haystack.len() < n {
-        return false;
+        return None;
     }
-    let first = needle_lower[0];
-    let last = haystack.len() - n;
-    let mut i = 0;
-    while i <= last {
-        if haystack[i].to_ascii_lowercase() == first {
-            let mut k = 1;
-            while k < n && haystack[i + k].to_ascii_lowercase() == needle_lower[k] {
-                k += 1;
-            }
-            if k == n {
-                return true;
+    let first_lower = needle_lower[0];
+    let first_upper = first_lower.to_ascii_uppercase();
+    let rest = &needle_lower[1..];
+    let limit = haystack.len() - n + 1;
+    let mut pos = 0;
+    while pos < limit {
+        let search = &haystack[pos..limit];
+        let rel = if first_lower == first_upper {
+            memchr::memchr(first_lower, search)
+        } else {
+            memchr::memchr2(first_lower, first_upper, search)
+        };
+        let offset = rel?;
+        let idx = pos + offset;
+        if haystack[idx + 1..idx + n].eq_ignore_ascii_case(rest) {
+            return Some(idx);
+        }
+        pos = idx + 1;
+    }
+    None
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    find_ascii_ci(haystack, needle_lower).is_some()
+}
+
+enum LineMatcher {
+    Ascii(Vec<u8>),
+    Unicode { re: Regex, has_line_break: bool },
+}
+
+impl LineMatcher {
+    fn new(word: &str) -> Self {
+        if word.is_ascii() {
+            Self::Ascii(
+                word.as_bytes()
+                    .iter()
+                    .map(|b| b.to_ascii_lowercase())
+                    .collect(),
+            )
+        } else {
+            let re = RegexBuilder::new(&regex::escape(word))
+                .case_insensitive(true)
+                .build()
+                .unwrap_or_else(|e| panic!("Regex inválida em relevant_files: {e}"));
+            Self::Unicode {
+                re,
+                has_line_break: word.contains(['\n', '\r']),
             }
         }
-        i += 1;
     }
-    false
+
+    fn matches(&self, text: &str) -> bool {
+        match self {
+            Self::Ascii(needle) => contains_ascii_ci(text.as_bytes(), needle),
+            Self::Unicode { re, .. } => re.is_match(text),
+        }
+    }
+
+    fn count_matching_lines(&self, text: &str) -> usize {
+        match self {
+            Self::Ascii(needle) => {
+                if needle.is_empty() {
+                    return text.lines().count();
+                }
+                if needle.contains(&b'\n') || needle.contains(&b'\r') {
+                    return 0;
+                }
+                let bytes = text.as_bytes();
+                let mut pos = 0;
+                let mut count = 0;
+                while pos < bytes.len() {
+                    let Some(rel) = find_ascii_ci(&bytes[pos..], needle) else {
+                        break;
+                    };
+                    count += 1;
+                    let after_match = pos + rel + needle.len();
+                    match memchr::memchr(b'\n', &bytes[after_match..]) {
+                        Some(nl_rel) => pos = after_match + nl_rel + 1,
+                        None => break,
+                    }
+                }
+                count
+            }
+            Self::Unicode { re, has_line_break } => {
+                if *has_line_break {
+                    return 0;
+                }
+                let bytes = text.as_bytes();
+                let mut pos = 0;
+                let mut count = 0;
+                while pos < bytes.len() {
+                    let Some(m) = re.find(&text[pos..]) else {
+                        break;
+                    };
+                    count += 1;
+                    let after_match = pos + m.end();
+                    match memchr::memchr(b'\n', &bytes[after_match..]) {
+                        Some(nl_rel) => pos = after_match + nl_rel + 1,
+                        None => break,
+                    }
+                }
+                count
+            }
+        }
+    }
+}
+
+struct SnippetMatcher {
+    matchers: Vec<LineMatcher>,
+}
+
+impl SnippetMatcher {
+    fn new(
+        keywords: &[relevance::Weighted],
+        targets: &[relevance::Weighted],
+        target_matchers: Vec<LineMatcher>,
+    ) -> Self {
+        let mut reusable: HashMap<&str, LineMatcher> = targets
+            .iter()
+            .zip(target_matchers)
+            .map(|(t, m)| (t.word.as_str(), m))
+            .collect();
+        let matchers = keywords
+            .iter()
+            .filter(|k| !k.word.contains('/'))
+            .map(|k| {
+                reusable
+                    .remove(k.word.as_str())
+                    .unwrap_or_else(|| LineMatcher::new(&k.word))
+            })
+            .collect();
+        Self { matchers }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.matchers.is_empty()
+    }
+
+    fn matches_line(&self, line: &str) -> bool {
+        self.matchers.iter().any(|m| m.matches(line))
+    }
 }
 
 /// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
@@ -1385,6 +1513,7 @@ fn relevant_files(
         .collect();
     let mut pool_stamps: Vec<Option<FileStamp>> = Vec::new();
     let mut pool_meta: Vec<Option<(FileStamp, std::fs::Metadata)>> = Vec::new();
+    let mut target_matchers: Vec<LineMatcher> = Vec::new();
 
     if !targets.is_empty() {
         let mut overflow_paths: Vec<String> = Vec::new();
@@ -1749,37 +1878,8 @@ fn relevant_files(
         if per_target_candidates.iter().any(|c| !c.is_empty()) {
             debug_assert!(targets.len() <= 8);
 
-            enum LineMatcher {
-                Ascii(Vec<u8>),
-                Unicode(Regex),
-            }
-            impl LineMatcher {
-                fn new(word: &str) -> Self {
-                    if word.is_ascii() {
-                        Self::Ascii(
-                            word.as_bytes()
-                                .iter()
-                                .map(|b| b.to_ascii_lowercase())
-                                .collect(),
-                        )
-                    } else {
-                        let re = RegexBuilder::new(&regex::escape(word))
-                            .case_insensitive(true)
-                            .build()
-                            .unwrap_or_else(|e| panic!("Regex inválida em relevant_files: {e}"));
-                        Self::Unicode(re)
-                    }
-                }
-                fn matches(&self, text: &str) -> bool {
-                    match self {
-                        Self::Ascii(needle) => contains_ascii_ci(text.as_bytes(), needle),
-                        Self::Unicode(re) => re.is_match(text),
-                    }
-                }
-            }
-
-            let matchers: Vec<LineMatcher> =
-                targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+            target_matchers = targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+            let matchers = &target_matchers;
             let max_df = relevance::max_content_df(st.files.len());
 
             type LoadedChunk = Vec<(String, Option<FileStamp>, Arc<str>)>;
@@ -2012,10 +2112,7 @@ fn relevant_files(
                             if (*mask & (1u8 << ti)) == 0 {
                                 continue;
                             }
-                            if !m.matches(text) {
-                                continue;
-                            }
-                            let count = text.lines().filter(|l| m.matches(l)).count();
+                            let count = m.count_matching_lines(text);
                             if count > 0 {
                                 hits.push((ti, count));
                             }
@@ -2062,19 +2159,7 @@ fn relevant_files(
         changed,
         relevance::prompt_mentions_tests(&req.prompt),
     );
-    let hit_patterns: Vec<String> = keywords
-        .iter()
-        .filter(|k| !k.word.contains('/'))
-        .map(|k| regex::escape(&k.word))
-        .collect();
-    let hit_regex = if hit_patterns.is_empty() {
-        None
-    } else {
-        RegexBuilder::new(&hit_patterns.join("|"))
-            .case_insensitive(true)
-            .build()
-            .ok()
-    };
+    let snippet_matcher = SnippetMatcher::new(&keywords, &targets, target_matchers);
 
     let top: Vec<_> = scored.into_iter().take(cap_n).collect();
     let mask_secrets = req.options.mask_secrets;
@@ -2266,12 +2351,12 @@ fn relevant_files(
         };
         let (body, m, entries) = match prepared {
             PreparedFile::Redacted(red) => (
-                snippet_from_text(&red.text, hit_regex.as_ref(), level.snippet_chars()),
+                snippet_from_text(&red.text, &snippet_matcher, level.snippet_chars()),
                 red.count,
                 red.entries.to_vec(),
             ),
             PreparedFile::Raw(raw) => (
-                snippet_from_text(&raw, hit_regex.as_ref(), level.snippet_chars()),
+                snippet_from_text(&raw, &snippet_matcher, level.snippet_chars()),
                 0,
                 Vec::new(),
             ),

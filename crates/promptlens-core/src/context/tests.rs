@@ -368,6 +368,238 @@ fn score_files_fixture_ranking() {
 }
 
 #[test]
+fn score_files_equivalence_mixed_case_unicode_and_directory_rules() {
+    fn ref_path_score(path: &str, kw: &relevance::Weighted) -> f64 {
+        let lower = path.to_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
+        let stem = match name.rfind('.') {
+            Some(i) if i > 0 => name[..i].to_string(),
+            _ => name.clone(),
+        };
+        let k = relevance::keyword_factor(kw.weight);
+        let word = kw.word.as_str();
+        if word.contains('/') && lower.ends_with(word) {
+            12.0
+        } else if name == word {
+            10.0 * k
+        } else if stem == word {
+            8.0 * k
+        } else if stem.contains(word) {
+            4.0 * k
+        } else if lower.contains(&format!("/{word}/")) || lower.starts_with(&format!("{word}/")) {
+            3.0 * k
+        } else if lower.contains(word) {
+            k
+        } else {
+            0.0
+        }
+    }
+
+    let files: Vec<String> = [
+        "src/Auth/Session.rs",
+        "auth/middleware/handler.ts",
+        "pkg/auth/guard.rs",
+        "src/my_session_helper.rs",
+        "src/café/Módulo_Übersicht.rs",
+        "src/café/resumo.rs",
+        ".env",
+        "src/sub/.session",
+        "src/a/z_token.rs",
+        "src/b/z_token.rs",
+        "crates/api/src/auth/token.rs",
+        "src/unrelated.rs",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+
+    let keywords = vec![
+        relevance::Weighted::new("auth/token.rs", 5),
+        relevance::Weighted::new("session", 5),
+        relevance::Weighted::new("auth", 4),
+        relevance::Weighted::new("café", 3),
+        relevance::Weighted::new("módulo_übersicht", 2),
+        relevance::Weighted::new(".env", 1),
+        relevance::Weighted::new("z_token", 4),
+    ];
+    let mut content = HashMap::new();
+    content.insert("src/unrelated.rs".to_string(), 3.25);
+    content.insert("src/Auth/Session.rs".to_string(), 30.0); // capped at 24.0
+    let changed: HashSet<String> = ["src/café/resumo.rs".to_string()].into_iter().collect();
+
+    let got = relevance::score_files(&files, &keywords, &content, &changed, false);
+
+    let mut expected: Vec<relevance::Scored> = files
+        .iter()
+        .filter_map(|path| {
+            let mut score: f64 = keywords.iter().map(|kw| ref_path_score(path, kw)).sum();
+            score += content.get(path).copied().unwrap_or(0.0).min(24.0);
+            if changed.contains(path) {
+                score += if score > 0.0 { 4.0 } else { 1.5 };
+            }
+            (score > 0.0).then(|| relevance::Scored {
+                path: path.clone(),
+                score,
+            })
+        })
+        .collect();
+    expected.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.path.len().cmp(&b.path.len()))
+            .then(a.path.cmp(&b.path))
+    });
+
+    assert_eq!(got.len(), expected.len());
+    for (g, e) in got.iter().zip(&expected) {
+        assert_eq!(g.path, e.path);
+        assert!(
+            (g.score - e.score).abs() < 1e-12,
+            "path={}: got={}, expected={}",
+            g.path,
+            g.score,
+            e.score
+        );
+    }
+}
+
+#[test]
+fn count_matching_lines_matches_line_by_line_scan() {
+    let texts = [
+        "",
+        "single line without newline",
+        "Token token TOKEN on one line",
+        "first line\nsecond Token line\nthird TOKEN and token line\nfourth line\n",
+        "crlf one\r\nToken in crlf\r\nTOKEN twice token\r\nlast line no eol",
+        "prefix _private_id and _PRIVATE_ID\n0x42_val\nother\n0X42_VAL\n",
+        "unicode café line\nCAFÉ and Café on same line\nno match\nMódulo ÜBERSICHT\n",
+        "\n\nfoo\n\nfoo\r\n\r\n",
+    ];
+    let needles = [
+        "token",
+        "Token",
+        "_private_id",
+        "0x42_val",
+        "café",
+        "übersicht",
+        "foo",
+        "missing_needle",
+        "",
+    ];
+
+    for text in texts {
+        for word in needles {
+            let matcher = LineMatcher::new(word);
+            let expected = text.lines().filter(|l| matcher.matches(l)).count();
+            let got = matcher.count_matching_lines(text);
+            assert_eq!(
+                got, expected,
+                "word={word:?} text={text:?}: got={got}, expected={expected}"
+            );
+        }
+    }
+
+    // Needles containing line breaks must return 0 to match str::lines() semantics.
+    let multiline_text = "alpha\nbeta\r\ngamma\n";
+    assert_eq!(
+        LineMatcher::new("alpha\nbeta").count_matching_lines(multiline_text),
+        0
+    );
+    assert_eq!(
+        LineMatcher::new("beta\r\ngamma").count_matching_lines(multiline_text),
+        0
+    );
+    assert_eq!(
+        LineMatcher::new("café\nbeta").count_matching_lines("café\nbeta\n"),
+        0
+    );
+    assert_eq!(
+        LineMatcher::new("beta\r").count_matching_lines(multiline_text),
+        0
+    );
+}
+
+#[test]
+fn snippet_from_text_matches_reference_regex_across_cases() {
+    let reference_snippet =
+        |text: &str, keywords: &[relevance::Weighted], max_chars: usize| -> String {
+            let patterns: Vec<String> = keywords
+                .iter()
+                .filter(|k| !k.word.contains('/'))
+                .map(|k| regex::escape(&k.word))
+                .collect();
+            let hit_regex = if patterns.is_empty() {
+                None
+            } else {
+                RegexBuilder::new(&patterns.join("|"))
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            };
+            let hits: Vec<usize> = hit_regex.map_or_else(Vec::new, |re| {
+                text.lines()
+                    .enumerate()
+                    .filter(|(_, l)| re.is_match(l))
+                    .map(|(i, _)| i + 1)
+                    .take(6)
+                    .collect()
+            });
+            files::snippet(text, &hits, max_chars)
+        };
+
+    let text_lf = [
+        "line 1: intro",
+        "line 2: AuthToken and authtoken",
+        "line 3: spacer",
+        "line 4: CAFÉ handler",
+        "line 5: _internal_flag set",
+        "line 6: spacer",
+        "line 7: authToken again",
+        "line 8: spacer",
+        "line 9: café second hit",
+        "line 10: _INTERNAL_FLAG third",
+        "line 11: authToken seventh overall line",
+        "line 12: tail",
+    ]
+    .join("\n");
+    let text_crlf = text_lf.replace('\n', "\r\n");
+
+    let cases: Vec<(&str, Vec<relevance::Weighted>)> = vec![
+        (
+            "ascii_and_unicode_with_path_filter",
+            vec![
+                relevance::Weighted::new("src/auth/token.rs", 5),
+                relevance::Weighted::new("authtoken", 5),
+                relevance::Weighted::new("café", 4),
+                relevance::Weighted::new("_internal_flag", 3),
+            ],
+        ),
+        (
+            "only_path_keywords_yields_empty_matcher",
+            vec![relevance::Weighted::new("src/auth/token.rs", 5)],
+        ),
+        ("no_keywords", vec![]),
+    ];
+
+    for (label, keywords) in cases {
+        let targets = relevance::grep_targets(&keywords);
+        let reused_matchers: Vec<LineMatcher> =
+            targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+        let matcher_reused = SnippetMatcher::new(&keywords, &targets, reused_matchers);
+        let matcher_fresh = SnippetMatcher::new(&keywords, &targets, Vec::new());
+
+        for (eol, text) in [("lf", text_lf.as_str()), ("crlf", text_crlf.as_str())] {
+            let expected = reference_snippet(text, &keywords, 800);
+            let got_reused = snippet_from_text(text, &matcher_reused, 800);
+            let got_fresh = snippet_from_text(text, &matcher_fresh, 800);
+            assert_eq!(got_reused, expected, "case={label} eol={eol} (reused)");
+            assert_eq!(got_fresh, expected, "case={label} eol={eol} (fresh)");
+        }
+    }
+}
+
+#[test]
 fn content_scores_ignore_common_words_and_use_idf() {
     let weighted = relevance::Weighted::new("session", 5);
     let mut rare = HashMap::new();
@@ -4548,4 +4780,107 @@ fn bench_warm_git_gather_10k_files() {
     // One warm-up gather after editing so dirty files are indexed and we measure steady-state warm gathers.
     let _ = engine.gather(&req, &cancel).unwrap();
     measure("5_dirty");
+}
+
+#[test]
+#[ignore = "microbenchmark manual: cargo test -p promptlens-core --release bench_relevance_scoring_and_scanning -- --ignored --nocapture"]
+fn bench_relevance_scoring_and_scanning() {
+    const NUM_PATHS: usize = 5_000;
+    const SCORE_ITERS: usize = 50;
+    const SCAN_ITERS: usize = 100;
+
+    let files: Vec<String> = (0..NUM_PATHS)
+        .map(|i| match i % 5 {
+            0 => format!(
+                "crates/service_{:02}/src/handlers/auth_token_{i:04}.rs",
+                i % 20
+            ),
+            1 => format!("Packages/WebApp/Components/SessionModal_{i:04}.tsx"),
+            2 => format!("src/auth/middleware/rate_limit_{i:04}.ts"),
+            3 => format!("tests/integration/billing_invoice_{i:04}.test.ts"),
+            _ => format!("docs/specs/observability_trace_{i:04}.md"),
+        })
+        .collect();
+
+    let keywords: Vec<relevance::Weighted> = [
+        ("auth", 5),
+        ("session", 5),
+        ("src/auth/middleware", 4),
+        ("token", 4),
+        ("invoice", 3),
+        ("handler", 3),
+        ("modal", 2),
+        ("rate_limit", 2),
+        ("observability", 2),
+        ("billing", 1),
+        ("trace", 1),
+        ("refresh", 1),
+    ]
+    .into_iter()
+    .map(|(w, wt)| relevance::Weighted::new(w, wt))
+    .collect();
+
+    let content: HashMap<String, f64> = files
+        .iter()
+        .step_by(25)
+        .enumerate()
+        .map(|(i, p)| (p.clone(), 1.5 + (i % 10) as f64))
+        .collect();
+    let changed: HashSet<String> = files.iter().step_by(500).cloned().collect();
+
+    // Warm up
+    let warm = relevance::score_files(&files, &keywords, &content, &changed, false);
+    assert!(!warm.is_empty());
+
+    let mut score_samples = Vec::with_capacity(SCORE_ITERS);
+    let mut score_checksum = 0usize;
+    for _ in 0..SCORE_ITERS {
+        let t0 = Instant::now();
+        let scored = relevance::score_files(&files, &keywords, &content, &changed, false);
+        score_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        score_checksum += scored.len();
+    }
+    score_samples.sort_by(f64::total_cmp);
+    let score_p50 = score_samples[score_samples.len() / 2];
+    let score_p95 = score_samples[(score_samples.len() * 95) / 100];
+
+    // Build a ~200 KB buffer with occasional hits and mixed-case lines.
+    let mut buf = String::with_capacity(205_000);
+    let mut line_idx = 0usize;
+    while buf.len() < 200_000 {
+        if line_idx.is_multiple_of(47) {
+            buf.push_str(
+                "    let result = validate_SessionToken(ctx, req_id); // SessionToken hit\n",
+            );
+        } else {
+            buf.push_str(
+                "    let value = compute_metrics_payload(state, timestamp, counter, flags);\n",
+            );
+        }
+        line_idx += 1;
+    }
+    let matcher = LineMatcher::new("sessiontoken");
+
+    // Warm up
+    let expected_hits = buf.lines().filter(|l| matcher.matches(l)).count();
+    assert_eq!(matcher.count_matching_lines(&buf), expected_hits);
+
+    let mut scan_samples = Vec::with_capacity(SCAN_ITERS);
+    let mut scan_checksum = 0usize;
+    for _ in 0..SCAN_ITERS {
+        let t0 = Instant::now();
+        let count = matcher.count_matching_lines(&buf);
+        scan_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        scan_checksum += count;
+    }
+    scan_samples.sort_by(f64::total_cmp);
+    let scan_p50 = scan_samples[scan_samples.len() / 2];
+    let scan_p95 = scan_samples[(scan_samples.len() * 95) / 100];
+
+    eprintln!(
+        "[bench_relevance] score_files (5000 paths, 12 kw): p50={score_p50:.3}ms p95={score_p95:.3}ms checksum={score_checksum}"
+    );
+    eprintln!(
+        "[bench_relevance] line_scan (200KB buffer): p50={scan_p50:.3}ms p95={scan_p95:.3}ms checksum={scan_checksum}"
+    );
 }
