@@ -789,7 +789,7 @@ mod tests {
         );
         assert_eq!(report.skipped_secrets, 1);
         assert!(
-            a.quick_prompts().unwrap().iter().any(|p| p.id == "leak"),
+            a.quick().unwrap().prompts.iter().any(|p| p.id == "leak"),
             "o sujo continua só local"
         );
 
@@ -838,7 +838,7 @@ mod tests {
         let hp = dir.path().join("hostile.json");
         std::fs::write(&hp, serde_json::to_string(&hostile).unwrap()).unwrap();
         a.import_json_at(&hp, 100).unwrap();
-        assert!(a.quick_prompts().unwrap().iter().all(|p| p.id != "evil"));
+        assert!(a.quick().unwrap().prompts.iter().all(|p| p.id != "evil"));
     }
 
     #[test]
@@ -941,7 +941,7 @@ mod tests {
 
     #[test]
     fn concurrent_sync_with_file_succeeds_without_errors_or_tmp_leftovers() {
-        use std::sync::{Arc, Barrier};
+        use std::sync::{Arc, Barrier, Mutex};
 
         let (dir, storage) = store();
         let storage = Arc::new(storage);
@@ -951,18 +951,26 @@ mod tests {
 
         let threads = 6usize;
         let barrier = Arc::new(Barrier::new(threads));
+        let rules_mu = Arc::new(Mutex::new(()));
 
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 let storage = Arc::clone(&storage);
                 let sync_file = Arc::clone(&sync_file);
                 let barrier = Arc::clone(&barrier);
+                let rules_mu = Arc::clone(&rules_mu);
                 std::thread::spawn(move || {
                     barrier.wait();
                     for i in 0..8 {
-                        storage
-                            .add_rule(&format!("sync-rule-{t}-{i}"), None)
-                            .unwrap();
+                        {
+                            let _guard = rules_mu.lock().unwrap();
+                            let mut all = storage.rules().unwrap();
+                            all.push(rule(
+                                &format!("sync-rule-id-{t}-{i}"),
+                                &format!("sync-rule-{t}-{i}"),
+                            ));
+                            storage.save_rules(all).unwrap();
+                        }
                         storage.sync_with_file(&sync_file).unwrap();
                     }
                 })
