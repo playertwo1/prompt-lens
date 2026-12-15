@@ -639,6 +639,7 @@ pub struct Inputs {
     pub prov_label: Entity<InputState>,
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
+    pub prov_model_search: Entity<InputState>,
     pub prov_url: Entity<InputState>,
     pub prov_cmd: Entity<InputState>,
     pub prov_args: Entity<InputState>,
@@ -1101,6 +1102,7 @@ impl PromptLens {
             prov_label: input(window, cx, &lang.t("ui.display_name_placeholder")),
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
+            prov_model_search: input(window, cx, &lang.t("ui.model_search_placeholder")),
             prov_url: input(window, cx, "https://"),
             prov_cmd: input(window, cx, "claude"),
             prov_args: input(window, cx, "--model ..."),
@@ -1258,6 +1260,20 @@ impl PromptLens {
             window,
             |_this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.prov_model_search,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.st.update(cx, |s, _| {
+                        if let Some(d) = &mut s.draft {
+                            d.model_highlight = 0;
+                        }
+                    });
                     cx.notify();
                 }
             },
@@ -1523,6 +1539,9 @@ impl PromptLens {
         });
         self.inp.prov_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)
+        });
+        self.inp.prov_model_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.model_search_placeholder"), window, cx)
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)

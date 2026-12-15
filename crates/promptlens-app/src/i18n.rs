@@ -828,8 +828,44 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.live_models_from_provider",
-        "Modelos ao vivo do provedor",
-        "Live models from provider",
+        "Modelos ao vivo do provedor · Lista online ativa",
+        "Live models from provider · Online list active",
+    ),
+    (
+        "ui.live_models_local",
+        "Modelos ao vivo do provedor local",
+        "Live models from local provider",
+    ),
+    (
+        "ui.model_search_placeholder",
+        "Filtrar modelos…",
+        "Filter models…",
+    ),
+    (
+        "ui.model_picker_count",
+        "{shown} de {total} modelos",
+        "{shown} of {total} models",
+    ),
+    (
+        "ui.model_picker_no_matches",
+        "Nenhum modelo corresponde ao filtro",
+        "No models match the filter",
+    ),
+    (
+        "ui.model_picker_more",
+        "+{count} modelos — refine a busca para ver mais",
+        "+{count} more models — refine your search",
+    ),
+    ("ui.model_badge_default", "Padrão", "Default"),
+    (
+        "ui.online_models_disabled_notice",
+        "Lista de modelos online desativada nas Configurações. Escolha o padrão ou digite o ID do modelo.",
+        "Online model lists are off in Settings. Pick the default or type any model ID manually.",
+    ),
+    (
+        "ui.conn_online_models_disabled",
+        "Lista online desativada · busca remota ignorada",
+        "Online list off · remote fetch skipped",
     ),
     ("ui.conn_fail", "Falhou: {error}", "Failed: {error}"),
     (

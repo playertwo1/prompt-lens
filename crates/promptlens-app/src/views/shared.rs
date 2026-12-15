@@ -4422,6 +4422,11 @@ pub fn conn_label(
             .text_color(p.success())
             .flex_none()
             .into_any_element(),
+        Conn::OnlineModelsDisabled => ui
+            .micro(ui.l.t("ui.conn_online_models_disabled"))
+            .text_color(p.warning())
+            .flex_none()
+            .into_any_element(),
         Conn::AuthRequired(error) => {
             let text = error.clone();
             let tip = text.clone();

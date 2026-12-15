@@ -14,10 +14,11 @@ use promptlens_core::fallback::{
 };
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
 use promptlens_core::presets::{
-    EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
+    EnvKeyFallback, Profile, ProviderKind, candidates, effective_base_url, effective_model,
+    env_profiles, resolve_key,
 };
 use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
-use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models};
+use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models, is_local_url};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
@@ -899,16 +900,26 @@ pub async fn run_job(
     finish_outcome(result, labels, prepared, updated_telemetry).await
 }
 
+/// Resultado de `test_connection`: latência, catálogo de modelos e flag quando o catálogo online
+/// foi ignorado por `prefs.online_models == false` em um provedor remoto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestResult {
+    pub ms: u64,
+    pub models: Vec<ModelInfo>,
+    pub online_models_skipped: bool,
+}
+
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
-/// os modelos do provedor.
+/// os modelos do provedor quando `online_models` está ativo ou a URL é local (`is_local_url`).
 pub async fn test_connection(
     backend: Arc<Backend>,
     profile: Profile,
     key_override: Option<String>,
     allow_env: bool,
     allow_saved_secret: bool,
+    online_models: bool,
     cancel: CancellationToken,
-) -> Result<(u64, Vec<ModelInfo>), LlmError> {
+) -> Result<ConnectionTestResult, LlmError> {
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
@@ -931,7 +942,19 @@ pub async fn test_connection(
             &cancel,
         )
         .await?;
-        return Ok((started.elapsed().as_millis() as u64, Vec::new()));
+        return Ok(ConnectionTestResult {
+            ms: started.elapsed().as_millis() as u64,
+            models: Vec::new(),
+            online_models_skipped: false,
+        });
+    }
+    let base_url = effective_base_url(&profile);
+    if !online_models && !is_local_url(&base_url) {
+        return Ok(ConnectionTestResult {
+            ms: started.elapsed().as_millis() as u64,
+            models: Vec::new(),
+            online_models_skipped: true,
+        });
     }
     let key = match key_override.filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k),
@@ -971,7 +994,11 @@ pub async fn test_connection(
     )
     .await
     .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))??;
-    Ok((started.elapsed().as_millis() as u64, models))
+    Ok(ConnectionTestResult {
+        ms: started.elapsed().as_millis() as u64,
+        models,
+        online_models_skipped: false,
+    })
 }
 
 #[cfg(test)]
@@ -1771,6 +1798,7 @@ mod tests {
                 Some("test-key".into()),
                 false,
                 false,
+                true,
                 pre_cancel.clone(),
             ))
             .unwrap_err();
@@ -1785,6 +1813,7 @@ mod tests {
                 None,
                 false,
                 false,
+                true,
                 pre_cancel,
             ))
             .unwrap_err();
@@ -1817,6 +1846,7 @@ mod tests {
                 None,
                 false,
                 false,
+                true,
                 live_cancel,
             ))
             .unwrap_err();
@@ -1829,6 +1859,94 @@ mod tests {
         );
 
         drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_connection_skips_remote_fetch_when_online_models_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-online-gate-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        // Remote OpenAI profile with online_models = false skips fetch_models without network I/O.
+        let remote_profile = Profile::from_preset("p-remote", "openai");
+        let res = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                remote_profile,
+                Some("test-key".into()),
+                false,
+                false,
+                false,
+                CancellationToken::new(),
+            ))
+            .unwrap();
+        assert!(res.online_models_skipped);
+        assert!(res.models.is_empty());
+
+        // Custom remote HTTPS profile also skips fetch_models when online_models = false.
+        let mut custom_remote = Profile::from_preset("p-custom-remote", "custom");
+        custom_remote.base_url = "https://nonexistent.invalid/v1".into();
+        custom_remote.model = "custom-model".into();
+        let res = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                custom_remote,
+                Some("test-key".into()),
+                false,
+                false,
+                false,
+                CancellationToken::new(),
+            ))
+            .unwrap();
+        assert!(res.online_models_skipped);
+        assert!(res.models.is_empty());
+
+        // Local loopback URL still fetches models even when online_models = false, returning >8 models.
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let items: Vec<String> = (1..=12)
+                    .map(|i| format!(r#"{{"id":"model-{i:02}"}}"#))
+                    .collect();
+                let body = format!(r#"{{"data":[{}]}}"#, items.join(","));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let mut local_profile = Profile::from_preset("p-local", "custom");
+        local_profile.base_url = format!("http://{addr}/v1");
+        local_profile.model = "model-01".into();
+        let local_res = rt
+            .block_on(test_connection(
+                backend,
+                local_profile,
+                None,
+                false,
+                false,
+                false,
+                CancellationToken::new(),
+            ))
+            .unwrap();
+        server.join().unwrap();
+        assert!(!local_res.online_models_skipped);
+        assert_eq!(local_res.models.len(), 12);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

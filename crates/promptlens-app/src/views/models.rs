@@ -16,7 +16,7 @@ use promptlens_core::presets::{
     DEFAULT_MAX_TOKENS, KeySource, MAX_MAX_TOKENS, MIN_MAX_TOKENS, Profile, ProviderKind,
     effective_base_url, effective_model, preset_or_custom,
 };
-use promptlens_core::providers::is_local_url;
+use promptlens_core::providers::{ModelInfo, is_local_url};
 use promptlens_core::storage::new_id;
 
 /// Provedores oferecidos no modal (ordem do Stitch + os que o núcleo já suporta).
@@ -224,6 +224,92 @@ fn cli_section(
                         }),
                 ),
         )
+}
+
+/// Limite de linhas renderizadas por frame no seletor inline de modelos.
+pub const MODEL_PICKER_MAX_VISIBLE: usize = 50;
+
+/// Resultado filtrado e ranqueado do seletor inline de modelos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankedModels<'a> {
+    pub visible: Vec<&'a ModelInfo>,
+    pub matched_count: usize,
+    pub total_count: usize,
+    pub remaining_count: usize,
+}
+
+/// Filtra `models` por substring case-insensitive em `id` ou `name` e ranqueia colocando:
+/// 1) modelo ativo (`active_model`),
+/// 2) padrão do preset (`preset_default`),
+/// 3) correspondências por prefixo (quando há busca),
+/// 4) correspondências por substring em ordem alfabética.
+///
+/// Limita as linhas visíveis a `MODEL_PICKER_MAX_VISIBLE` para manter a UI leve.
+pub fn filter_and_rank_models<'a>(
+    models: &'a [ModelInfo],
+    query: &str,
+    active_model: &str,
+    preset_default: &str,
+) -> RankedModels<'a> {
+    let total_count = models.len();
+    let q = query.trim().to_lowercase();
+    let active = active_model.trim();
+    let default_id = preset_default.trim();
+
+    let mut ranked: Vec<(u8, String, &'a ModelInfo)> = models
+        .iter()
+        .filter_map(|m| {
+            let id_lower = m.id.to_lowercase();
+            let name_lower = m.name.to_lowercase();
+            if !q.is_empty() && !id_lower.contains(&q) && !name_lower.contains(&q) {
+                return None;
+            }
+            let tier = if !active.is_empty() && m.id == active {
+                0
+            } else if !default_id.is_empty() && m.id == default_id {
+                1
+            } else if !q.is_empty() && (id_lower.starts_with(&q) || name_lower.starts_with(&q)) {
+                2
+            } else {
+                3
+            };
+            Some((tier, id_lower, m))
+        })
+        .collect();
+
+    let matched_count = ranked.len();
+    let cmp_key = |a: &(u8, String, &ModelInfo), b: &(u8, String, &ModelInfo)| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    };
+    if ranked.len() > MODEL_PICKER_MAX_VISIBLE {
+        ranked.select_nth_unstable_by(MODEL_PICKER_MAX_VISIBLE, cmp_key);
+        ranked.truncate(MODEL_PICKER_MAX_VISIBLE);
+    }
+    ranked.sort_by(cmp_key);
+
+    let visible: Vec<&'a ModelInfo> = ranked.into_iter().map(|(_, _, m)| m).collect();
+    let remaining_count = matched_count.saturating_sub(visible.len());
+    RankedModels {
+        visible,
+        matched_count,
+        total_count,
+        remaining_count,
+    }
+}
+
+/// Move o índice destacado no seletor inline de modelos com wrap-around.
+pub fn step_model_highlight(current: usize, len: usize, down: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let idx = current.min(len - 1);
+    if down {
+        (idx + 1) % len
+    } else {
+        (idx + len - 1) % len
+    }
 }
 
 /// Modelos sugeridos por CLI de assinatura (chips); o campo livre fica em "Outro…" (Editar).
@@ -932,15 +1018,28 @@ impl PromptLens {
         };
         let kind = preset_or_custom(&preset).provider;
         let preset_id = preset.clone();
+        let effective_url = if url.trim().is_empty() {
+            preset_or_custom(&preset).base_url.to_string()
+        } else {
+            url.clone()
+        };
+        let target_is_local = is_local_url(&effective_url);
         self.st.update(cx, |s, cx| {
             s.cancel_draft_test();
+            let cached = if kind != ProviderKind::Cli && (s.prefs.online_models || target_is_local)
+            {
+                s.cached_models(&preset, &url)
+            } else {
+                Vec::new()
+            };
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
                 original_preset: editing.as_ref().map(|p| p.preset.clone()),
                 preset,
                 effort,
                 conn: None,
-                models: Vec::new(),
+                models: cached,
+                model_highlight: 0,
                 url_error: None,
                 key_error: None,
                 model_error: None,
@@ -960,6 +1059,9 @@ impl PromptLens {
         self.inp
             .prov_model
             .update(cx, |i, cx| i.set_value(model, window, cx));
+        self.inp
+            .prov_model_search
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.inp
             .prov_url
             .update(cx, |i, cx| i.set_value(url, window, cx));
@@ -1032,13 +1134,27 @@ impl PromptLens {
             return;
         };
         let id = preset_id.to_string();
+        let next_preset = preset_or_custom(&id);
+        let next_effective_url = if reset.url.trim().is_empty() {
+            next_preset.base_url
+        } else {
+            reset.url.as_str()
+        };
+        let next_is_local = is_local_url(next_effective_url);
+        let next_is_cli = next_preset.provider == ProviderKind::Cli;
         self.st.update(cx, |s, cx| {
             s.cancel_draft_test();
+            let cached = if !next_is_cli && (s.prefs.online_models || next_is_local) {
+                s.cached_models(&id, &reset.url)
+            } else {
+                Vec::new()
+            };
             if let Some(d) = &mut s.draft {
                 d.preset = id;
                 d.effort = None;
                 d.conn = None;
-                d.models.clear();
+                d.models = cached;
+                d.model_highlight = 0;
                 d.url_error = None;
                 d.key_error = None;
                 d.model_error = None;
@@ -1065,6 +1181,9 @@ impl PromptLens {
         self.inp
             .prov_model
             .update(cx, |i, cx| i.set_value(reset.model, window, cx));
+        self.inp
+            .prov_model_search
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.inp
             .prov_url
             .update(cx, |i, cx| i.set_value(reset.url, window, cx));
@@ -1262,22 +1381,55 @@ pub fn provider_modal(
                 })
             }));
 
+    let current_model = this.inp.prov_model.read(cx).value().trim().to_string();
+    let current_url = this.inp.prov_url.read(cx).value().trim().to_string();
+    let effective_url = if current_url.is_empty() {
+        preset.base_url.to_string()
+    } else {
+        current_url
+    };
+    let target_is_local = is_local_url(&effective_url);
+    let online_models_disabled_for_target = !is_cli && !s.prefs.online_models && !target_is_local;
+    let has_live_models = !is_cli && !draft.models.is_empty();
+    let model_search_query = this.inp.prov_model_search.read(cx).value().to_string();
+    let ranked_models = if has_live_models {
+        Some(filter_and_rank_models(
+            &draft.models,
+            &model_search_query,
+            &current_model,
+            preset.model,
+        ))
+    } else {
+        None
+    };
+    let visible_model_ids: Vec<String> = ranked_models
+        .as_ref()
+        .map(|r| r.visible.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default();
+    let highlighted_idx = if visible_model_ids.is_empty() {
+        0
+    } else {
+        draft.model_highlight.min(visible_model_ids.len() - 1)
+    };
+
     let suggestions: Vec<String> = if is_cli {
         suggested_models(preset.id)
             .iter()
             .map(|m| (*m).to_string())
             .collect()
-    } else if draft.models.is_empty() {
+    } else if !has_live_models {
         vec![preset.model.to_string()]
             .into_iter()
             .filter(|m| !m.is_empty())
             .collect()
     } else {
-        draft.models.iter().map(|m| m.id.clone()).collect()
+        Vec::new()
     };
     let suggest_handles: Vec<FocusHandle> = (0..suggestions.len())
         .map(|i| this.focus.get(format!("modal-suggest:{i}"), cx))
         .collect();
+    let model_search_focus = this.inp.prov_model_search.read(cx).focus_handle(cx);
+    let picker_list_focus = this.focus.get_non_tab("modal-model-picker-list", cx);
     let testing = matches!(draft.conn, Some(Conn::Testing));
     let test_focus = this.focus.get("modal-test", cx);
     let cancel_focus = this.focus.get("modal-cancel", cx);
@@ -1324,7 +1476,11 @@ pub fn provider_modal(
     }
     input_handles.push(model_focus.clone());
     tab_order.push(model_focus);
-    tab_order.extend(suggest_handles.iter().cloned());
+    if has_live_models {
+        tab_order.push(model_search_focus.clone());
+    } else {
+        tab_order.extend(suggest_handles.iter().cloned());
+    }
     input_handles.push(max_tokens_focus.clone());
     tab_order.push(max_tokens_focus);
     tab_order.extend(max_tokens_preset_handles.iter().cloned());
@@ -1501,9 +1657,215 @@ pub fn provider_modal(
                 .when_some(draft.model_error, |d, key| {
                     d.child(ui.field_error(ui.l.t(key)))
                 })
-                .when(!suggestions.is_empty(), |d| {
-                    let current_model = this.inp.prov_model.read(cx).value().trim().to_string();
-                    let has_live_models = !is_cli && !draft.models.is_empty();
+                .when_some(ranked_models, |d, ranked| {
+                    let count_label = ui.l.f(
+                        "ui.model_picker_count",
+                        &[
+                            ("shown", &ranked.matched_count.to_string()),
+                            ("total", &ranked.total_count.to_string()),
+                        ],
+                    );
+                    let caption_key = if target_is_local {
+                        "ui.live_models_local"
+                    } else {
+                        "ui.live_models_from_provider"
+                    };
+                    let default_badge = ui.l.t("ui.model_badge_default");
+                    let rows: Vec<AnyElement> = if ranked.visible.is_empty() {
+                        vec![
+                            div()
+                                .px(px(10.))
+                                .py(px(12.))
+                                .child(
+                                    ui.micro(ui.l.t("ui.model_picker_no_matches"))
+                                        .text_color(p.muted()),
+                                )
+                                .into_any_element(),
+                        ]
+                    } else {
+                        let mut items: Vec<AnyElement> = ranked
+                            .visible
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, m)| {
+                                let value = m.id.clone();
+                                let active = !current_model.is_empty() && current_model == m.id;
+                                let highlighted = idx == highlighted_idx;
+                                let is_default = !preset.model.is_empty() && m.id == preset.model;
+                                let show_name = !m.name.is_empty() && m.name != m.id;
+                                div()
+                                    .id(("modal-model-row", idx))
+                                    .w_full()
+                                    .min_h(px(30.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .cursor_pointer()
+                                    .when(idx > 0, |r| r.border_t_1().border_color(p.border()))
+                                    .when(active, |r| {
+                                        r.bg(p.primary_tint())
+                                            .border_l_2()
+                                            .border_color(p.primary())
+                                    })
+                                    .when(!active && highlighted, |r| {
+                                        r.bg(p.hover())
+                                            .border_l_2()
+                                            .border_color(p.border_control())
+                                    })
+                                    .when(!active && !highlighted, |r| r.hover(|r| r.bg(p.hover())))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                ui.mono(m.id.clone(), TEXT_SMALL)
+                                                    .text_color(if active {
+                                                        p.primary()
+                                                    } else {
+                                                        p.text()
+                                                    })
+                                                    .truncate(),
+                                            )
+                                            .when(show_name, |r| {
+                                                r.child(
+                                                    ui.micro(m.name.clone())
+                                                        .text_color(p.muted())
+                                                        .truncate(),
+                                                )
+                                            }),
+                                    )
+                                    .when(is_default, |r| {
+                                        r.child(
+                                            div()
+                                                .flex_none()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(RADIUS_SM))
+                                                .bg(p.primary_tint())
+                                                .border_1()
+                                                .border_color(p.primary())
+                                                .child(
+                                                    ui.micro(default_badge.clone())
+                                                        .text_color(p.primary()),
+                                                ),
+                                        )
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            let value = value.clone();
+                                            this.inp
+                                                .prov_model
+                                                .update(cx, |i, cx| i.set_value(value, window, cx));
+                                            this.st.update(cx, |s, cx| {
+                                                if let Some(d) = &mut s.draft {
+                                                    d.model_highlight = idx;
+                                                    d.model_error = None;
+                                                }
+                                                cx.notify();
+                                            });
+                                        }),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect();
+                        if ranked.remaining_count > 0 {
+                            items.push(
+                                div()
+                                    .px(px(10.))
+                                    .py(px(6.))
+                                    .border_t_1()
+                                    .border_color(p.border())
+                                    .child(
+                                        ui.micro(ui.l.f(
+                                            "ui.model_picker_more",
+                                            &[("count", &ranked.remaining_count.to_string())],
+                                        ))
+                                        .text_color(p.muted()),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                        items
+                    };
+                    d.child(
+                        div()
+                            .mt(px(8.))
+                            .h(px(180.))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.border())
+                            .bg(p.surface())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h(px(32.))
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .border_b_1()
+                                    .border_color(p.border())
+                                    .bg(p.card())
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(ui.micro("⌕").text_color(p.muted()))
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&this.inp.prov_model_search)
+                                                        .appearance(false)
+                                                        .bordered(false),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        ui.mono(count_label, TEXT_MICRO)
+                                            .text_color(p.muted())
+                                            .flex_none(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-model-picker-list")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_focus(&picker_list_focus)
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows),
+                            )
+                            .child(
+                                div()
+                                    .h(px(24.))
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .border_t_1()
+                                    .border_color(p.border())
+                                    .bg(p.card())
+                                    .flex()
+                                    .items_center()
+                                    .child(ui.micro(ui.l.t(caption_key)).text_color(p.muted())),
+                            ),
+                    )
+                })
+                .when(!has_live_models && !suggestions.is_empty(), |d| {
                     d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
                         suggestions.into_iter().enumerate().map(|(i, m)| {
                             let value = m.clone();
@@ -1533,13 +1895,13 @@ pub fn provider_modal(
                                 })
                         }),
                     ))
-                    .when(has_live_models, |d| {
-                        d.child(
-                            ui.micro(ui.l.t("ui.live_models_from_provider"))
-                                .text_color(p.muted())
-                                .pt(px(4.)),
-                        )
-                    })
+                })
+                .when(online_models_disabled_for_target, |d| {
+                    d.child(
+                        ui.micro(ui.l.t("ui.online_models_disabled_notice"))
+                            .text_color(p.muted())
+                            .pt(px(6.)),
+                    )
                 }),
         )
         .child(
@@ -1608,6 +1970,20 @@ pub fn provider_modal(
                                 &[("ms", &ms.to_string()), ("count", &count.to_string())],
                             ))
                             .text_color(p.success()),
+                        )
+                        .into_any_element(),
+                ),
+                (Some(Conn::OnlineModelsDisabled), _) => Some(
+                    div()
+                        .id("modal-conn-status")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(div().size(px(6.)).rounded(px(9999.)).bg(p.warning()))
+                        .child(
+                            ui.micro(ui.l.t("ui.conn_online_models_disabled"))
+                                .text_color(p.warning()),
                         )
                         .into_any_element(),
                 ),
@@ -1690,10 +2066,44 @@ pub fn provider_modal(
                 let no_mods = !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.platform;
+                let picker_focused = has_live_models
+                    && (model_search_focus.is_focused(window)
+                        || picker_list_focus.is_focused(window));
                 match event.keystroke.key.as_str() {
                     "tab" if no_mods => {
                         cx.stop_propagation();
                         trap_modal_tab(&tab_order, event.keystroke.modifiers.shift, window, cx);
+                    }
+                    "down" | "up"
+                        if no_mods
+                            && !event.keystroke.modifiers.shift
+                            && picker_focused
+                            && !visible_model_ids.is_empty() =>
+                    {
+                        let down = event.keystroke.key.as_str() == "down";
+                        let len = visible_model_ids.len();
+                        cx.stop_propagation();
+                        this.st.update(cx, |s, cx| {
+                            if let Some(d) = &mut s.draft {
+                                d.model_highlight =
+                                    step_model_highlight(d.model_highlight, len, down);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    "enter" if no_mods && !event.keystroke.modifiers.shift && picker_focused => {
+                        cx.stop_propagation();
+                        if let Some(model_id) = visible_model_ids.get(highlighted_idx).cloned() {
+                            this.inp
+                                .prov_model
+                                .update(cx, |i, cx| i.set_value(model_id, window, cx));
+                            this.st.update(cx, |s, cx| {
+                                if let Some(d) = &mut s.draft {
+                                    d.model_error = None;
+                                }
+                                cx.notify();
+                            });
+                        }
                     }
                     "enter"
                         if no_mods
@@ -2001,6 +2411,7 @@ mod tests {
             effort: None,
             conn: None,
             models: Vec::new(),
+            model_highlight: 0,
             url_error: None,
             key_error: None,
             model_error: None,
@@ -2045,5 +2456,91 @@ mod tests {
         assert_eq!(parse_max_tokens("999999"), Ok(MAX_MAX_TOKENS));
         assert_eq!(parse_max_tokens("abc"), Err("ui.max_tokens_invalid"));
         assert_eq!(parse_max_tokens("-500"), Err("ui.max_tokens_invalid"));
+    }
+
+    #[test]
+    fn filter_and_rank_models_prioritizes_active_default_prefix_then_substring() {
+        let models = vec![
+            ModelInfo {
+                id: "anthropic/gpt-4.1-proxy".into(),
+                name: "Proxy GPT".into(),
+            },
+            ModelInfo {
+                id: "gpt-4.1".into(),
+                name: "GPT 4.1".into(),
+            },
+            ModelInfo {
+                id: "gpt-4.1-mini".into(),
+                name: "GPT 4.1 Mini".into(),
+            },
+            ModelInfo {
+                id: "gpt-4.1-nano".into(),
+                name: "GPT 4.1 Nano".into(),
+            },
+            ModelInfo {
+                id: "gpt-4o".into(),
+                name: "GPT 4o".into(),
+            },
+            ModelInfo {
+                id: "o3-mini".into(),
+                name: "Reasoning Mini".into(),
+            },
+        ];
+
+        // Active value first, preset default second, prefix matches next (alphabetical), then substring.
+        let ranked = filter_and_rank_models(&models, "GPT-4.1", "gpt-4.1-nano", "gpt-4.1-mini");
+        let ids: Vec<&str> = ranked.visible.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "gpt-4.1-nano",
+                "gpt-4.1-mini",
+                "gpt-4.1",
+                "anthropic/gpt-4.1-proxy",
+            ]
+        );
+        assert_eq!(ranked.matched_count, 4);
+        assert_eq!(ranked.total_count, 6);
+        assert_eq!(ranked.remaining_count, 0);
+
+        // Case-insensitive match against ModelInfo.name as well as id.
+        let by_name = filter_and_rank_models(&models, "reasoning", "", "gpt-4.1-mini");
+        assert_eq!(by_name.visible.len(), 1);
+        assert_eq!(by_name.visible[0].id, "o3-mini");
+
+        // Empty query still places active and preset default at the top.
+        let empty = filter_and_rank_models(&models, "", "gpt-4o", "gpt-4.1-mini");
+        assert_eq!(empty.visible[0].id, "gpt-4o");
+        assert_eq!(empty.visible[1].id, "gpt-4.1-mini");
+        assert_eq!(empty.matched_count, 6);
+    }
+
+    #[test]
+    fn filter_and_rank_models_caps_visible_rows_at_max_visible() {
+        let models: Vec<ModelInfo> = (0..120)
+            .map(|i| ModelInfo {
+                id: format!("openai/model-{i:03}"),
+                name: format!("Model {i:03}"),
+            })
+            .collect();
+
+        let ranked =
+            filter_and_rank_models(&models, "model-", "openai/model-099", "openai/model-050");
+        assert_eq!(ranked.visible.len(), MODEL_PICKER_MAX_VISIBLE);
+        assert_eq!(ranked.matched_count, 120);
+        assert_eq!(ranked.total_count, 120);
+        assert_eq!(ranked.remaining_count, 120 - MODEL_PICKER_MAX_VISIBLE);
+        assert_eq!(ranked.visible[0].id, "openai/model-099");
+        assert_eq!(ranked.visible[1].id, "openai/model-050");
+    }
+
+    #[test]
+    fn step_model_highlight_wraps_both_directions() {
+        assert_eq!(step_model_highlight(0, 0, true), 0);
+        assert_eq!(step_model_highlight(0, 3, true), 1);
+        assert_eq!(step_model_highlight(2, 3, true), 0);
+        assert_eq!(step_model_highlight(0, 3, false), 2);
+        assert_eq!(step_model_highlight(2, 3, false), 1);
+        assert_eq!(step_model_highlight(10, 3, true), 0);
     }
 }
