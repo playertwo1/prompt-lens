@@ -532,6 +532,8 @@ struct TrigramIndex {
     docs: HashMap<u32, DocEntry>,
     postings: HashMap<u64, Vec<u32>, FastU64BuildHasher>,
     approx_bytes: usize,
+    last_git_fingerprint: Option<git::GitStateFingerprint>,
+    last_dirty_paths: HashSet<String>,
 }
 
 fn pack_trigram(a: char, b: char, c: char) -> u64 {
@@ -687,6 +689,13 @@ type ReaderCacheMap = HashMap<(PathBuf, Option<PathBuf>), (Instant, Arc<files::R
 struct RelevantStats {
     disk_reads: AtomicUsize,
     redactions: AtomicUsize,
+    stat_calls: AtomicUsize,
+}
+
+struct GitSyncHint {
+    fingerprint: git::GitStateFingerprint,
+    dirty_paths: HashSet<String>,
+    untracked_dir_prefixes: Vec<String>,
 }
 
 struct RelevantCaches {
@@ -1015,6 +1024,7 @@ impl ContextEngine {
                     items.extend(specs);
                 }
                 let mut changed: HashSet<String> = HashSet::new();
+                let mut git_sync_base: Option<(git::GitStateFingerprint, HashSet<String>)> = None;
                 if is_git && opts.allow_git {
                     let (status, log, raw_diff) = match prefetched_git.take() {
                         Some(pg) => (pg.status, pg.log, pg.raw_diff),
@@ -1044,7 +1054,12 @@ impl ContextEngine {
                     )?;
 
                     if let Some(status) = status {
-                        changed.extend(status.changed);
+                        changed.extend(status.changed.iter().cloned());
+                        if let Some(fp) = git::GitStateFingerprint::capture(root) {
+                            let mut dirty_paths = status.changed;
+                            dirty_paths.extend(status.tracked_changed);
+                            git_sync_base = Some((fp, dirty_paths));
+                        }
                         let (text, m, entries) = if opts.mask_secrets {
                             let r = redact_secrets_with_entries(&status.text);
                             (r.text, r.count, r.entries)
@@ -1086,7 +1101,28 @@ impl ContextEngine {
                     #[cfg(test)]
                     stats: Arc::clone(&self.stats),
                 };
-                let (picked, m) = relevant_files(root, st, &caches, req, level, &changed, cancel)?;
+                let git_sync = git_sync_base.map(|(fingerprint, dirty_paths)| {
+                    let untracked_dir_prefixes = dirty_paths
+                        .iter()
+                        .filter(|p| p.ends_with('/'))
+                        .cloned()
+                        .collect();
+                    GitSyncHint {
+                        fingerprint,
+                        dirty_paths,
+                        untracked_dir_prefixes,
+                    }
+                });
+                let (picked, m) = relevant_files(
+                    root,
+                    st,
+                    &caches,
+                    req,
+                    level,
+                    &changed,
+                    git_sync.as_ref(),
+                    cancel,
+                )?;
                 masked += m;
                 let picked_paths: Vec<String> = picked
                     .iter()
@@ -1292,6 +1328,10 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
 /// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
 /// trigramas, checagem de metadados sem lock exclusivo, cache LRU de conteúdo/redação
 /// validado por `FileStamp` e redação paralela limitada.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper passing precomputed static state, caches, and optional Git sync hint"
+)]
 fn relevant_files(
     root: &Path,
     st: &Static,
@@ -1299,6 +1339,7 @@ fn relevant_files(
     req: &Request,
     level: Level,
     changed: &HashSet<String>,
+    git_sync: Option<&GitSyncHint>,
     cancel: &CancellationToken,
 ) -> Result<(Vec<Item>, usize), Cancelled> {
     let cap_n = level.relevant_files();
@@ -1345,15 +1386,22 @@ fn relevant_files(
             .min(8);
 
         // 1. Snapshot rápido dos FileStamps conhecidos sob read lock, liberado antes de qualquer I/O.
-        let (stale, known_stamps): (Vec<String>, Vec<Option<FileStamp>>) = {
+        let (
+            stale,
+            known_stamps,
+            use_fast_path,
+            prev_dirty,
+            prev_dirty_prefixes,
+            git_state_changed,
+        ) = {
             let idx = caches.index.read().unwrap_or_else(|e| e.into_inner());
-            let stale = idx
+            let stale: Vec<String> = idx
                 .path_to_id
                 .keys()
                 .filter(|p| !pool_pos.contains_key(p.as_str()))
                 .cloned()
                 .collect();
-            let known = pool
+            let known: Vec<Option<FileStamp>> = pool
                 .iter()
                 .map(|path| {
                     idx.path_to_id
@@ -1362,73 +1410,214 @@ fn relevant_files(
                         .map(|d| d.stamp)
                 })
                 .collect();
-            (stale, known)
-        };
-
-        // 2. Verifica `symlink_metadata` fora de qualquer lock (em paralelo quando pool >= 64).
-        type MetaBatch = (
-            Vec<Option<FileStamp>>,
-            Vec<Option<(FileStamp, std::fs::Metadata)>>,
-            Vec<String>,
-            Vec<(String, FileStamp, std::fs::Metadata)>,
-        );
-        let stat_chunk =
-            |paths: &[String], known: &[Option<FileStamp>]| -> Result<MetaBatch, Cancelled> {
-                let mut stamps = Vec::with_capacity(paths.len());
-                let mut metas = Vec::with_capacity(paths.len());
-                let mut missing = Vec::new();
-                let mut dirty = Vec::new();
-                for (path, &known_stamp) in paths.iter().zip(known.iter()) {
-                    cancel.check()?;
-                    let full = root.join(path);
-                    let Ok(meta) = std::fs::symlink_metadata(&full) else {
-                        stamps.push(None);
-                        metas.push(None);
-                        if known_stamp.is_some() {
-                            missing.push(path.clone());
-                        }
-                        continue;
-                    };
-                    let stamp = file_stamp_from_meta(&meta);
-                    stamps.push(Some(stamp));
-                    let unchanged = !stamp.is_symlink && known_stamp == Some(stamp);
-                    if !unchanged {
-                        dirty.push((path.clone(), stamp, meta));
-                        metas.push(None);
+            let (use_fast_path, prev_dirty, prev_dirty_prefixes, git_state_changed) = match git_sync
+            {
+                Some(hint) => {
+                    let fp_matches = idx.last_git_fingerprint.as_ref() == Some(&hint.fingerprint);
+                    let dirty_matches = idx.last_dirty_paths == hint.dirty_paths;
+                    let prev_dirty = if fp_matches {
+                        idx.last_dirty_paths.clone()
                     } else {
-                        metas.push(Some((stamp, meta)));
-                    }
+                        HashSet::new()
+                    };
+                    let prev_prefixes: Vec<String> = prev_dirty
+                        .iter()
+                        .filter(|p| p.ends_with('/'))
+                        .cloned()
+                        .collect();
+                    (
+                        fp_matches,
+                        prev_dirty,
+                        prev_prefixes,
+                        !fp_matches || !dirty_matches,
+                    )
                 }
-                Ok((stamps, metas, missing, dirty))
+                None => {
+                    let state_changed =
+                        idx.last_git_fingerprint.is_some() || !idx.last_dirty_paths.is_empty();
+                    (false, HashSet::new(), Vec::new(), state_changed)
+                }
             };
-
-        let meta_batches = if pool.len() < 64 || threads < 2 {
-            vec![stat_chunk(&pool, &known_stamps)]
-        } else {
-            let chunk_size = pool.len().div_ceil(threads);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = pool
-                    .chunks(chunk_size)
-                    .zip(known_stamps.chunks(chunk_size))
-                    .map(|(p_part, k_part)| scope.spawn(|| stat_chunk(p_part, k_part)))
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().unwrap_or(Err(Cancelled)))
-                    .collect()
-            })
+            (
+                stale,
+                known,
+                use_fast_path,
+                prev_dirty,
+                prev_dirty_prefixes,
+                git_state_changed,
+            )
         };
 
+        // 2. Verifica `symlink_metadata` fora de qualquer lock.
+        // Em repositórios Git a quente com fingerprint estável, faz stat apenas de caminhos
+        // sujos (atuais ou da coleta anterior), prefixos de pastas não rastreadas, symlinks ou
+        // ainda não indexados; caminhos limpos reaproveitam o `known_stamp`.
+        cancel.check()?;
         let mut missing: Vec<String> = Vec::new();
         let mut dirty: Vec<(String, FileStamp, std::fs::Metadata)> = Vec::new();
-        pool_stamps.reserve(pool.len());
-        pool_meta.reserve(pool.len());
-        for batch in meta_batches {
-            let (stamps, metas, m, d) = batch?;
-            pool_stamps.extend(stamps);
-            pool_meta.extend(metas);
-            missing.extend(m);
-            dirty.extend(d);
+
+        if use_fast_path && let Some(hint) = git_sync {
+            let has_cur_dirty = !hint.dirty_paths.is_empty();
+            let has_prev_dirty = !prev_dirty.is_empty();
+            let has_cur_prefixes = !hint.untracked_dir_prefixes.is_empty();
+            let has_prev_prefixes = !prev_dirty_prefixes.is_empty();
+
+            let mut to_stat: Vec<usize> = Vec::new();
+            for (i, (path, &known_stamp)) in pool.iter().zip(known_stamps.iter()).enumerate() {
+                let needs_stat = known_stamp.is_none()
+                    || known_stamp.is_some_and(|s| s.is_symlink)
+                    || (has_cur_dirty && hint.dirty_paths.contains(path))
+                    || (has_prev_dirty && prev_dirty.contains(path))
+                    || (has_cur_prefixes
+                        && hint
+                            .untracked_dir_prefixes
+                            .iter()
+                            .any(|prefix| path.starts_with(prefix)))
+                    || (has_prev_prefixes
+                        && prev_dirty_prefixes
+                            .iter()
+                            .any(|prefix| path.starts_with(prefix)));
+                if needs_stat {
+                    to_stat.push(i);
+                }
+            }
+
+            pool_stamps = known_stamps;
+            pool_meta = vec![None; pool.len()];
+
+            if !to_stat.is_empty() {
+                type IndexedMetaResult = (
+                    usize,
+                    Option<FileStamp>,
+                    Option<(FileStamp, std::fs::Metadata)>,
+                    bool,
+                    Option<(String, FileStamp, std::fs::Metadata)>,
+                );
+                let stat_indices =
+                    |indices: &[usize]| -> Result<Vec<IndexedMetaResult>, Cancelled> {
+                        let mut out = Vec::with_capacity(indices.len());
+                        for &i in indices {
+                            cancel.check()?;
+                            let path = &pool[i];
+                            let known_stamp = pool_stamps[i];
+                            let full = root.join(path);
+                            #[cfg(test)]
+                            caches.stats.stat_calls.fetch_add(1, Ordering::Relaxed);
+                            let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                                out.push((i, None, None, known_stamp.is_some(), None));
+                                continue;
+                            };
+                            let stamp = file_stamp_from_meta(&meta);
+                            let unchanged = !stamp.is_symlink && known_stamp == Some(stamp);
+                            if !unchanged {
+                                out.push((
+                                    i,
+                                    Some(stamp),
+                                    None,
+                                    false,
+                                    Some((path.clone(), stamp, meta)),
+                                ));
+                            } else {
+                                out.push((i, Some(stamp), Some((stamp, meta)), false, None));
+                            }
+                        }
+                        Ok(out)
+                    };
+
+                let batches = if to_stat.len() < 64 || threads < 2 {
+                    vec![stat_indices(&to_stat)]
+                } else {
+                    let chunk_size = to_stat.len().div_ceil(threads);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = to_stat
+                            .chunks(chunk_size)
+                            .map(|part| scope.spawn(|| stat_indices(part)))
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                            .collect()
+                    })
+                };
+
+                for batch in batches {
+                    for (i, stamp, meta_entry, is_missing, dirty_entry) in batch? {
+                        pool_stamps[i] = stamp;
+                        pool_meta[i] = meta_entry;
+                        if is_missing {
+                            missing.push(pool[i].clone());
+                        }
+                        if let Some(d) = dirty_entry {
+                            dirty.push(d);
+                        }
+                    }
+                }
+            }
+        } else {
+            type MetaBatch = (
+                Vec<Option<FileStamp>>,
+                Vec<Option<(FileStamp, std::fs::Metadata)>>,
+                Vec<String>,
+                Vec<(String, FileStamp, std::fs::Metadata)>,
+            );
+            let stat_chunk =
+                |paths: &[String], known: &[Option<FileStamp>]| -> Result<MetaBatch, Cancelled> {
+                    let mut stamps = Vec::with_capacity(paths.len());
+                    let mut metas = Vec::with_capacity(paths.len());
+                    let mut missing = Vec::new();
+                    let mut dirty = Vec::new();
+                    for (path, &known_stamp) in paths.iter().zip(known.iter()) {
+                        cancel.check()?;
+                        let full = root.join(path);
+                        #[cfg(test)]
+                        caches.stats.stat_calls.fetch_add(1, Ordering::Relaxed);
+                        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                            stamps.push(None);
+                            metas.push(None);
+                            if known_stamp.is_some() {
+                                missing.push(path.clone());
+                            }
+                            continue;
+                        };
+                        let stamp = file_stamp_from_meta(&meta);
+                        stamps.push(Some(stamp));
+                        let unchanged = !stamp.is_symlink && known_stamp == Some(stamp);
+                        if !unchanged {
+                            dirty.push((path.clone(), stamp, meta));
+                            metas.push(None);
+                        } else {
+                            metas.push(Some((stamp, meta)));
+                        }
+                    }
+                    Ok((stamps, metas, missing, dirty))
+                };
+
+            let meta_batches = if pool.len() < 64 || threads < 2 {
+                vec![stat_chunk(&pool, &known_stamps)]
+            } else {
+                let chunk_size = pool.len().div_ceil(threads);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = pool
+                        .chunks(chunk_size)
+                        .zip(known_stamps.chunks(chunk_size))
+                        .map(|(p_part, k_part)| scope.spawn(|| stat_chunk(p_part, k_part)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                        .collect()
+                })
+            };
+
+            pool_stamps.reserve(pool.len());
+            pool_meta.reserve(pool.len());
+            for batch in meta_batches {
+                let (stamps, metas, m, d) = batch?;
+                pool_stamps.extend(stamps);
+                pool_meta.extend(metas);
+                missing.extend(m);
+                dirty.extend(d);
+            }
         }
 
         // 3. Lê e extrai trigramas dos arquivos alterados em paralelo fora do lock.
@@ -1474,8 +1663,8 @@ fn relevant_files(
             }
         };
 
-        // 4. Só adquire write lock em TrigramIndex se houver remoção ou atualização.
-        if !stale.is_empty() || !missing.is_empty() || !dirty.is_empty() {
+        // 4. Só adquire write lock em TrigramIndex se houver remoção, atualização ou mudança de estado Git.
+        if !stale.is_empty() || !missing.is_empty() || !dirty.is_empty() || git_state_changed {
             let mut decoded: IndexedChunk = Vec::with_capacity(dirty.len());
             for batch in dirty_batches {
                 decoded.extend(batch?);
@@ -1504,8 +1693,18 @@ fn relevant_files(
                         }
                     }
                 }
+                match git_sync {
+                    Some(hint) => {
+                        idx.last_git_fingerprint = Some(hint.fingerprint.clone());
+                        idx.last_dirty_paths = hint.dirty_paths.clone();
+                    }
+                    None => {
+                        idx.last_git_fingerprint = None;
+                        idx.last_dirty_paths.clear();
+                    }
+                }
             }
-            {
+            if !stale.is_empty() || !missing.is_empty() || !content_updates.is_empty() {
                 let mut cc = caches.contents.lock().unwrap_or_else(|e| e.into_inner());
                 for p in &stale {
                     cc.remove_path(p);
