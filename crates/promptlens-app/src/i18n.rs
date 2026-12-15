@@ -318,7 +318,19 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.copy_error", "Copiar erro", "Copy error"),
     ("ui.switch_model", "Trocar modelo", "Switch model"),
-    ("ui.switch_model_title", "Selecionar modelo", "Select model"),
+    (
+        "ui.switch_model_title",
+        "Selecionar modelo ativo",
+        "Select active model",
+    ),
+    (
+        "ui.switch_model_subtitle",
+        "Atualiza próxima execução · Shift+Enter executa agora",
+        "Updates next run · Shift+Enter to run now",
+    ),
+    ("ui.back", "Voltar", "Back"),
+    ("ui.back_to_input", "Voltar ao prompt", "Back to input"),
+    ("ui.compare_short", "Comparar", "Compare"),
     ("ui.model_ready", "Pronto", "Ready"),
     ("ui.model_offline", "Offline", "Offline"),
     ("ui.dismiss_error", "Dispensar", "Dismiss"),
@@ -1463,6 +1475,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Profiles => pick(lang, "perfis de modelos", "model profiles"),
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
+        SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
     }
 }
 
@@ -2315,6 +2328,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Profiles),
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
+            StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
             StorageError::UnsupportedSyncVersion(99),

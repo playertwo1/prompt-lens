@@ -12,8 +12,7 @@
 
 use super::{
     ProjectFilters, Result, SecretGuardTarget, Storage, StorageError, SyncScope, now_ms,
-    read_json_optional,
-    write_json_atomic,
+    read_json_optional, write_json_atomic,
 };
 use crate::context::secrets::contains_secret;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};

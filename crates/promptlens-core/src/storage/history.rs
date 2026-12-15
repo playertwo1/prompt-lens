@@ -872,7 +872,10 @@ mod tests {
             4
         );
         assert_eq!(h.count().unwrap(), 1);
-        assert_eq!(ids(&h.search_summaries(&Query::default()).unwrap()), [newer]);
+        assert_eq!(
+            ids(&h.search_summaries(&Query::default()).unwrap()),
+            [newer]
+        );
         assert_eq!(
             ids(&h
                 .search_summaries(&Query {
