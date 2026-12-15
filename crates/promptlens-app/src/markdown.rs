@@ -709,6 +709,7 @@ pub fn render_block(p: &Palette, fonts: &Fonts, idx: usize, block: &ParsedBlock)
 }
 
 /// Desenha o markdown já parseado aplicando a paleta atual ao vivo.
+#[cfg(test)]
 pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> AnyElement {
     let mut col = div().flex().flex_col().gap(px(4.)).w_full().min_w_0();
     for (idx, block) in parsed.blocks.iter().enumerate() {
@@ -1134,6 +1135,82 @@ mod tests {
         assert_eq!(before_blocks, after_blocks);
         println!(
             "streaming_parse_40kb_200_chunks: before={before_ms:.2}ms after={after_ms:.2}ms speedup={:.1}x blocks={after_blocks}",
+            before_ms / after_ms.max(0.001)
+        );
+    }
+
+    #[test]
+    fn single_lookup_markdown_reuse_shares_rc_without_reparsing() {
+        let doc = build_40kb_streaming_doc();
+        let mut inc = IncrementalMarkdown::new();
+
+        let parsed_once = inc.update(&doc);
+        let parsed_lines_after_first = inc.parsed_lines_count();
+        assert!(parsed_once.blocks.len() > 20);
+
+        // Reusing the captured Rc across visible items avoids repeated cache lookups and reparses.
+        let visible_count = 12.min(parsed_once.blocks.len());
+        let fonts = Fonts {
+            ui: SharedString::from("Inter"),
+            mono: SharedString::from("JetBrains Mono"),
+        };
+        for (ix, block) in parsed_once.blocks.iter().enumerate().take(visible_count) {
+            let _ = render_block(&crate::theme::DARK, &fonts, ix, block);
+        }
+
+        let parsed_again = inc.update(&doc);
+        assert!(Rc::ptr_eq(&parsed_once, &parsed_again));
+        assert_eq!(inc.parsed_lines_count(), parsed_lines_after_first);
+    }
+
+    #[test]
+    #[ignore = "deterministic before-vs-after virtualized result render benchmark"]
+    fn bench_result_render_virtualized() {
+        let doc = build_40kb_streaming_doc();
+        let mut inc = IncrementalMarkdown::new();
+        let initial = inc.update(&doc);
+        let total_blocks = initial.blocks.len();
+        let visible_blocks = 12.min(total_blocks);
+        let frames = 60usize;
+        let palette = crate::theme::DARK;
+        let fonts = Fonts {
+            ui: SharedString::from("Inter"),
+            mono: SharedString::from("JetBrains Mono"),
+        };
+        drop(initial);
+
+        let t0 = std::time::Instant::now();
+        let mut before_rendered = 0usize;
+        for _ in 0..frames {
+            let parsed = inc.update(&doc);
+            let _ = std::hint::black_box(render_parsed(&palette, &fonts, &parsed));
+            for ix in 0..visible_blocks {
+                let per_item = inc.update(&doc);
+                if let Some(block) = per_item.blocks.get(ix) {
+                    let _ = std::hint::black_box(render_block(&palette, &fonts, ix, block));
+                    before_rendered += 1;
+                }
+            }
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        let mut after_rendered = 0usize;
+        for _ in 0..frames {
+            let parsed = inc.update(&doc);
+            for ix in 0..visible_blocks {
+                if let Some(block) = parsed.blocks.get(ix) {
+                    let _ = std::hint::black_box(render_block(&palette, &fonts, ix, block));
+                    after_rendered += 1;
+                }
+            }
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(before_rendered, frames * visible_blocks);
+        assert_eq!(after_rendered, frames * visible_blocks);
+        println!(
+            "result_render_virtualized_40kb_{frames}f: before={before_ms:.2}ms after={after_ms:.2}ms speedup={:.1}x total_blocks={total_blocks} visible_blocks={visible_blocks}",
             before_ms / after_ms.max(0.001)
         );
     }

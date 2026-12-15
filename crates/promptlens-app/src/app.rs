@@ -1063,6 +1063,12 @@ pub struct PromptLens {
     pub stream_list: ListState,
     /// Último estado sincronizado em `stream_list` para splices incrementais ou reset.
     stream_list_sync: Cell<Option<StreamListSync>>,
+    /// Lista virtualizada dos blocos de markdown do resultado concluído.
+    pub result_list: ListState,
+    /// Última contagem de blocos sincronizada em `result_list`.
+    result_list_sync: Cell<Option<usize>>,
+    /// Último estado não vazio do campo de refinamento para evitar redesenhos redundantes.
+    followup_has_text: bool,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
     /// Handle persistente do `result-scroll` para medir overflow real do preview.
@@ -1180,6 +1186,7 @@ impl PromptLens {
                 StateEvent::EnhanceFinished => {
                     let succeeded = this.st.read(cx).phase == Phase::Done;
                     if succeeded {
+                        this.followup_has_text = false;
                         this.inp
                             .followup
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
@@ -1225,8 +1232,13 @@ impl PromptLens {
         subs.push(cx.subscribe_in(
             &inp.followup,
             window,
-            |this, _, event: &InputEvent, _window, cx| match event {
-                InputEvent::Change => cx.notify(),
+            |this, state, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    let has_text = !state.read(cx).value().trim().is_empty();
+                    if should_notify_followup_change(&mut this.followup_has_text, has_text) {
+                        cx.notify();
+                    }
+                }
                 InputEvent::PressEnter {
                     secondary: false,
                     shift: false,
@@ -1366,6 +1378,7 @@ impl PromptLens {
             cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)),
         );
 
+        let result_list = ListState::new(0, ListAlignment::Top, px(STREAM_LIST_OVERDRAW));
         let mut this = Self {
             st: st.clone(),
             inp,
@@ -1407,6 +1420,9 @@ impl PromptLens {
             markdown_cache: RefCell::new(IncrementalMarkdown::new()),
             stream_list: ListState::new(0, ListAlignment::Top, px(STREAM_LIST_OVERDRAW)),
             stream_list_sync: Cell::new(None),
+            result_list,
+            result_list_sync: Cell::new(None),
+            followup_has_text: false,
             diff_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
@@ -1501,10 +1517,15 @@ impl PromptLens {
         self.stream_list_sync.set(Some(next));
     }
 
-    /// Indica se o `result-scroll` tem conteúdo abaixo da dobra visível.
-    pub fn result_has_scroll_more(&self) -> bool {
-        let max_y = f32::from(self.result_scroll.max_offset().y);
-        let offset_y = f32::from(self.result_scroll.offset().y);
+    /// Sincroniza `result_list` com a contagem atual de blocos do resultado concluído.
+    pub fn sync_result_list(&self, block_count: usize) {
+        sync_result_list_state(&self.result_list, &self.result_list_sync, block_count);
+    }
+
+    /// Indica se a lista virtualizada do resultado tem conteúdo abaixo da dobra visível.
+    pub fn result_list_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.result_list.max_offset_for_scrollbar().y);
+        let offset_y = f32::from(self.result_list.scroll_px_offset_for_scrollbar().y);
         markdown::has_vertical_scroll_more(max_y, offset_y)
     }
 
@@ -3192,6 +3213,22 @@ pub(crate) fn reconcile_stream_follow(
     }
 }
 
+fn sync_result_list_state(list: &ListState, sync: &Cell<Option<usize>>, block_count: usize) {
+    if sync.get() == Some(block_count) && list.item_count() == block_count {
+        return;
+    }
+    list.reset(block_count);
+    sync.set(Some(block_count));
+}
+
+fn should_notify_followup_change(previous: &mut bool, has_text: bool) -> bool {
+    if *previous == has_text {
+        return false;
+    }
+    *previous = has_text;
+    true
+}
+
 impl Focusable for PromptLens {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.root_focus.clone()
@@ -3208,6 +3245,8 @@ impl Render for PromptLens {
             let changed = if current_result != self.last_result_text.as_deref() {
                 self.last_result_text = current_result.map(str::to_string);
                 self.result_scroll.set_offset(point(px(0.), px(0.)));
+                self.result_list.reset(0);
+                self.result_list_sync.set(None);
                 true
             } else {
                 false
@@ -5997,5 +6036,65 @@ mod tests {
             continue_fn.contains("self.draft_delivered = false;"),
             "continue_truncated must reset draft_delivered so exit persistence saves updated drafts"
         );
+    }
+
+    #[test]
+    fn result_list_sync_transitions_handle_growth_empty_and_reset() {
+        let list = ListState::new(0, ListAlignment::Top, px(STREAM_LIST_OVERDRAW));
+        let sync = Cell::new(None);
+
+        // Initial sync populates item count and records sync state.
+        sync_result_list_state(&list, &sync, 5);
+        assert_eq!(list.item_count(), 5);
+        assert_eq!(sync.get(), Some(5));
+
+        // Same block count is a no-op.
+        sync_result_list_state(&list, &sync, 5);
+        assert_eq!(list.item_count(), 5);
+        assert_eq!(sync.get(), Some(5));
+
+        // Changing block count resets list to new length.
+        sync_result_list_state(&list, &sync, 12);
+        assert_eq!(list.item_count(), 12);
+        assert_eq!(sync.get(), Some(12));
+
+        // Empty parsed blocks are handled safely.
+        sync_result_list_state(&list, &sync, 0);
+        assert_eq!(list.item_count(), 0);
+        assert_eq!(sync.get(), Some(0));
+
+        // Resetting on new result (same block count as before) forces a fresh reset.
+        sync_result_list_state(&list, &sync, 5);
+        list.reset(0);
+        sync.set(None);
+        sync_result_list_state(&list, &sync, 5);
+        assert_eq!(list.item_count(), 5);
+        assert_eq!(sync.get(), Some(5));
+    }
+
+    #[test]
+    fn followup_change_notifies_only_when_non_empty_state_toggles() {
+        let mut has_text = false;
+
+        // Whitespace-only input keeps button disabled without notifying.
+        assert!(!should_notify_followup_change(&mut has_text, false));
+        assert!(!has_text);
+
+        // Transition empty -> non-empty notifies once.
+        assert!(should_notify_followup_change(&mut has_text, true));
+        assert!(has_text);
+
+        // Subsequent keystrokes while non-empty skip root notifications.
+        assert!(!should_notify_followup_change(&mut has_text, true));
+        assert!(!should_notify_followup_change(&mut has_text, true));
+        assert!(has_text);
+
+        // Transition non-empty -> empty notifies once.
+        assert!(should_notify_followup_change(&mut has_text, false));
+        assert!(!has_text);
+
+        // Clearing an already-empty input does not notify.
+        assert!(!should_notify_followup_change(&mut has_text, false));
+        assert!(!has_text);
     }
 }
