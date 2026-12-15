@@ -513,6 +513,7 @@ pub enum Pop {
     Structure,
     HistoryProject,
     HistoryModel,
+    HistoryStyle,
     PinFile,
     Model,
 }
@@ -979,6 +980,7 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub compare_previous: bool,
     pub comparing: bool,
+    pub history_diff: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,
     pub pop_sel: usize,
@@ -1313,6 +1315,7 @@ impl PromptLens {
             quick_form: None,
             compare_previous: false,
             comparing: false,
+            history_diff: false,
             filters_open: false,
             context_strip_expanded: false,
             pop_sel: 0,

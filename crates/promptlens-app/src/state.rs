@@ -109,7 +109,7 @@ struct HistorySearchPage {
     entries: Vec<EntrySummary>,
     total_count: i64,
     matched_count: i64,
-    filters: Option<(Vec<String>, Vec<String>)>,
+    filters: Option<(Vec<String>, Vec<String>, Vec<String>)>,
 }
 
 /// Limpeza confirmada aguardando o fim da janela de desfazer antes de gravar no SQLite.
@@ -129,6 +129,8 @@ pub struct PendingHistoryClear {
     pub prev_query: String,
     pub prev_project: Option<String>,
     pub prev_model: Option<String>,
+    pub prev_style: Option<String>,
+    pub prev_pinned_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -686,8 +688,11 @@ pub struct AppState {
     pub history_query: String,
     pub history_project: Option<String>,
     pub history_model: Option<String>,
+    pub history_style: Option<String>,
+    pub history_pinned_only: bool,
     pub history_projects: Vec<String>,
     pub history_models: Vec<String>,
+    pub history_styles: Vec<String>,
     pub history_selected: Option<i64>,
     pub history_has_more: bool,
     pub history_loading_more: bool,
@@ -741,6 +746,7 @@ pub struct HistoryRowMeta {
     pub preview: SharedString,
     pub project_label: SharedString,
     pub model: SharedString,
+    pub pinned: bool,
 }
 
 impl HistoryRowMeta {
@@ -759,6 +765,7 @@ impl HistoryRowMeta {
             )),
             project_label,
             model: SharedString::from(entry.model.clone()),
+            pinned: entry.pinned,
         }
     }
 }
@@ -935,8 +942,11 @@ impl AppState {
             history_query: String::new(),
             history_project: None,
             history_model: None,
+            history_style: None,
+            history_pinned_only: false,
             history_projects: Vec::new(),
             history_models: Vec::new(),
+            history_styles: Vec::new(),
             history_selected: None,
             history_has_more: false,
             history_loading_more: false,
@@ -3485,6 +3495,8 @@ impl AppState {
             text: Some(self.history_query.clone()).filter(|t| !t.trim().is_empty()),
             project: self.history_project.clone(),
             model: self.history_model.clone(),
+            style: self.history_style.clone(),
+            pinned_only: self.history_pinned_only,
             before: None,
             limit: 0,
             offset: 0,
@@ -3516,12 +3528,17 @@ impl AppState {
         let (before, offset) = if text.is_some() {
             (None, self.history.len())
         } else {
-            (self.history.last().map(|e| (e.created_ms, e.id)), 0)
+            (
+                self.history.last().map(|e| (e.pinned, e.created_ms, e.id)),
+                0,
+            )
         };
         Query {
             text,
             project: self.history_project.clone(),
             model: self.history_model.clone(),
+            style: self.history_style.clone(),
+            pinned_only: self.history_pinned_only,
             before,
             limit: Self::HISTORY_PAGE_SIZE + 1,
             offset,
@@ -3606,9 +3623,10 @@ impl AppState {
                 self.replace_history_page(page.entries, has_more);
                 self.history_count = page.total_count;
                 self.history_match_count = page.matched_count;
-                if let Some((projects, models)) = page.filters {
+                if let Some((projects, models, styles)) = page.filters {
                     self.history_projects = projects;
                     self.history_models = models;
+                    self.history_styles = styles;
                     if self.history_filters_gen == filters_gen {
                         self.history_filters_dirty = false;
                     }
@@ -3732,7 +3750,8 @@ impl AppState {
                     let filters = if fetch_filters {
                         let projects = history.projects().unwrap_or_default();
                         let models = history.models().unwrap_or_default();
-                        Some((projects, models))
+                        let styles = history.styles().unwrap_or_default();
+                        Some((projects, models, styles))
                     } else {
                         None
                     };
@@ -3776,6 +3795,108 @@ impl AppState {
             move |state, result, cx| {
                 if state.apply_history_load_more_result(generation, result) {
                     cx.notify();
+                }
+            },
+        );
+    }
+
+    pub fn set_history_pinned(&mut self, id: i64, pinned: bool, cx: &mut Context<Self>) {
+        if let Some(detail) = self.history_detail.as_mut().filter(|e| e.id == id) {
+            detail.pinned = pinned;
+        }
+        if let Some(idx) = self.history.iter().position(|e| e.id == id) {
+            self.history[idx].pinned = pinned;
+            if let Some(meta) = self.history_rows.get_mut(idx) {
+                meta.pinned = pinned;
+            }
+        }
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                let history = b.storage.history()?;
+                history.set_pinned(id, pinned)
+            },
+            move |state, result, cx| match result {
+                Ok(true) => {
+                    state.search_history(cx);
+                }
+                Ok(false) => {
+                    cx.notify();
+                }
+                Err(error) => {
+                    state.report_save(Err(error.into()), cx);
+                    state.search_history(cx);
+                }
+            },
+        );
+    }
+
+    pub fn export_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let query = self.current_history_query();
+        let is_json = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.run_bg(
+            cx,
+            move |b| {
+                let history = b.storage.history()?;
+                if is_json {
+                    history.export_json(&query, &path)
+                } else {
+                    history.export_markdown(&query, &path)
+                }
+            },
+            move |state, result, cx| match result {
+                Ok(count) => {
+                    let n = count.to_string();
+                    let msg = state
+                        .l()
+                        .f("ui.history_exported", &[("n", &n), ("name", &file_name)]);
+                    state.notify_user(msg, cx);
+                }
+                Err(error) => {
+                    state.report_save(Err(error.into()), cx);
+                }
+            },
+        );
+    }
+
+    pub fn export_history_entry(&mut self, entry: Entry, path: PathBuf, cx: &mut Context<Self>) {
+        let is_json = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.run_bg(
+            cx,
+            move |_| {
+                let entries = [entry];
+                let content = if is_json {
+                    promptlens_core::storage::history::format_entries_json(&entries)?
+                } else {
+                    promptlens_core::storage::history::format_entries_markdown(&entries)
+                };
+                std::fs::write(&path, content)?;
+                Ok::<(), StorageError>(())
+            },
+            move |state, result, cx| match result {
+                Ok(()) => {
+                    let msg = state
+                        .l()
+                        .f("ui.history_exported_one", &[("name", &file_name)]);
+                    state.notify_user(msg, cx);
+                }
+                Err(error) => {
+                    state.report_save(Err(error.into()), cx);
                 }
             },
         );
@@ -3916,8 +4037,13 @@ impl AppState {
 
     fn stage_history_clear(&mut self) -> Option<u64> {
         let query = self.current_history_query();
+        if query.pinned_only {
+            return None;
+        }
         let scoped = query.has_filters();
-        let affected_count = self.scoped_history_count();
+        let scoped_count = self.scoped_history_count();
+        let pinned_in_view = self.history.iter().filter(|e| e.pinned).count() as i64;
+        let affected_count = (scoped_count - pinned_in_view).max(0);
         if affected_count <= 0 {
             return None;
         }
@@ -3932,13 +4058,34 @@ impl AppState {
         self.history_detail_gen += 1;
         let prev_count = self.history_count;
         let prev_match_count = self.history_match_count;
+
+        let mut kept_history = Vec::new();
+        let mut kept_rows = Vec::new();
+        for (i, entry) in prev_history.iter().enumerate() {
+            if entry.pinned {
+                kept_history.push(entry.clone());
+                if let Some(meta) = prev_rows.get(i) {
+                    kept_rows.push(meta.clone());
+                }
+            }
+        }
+        if let Some(sel) = prev_selected
+            && kept_history.iter().any(|e| e.id == sel)
+        {
+            self.history_selected = Some(sel);
+            self.history_detail = prev_detail.clone();
+        } else {
+            self.history_selected = kept_history.first().map(|e| e.id);
+        }
+        self.history = kept_history;
+        self.history_rows = kept_rows;
         self.history_has_more = false;
         self.history_list
-            .reset_with_uniform_height(0, px(HISTORY_ROW_HEIGHT_HINT));
+            .reset_with_uniform_height(self.history_list_item_count(), px(HISTORY_ROW_HEIGHT_HINT));
         self.history_loading_more = false;
         self.history_error = None;
         self.history_count = (prev_count - affected_count).max(0);
-        self.history_match_count = 0;
+        self.history_match_count = pinned_in_view;
         self.pending_history_clear = Some(PendingHistoryClear {
             id: clear_id,
             query,
@@ -3954,6 +4101,8 @@ impl AppState {
             prev_query: self.history_query.clone(),
             prev_project: self.history_project.clone(),
             prev_model: self.history_model.clone(),
+            prev_style: self.history_style.clone(),
+            prev_pinned_only: self.history_pinned_only,
         });
         Some(clear_id)
     }
@@ -3975,6 +4124,8 @@ impl AppState {
         self.history_query = pending.prev_query;
         self.history_project = pending.prev_project;
         self.history_model = pending.prev_model;
+        self.history_style = pending.prev_style;
+        self.history_pinned_only = pending.prev_pinned_only;
         self.history_error = None;
         Some(self.history_query.clone())
     }
@@ -5482,6 +5633,7 @@ mod tests {
             project: None,
             model: "m".into(),
             original_preview: "o".into(),
+            pinned: false,
         };
         let mut exact: Vec<EntrySummary> = (0..100).map(mk).collect();
         assert!(!AppState::history_page_truncate(
@@ -5506,6 +5658,7 @@ mod tests {
             project: project.map(String::from),
             model: format!("model-{id}"),
             original_preview: original_preview.into(),
+            pinned: false,
         };
 
         let mut state = AppState::new();
@@ -5580,6 +5733,7 @@ mod tests {
                 project: Some("c:/work/app".into()),
                 model: "gpt-4.1-mini".into(),
                 original_preview: "first".into(),
+                pinned: false,
             },
             EntrySummary {
                 id: 9,
@@ -5587,13 +5741,14 @@ mod tests {
                 project: Some("c:/work/app".into()),
                 model: "gpt-4.1-mini".into(),
                 original_preview: "second".into(),
+                pinned: false,
             },
         ];
         state.history_project = Some("c:/work/app".into());
         state.history_model = Some("gpt-4.1-mini".into());
 
         let chronological = state.next_history_page_query();
-        assert_eq!(chronological.before, Some((1500, 9)));
+        assert_eq!(chronological.before, Some((false, 1500, 9)));
         assert_eq!(chronological.offset, 0);
         assert_eq!(chronological.limit, AppState::HISTORY_PAGE_SIZE + 1);
         assert_eq!(chronological.text, None);
@@ -5621,6 +5776,7 @@ mod tests {
             original: "old".into(),
             enhanced: "enh".into(),
             duration_ms: 10,
+            pinned: false,
         };
         assert!(!state.apply_history_detail_for_gen(4, stale.clone()));
         assert!(state.history_detail.is_none());
@@ -6099,6 +6255,7 @@ mod tests {
             project: Some("c:/work/app".into()),
             model: "gpt-4.1-mini".into(),
             original_preview: "fix login".into(),
+            pinned: false,
         };
         assert!(state.apply_history_search_result(
             1,

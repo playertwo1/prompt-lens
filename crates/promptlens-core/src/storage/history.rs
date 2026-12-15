@@ -5,6 +5,8 @@
 use super::{Result, StorageError, now_ms};
 use crate::context::secrets::redact_secrets;
 use rusqlite::{Connection, Row, params, params_from_iter, types::Value};
+use serde::Serialize;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -45,6 +47,16 @@ CREATE TRIGGER IF NOT EXISTS history_au AFTER UPDATE ON history BEGIN
 END;
 ";
 
+const SCHEMA_VERSION: i64 = 1;
+
+const PINNED_MIGRATION_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS history_pinned_created_id ON history(pinned DESC, created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_project_pinned_created ON history(project, pinned DESC, created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_model_pinned_created ON history(model, pinned DESC, created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_project_model_pinned_created ON history(project, model, pinned DESC, created_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS history_style ON history(style);
+";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewEntry {
     /// Chave canônica do projeto (`canonical_project_key`), se houver.
@@ -57,7 +69,7 @@ pub struct NewEntry {
     pub duration_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub id: i64,
     pub created_ms: i64,
@@ -68,6 +80,7 @@ pub struct Entry {
     pub original: String,
     pub enhanced: String,
     pub duration_ms: i64,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +90,7 @@ pub struct EntrySummary {
     pub project: Option<String>,
     pub model: String,
     pub original_preview: String,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,19 +99,23 @@ pub struct Query {
     pub text: Option<String>,
     pub project: Option<String>,
     pub model: Option<String>,
-    /// Cursor keyset `(created_ms, id)` para paginação cronológica sem `OFFSET` (ignorado em buscas FTS).
-    pub before: Option<(i64, i64)>,
+    pub style: Option<String>,
+    pub pinned_only: bool,
+    /// Cursor keyset `(pinned, created_ms, id)` para paginação cronológica sem `OFFSET` (ignorado em buscas FTS).
+    pub before: Option<(bool, i64, i64)>,
     /// 0 = padrão (50).
     pub limit: usize,
     pub offset: usize,
 }
 
 impl Query {
-    /// `true` quando há texto pesquisável/não vazio ou filtro por projeto/modelo ativo.
+    /// `true` quando há texto pesquisável/não vazio ou algum filtro ativo.
     pub fn has_filters(&self) -> bool {
         self.text.as_deref().is_some_and(|t| !t.trim().is_empty())
             || self.project.is_some()
             || self.model.is_some()
+            || self.style.is_some()
+            || self.pinned_only
     }
 }
 
@@ -116,6 +134,7 @@ fn row_to_entry(r: &Row<'_>) -> rusqlite::Result<Entry> {
         original: r.get(6)?,
         enhanced: r.get(7)?,
         duration_ms: r.get(8)?,
+        pinned: r.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -126,14 +145,28 @@ fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         project: r.get(2)?,
         model: r.get(3)?,
         original_preview: r.get(4)?,
+        pinned: r.get::<_, i64>(5)? != 0,
     })
 }
 
-const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms";
-const SUMMARY_COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, substr(h.original, 1, 240)";
+const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms, h.pinned";
+const SUMMARY_COLUMNS: &str =
+    "h.id, h.created_ms, h.project, h.model, substr(h.original, 1, 240), h.pinned";
 
 fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
-    let limit = i64::try_from(if q.limit == 0 { 50 } else { q.limit }).unwrap_or(50);
+    build_search_sql_inner(columns, q, false)
+}
+
+fn build_search_sql_inner(
+    columns: &str,
+    q: &Query,
+    unlimited_when_zero: bool,
+) -> Option<(String, Vec<Value>)> {
+    let limit = if unlimited_when_zero && q.limit == 0 {
+        None
+    } else {
+        Some(i64::try_from(if q.limit == 0 { 50 } else { q.limit }).unwrap_or(50))
+    };
     let offset = i64::try_from(q.offset).unwrap_or(0);
     let fts = q.text.as_deref().and_then(fts_query);
     if let Some(fts) = fts {
@@ -147,11 +180,24 @@ fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
             clauses.push("h.model = ?");
             values.push(Value::Text(model.clone()));
         }
-        values.push(Value::Integer(limit));
-        values.push(Value::Integer(offset));
+        if let Some(style) = &q.style {
+            clauses.push("h.style = ?");
+            values.push(Value::Text(style.clone()));
+        }
+        if q.pinned_only {
+            clauses.push("h.pinned = 1");
+        }
+        let pagination = match limit {
+            Some(lim) => {
+                values.push(Value::Integer(lim));
+                values.push(Value::Integer(offset));
+                " LIMIT ? OFFSET ?"
+            }
+            None => "",
+        };
         let sql = format!(
             "SELECT {columns} FROM history_fts f JOIN history h ON h.id = f.rowid \
-             WHERE {} ORDER BY f.rank, h.created_ms DESC LIMIT ? OFFSET ?",
+             WHERE {} ORDER BY f.rank, h.pinned DESC, h.created_ms DESC, h.id DESC{pagination}",
             clauses.join(" AND ")
         );
         Some((sql, values))
@@ -169,8 +215,16 @@ fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
             clauses.push("h.model = ?");
             values.push(Value::Text(model.clone()));
         }
-        if let Some((created_ms, id)) = q.before {
-            clauses.push("(h.created_ms, h.id) < (?, ?)");
+        if let Some(style) = &q.style {
+            clauses.push("h.style = ?");
+            values.push(Value::Text(style.clone()));
+        }
+        if q.pinned_only {
+            clauses.push("h.pinned = 1");
+        }
+        if let Some((pinned, created_ms, id)) = q.before {
+            clauses.push("(h.pinned, h.created_ms, h.id) < (?, ?, ?)");
+            values.push(Value::Integer(i64::from(pinned)));
             values.push(Value::Integer(created_ms));
             values.push(Value::Integer(id));
         }
@@ -179,16 +233,21 @@ fn build_search_sql(columns: &str, q: &Query) -> Option<(String, Vec<Value>)> {
         } else {
             format!(" WHERE {}", clauses.join(" AND "))
         };
-        values.push(Value::Integer(limit));
-        let pagination = if offset > 0 {
-            values.push(Value::Integer(offset));
-            "LIMIT ? OFFSET ?"
-        } else {
-            "LIMIT ?"
+        let pagination = match limit {
+            Some(lim) => {
+                values.push(Value::Integer(lim));
+                if offset > 0 {
+                    values.push(Value::Integer(offset));
+                    " LIMIT ? OFFSET ?"
+                } else {
+                    " LIMIT ?"
+                }
+            }
+            None => "",
         };
         let sql = format!(
             "SELECT {columns} FROM history h{where_sql} \
-             ORDER BY h.created_ms DESC, h.id DESC {pagination}"
+             ORDER BY h.pinned DESC, h.created_ms DESC, h.id DESC{pagination}"
         );
         Some((sql, values))
     }
@@ -221,9 +280,34 @@ impl History {
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         }
         conn.execute_batch(SCHEMA)?;
+        Self::migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn migrate(conn: &Connection) -> Result<()> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            let tx = conn.unchecked_transaction()?;
+            let has_pinned = {
+                let mut stmt = tx.prepare("PRAGMA table_info(history)")?;
+                let cols = stmt
+                    .query_map([], |r| r.get::<_, String>(1))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                cols.iter().any(|name| name == "pinned")
+            };
+            if !has_pinned {
+                tx.execute(
+                    "ALTER TABLE history ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            tx.execute_batch(PINNED_MIGRATION_INDEXES)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     pub fn add(&self, entry: &NewEntry) -> Result<i64> {
@@ -275,6 +359,15 @@ impl History {
         Ok(rows)
     }
 
+    /// Fixa ou desfixa um item do histórico. `false` se o ID não existir.
+    pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute(
+            "UPDATE history SET pinned = ?1 WHERE id = ?2",
+            params![i64::from(pinned), id],
+        )? > 0)
+    }
+
     /// Exclui um item (e a entrada correspondente no índice). `false` se não existia.
     pub fn delete(&self, id: i64) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
@@ -285,11 +378,16 @@ impl History {
     pub fn count_matching(&self, q: &Query) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         let fts = q.text.as_deref().and_then(fts_query);
+        let pinned_only = i64::from(q.pinned_only);
         let count = if let Some(fts) = fts {
             conn.query_row(
                 "SELECT COUNT(*) FROM history_fts f JOIN history h ON h.id = f.rowid
-                 WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
-                params![fts, q.project, q.model],
+                 WHERE history_fts MATCH ?1
+                   AND (?2 IS NULL OR h.project = ?2)
+                   AND (?3 IS NULL OR h.model = ?3)
+                   AND (?4 IS NULL OR h.style = ?4)
+                   AND (?5 = 0 OR h.pinned = 1)",
+                params![fts, q.project, q.model, q.style, pinned_only],
                 |r| r.get(0),
             )?
         } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
@@ -297,18 +395,25 @@ impl History {
         } else {
             conn.query_row(
                 "SELECT COUNT(*) FROM history h
-                 WHERE (?1 IS NULL OR h.project = ?1) AND (?2 IS NULL OR h.model = ?2)",
-                params![q.project, q.model],
+                 WHERE (?1 IS NULL OR h.project = ?1)
+                   AND (?2 IS NULL OR h.model = ?2)
+                   AND (?3 IS NULL OR h.style = ?3)
+                   AND (?4 = 0 OR h.pinned = 1)",
+                params![q.project, q.model, q.style, pinned_only],
                 |r| r.get(0),
             )?
         };
         Ok(count)
     }
 
-    /// Apaga apenas os itens que casam com `q`; sem filtros ativos, delega para [`Self::clear`].
+    /// Apaga apenas os itens não fixados que casam com `q`; sem filtros ativos, delega para [`Self::clear`].
     pub fn clear_matching(&self, q: &Query) -> Result<usize> {
         if !q.has_filters() {
             return self.clear();
+        }
+        if q.pinned_only {
+            // Itens fixados são protegidos contra limpeza em lote.
+            return Ok(0);
         }
         let fts = q.text.as_deref().and_then(fts_query);
         if let Some(fts) = fts {
@@ -317,14 +422,18 @@ impl History {
             let ids: Vec<i64> = {
                 let mut stmt = tx.prepare(
                     "SELECT h.id FROM history_fts f JOIN history h ON h.id = f.rowid
-                     WHERE history_fts MATCH ?1 AND (?2 IS NULL OR h.project = ?2) AND (?3 IS NULL OR h.model = ?3)",
+                     WHERE history_fts MATCH ?1
+                       AND h.pinned = 0
+                       AND (?2 IS NULL OR h.project = ?2)
+                       AND (?3 IS NULL OR h.model = ?3)
+                       AND (?4 IS NULL OR h.style = ?4)",
                 )?;
-                stmt.query_map(params![fts, q.project, q.model], |r| r.get(0))?
+                stmt.query_map(params![fts, q.project, q.model, q.style], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut deleted = 0usize;
             {
-                let mut del = tx.prepare("DELETE FROM history WHERE id = ?1")?;
+                let mut del = tx.prepare("DELETE FROM history WHERE id = ?1 AND pinned = 0")?;
                 for id in ids {
                     deleted += del.execute([id])?;
                 }
@@ -337,17 +446,20 @@ impl History {
             let conn = self.conn.lock().unwrap();
             let n = conn.execute(
                 "DELETE FROM history
-                 WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR model = ?2)",
-                params![q.project, q.model],
+                 WHERE pinned = 0
+                   AND (?1 IS NULL OR project = ?1)
+                   AND (?2 IS NULL OR model = ?2)
+                   AND (?3 IS NULL OR style = ?3)",
+                params![q.project, q.model, q.style],
             )?;
             Ok(n)
         }
     }
 
-    /// Apaga tudo (ação "limpar histórico").
+    /// Apaga todos os itens não fixados (ação "limpar histórico"), preservando itens fixados.
     pub fn clear(&self) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
-        let n = conn.execute("DELETE FROM history", [])?;
+        let n = conn.execute("DELETE FROM history WHERE pinned = 0", [])?;
         conn.execute(
             "INSERT INTO history_fts(history_fts) VALUES ('rebuild')",
             [],
@@ -377,6 +489,81 @@ impl History {
     pub fn models(&self) -> Result<Vec<String>> {
         self.distinct("model")
     }
+
+    /// Estilos presentes no histórico (para o filtro da UI).
+    pub fn styles(&self) -> Result<Vec<String>> {
+        self.distinct("style")
+    }
+
+    /// Busca entradas completas que casam com `q` (usada na exportação; `limit == 0` retorna todas).
+    pub fn search_entries(&self, q: &Query) -> Result<Vec<Entry>> {
+        let Some((sql, values)) = build_search_sql_inner(COLUMNS, q, true) else {
+            return Ok(Vec::new());
+        };
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(values), row_to_entry)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Exporta as entradas que casam com `q` para um arquivo Markdown em `path`.
+    pub fn export_markdown(&self, q: &Query, path: &Path) -> Result<usize> {
+        let entries = self.search_entries(q)?;
+        let content = format_entries_markdown(&entries);
+        std::fs::write(path, content)?;
+        Ok(entries.len())
+    }
+
+    /// Exporta as entradas que casam com `q` para um arquivo JSON em `path`.
+    pub fn export_json(&self, q: &Query, path: &Path) -> Result<usize> {
+        let entries = self.search_entries(q)?;
+        let content = format_entries_json(&entries)?;
+        std::fs::write(path, content)?;
+        Ok(entries.len())
+    }
+}
+
+#[derive(Serialize)]
+struct HistoryJsonExport<'a> {
+    version: u32,
+    count: usize,
+    entries: &'a [Entry],
+}
+
+/// Formata entradas do histórico como Markdown estruturado.
+pub fn format_entries_markdown(entries: &[Entry]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# PromptLens History Export\n");
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > 0 {
+            let _ = writeln!(out, "---\n");
+        }
+        let pin_tag = if entry.pinned { " [Pinned]" } else { "" };
+        let _ = writeln!(out, "## Entry #{}{pin_tag}\n", entry.id);
+        let project = entry.project.as_deref().unwrap_or("None");
+        let _ = writeln!(out, "- **Project**: `{project}`");
+        let _ = writeln!(out, "- **Model**: `{}`", entry.model);
+        if !entry.style.trim().is_empty() {
+            let _ = writeln!(out, "- **Style**: `{}`", entry.style);
+        }
+        let _ = writeln!(out, "- **Duration**: {} ms", entry.duration_ms);
+        let _ = writeln!(out, "- **Created (ms)**: {}\n", entry.created_ms);
+        let _ = writeln!(out, "### Original\n\n{}\n", entry.original);
+        let _ = writeln!(out, "### Improved\n\n{}\n", entry.enhanced);
+    }
+    out
+}
+
+/// Formata entradas do histórico como JSON indentado.
+pub fn format_entries_json(entries: &[Entry]) -> Result<String> {
+    let payload = HistoryJsonExport {
+        version: 1,
+        count: entries.len(),
+        entries,
+    };
+    Ok(serde_json::to_string_pretty(&payload)?)
 }
 
 #[cfg(test)]
@@ -1026,17 +1213,17 @@ mod tests {
                     limit: 101,
                     ..Default::default()
                 },
-                "history_created_id",
+                "history_pinned_created_id",
                 false,
             ),
             (
                 "unfiltered keyset",
                 Query {
-                    before: Some((300, 3)),
+                    before: Some((false, 300, 3)),
                     limit: 101,
                     ..Default::default()
                 },
-                "history_created_id",
+                "history_pinned_created_id",
                 true,
             ),
             (
@@ -1046,18 +1233,18 @@ mod tests {
                     limit: 101,
                     ..Default::default()
                 },
-                "history_project_created",
+                "history_project_pinned_created",
                 true,
             ),
             (
                 "project keyset",
                 Query {
                     project: Some("c:/work/app".into()),
-                    before: Some((200, 2)),
+                    before: Some((false, 200, 2)),
                     limit: 101,
                     ..Default::default()
                 },
-                "history_project_created",
+                "history_project_pinned_created",
                 true,
             ),
             (
@@ -1067,18 +1254,18 @@ mod tests {
                     limit: 101,
                     ..Default::default()
                 },
-                "history_model_created",
+                "history_model_pinned_created",
                 true,
             ),
             (
                 "model keyset",
                 Query {
                     model: Some("gpt-4.1-mini".into()),
-                    before: Some((300, 3)),
+                    before: Some((false, 300, 3)),
                     limit: 101,
                     ..Default::default()
                 },
-                "history_model_created",
+                "history_model_pinned_created",
                 true,
             ),
             (
@@ -1089,7 +1276,7 @@ mod tests {
                     limit: 101,
                     ..Default::default()
                 },
-                "history_project_model_created",
+                "history_project_model_pinned_created",
                 true,
             ),
             (
@@ -1097,11 +1284,11 @@ mod tests {
                 Query {
                     project: Some("c:/work/app".into()),
                     model: Some("gpt-4.1-mini".into()),
-                    before: Some((200, 2)),
+                    before: Some((false, 200, 2)),
                     limit: 101,
                     ..Default::default()
                 },
-                "history_project_model_created",
+                "history_project_model_pinned_created",
                 true,
             ),
         ];
@@ -1194,7 +1381,7 @@ mod tests {
         let page2 = h
             .search_summaries(&Query {
                 project: Some("p".into()),
-                before: Some((last1.created_ms, last1.id)),
+                before: Some((last1.pinned, last1.created_ms, last1.id)),
                 limit: 2,
                 ..Default::default()
             })
@@ -1208,7 +1395,7 @@ mod tests {
         let page3 = h
             .search_summaries(&Query {
                 project: Some("p".into()),
-                before: Some((last2.created_ms, last2.id)),
+                before: Some((last2.pinned, last2.created_ms, last2.id)),
                 limit: 2,
                 ..Default::default()
             })
@@ -1253,15 +1440,14 @@ mod tests {
             &Query {
                 project: Some("c:/work/app".into()),
                 model: Some("gpt-4.1-mini".into()),
-                before: Some((20, 99)),
+                before: Some((false, 20, 99)),
                 limit: 10,
                 ..Default::default()
             },
         );
         assert!(
-            plan.iter()
-                .any(|line| line.contains("SEARCH")
-                    && line.contains("history_project_model_created")),
+            plan.iter().any(|line| line.contains("SEARCH")
+                && line.contains("history_project_model_pinned_created")),
             "expected upgraded composite index in plan, got: {plan:?}"
         );
         let rows = h
@@ -1379,7 +1565,7 @@ mod tests {
         let t3 = std::time::Instant::now();
         let opt_page = h
             .search_summaries(&Query {
-                before: Some((cursor_row.created_ms, cursor_row.id)),
+                before: Some((cursor_row.pinned, cursor_row.created_ms, cursor_row.id)),
                 limit: 101,
                 ..Default::default()
             })
@@ -1393,5 +1579,220 @@ mod tests {
             "10k benchmark: zero-match {legacy_zero_ms:.2}ms -> {opt_zero_ms:.2}ms | deep-page {legacy_offset_ms:.2}ms ({legacy_bytes} B) -> {opt_keyset_ms:.2}ms ({opt_bytes} B)"
         );
         assert!(opt_bytes * 10 < legacy_bytes);
+    }
+
+    #[test]
+    fn migration_v0_to_v1_adds_pinned_preserves_entries_and_passes_fts_integrity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v0.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            let v: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, 0);
+            conn.execute(
+                "INSERT INTO history (created_ms, project, model, style, original, enhanced, duration_ms)
+                 VALUES (100, 'c:/work/app', 'claude-haiku-4-5', 'concise', 'fix paste bug', 'Fix paste bug cleanly.', 850)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO history (created_ms, project, model, style, original, enhanced, duration_ms)
+                 VALUES (200, 'c:/work/api', 'gpt-4o-mini', 'balanced', 'add retry logic', 'Add exponential backoff.', 920)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let h = History::open(&path).unwrap();
+        {
+            let conn = h.conn.lock().unwrap();
+            let v: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, SCHEMA_VERSION);
+        }
+        assert_eq!(h.count().unwrap(), 2);
+        let e1 = h.get(1).unwrap();
+        assert!(!e1.pinned);
+        assert_eq!(e1.style, "concise");
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Reopening is idempotent.
+        drop(h);
+        let h2 = History::open(&path).unwrap();
+        assert_eq!(h2.count().unwrap(), 2);
+        assert!(fts_integrity_ok(&h2).unwrap());
+    }
+
+    #[test]
+    fn pinning_orders_first_persists_and_keyset_paginates_across_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pin.sqlite");
+        {
+            let h = History::open(&path).unwrap();
+            h.add_at(&entry(Some("p"), "m", "oldest", "e1"), 100)
+                .unwrap();
+            h.add_at(&entry(Some("p"), "m", "second", "e2"), 200)
+                .unwrap();
+            h.add_at(&entry(Some("p"), "m", "third", "e3"), 300)
+                .unwrap();
+            h.add_at(&entry(Some("p"), "m", "newest", "e4"), 400)
+                .unwrap();
+
+            assert!(h.set_pinned(1, true).unwrap());
+            assert!(!h.set_pinned(999, true).unwrap());
+        }
+
+        let h = History::open(&path).unwrap();
+        assert!(h.get(1).unwrap().pinned);
+        assert!(!h.get(4).unwrap().pinned);
+
+        let all = h.search_summaries(&Query::default()).unwrap();
+        assert_eq!(ids(&all), [1, 4, 3, 2]);
+        assert!(all[0].pinned);
+        assert!(!all[1].pinned);
+
+        // Keyset pagination crosses from pinned (id=1) to unpinned (id=4, 3, 2).
+        let p1 = h
+            .search_summaries(&Query {
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ids(&p1), [1, 4]);
+
+        let last1 = p1.last().unwrap();
+        let p2 = h
+            .search_summaries(&Query {
+                before: Some((last1.pinned, last1.created_ms, last1.id)),
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ids(&p2), [3, 2]);
+
+        // Also test cursor ending right on the pinned row itself.
+        let p_from_pin = h
+            .search_summaries(&Query {
+                before: Some((true, 100, 1)),
+                limit: 3,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ids(&p_from_pin), [4, 3, 2]);
+
+        // pinned_only filter.
+        let pinned_only = Query {
+            pinned_only: true,
+            ..Default::default()
+        };
+        assert!(pinned_only.has_filters());
+        assert_eq!(ids(&h.search_summaries(&pinned_only).unwrap()), [1]);
+        assert_eq!(h.count_matching(&pinned_only).unwrap(), 1);
+        assert!(fts_integrity_ok(&h).unwrap());
+    }
+
+    #[test]
+    fn style_filter_and_distinct_styles_work() {
+        let h = History::open_in_memory().unwrap();
+        let mut e1 = entry(Some("p"), "m", "alpha", "e1");
+        e1.style = "concise".into();
+        let mut e2 = entry(Some("p"), "m", "beta", "e2");
+        e2.style = "balanced".into();
+        let mut e3 = entry(Some("p"), "m", "gamma", "e3");
+        e3.style = String::new();
+        h.add_at(&e1, 100).unwrap();
+        h.add_at(&e2, 200).unwrap();
+        h.add_at(&e3, 300).unwrap();
+
+        assert_eq!(h.styles().unwrap(), ["balanced", "concise"]);
+        let q = Query {
+            style: Some("concise".into()),
+            ..Default::default()
+        };
+        assert!(q.has_filters());
+        assert_eq!(ids(&h.search_summaries(&q).unwrap()), [1]);
+        assert_eq!(h.count_matching(&q).unwrap(), 1);
+    }
+
+    #[test]
+    fn clear_and_clear_matching_protect_pinned_entries() {
+        let h = seeded();
+        assert!(h.set_pinned(1, true).unwrap());
+        assert!(h.set_pinned(3, true).unwrap());
+
+        // Scoped project clear deletes unpinned id=2, preserves pinned id=1.
+        let q_proj = Query {
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching(&q_proj).unwrap(), 1);
+        assert!(h.get(1).is_ok());
+        assert!(matches!(h.get(2), Err(StorageError::NotFound)));
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Pinned-only clear deletes nothing.
+        let q_pin = Query {
+            pinned_only: true,
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching(&q_pin).unwrap(), 0);
+        assert_eq!(h.count().unwrap(), 3);
+
+        // FTS clear_matching protects pinned rows.
+        let q_fts = Query {
+            text: Some("the".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.clear_matching(&q_fts).unwrap(), 1); // deletes unpinned id=4, keeps pinned id=1
+        assert!(h.get(1).is_ok());
+        assert!(matches!(h.get(4), Err(StorageError::NotFound)));
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Unfiltered clear() preserves pinned entries id=1 and id=3.
+        h.add_at(&entry(None, "m", "temp", "Temp."), 500).unwrap();
+        assert_eq!(h.count().unwrap(), 3);
+        assert_eq!(h.clear().unwrap(), 1);
+        assert_eq!(ids(&h.search_summaries(&Query::default()).unwrap()), [3, 1]);
+        assert!(fts_integrity_ok(&h).unwrap());
+    }
+
+    #[test]
+    fn export_markdown_and_json_write_filtered_valid_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = seeded();
+        h.set_pinned(1, true).unwrap();
+
+        let q = Query {
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+
+        let md_path = dir.path().join("history.md");
+        let md_count = h.export_markdown(&q, &md_path).unwrap();
+        assert_eq!(md_count, 2);
+        let md = std::fs::read_to_string(&md_path).unwrap();
+        assert!(md.contains("# PromptLens History Export"));
+        assert!(md.contains("[Pinned]"));
+        assert!(md.contains("fix the login timeout"));
+        assert!(md.contains("add dark mode toggle"));
+        assert!(!md.contains("refatorar"));
+
+        let json_path = dir.path().join("history.json");
+        let json_count = h.export_json(&q, &json_path).unwrap();
+        assert_eq!(json_count, 2);
+        let raw = std::fs::read_to_string(&json_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["count"], 2);
+        let entries = parsed["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["id"], 1);
+        assert_eq!(entries[0]["pinned"], true);
+        assert_eq!(entries[1]["id"], 2);
+        assert_eq!(entries[1]["pinned"], false);
     }
 }
