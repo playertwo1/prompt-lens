@@ -857,21 +857,17 @@ fn no_api_key_ever_lands_in_json_or_sqlite() {
         })
         .unwrap();
     storage
-        .add_rule("Always answer in Portuguese", None)
+        .save_rules(vec![crate::rules::Rule {
+            id: crate::storage::new_id(),
+            text: "Always answer in Portuguese".into(),
+            scope: String::new(),
+            enabled: true,
+        }])
         .unwrap();
     storage.touch_project(dir.path()).unwrap();
     let mut telemetry = crate::fallback::Telemetry::default();
     telemetry.record("openai-main", 321, None);
     storage.save_telemetry(&telemetry).unwrap();
-    storage
-        .save_catalog(
-            "openai-main",
-            vec![crate::providers::ModelInfo {
-                id: "gpt-4.1-mini".into(),
-                name: "gpt-4.1-mini".into(),
-            }],
-        )
-        .unwrap();
 
     // 2) uma execução real (mock HTTP) usando a chave do cofre; o pedido do usuário até cita a chave
     let server = serve(vec![Canned::ok(OK_BODY)]);
@@ -954,7 +950,7 @@ fn history_fts5_search_over_eval_prompts() {
     }
     let find = |text: &str| {
         history
-            .search(&Query {
+            .search_summaries(&Query {
                 text: Some(text.into()),
                 ..Default::default()
             })
@@ -974,7 +970,7 @@ fn history_fts5_search_over_eval_prompts() {
     assert_eq!(find("speckit").len(), 2, "specify + implement");
     assert_eq!(find("HOME").len(), 1);
     let by_model = history
-        .search(&Query {
+        .search_summaries(&Query {
             text: Some("History".into()),
             model: Some("gpt-4.1-mini".into()),
             ..Default::default()
@@ -983,7 +979,7 @@ fn history_fts5_search_over_eval_prompts() {
     assert_eq!(by_model.len(), 2);
     assert!(by_model.iter().all(|e| e.model == "gpt-4.1-mini"));
     let none = history
-        .search(&Query {
+        .search_summaries(&Query {
             text: Some("History".into()),
             model: Some("haiku".into()),
             ..Default::default()

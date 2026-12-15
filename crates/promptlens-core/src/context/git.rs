@@ -65,12 +65,15 @@ fn run_git_raw(
     cancel.check()?;
     let mut cmd = Command::new("git");
     cmd.args([
+        "--no-optional-locks",
         "-c",
         "core.quotepath=off",
         "-c",
         "color.ui=never",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "diff.autoRefreshIndex=false",
     ])
     .args(args)
     .current_dir(root)
@@ -233,6 +236,129 @@ fn args(list: &[&str]) -> Vec<String> {
 pub(super) fn has_git_marker(root: &Path) -> bool {
     let start = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     start.ancestors().any(|dir| dir.join(".git").exists())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitMetaStamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl GitMetaStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            #[cfg(unix)]
+            ino: {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino()
+            },
+        })
+    }
+}
+
+/// Resolve o diretório `.git` real a partir de `root` (suporta worktrees/submódulos via `gitdir:`).
+fn resolve_git_dir(root: &Path) -> Option<std::path::PathBuf> {
+    let start: std::borrow::Cow<'_, Path> = if root.is_absolute() {
+        std::borrow::Cow::Borrowed(root)
+    } else {
+        std::fs::canonicalize(root)
+            .map(std::borrow::Cow::Owned)
+            .unwrap_or(std::borrow::Cow::Borrowed(root))
+    };
+    let dot_git = start
+        .ancestors()
+        .map(|a| a.join(".git"))
+        .find(|g| g.exists())?;
+    if dot_git.is_file() {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let target = Path::new(target);
+        if target.is_absolute() {
+            Some(target.to_path_buf())
+        } else {
+            Some(dot_git.parent()?.join(target))
+        }
+    } else {
+        Some(dot_git)
+    }
+}
+
+/// Resolve o diretório comum do Git (em worktrees ligadas, apontado por `commondir`).
+fn resolve_common_dir(git_dir: &Path) -> std::path::PathBuf {
+    let Ok(text) = std::fs::read_to_string(git_dir.join("commondir")) else {
+        return git_dir.to_path_buf();
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return git_dir.to_path_buf();
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        git_dir.join(path)
+    }
+}
+
+/// Impressão digital leve (O(1) syscalls) do estado do repositório Git:
+/// `HEAD`, referência resolvida (conteúdo + metadados), `packed-refs` e `index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GitStateFingerprint {
+    git_dir: std::path::PathBuf,
+    head: String,
+    resolved_ref: Option<(Option<String>, Option<GitMetaStamp>)>,
+    packed_refs_stamp: Option<GitMetaStamp>,
+    index_stamp: Option<GitMetaStamp>,
+}
+
+impl GitStateFingerprint {
+    pub(super) fn capture(root: &Path) -> Option<Self> {
+        if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some() {
+            return None;
+        }
+        let git_dir = resolve_git_dir(root)?;
+        let common_dir = resolve_common_dir(&git_dir);
+        let head = std::fs::read_to_string(git_dir.join("HEAD"))
+            .ok()?
+            .trim()
+            .to_string();
+        if head.is_empty() {
+            return None;
+        }
+        let resolved_ref = head.strip_prefix("ref:").map(|raw| {
+            let ref_rel = raw.trim();
+            let candidate = git_dir.join(ref_rel);
+            let target = if candidate.exists() || common_dir == git_dir {
+                candidate
+            } else {
+                common_dir.join(ref_rel)
+            };
+            let stamp = GitMetaStamp::of(&target);
+            let content = stamp
+                .as_ref()
+                .filter(|s| s.len <= 256)
+                .and_then(|_| std::fs::read_to_string(&target).ok())
+                .map(|s| s.trim().to_string());
+            (content, stamp)
+        });
+        let packed_refs_stamp = GitMetaStamp::of(&common_dir.join("packed-refs"));
+        let index_stamp = GitMetaStamp::of(&git_dir.join("index"));
+        Some(Self {
+            git_dir,
+            head,
+            resolved_ref,
+            packed_refs_stamp,
+            index_stamp,
+        })
+    }
 }
 
 pub fn is_git_repo(root: &Path, cancel: &CancellationToken) -> Result<bool, Cancelled> {
@@ -1160,5 +1286,134 @@ mod tests {
         let (fallback, was_presliced) = preslice_diff_chunk(&unterminated, 500);
         assert!(!was_presliced);
         assert_eq!(fallback, unterminated);
+    }
+
+    #[test]
+    fn git_state_fingerprint_tracks_worktree_and_commits() {
+        let base = std::env::temp_dir().join(format!("promptlens-git-fp-{}", std::process::id()));
+        let main_dir = base.join("main");
+        let wt_dir = base.join("wt");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&main_dir).unwrap();
+
+        let run = |dir: &Path, args: &[&str]| {
+            let st = Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            st.is_ok_and(|s| s.success())
+        };
+        if !run(&main_dir, &["init", "-b", "main"]) {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        std::fs::write(main_dir.join("a.rs"), "pub fn a() {}\n").unwrap();
+        assert!(run(&main_dir, &["add", "."]));
+        assert!(run(&main_dir, &["commit", "-m", "init"]));
+        assert!(run(
+            &main_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "wt-branch",
+                wt_dir.to_str().unwrap()
+            ]
+        ));
+
+        let fp1 = GitStateFingerprint::capture(&wt_dir).expect("worktree fingerprint");
+        let fp2 = GitStateFingerprint::capture(&wt_dir).expect("stable worktree fingerprint");
+        assert_eq!(fp1, fp2);
+
+        std::fs::write(wt_dir.join("a.rs"), "pub fn a() { let _ = 1; }\n").unwrap();
+        assert!(run(&wt_dir, &["add", "a.rs"]));
+        assert!(run(&wt_dir, &["commit", "-m", "wt commit"]));
+        let fp3 = GitStateFingerprint::capture(&wt_dir).expect("updated worktree fingerprint");
+        assert_ne!(
+            fp1, fp3,
+            "commit in linked worktree must change fingerprint"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_only_git_commands_do_not_mutate_index_on_mtime_bump() {
+        let base = std::env::temp_dir().join(format!(
+            "promptlens-git-no-index-mutate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let run = |args: &[&str]| {
+            let st = Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&base)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            st.is_ok_and(|s| s.success())
+        };
+        if !run(&["init", "-b", "main"]) {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let tracked = base.join("a.rs");
+        std::fs::write(&tracked, "pub fn a() { let _ = \"baseline\"; }\n").unwrap();
+        assert!(run(&["add", "."]));
+        assert!(run(&["commit", "-m", "init"]));
+
+        let fp_before = GitStateFingerprint::capture(&base).expect("initial fingerprint");
+
+        // Rewrite with identical HEAD content and a strictly newer mtime so Git's
+        // stat-cache refresh path is triggered deterministically on Linux and Windows.
+        std::fs::write(&tracked, "pub fn a() { let _ = \"baseline\"; }\n").unwrap();
+        let bumped = std::time::SystemTime::now() + Duration::from_secs(2);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tracked)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+
+        let cancel = CancellationToken::new();
+        let excludes = Excludes::default();
+        let status = git_status(&base, &excludes, &cancel)
+            .unwrap()
+            .expect("git_status");
+        assert!(!status.has_tracked_changes);
+        assert!(status.changed.is_empty());
+
+        let diff = run_combined_diff(&base, &[], &cancel).unwrap();
+        assert!(matches!(diff, GitOutput::Ok(ref s) if s.trim().is_empty()));
+        assert!(git_files(&base, &cancel).unwrap().is_some());
+        assert!(git_log(&base, &cancel).unwrap().is_some());
+
+        let fp_after = GitStateFingerprint::capture(&base).expect("post-read fingerprint");
+        assert_eq!(
+            fp_before, fp_after,
+            "read-only git commands must not rewrite .git/index when a tracked file's mtime changes back to HEAD content"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

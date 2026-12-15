@@ -262,31 +262,17 @@ impl History {
         })
     }
 
-    fn query_rows<T>(
-        &self,
-        columns: &str,
-        q: &Query,
-        map: fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Vec<T>> {
-        let Some((sql, values)) = build_search_sql(columns, q) else {
+    /// Busca leve para listagem: projeta apenas metadados e prefixo de `original` (240 chars).
+    pub fn search_summaries(&self, q: &Query) -> Result<Vec<EntrySummary>> {
+        let Some((sql, values)) = build_search_sql(SUMMARY_COLUMNS, q) else {
             return Ok(Vec::new());
         };
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params_from_iter(values), map)?
+            .query_map(params_from_iter(values), row_to_summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    }
-
-    /// Busca com filtros opcionais. Com texto: ordenado por relevância (BM25); sem texto: mais recentes primeiro.
-    pub fn search(&self, q: &Query) -> Result<Vec<Entry>> {
-        self.query_rows(COLUMNS, q, row_to_entry)
-    }
-
-    /// Busca leve para listagem: projeta apenas metadados e prefixo de `original` (240 chars).
-    pub fn search_summaries(&self, q: &Query) -> Result<Vec<EntrySummary>> {
-        self.query_rows(SUMMARY_COLUMNS, q, row_to_summary)
     }
 
     /// Exclui um item (e a entrada correspondente no índice). `false` se não existia.
@@ -489,7 +475,7 @@ mod tests {
         h
     }
 
-    fn ids(v: &[Entry]) -> Vec<i64> {
+    fn ids(v: &[EntrySummary]) -> Vec<i64> {
         v.iter().map(|e| e.id).collect()
     }
 
@@ -497,14 +483,14 @@ mod tests {
     fn fts5_is_available_and_finds_words_in_either_column() {
         let h = seeded();
         let r = h
-            .search(&Query {
+            .search_summaries(&Query {
                 text: Some("login".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(ids(&r), [1]);
         let r = h
-            .search(&Query {
+            .search_summaries(&Query {
                 text: Some("session".into()),
                 ..Default::default()
             })
@@ -518,7 +504,7 @@ mod tests {
         let h = seeded();
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("auth".into()),
                     ..Default::default()
                 })
@@ -527,7 +513,7 @@ mod tests {
         );
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("autent".into()),
                     ..Default::default()
                 })
@@ -535,7 +521,7 @@ mod tests {
             [3]
         );
         assert_eq!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("the".into()),
                 ..Default::default()
             })
@@ -545,7 +531,7 @@ mod tests {
         );
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("dark toggle".into()),
                     ..Default::default()
                 })
@@ -554,7 +540,7 @@ mod tests {
         );
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("modulo autenticacao".into()),
                     ..Default::default()
                 })
@@ -563,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("módulo".into()),
                     ..Default::default()
                 })
@@ -571,7 +557,7 @@ mod tests {
             [3]
         );
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("nonexistentword".into()),
                 ..Default::default()
             })
@@ -593,7 +579,7 @@ mod tests {
             "-login",
             "'; DROP TABLE history;--",
         ] {
-            let r = h.search(&Query {
+            let r = h.search_summaries(&Query {
                 text: Some(hostile.into()),
                 ..Default::default()
             });
@@ -601,7 +587,7 @@ mod tests {
         }
         assert_eq!(h.count().unwrap(), 4);
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("***".into()),
                 ..Default::default()
             })
@@ -614,21 +600,21 @@ mod tests {
     fn filters_by_project_and_model() {
         let h = seeded();
         let by_project = h
-            .search(&Query {
+            .search_summaries(&Query {
                 project: Some("c:/work/app".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(ids(&by_project), [2, 1], "mais recente primeiro");
         let by_model = h
-            .search(&Query {
+            .search_summaries(&Query {
                 model: Some("gpt-4.1-mini".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(ids(&by_model), [3, 1]);
         let both = h
-            .search(&Query {
+            .search_summaries(&Query {
                 project: Some("c:/work/app".into()),
                 model: Some("gpt-4.1-mini".into()),
                 ..Default::default()
@@ -636,7 +622,7 @@ mod tests {
             .unwrap();
         assert_eq!(ids(&both), [1]);
         let text_and_filter = h
-            .search(&Query {
+            .search_summaries(&Query {
                 text: Some("autent".into()),
                 project: Some("c:/work/api".into()),
                 ..Default::default()
@@ -649,13 +635,13 @@ mod tests {
     fn pagination_and_ordering_without_text() {
         let h = seeded();
         let page1 = h
-            .search(&Query {
+            .search_summaries(&Query {
                 limit: 2,
                 ..Default::default()
             })
             .unwrap();
         let page2 = h
-            .search(&Query {
+            .search_summaries(&Query {
                 limit: 2,
                 offset: 2,
                 ..Default::default()
@@ -672,7 +658,7 @@ mod tests {
         assert!(!h.delete(1).unwrap());
         assert!(matches!(h.get(1), Err(StorageError::NotFound)));
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("login".into()),
                 ..Default::default()
             })
@@ -680,7 +666,7 @@ mod tests {
             .is_empty()
         );
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("session".into()),
                 ..Default::default()
             })
@@ -697,7 +683,7 @@ mod tests {
         assert_eq!(h.clear().unwrap(), 4);
         assert_eq!(h.count().unwrap(), 0);
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("toggle".into()),
                 ..Default::default()
             })
@@ -707,7 +693,7 @@ mod tests {
         let id = h.add(&entry(None, "m", "fresh start", "Fresh.")).unwrap();
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("fresh".into()),
                     ..Default::default()
                 })
@@ -783,9 +769,9 @@ mod tests {
         assert_eq!(h.count_matching(&q).unwrap(), 2);
         assert_eq!(h.clear_matching(&q).unwrap(), 2);
         assert_eq!(h.count().unwrap(), 2);
-        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 3]);
+        assert_eq!(ids(&h.search_summaries(&Query::default()).unwrap()), [4, 3]);
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("login".into()),
                 ..Default::default()
             })
@@ -794,7 +780,7 @@ mod tests {
         );
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("autent".into()),
                     ..Default::default()
                 })
@@ -810,7 +796,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(h.clear_matching(&q).unwrap(), 2);
-        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 2]);
+        assert_eq!(ids(&h.search_summaries(&Query::default()).unwrap()), [4, 2]);
         assert!(fts_integrity_ok(&h).unwrap());
 
         // Text + project scoped delete (FTS5)
@@ -822,10 +808,10 @@ mod tests {
         };
         assert_eq!(h.count_matching(&q).unwrap(), 2);
         assert_eq!(h.clear_matching(&q).unwrap(), 2);
-        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [4, 3]);
+        assert_eq!(ids(&h.search_summaries(&Query::default()).unwrap()), [4, 3]);
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("the".into()),
                     ..Default::default()
                 })
@@ -852,7 +838,7 @@ mod tests {
         let id = h.add(&entry(None, "m", "after clear", "Works.")).unwrap();
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("after".into()),
                     ..Default::default()
                 })
@@ -886,10 +872,13 @@ mod tests {
             4
         );
         assert_eq!(h.count().unwrap(), 1);
-        assert_eq!(ids(&h.search(&Query::default()).unwrap()), [newer]);
+        assert_eq!(
+            ids(&h.search_summaries(&Query::default()).unwrap()),
+            [newer]
+        );
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("unfiltered".into()),
                     ..Default::default()
                 })
@@ -914,11 +903,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 2);
-        assert_eq!(ids(&h.search(&q).unwrap()), [newer]);
+        assert_eq!(ids(&h.search_summaries(&q).unwrap()), [newer]);
         assert_eq!(h.count().unwrap(), 3);
         assert_eq!(
             ids(&h
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("newer".into()),
                     ..Default::default()
                 })
@@ -944,7 +933,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 2);
-        assert_eq!(ids(&h.search(&q).unwrap()), [newer]);
+        assert_eq!(ids(&h.search_summaries(&q).unwrap()), [newer]);
         assert_eq!(h.count().unwrap(), 3);
         assert!(fts_integrity_ok(&h).unwrap());
 
@@ -985,7 +974,7 @@ mod tests {
             ))
             .unwrap();
             assert!(
-                h.search(&Query {
+                h.search_summaries(&Query {
                     text: Some("abcdefghijklmnopqrstuvwxyz123456".into()),
                     ..Default::default()
                 })
@@ -1013,7 +1002,7 @@ mod tests {
         assert_eq!(again.count().unwrap(), 1);
         assert_eq!(
             ids(&again
-                .search(&Query {
+                .search_summaries(&Query {
                     text: Some("persisted".into()),
                     ..Default::default()
                 })
@@ -1055,13 +1044,13 @@ mod tests {
         let h = History::open(&path).unwrap();
         assert_eq!(h.count().unwrap(), 1);
         let found = h
-            .search(&Query {
+            .search_summaries(&Query {
                 text: Some("antigo".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].enhanced, "resposta antiga");
+        assert_eq!(h.get(found[0].id).unwrap().enhanced, "resposta antiga");
         assert_eq!(h.models().unwrap(), ["m1"]);
     }
 
@@ -1128,7 +1117,7 @@ mod tests {
             move || {
                 for _ in 0..40 {
                     let _ = reader
-                        .search(&Query {
+                        .search_summaries(&Query {
                             text: Some("req".into()),
                             ..Default::default()
                         })
