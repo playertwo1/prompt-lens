@@ -952,14 +952,12 @@ impl PromptLens {
     }
 
     pub fn close_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_provider_draft_dirty(cx) && !self.confirm_click("discard-provider-modal", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_provider")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_provider_draft_dirty(cx),
+            "discard-provider-modal",
+            "ui.confirm_discard_provider",
+            cx,
+        ) {
             return;
         }
         self.st.update(cx, |s, cx| {

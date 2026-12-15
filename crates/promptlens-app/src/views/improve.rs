@@ -536,30 +536,27 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child({
-                    let unconfigured =
-                        !busy && s.loaded && s.primary_model_line(ui.l.lang()).is_none();
-                    let label = if unconfigured {
-                        ui.l.t("ui.setup_configure")
-                    } else {
-                        ui.l.t("ui.improve")
-                    };
+                .child(if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+                    ui.btn_primary(
+                        "improve",
+                        ui.l.t("ui.setup_configure"),
+                        Some("Enter"),
+                        this.focus.get("improve", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
+                    .into_any_element()
+                } else {
                     ui.btn_primary_state(
                         "improve",
-                        label,
+                        ui.l.t("ui.improve"),
                         Some("Enter"),
                         !busy,
                         this.focus.get("improve", cx),
                     )
                     .when(!busy, |b| {
-                        b.on_activate(cx, move |this, window, cx| {
-                            if unconfigured {
-                                this.open_provider_setup(window, cx)
-                            } else {
-                                this.enhance(window, cx)
-                            }
-                        })
+                        b.on_activate(cx, |this, window, cx| this.enhance(window, cx))
                     })
+                    .into_any_element()
                 }),
         )
         .child(options_row(this, ui, s, viewport_w, cx))

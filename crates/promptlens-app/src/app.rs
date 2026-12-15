@@ -4,7 +4,7 @@
 //! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
 
 use crate::i18n::{L, Lang, trx, tx};
-use crate::markdown::{self, ParsedMarkdown};
+use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
     AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
@@ -18,16 +18,19 @@ use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
-    FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size, Styled,
-    Subscription, Task, Window, actions, div, point, prelude::*, px, size,
+    FocusHandle, Focusable, FollowMode, IntoElement, KeyBinding, KeyDownEvent, ListAlignment,
+    ListState, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
+    Size, Styled, Subscription, Task, Window, actions, div, point, prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
 use promptlens_core::quick::QuickScopeFilter;
-use promptlens_core::storage::Project;
+use promptlens_core::storage::{
+    Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
+    load_session_draft, save_session_draft,
+};
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::{
@@ -43,7 +46,7 @@ use promptlens_platform::windows::{
     trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -208,7 +211,7 @@ fn apply_min_size(mode: Mode, window: &Window) {
 /// Altura alvo do Modo Flutuante (460–560 px) conforme os blocos visíveis no momento e as
 /// linhas do composer (que cresce sozinho de 3 a 6).
 pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
-    if s.result.is_some() || s.phase.busy() || matches!(s.phase, Phase::Failed(_)) {
+    if s.has_visible_result() || s.phase.busy() || matches!(s.phase, Phase::Failed(_)) {
         return FLOATING_MAX_HEIGHT;
     }
     let mut h = FLOATING_SIZE.1;
@@ -452,6 +455,36 @@ pub fn clear_session_snapshot() {
     }
 }
 
+fn session_draft_from_snapshot(snap: &SessionSnapshot) -> SessionDraft {
+    SessionDraft {
+        composer: snap.composer.clone(),
+        project: snap.project.clone(),
+        context_level: snap.level.as_str().to_string(),
+        quick_mode: snap.quick.to_draft_str(),
+    }
+}
+
+fn persist_session_draft_in_background(
+    dir: std::path::PathBuf,
+    draft: Option<SessionDraft>,
+    cx: &App,
+) {
+    cx.background_executor()
+        .spawn(async move {
+            let result = match draft {
+                Some(draft) => save_session_draft(&dir, &draft),
+                None => clear_session_draft(&dir),
+            };
+            match result {
+                Ok(()) | Err(StorageError::SecretDetected(SecretGuardTarget::SessionDraft)) => {}
+                Err(error) => {
+                    eprintln!("PromptLens: failed to persist session draft: {error}");
+                }
+            }
+        })
+        .detach();
+}
+
 static DELIVERED_REDACTED_FILES: std::sync::Mutex<Vec<Arc<RedactedFileGuard>>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -590,6 +623,7 @@ impl FolderEdit {
 pub struct Inputs {
     pub composer: Entity<TextareaState>,
     pub draft: Entity<TextareaState>,
+    pub followup: Entity<InputState>,
     pub project_filter: Entity<InputState>,
     pub pin_file_query: Entity<InputState>,
     pub exclude_glob: Entity<InputState>,
@@ -912,7 +946,16 @@ pub enum HotkeyStatus {
     Failed(HotkeyRebindError),
 }
 
-type MarkdownCache = RefCell<Option<(String, Rc<ParsedMarkdown>)>>;
+const STREAM_LIST_OVERDRAW: f32 = 240.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamListSync {
+    enhance_gen: u64,
+    block_count: usize,
+    text_len: usize,
+}
+
+type MarkdownCache = RefCell<IncrementalMarkdown>;
 type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
 
 pub struct PromptLens {
@@ -957,8 +1000,14 @@ pub struct PromptLens {
     last_floating_height: f32,
     /// Evita colagens concorrentes enquanto leitura/escrita de clipboard roda em background.
     paste_in_flight: bool,
+    /// Marca quando o prompt atual já foi entregue (copiado/disparado), evitando regravar o rascunho ao fechar.
+    draft_delivered: bool,
     /// Cache do markdown já analisado do resultado atual (independe de tema).
     markdown_cache: MarkdownCache,
+    /// Lista virtualizada dos blocos de markdown durante o streaming ativo.
+    pub stream_list: ListState,
+    /// Último estado sincronizado em `stream_list` para splices incrementais ou reset.
+    stream_list_sync: Cell<Option<StreamListSync>>,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
     /// Handle persistente do `result-scroll` para medir overflow real do preview.
@@ -1026,6 +1075,7 @@ impl PromptLens {
         let inp = Inputs {
             composer,
             draft: textarea(window, cx, "", (8, 16)),
+            followup: input(window, cx, &lang.t("ui.refine_placeholder")),
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
             exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
@@ -1071,6 +1121,12 @@ impl PromptLens {
                 }
                 StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
                 StateEvent::EnhanceFinished => {
+                    let succeeded = this.st.read(cx).phase == Phase::Done;
+                    if succeeded {
+                        this.inp
+                            .followup
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    }
                     this.st.update(cx, |s, _| {
                         if matches!(s.phase, Phase::Done | Phase::Failed(_)) {
                             s.mini_review_pending = true;
@@ -1089,6 +1145,7 @@ impl PromptLens {
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
+                    this.draft_delivered = false;
                     this.last_typed = Some(Instant::now());
                     let text = this.composer_text(cx);
                     this.st.update(cx, |s, cx| {
@@ -1105,6 +1162,18 @@ impl PromptLens {
                     secondary: false,
                     shift: false,
                 } => this.enhance(window, cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.followup,
+            window,
+            |this, _, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => this.refine(cx),
                 _ => {}
             },
         ));
@@ -1219,6 +1288,8 @@ impl PromptLens {
             cx.observe_window_appearance(window, |this, window, cx| this.sync_theme(window, cx)),
         );
 
+        let stream_list = ListState::new(0, ListAlignment::Top, px(STREAM_LIST_OVERDRAW));
+        stream_list.set_follow_mode(FollowMode::Tail);
         let mut this = Self {
             st: st.clone(),
             inp,
@@ -1253,7 +1324,10 @@ impl PromptLens {
             last_typed: None,
             last_floating_height: FLOATING_SIZE.1,
             paste_in_flight: false,
-            markdown_cache: RefCell::new(None),
+            draft_delivered: false,
+            markdown_cache: RefCell::new(IncrementalMarkdown::new()),
+            stream_list,
+            stream_list_sync: Cell::new(None),
             diff_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
@@ -1284,6 +1358,19 @@ impl PromptLens {
                 s.paste_recovery = snap.paste_recovery;
                 s.paste_manual_retry_only = snap.manual_retry_only;
             });
+        } else if let Ok(Some(draft)) = load_session_draft(&Storage::default_dir())
+            && !draft.composer.trim().is_empty()
+        {
+            let composer = draft.composer.clone();
+            this.inp
+                .composer
+                .update(cx, |input, cx| input.set_value(composer, window, cx));
+            st.update(cx, |s, _| {
+                s.session_hydrated = true;
+                s.project = draft.project;
+                s.level = crate::backend::level_from_str(&draft.context_level);
+                s.quick = QuickSel::from_draft_str(&draft.quick_mode);
+            });
         }
         let initial_prompt = this.composer_text(cx);
         st.update(cx, |s, cx| s.load(initial_prompt, cx));
@@ -1300,14 +1387,40 @@ impl PromptLens {
     }
 
     pub fn cached_markdown(&self, text: &str) -> Rc<ParsedMarkdown> {
-        if let Some((cached_text, parsed)) = self.markdown_cache.borrow().as_ref()
-            && cached_text == text
-        {
-            return parsed.clone();
+        self.markdown_cache.borrow_mut().update(text)
+    }
+
+    /// Sincroniza `stream_list` com os blocos atuais do streaming (`block_count` + barra do cursor).
+    ///
+    /// Faz `splice` incremental quando o streaming cresce dentro da mesma geração e `reset` quando
+    /// `enhance_gen` muda, o texto é reiniciado (`StreamEvent::Reset`) ou o número de blocos diminui.
+    pub fn sync_stream_list(&self, enhance_gen: u64, block_count: usize, text_len: usize) {
+        let expected_items = block_count + 1;
+        let next = StreamListSync {
+            enhance_gen,
+            block_count,
+            text_len,
+        };
+        let current_items = self.stream_list.item_count();
+        if let Some(prev) = self.stream_list_sync.get() {
+            if prev == next && current_items == expected_items {
+                return;
+            }
+            if prev.enhance_gen == enhance_gen
+                && block_count >= prev.block_count
+                && text_len >= prev.text_len
+                && current_items == prev.block_count + 1
+            {
+                let old_start = prev.block_count.saturating_sub(1);
+                self.stream_list
+                    .splice(old_start..current_items, expected_items - old_start);
+                self.stream_list_sync.set(Some(next));
+                return;
+            }
         }
-        let parsed = Rc::new(ParsedMarkdown::parse(text));
-        *self.markdown_cache.borrow_mut() = Some((text.to_string(), parsed.clone()));
-        parsed
+        self.stream_list.reset(expected_items);
+        self.stream_list.set_follow_mode(FollowMode::Tail);
+        self.stream_list_sync.set(Some(next));
     }
 
     /// Indica se o `result-scroll` tem conteúdo abaixo da dobra visível.
@@ -1324,9 +1437,17 @@ impl PromptLens {
         markdown::has_vertical_scroll_more(max_y, offset_y)
     }
 
+    /// Indica se a lista virtualizada de streaming tem conteúdo abaixo da dobra visível.
+    pub fn stream_list_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.stream_list.max_offset_for_scrollbar().y);
+        let offset_y = f32::from(self.stream_list.scroll_px_offset_for_scrollbar().y);
+        markdown::has_vertical_scroll_more(max_y, offset_y)
+    }
+
     /// Volta ao final do streaming e retoma o acompanhamento automático de novos tokens.
     pub fn jump_stream_to_latest(&mut self, cx: &mut Context<Self>) {
         self.stream_auto_follow = true;
+        self.stream_list.set_follow_mode(FollowMode::Tail);
         let max_y = f32::from(self.stream_scroll.max_offset().y);
         if max_y > 0.0 {
             self.stream_scroll.set_offset(point(px(0.), px(-max_y)));
@@ -1354,6 +1475,9 @@ impl PromptLens {
         let l = self.st.read(cx).l();
         self.inp.composer.update(cx, |i, cx| {
             i.set_placeholder(l.t("improve.placeholder"), window, cx)
+        });
+        self.inp.followup.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.refine_placeholder"), window, cx)
         });
         self.inp.project_filter.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_search"), window, cx)
@@ -1492,16 +1616,40 @@ impl PromptLens {
         }
     }
 
+    fn storage_dir(&self, cx: &App) -> std::path::PathBuf {
+        self.st
+            .read(cx)
+            .backend
+            .as_ref()
+            .map(|b| b.storage.dir().to_path_buf())
+            .unwrap_or_else(Storage::default_dir)
+    }
+
+    pub fn capture_disk_draft_for_exit(
+        &self,
+        cx: &App,
+    ) -> (std::path::PathBuf, Option<SessionDraft>) {
+        let snapshot = self.capture_session_snapshot(cx);
+        let draft = (!self.draft_delivered && !snapshot.composer.trim().is_empty())
+            .then(|| session_draft_from_snapshot(&snapshot));
+        (self.storage_dir(cx), draft)
+    }
+
     pub fn save_session(&self, cx: &App) {
-        save_session_snapshot(self.capture_session_snapshot(cx));
+        let snapshot = self.capture_session_snapshot(cx);
+        let disk_draft = (!self.draft_delivered && !snapshot.composer.trim().is_empty())
+            .then(|| session_draft_from_snapshot(&snapshot));
+        save_session_snapshot(snapshot);
+        persist_session_draft_in_background(self.storage_dir(cx), disk_draft, cx);
     }
 
     pub fn flush_pending_history_clear(&self, cx: &mut Context<Self>) {
-        self.st.update(cx, |s, _| {
-            if let Err(error) = s.flush_pending_history_clear() {
-                eprintln!("PromptLens: failed to flush pending history clear: {error}");
-            }
-        });
+        let task = self
+            .st
+            .update(cx, |s, cx| s.flush_pending_history_clear_async(cx));
+        if let Some(task) = task {
+            crate::cache::track_history_clear_flush(cx, task);
+        }
     }
 
     pub fn sync_process_cache(&self, cx: &mut App) {
@@ -1927,6 +2075,14 @@ impl PromptLens {
             let rank = self.st.read(cx).level.rank() as usize;
             self.pop_sel = rank;
         }
+        if pop == Pop::Model {
+            let s = self.st.read(cx);
+            if let Some(active_id) = s.active_profile_id()
+                && let Some(pos) = s.profiles.iter().position(|p| p.id == active_id)
+            {
+                self.pop_sel = pos;
+            }
+        }
         if pop == Pop::PinFile {
             self.st
                 .update(cx, |s, cx| s.load_project_files_if_needed(cx));
@@ -1999,9 +2155,15 @@ impl PromptLens {
         if self.hotkey_rec.is_some() {
             return;
         }
-        let (draft_open, mode, tab, busy, lang) = {
+        let (draft_open, mode, tab, busy, has_visible_result) = {
             let s = self.st.read(cx);
-            (s.draft.is_some(), s.mode, s.tab, s.phase.busy(), s.lang)
+            (
+                s.draft.is_some(),
+                s.mode,
+                s.tab,
+                s.phase.busy(),
+                s.has_visible_result(),
+            )
         };
         let editing_draft = is_draft_editing_active(self.editing_draft, mode, tab);
         match escape_action(
@@ -2014,6 +2176,8 @@ impl PromptLens {
                 || self.quick_edit.is_some()
                 || self.folder_edit.is_some(),
             busy,
+            self.comparing,
+            has_visible_result,
             mode,
         ) {
             EscapeAction::CloseQuickForm => {
@@ -2025,19 +2189,13 @@ impl PromptLens {
             EscapeAction::ClosePop => self.close_pop(window, cx),
             EscapeAction::CloseDraft => self.close_provider_modal(window, cx),
             EscapeAction::StopEditingDraft => {
-                let draft = self.inp.draft.read(cx).value().to_string();
-                let dirty = {
-                    let s = self.st.read(cx);
-                    has_unsaved_draft_edits(
-                        true,
-                        &draft,
-                        s.result.as_ref().map(|r| r.text.as_str()),
-                    )
-                };
                 // Rascunho alterado só é descartado no 2º `Esc`.
-                if dirty && !self.confirm_click("discard-draft", cx) {
-                    let msg = L(lang).t("ui.confirm_discard_draft").to_string();
-                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                if !self.confirm_discard_if_dirty(
+                    self.is_draft_dirty(cx),
+                    "discard-draft",
+                    "ui.confirm_discard_draft",
+                    cx,
+                ) {
                     return;
                 }
                 self.editing_draft = false;
@@ -2046,10 +2204,13 @@ impl PromptLens {
             }
             EscapeAction::CloseInlineEdit => {
                 if let Some(confirm_id) = self.active_dirty_inline_confirm_id(cx)
-                    && !self.confirm_click(confirm_id, cx)
+                    && !self.confirm_discard_if_dirty(
+                        true,
+                        confirm_id,
+                        "ui.confirm_discard_edit",
+                        cx,
+                    )
                 {
-                    let msg = L(lang).t("ui.confirm_discard_edit").to_string();
-                    self.st.update(cx, |s, cx| s.notify_user(msg, cx));
                     return;
                 }
                 self.rule_edit = None;
@@ -2063,6 +2224,13 @@ impl PromptLens {
                 self.st.update(cx, |s, cx| s.cancel_enhance(cx));
                 self.refocus(window, cx);
             }
+            EscapeAction::ExitCompare => {
+                self.comparing = false;
+                self.compare_previous = false;
+                self.refocus(window, cx);
+                cx.notify();
+            }
+            EscapeAction::ReturnToInput => self.return_to_input(window, cx),
             EscapeAction::CloseWindow => {
                 self.flush_pending_history_clear(cx);
                 self.save_session(cx);
@@ -2108,6 +2276,7 @@ impl PromptLens {
     ) {
         self.editing_draft = false;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, _| {
             s.result = None;
             s.phase = Phase::Idle;
@@ -2118,6 +2287,31 @@ impl PromptLens {
         if !self.mini_hovered {
             self.reconcile_mini_collapse(window, cx);
         }
+    }
+
+    /// Volta do cartão de resultado do Modo Flutuante para o composer preservando `result` e `undo`.
+    pub fn return_to_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        self.comparing = false;
+        self.compare_previous = false;
+        if self.composer_text(cx).trim().is_empty()
+            && let Some(original) = self
+                .st
+                .read(cx)
+                .result
+                .as_ref()
+                .map(|r| r.original.clone())
+                .filter(|text| !text.trim().is_empty())
+        {
+            self.set_composer(&original, window, cx);
+        }
+        self.st.update(cx, |s, cx| {
+            if s.return_to_input_state() {
+                cx.notify();
+            }
+        });
+        self.focus_composer(window, cx);
+        cx.notify();
     }
 
     pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2139,6 +2333,7 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.enhance(text, cx);
@@ -2159,6 +2354,7 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.enhance_with_profile(text, profile_id, cx);
@@ -2185,10 +2381,26 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             // `enhance` empilha o resultado atual no desfazer: regenerar também pode ser desfeito.
             s.enhance(text, cx);
+        });
+    }
+
+    pub fn refine(&mut self, cx: &mut Context<Self>) {
+        let instruction = self.inp.followup.read(cx).value().to_string();
+        if instruction.trim().is_empty() {
+            return;
+        }
+        // Comita edições do rascunho antes de enviar o refinamento para o modelo partir do texto editado.
+        self.commit_draft(cx);
+        self.pop = None;
+        self.comparing = false;
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.refine(instruction, cx);
         });
     }
 
@@ -2263,8 +2475,32 @@ impl PromptLens {
         false
     }
 
+    pub(crate) fn confirm_discard_if_dirty(
+        &mut self,
+        dirty: bool,
+        confirm_id: &str,
+        i18n_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if dirty && !self.confirm_click(confirm_id, cx) {
+            let msg = self.st.read(cx).l().t(i18n_key).to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return false;
+        }
+        true
+    }
+
     pub fn is_armed(&self, id: &str) -> bool {
         self.armed.as_deref() == Some(id)
+    }
+
+    pub(crate) fn is_draft_dirty(&self, cx: &App) -> bool {
+        if !self.editing_draft {
+            return false;
+        }
+        let draft = self.inp.draft.read(cx).value();
+        let s = self.st.read(cx);
+        has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
     }
 
     pub fn is_provider_draft_dirty(&self, cx: &App) -> bool {
@@ -2329,24 +2565,16 @@ impl PromptLens {
         if self.st.read(cx).undo.is_empty() {
             return;
         }
-        if self.editing_draft {
-            let draft = self.inp.draft.read(cx).value().to_string();
-            let dirty = {
-                let s = self.st.read(cx);
-                has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
-            };
-            if dirty && !self.confirm_click("undo-discard-draft", cx) {
-                let msg = self
-                    .st
-                    .read(cx)
-                    .l()
-                    .t("ui.confirm_undo_discard_draft")
-                    .to_string();
-                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-                return;
-            }
+        if !self.confirm_discard_if_dirty(
+            self.is_draft_dirty(cx),
+            "undo-discard-draft",
+            "ui.confirm_undo_discard_draft",
+            cx,
+        ) {
+            return;
         }
         self.editing_draft = false;
+        self.comparing = false;
         self.st.update(cx, |s, cx| s.undo(cx));
         cx.notify();
     }
@@ -2363,6 +2591,7 @@ impl PromptLens {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
+        self.comparing = false;
         self.editing_draft = true;
         cx.notify();
     }
@@ -2395,6 +2624,10 @@ impl PromptLens {
         self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
+        if !text.trim().is_empty() {
+            self.draft_delivered = true;
+            persist_session_draft_in_background(self.storage_dir(cx), None, cx);
+        }
         self.copy_text(text, cx);
         self.reconcile_mini_collapse(window, cx);
     }
@@ -2507,6 +2740,10 @@ impl PromptLens {
     pub fn launch_cli(&mut self, kind: Option<CliKind>, cx: &mut Context<Self>) {
         self.commit_draft(cx);
         let text = self.delivery_text(cx);
+        if !text.trim().is_empty() {
+            self.draft_delivered = true;
+            persist_session_draft_in_background(self.storage_dir(cx), None, cx);
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let (dir, lang, terminal, template) = {
             let s = self.st.read(cx);
@@ -3226,6 +3463,11 @@ pub fn close_window(
                         .detach();
                     },
                 ) {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = clear_session_draft(&Storage::default_dir());
+                        })
+                        .detach();
                     if let Some(backup) = backup {
                         cx.background_executor()
                             .timer(CLIPBOARD_RESTORE_DELAY)
@@ -3353,10 +3595,16 @@ enum EscapeAction {
     StopEditingDraft,
     CloseInlineEdit,
     CancelEnhance,
+    ExitCompare,
+    ReturnToInput,
     CloseWindow,
     None,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure decision table for escape key precedence"
+)]
 fn escape_action(
     quick_form_open: bool,
     pop_open: bool,
@@ -3364,6 +3612,8 @@ fn escape_action(
     editing_draft: bool,
     inline_edit_open: bool,
     busy: bool,
+    comparing: bool,
+    has_visible_result: bool,
     mode: Mode,
 ) -> EscapeAction {
     if quick_form_open {
@@ -3378,6 +3628,10 @@ fn escape_action(
         EscapeAction::CloseInlineEdit
     } else if busy {
         EscapeAction::CancelEnhance
+    } else if comparing {
+        EscapeAction::ExitCompare
+    } else if mode == Mode::Floating && has_visible_result {
+        EscapeAction::ReturnToInput
     } else if mode != Mode::Workbench {
         EscapeAction::CloseWindow
     } else {
@@ -3474,49 +3728,219 @@ mod tests {
     #[test]
     fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
         assert_eq!(
-            escape_action(false, false, false, false, false, true, Mode::Floating),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Mode::Floating
+            ),
             EscapeAction::CancelEnhance
         );
         assert_eq!(
-            escape_action(false, false, false, false, false, true, Mode::Mini),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Mode::Mini
+            ),
             EscapeAction::CancelEnhance
         );
         assert_eq!(
-            escape_action(false, false, false, false, false, true, Mode::Workbench),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Mode::Workbench
+            ),
             EscapeAction::CancelEnhance
         );
         assert_eq!(
-            escape_action(false, false, false, false, false, false, Mode::Floating),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Mode::Floating
+            ),
             EscapeAction::CloseWindow
         );
         assert_eq!(
-            escape_action(false, false, false, false, false, false, Mode::Mini),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Mode::Mini
+            ),
             EscapeAction::CloseWindow
         );
         assert_eq!(
-            escape_action(false, false, false, false, false, false, Mode::Workbench),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Mode::Workbench
+            ),
             EscapeAction::None
         );
         // Overlays still dismiss before cancelling enhancement
         assert_eq!(
-            escape_action(true, false, false, false, false, true, Mode::Floating),
+            escape_action(
+                true,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Mode::Floating
+            ),
             EscapeAction::CloseQuickForm
         );
         assert_eq!(
-            escape_action(false, true, false, false, false, true, Mode::Floating),
+            escape_action(
+                false,
+                true,
+                false,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Mode::Floating
+            ),
             EscapeAction::ClosePop
         );
         assert_eq!(
-            escape_action(false, false, true, false, false, true, Mode::Floating),
+            escape_action(
+                false,
+                false,
+                true,
+                false,
+                false,
+                true,
+                false,
+                false,
+                Mode::Floating
+            ),
             EscapeAction::CloseDraft
         );
         assert_eq!(
-            escape_action(false, false, false, true, false, true, Mode::Floating),
+            escape_action(
+                false,
+                false,
+                false,
+                true,
+                false,
+                true,
+                false,
+                false,
+                Mode::Floating
+            ),
             EscapeAction::StopEditingDraft
         );
         assert_eq!(
-            escape_action(false, false, false, false, true, true, Mode::Workbench),
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                true,
+                true,
+                false,
+                false,
+                Mode::Workbench
+            ),
             EscapeAction::CloseInlineEdit
+        );
+    }
+
+    #[test]
+    fn escape_steps_back_from_compare_and_floating_result_before_closing() {
+        assert_eq!(
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                true,
+                Mode::Floating
+            ),
+            EscapeAction::ExitCompare
+        );
+        assert_eq!(
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                Mode::Floating
+            ),
+            EscapeAction::ReturnToInput
+        );
+        assert_eq!(
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Mode::Floating
+            ),
+            EscapeAction::CloseWindow
+        );
+        assert_eq!(
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                true,
+                Mode::Workbench
+            ),
+            EscapeAction::ExitCompare
         );
     }
 
@@ -4414,6 +4838,8 @@ mod tests {
                 false,
                 false,
                 is_draft_editing_active(true, Mode::Workbench, tab),
+                false,
+                false,
                 false,
                 false,
                 Mode::Workbench,
