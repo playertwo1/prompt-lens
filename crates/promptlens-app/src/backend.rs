@@ -481,7 +481,7 @@ impl Backend {
             || self.storage.all_project_filters(),
             &mut warnings,
         );
-        let synced = self.synced_domains();
+        let synced = self.synced_domains_for_scope(SyncScope::default());
         warnings.extend(synced.warnings);
         let telemetry = self.load_store(
             Some("telemetry.json"),
@@ -499,9 +499,9 @@ impl Backend {
             prefs,
             projects,
             project_filters,
-            rules: synced.rules,
-            structures: synced.structures,
-            quick: synced.quick,
+            rules: synced.rules.unwrap_or_default(),
+            structures: synced.structures.unwrap_or_default(),
+            quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,
             history_count,
