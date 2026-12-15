@@ -15,12 +15,33 @@ use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 
+const MINI_HEADER_H: f32 = 34.0;
+const MINI_HEADER_GAP: f32 = 6.0;
+const MINI_HEADER_PL: f32 = 10.0;
+const MINI_CORNER_BTN_SIZE: f32 = 22.0;
+const MINI_CORNER_GROUP_GAP: f32 = 2.0;
+const MINI_AUTO_HIDE_SIZE: f32 = 22.0;
+const MINI_TO_FLOATING_SIZE: f32 = 26.0;
+
+const MINI_BODY_PY: f32 = 6.0;
+const MINI_BODY_GAP: f32 = 4.0;
 const MINI_COMPOSER_IDLE_MAX_H: f32 = 150.0;
-const MINI_COMPOSER_COMPACT_MAX_H: f32 = 70.0;
+const MINI_COMPOSER_COMPACT_MAX_H: f32 = 58.0;
 const MINI_STATUS_MIN_H: f32 = 72.0;
-const MINI_BANNERS_MAX_H: f32 = 56.0;
+const MINI_BANNERS_MAX_H: f32 = 48.0;
 const MINI_RESULT_MIN_H: f32 = 48.0;
 const MINI_FAILURE_FOOTER_MAX_H: f32 = 64.0;
+
+#[cfg(test)]
+const MINI_OUTER_BORDER_PX: f32 = 2.0;
+#[cfg(test)]
+const MINI_HEADER_BORDER_B: f32 = 1.0;
+#[cfg(test)]
+const MINI_CONTEXT_BAR_H: f32 = 20.0;
+#[cfg(test)]
+const MINI_MODEL_INDICATOR_H: f32 = 18.0;
+#[cfg(test)]
+const MINI_DELIVERY_FOOTER_H: f32 = 47.0;
 
 pub fn render(
     this: &PromptLens,
@@ -104,7 +125,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
             .flex()
             .items_center()
             .justify_center()
-            .size(px(22.))
+            .size(px(MINI_CORNER_BTN_SIZE))
             .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .text_size(px(TEXT_SMALL))
@@ -132,39 +153,49 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
         .flex()
         .items_center()
         .flex_none()
-        .gap(px(6.))
-        .pl(px(10.))
-        .h(px(34.))
+        .gap(px(MINI_HEADER_GAP))
+        .pl(px(MINI_HEADER_PL))
+        .h(px(MINI_HEADER_H))
         .border_b_1()
         .border_color(p.border())
-        .child(div().text_size(px(16.)).text_color(p.primary()).child("◎"))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(16.))
+                .text_color(p.primary())
+                .child("◎"),
+        )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(px(2.))
+                .gap(px(MINI_CORNER_GROUP_GAP))
                 .children(corner_buttons),
         )
         .child(
             div()
                 .id("mini-auto-hide")
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(2.))
+                .justify_center()
+                .size(px(MINI_AUTO_HIDE_SIZE))
                 .rounded(px(RADIUS_SM))
                 .cursor_pointer()
-                .text_size(px(TEXT_MICRO))
+                .text_size(px(TEXT_SMALL))
                 .when(auto_hide, |d| {
                     d.bg(p.primary_tint()).text_color(p.primary())
                 })
                 .when(!auto_hide, |d| {
-                    d.text_color(p.text2()).hover(|h| h.bg(p.hover()))
+                    d.text_color(p.text2())
+                        .hover(|h| h.bg(p.hover()).text_color(p.text()))
                 })
                 .focusable_ring(this.focus.get("mini-auto-hide", cx), p)
                 .child(if auto_hide { "◐" } else { "◉" })
-                .child(pin_label)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(pin_label.clone()).build(window, cx)
+                })
                 .on_activate(cx, move |this, window, cx| {
                     this.set_mini_auto_hide(!auto_hide, window, cx)
                 }),
@@ -218,9 +249,10 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
             div()
                 .id("mini-to-floating")
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(26.))
+                .size(px(MINI_TO_FLOATING_SIZE))
                 .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .text_size(px(TEXT_SMALL))
@@ -259,6 +291,7 @@ fn body(
         if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
             Some(
                 div()
+                    .flex_none()
                     .rounded(px(RADIUS_MD))
                     .border_1()
                     .border_color(p.border())
@@ -284,6 +317,7 @@ fn body(
                 .id("mini-error")
                 .flex()
                 .flex_col()
+                .flex_none()
                 .gap(px(6.))
                 .rounded(px(RADIUS_SM))
                 .border_1()
@@ -318,6 +352,13 @@ fn body(
     } else {
         None
     };
+    let mut status_items: Vec<AnyElement> = Vec::new();
+    if let Some(el) = status {
+        status_items.push(el);
+    }
+    if !has_result && let Some(banner) = paste_recovery_banner(this, ui, s, cx) {
+        status_items.push(banner);
+    }
     let result_banners: Vec<AnyElement> = if has_result {
         [
             paste_recovery_banner(this, ui, s, cx),
@@ -337,9 +378,10 @@ fn body(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(px(6.))
+        .overflow_hidden()
+        .gap(px(MINI_BODY_GAP))
         .px(px(10.))
-        .py(px(8.))
+        .py(px(MINI_BODY_PY))
         .child(context_summary_bar(this, ui, s, cx))
         .child(
             div()
@@ -366,16 +408,18 @@ fn body(
                 .items_center()
                 .child(model_indicator(this, ui, s, cx)),
         )
-        .children(status.map(|el| {
-            div()
-                .id("mini-status")
-                .when(!has_result, |d| d.flex_1().min_h(px(MINI_STATUS_MIN_H)))
-                .when(has_result, |d| d.min_h_0())
-                .overflow_y_scroll()
-                .child(el)
-        }))
-        .when(!has_result, |d| {
-            d.children(paste_recovery_banner(this, ui, s, cx))
+        .when(!status_items.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("mini-status")
+                    .flex()
+                    .flex_col()
+                    .gap(px(MINI_BODY_GAP))
+                    .when(!has_result, |d| d.flex_1().min_h(px(MINI_STATUS_MIN_H)))
+                    .when(has_result, |d| d.min_h_0())
+                    .overflow_y_scroll()
+                    .children(status_items),
+            )
         })
         .when(!result_banners.is_empty(), |d| {
             d.child(
@@ -529,11 +573,11 @@ fn context_summary_bar(
                         .text_color(p.primary())
                         .child("≋"),
                 )
-                .child(ui.mono(level_short, TEXT_MICRO).text_color(if level_open {
-                    p.primary()
-                } else {
-                    p.text()
-                }))
+                .child(
+                    ui.mono(level_short, TEXT_MICRO)
+                        .line_height(px(14.))
+                        .text_color(if level_open { p.primary() } else { p.text() }),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -580,6 +624,7 @@ fn context_summary_bar(
                 )
                 .child(
                     ui.mono(attach_count_str, TEXT_MICRO)
+                        .line_height(px(14.))
                         .text_color(if attach_count > 0 {
                             p.primary()
                         } else {
@@ -609,7 +654,8 @@ fn footer(
         .px(px(10.))
         .py(px(8.))
         .border_t_1()
-        .border_color(p.border());
+        .border_color(p.border())
+        .bg(p.surface());
     if busy {
         return bar.child(
             ui.btn_secondary(
@@ -758,15 +804,27 @@ fn footer(
 #[cfg(test)]
 mod tests {
     use super::{
-        MINI_BANNERS_MAX_H, MINI_COMPOSER_COMPACT_MAX_H, MINI_FAILURE_FOOTER_MAX_H,
-        MINI_RESULT_MIN_H, MINI_STATUS_MIN_H,
+        MINI_AUTO_HIDE_SIZE, MINI_BANNERS_MAX_H, MINI_BODY_GAP, MINI_BODY_PY,
+        MINI_COMPOSER_COMPACT_MAX_H, MINI_CONTEXT_BAR_H, MINI_CORNER_BTN_SIZE,
+        MINI_CORNER_GROUP_GAP, MINI_DELIVERY_FOOTER_H, MINI_FAILURE_FOOTER_MAX_H,
+        MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H, MINI_HEADER_PL,
+        MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H, MINI_STATUS_MIN_H,
+        MINI_TO_FLOATING_SIZE,
     };
+    use crate::prefs::MiniCorner;
     use crate::theme::MINI_SIZE;
 
     #[test]
     fn mini_failure_budget_preserves_visible_error_region_at_380x320() {
-        // Outer border (2) + header (35) + body py (16) + model indicator (20) + 2 gaps (16) = 89px
-        let fixed_chrome = 2.0 + 35.0 + 16.0 + 20.0 + 16.0;
+        // 4 body children (context bar, composer, model indicator, status) -> 3 gaps.
+        // Paste recovery banner lives inside the scrollable mini-status column when !has_result.
+        let body_gaps = MINI_BODY_GAP * 3.0;
+        let fixed_chrome = MINI_OUTER_BORDER_PX
+            + (MINI_HEADER_H + MINI_HEADER_BORDER_B)
+            + (MINI_BODY_PY * 2.0)
+            + MINI_CONTEXT_BAR_H
+            + MINI_MODEL_INDICATOR_H
+            + body_gaps;
         let remaining_for_status =
             MINI_SIZE.1 - fixed_chrome - MINI_COMPOSER_COMPACT_MAX_H - MINI_FAILURE_FOOTER_MAX_H;
         assert!(
@@ -777,13 +835,49 @@ mod tests {
 
     #[test]
     fn mini_result_budget_preserves_visible_result_with_all_banners_active() {
-        // Outer border (2) + header (35) + body py (16) + model indicator (20) + footer (47) + 3 gaps (24) = 144px
-        let fixed_chrome = 2.0 + 35.0 + 16.0 + 20.0 + 47.0 + 24.0;
+        // 5 body children (context bar, composer, model indicator, banners, result) -> 4 gaps.
+        let body_gaps = MINI_BODY_GAP * 4.0;
+        let fixed_chrome = MINI_OUTER_BORDER_PX
+            + (MINI_HEADER_H + MINI_HEADER_BORDER_B)
+            + (MINI_BODY_PY * 2.0)
+            + MINI_CONTEXT_BAR_H
+            + MINI_MODEL_INDICATOR_H
+            + MINI_DELIVERY_FOOTER_H
+            + body_gaps;
         let remaining_for_result =
             MINI_SIZE.1 - fixed_chrome - MINI_COMPOSER_COMPACT_MAX_H - MINI_BANNERS_MAX_H;
         assert!(
             remaining_for_result >= MINI_RESULT_MIN_H,
             "mini-result remaining height {remaining_for_result}px < floor {MINI_RESULT_MIN_H}px"
+        );
+    }
+
+    #[test]
+    fn mini_header_horizontal_budget_fits_380px_width() {
+        // 7 header children (logo, corner group, auto-hide, drag_region, quick-prompts,
+        // to-floating, window_close) -> 6 gaps.
+        let corner_count = MiniCorner::ALL.len() as f32;
+        let corner_group_w =
+            corner_count * MINI_CORNER_BTN_SIZE + (corner_count - 1.0) * MINI_CORNER_GROUP_GAP;
+        let logo_w = 16.0;
+        let drag_region_min_w = 24.0;
+        let quick_prompts_w = 72.0;
+        let window_close_w = 34.0;
+        let header_gaps = MINI_HEADER_GAP * 6.0;
+
+        let total_header_w = MINI_HEADER_PL
+            + logo_w
+            + corner_group_w
+            + MINI_AUTO_HIDE_SIZE
+            + drag_region_min_w
+            + quick_prompts_w
+            + MINI_TO_FLOATING_SIZE
+            + window_close_w
+            + header_gaps;
+        let inner_width = MINI_SIZE.0 - MINI_OUTER_BORDER_PX;
+        assert!(
+            total_header_w <= inner_width,
+            "mini header width {total_header_w}px exceeds inner width {inner_width}px"
         );
     }
 }
