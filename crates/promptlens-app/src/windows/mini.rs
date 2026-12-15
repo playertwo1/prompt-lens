@@ -367,7 +367,7 @@ fn body(
                 .text_size(px(TEXT_MICRO))
                 .line_height(px(14.))
                 .flex_none()
-                .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                 .into_any_element(),
         };
         Some(
@@ -777,7 +777,7 @@ fn footer(
                 .text_size(px(TEXT_MICRO))
                 .line_height(px(14.))
                 .flex_none()
-                .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+                .on_activate(cx, |this, window, cx| this.enhance(window, cx)),
             )
             .child(
                 ui.btn_secondary(
@@ -824,7 +824,12 @@ fn footer(
             );
     }
     let can_deliver = has_delivery_text;
-    let enhance_label = ui.l.t("ui.mini_enhance");
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let enhance_label = if unconfigured {
+        ui.l.t("ui.setup_configure")
+    } else {
+        ui.l.t("ui.mini_enhance")
+    };
     let paste_label = ui.l.t("ui.mini_paste");
     let enhance_tip = format!("{enhance_label} (Enter)");
     let paste_tip = format!("{paste_label} (Ctrl+Enter)");
@@ -856,7 +861,13 @@ fn footer(
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(enhance_tip.clone()).build(window, cx)
             })
-            .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+            .on_activate(cx, move |this, window, cx| {
+                if unconfigured {
+                    this.open_provider_setup(window, cx)
+                } else {
+                    this.enhance(window, cx)
+                }
+            }),
     )
     .child(
         paste

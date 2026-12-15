@@ -537,18 +537,35 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child(
-                    ui.btn_primary_state(
+                .child(if busy {
+                    ui.btn_secondary(
+                        "improve-cancel",
+                        ui.l.t("improve.cancel"),
+                        this.focus.get("improve-cancel", cx),
+                    )
+                    .on_activate(cx, |this, _window, cx| {
+                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                    })
+                    .into_any_element()
+                } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+                    ui.btn_primary(
+                        "improve",
+                        ui.l.t("ui.setup_configure"),
+                        Some("Enter"),
+                        this.focus.get("improve", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
+                    .into_any_element()
+                } else {
+                    ui.btn_primary(
                         "improve",
                         ui.l.t("ui.improve"),
                         Some("Enter"),
-                        !busy,
                         this.focus.get("improve", cx),
                     )
-                    .when(!busy, |b| {
-                        b.on_activate(cx, |this, _window, cx| this.enhance(cx))
-                    }),
-                ),
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+                    .into_any_element()
+                }),
         )
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))

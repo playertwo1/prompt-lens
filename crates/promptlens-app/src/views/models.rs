@@ -981,6 +981,7 @@ impl PromptLens {
         let kind = preset_or_custom(&preset).provider;
         let preset_id = preset.clone();
         self.st.update(cx, |s, cx| {
+            s.cancel_draft_test();
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
                 original_preset: editing.as_ref().map(|p| p.preset.clone()),
@@ -1058,6 +1059,7 @@ impl PromptLens {
             return;
         }
         self.st.update(cx, |s, cx| {
+            s.cancel_draft_test();
             s.draft = None;
             cx.notify();
         });
@@ -1080,6 +1082,7 @@ impl PromptLens {
         };
         let id = preset_id.to_string();
         self.st.update(cx, |s, cx| {
+            s.cancel_draft_test();
             if let Some(d) = &mut s.draft {
                 d.preset = id;
                 d.effort = None;
@@ -1146,10 +1149,12 @@ impl PromptLens {
         profile.effort = draft.effort.clone();
         Some(profile)
     }
-    pub fn save_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(profile) = self.draft_profile(cx) else {
-            return;
-        };
+    fn validate_provider_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Profile, String, bool)> {
+        let profile = self.draft_profile(cx)?;
         let api_key = self.inp.prov_key.read(cx).value().to_string();
         let (has_saved_secret, has_active_env_key, clear_saved_secret) = {
             let s = self.st.read(cx);
@@ -1215,8 +1220,41 @@ impl PromptLens {
                 &self.inp.prov_max_tokens
             };
             first.update(cx, |i, cx| i.focus(window, cx));
-            return;
+            return None;
         }
+        self.st.update(cx, |s, cx| {
+            if let Some(d) = &mut s.draft {
+                d.url_error = None;
+                d.key_error = None;
+                d.model_error = None;
+                d.command_error = None;
+            }
+            cx.notify();
+        });
+        Some((profile, api_key, clear_saved_secret))
+    }
+
+    pub fn test_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((profile, api_key, _)) = self.validate_provider_modal(window, cx) else {
+            return;
+        };
+        let allow_saved_secret = self
+            .st
+            .read(cx)
+            .draft
+            .as_ref()
+            .is_some_and(ProviderDraft::keeps_original_preset);
+        let key = show_api_key(&profile.preset, profile.provider).then_some(api_key);
+        self.st.update(cx, |s, cx| {
+            s.test_profile(profile, key, true, allow_saved_secret, cx)
+        });
+    }
+
+    pub fn save_provider_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((profile, api_key, clear_saved_secret)) = self.validate_provider_modal(window, cx)
+        else {
+            return;
+        };
         // Campo de chave oculto não pode salvar o que foi digitado para outro provedor.
         let key = show_api_key(&profile.preset, profile.provider).then_some(api_key);
         self.st.update(cx, |s, cx| {
@@ -1619,20 +1657,31 @@ pub fn provider_modal(
                         d.child(ui.field_error(ui.l.t(key)))
                     })
                     .when(!suggestions.is_empty(), |d| {
+                        let current_model = this.inp.prov_model.read(cx).value().trim().to_string();
+                        let has_live_models = !is_cli && !draft.models.is_empty();
                         d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
                             suggestions.into_iter().enumerate().map(|(i, m)| {
                                 let value = m.clone();
+                                let active = !current_model.is_empty() && current_model == m;
                                 div()
                                     .id(("suggest", i))
                                     .px(px(8.))
                                     .py(px(3.))
                                     .rounded(px(RADIUS_SM))
                                     .border_1()
-                                    .border_color(p.border())
+                                    .when(active, |d| {
+                                        d.border_color(p.primary()).bg(p.primary_tint())
+                                    })
+                                    .when(!active, |d| {
+                                        d.border_color(p.border()).hover(|d| d.bg(p.hover()))
+                                    })
                                     .cursor_pointer()
-                                    .hover(|d| d.bg(p.hover()))
                                     .focusable_ring(suggest_handles[i].clone(), p)
-                                    .child(ui.mono(m, TEXT_MICRO))
+                                    .child(ui.mono(m, TEXT_MICRO).text_color(if active {
+                                        p.primary()
+                                    } else {
+                                        p.text2()
+                                    }))
                                     .on_activate(cx, move |this, window, cx| {
                                         let value = value.clone();
                                         this.inp
@@ -1641,6 +1690,13 @@ pub fn provider_modal(
                                     })
                             }),
                         ))
+                        .when(has_live_models, |d| {
+                            d.child(
+                                ui.micro(ui.l.t("ui.live_models_from_provider"))
+                                    .text_color(p.muted())
+                                    .pt(px(4.)),
+                            )
+                        })
                     }),
             )
         })
@@ -1694,6 +1750,27 @@ pub fn provider_modal(
         )
         .children(effort_row)
         .child({
+            let live_count = draft.models.len();
+            let modal_conn = match (&draft.conn, live_count) {
+                (Some(Conn::Ok(ms)), count) if !is_cli && count > 0 => Some(
+                    div()
+                        .id("modal-conn-status")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(div().size(px(6.)).rounded(px(9999.)).bg(p.success()))
+                        .child(
+                            ui.micro(ui.l.f(
+                                "ui.conn_ok_models",
+                                &[("ms", &ms.to_string()), ("count", &count.to_string())],
+                            ))
+                            .text_color(p.success()),
+                        )
+                        .into_any_element(),
+                ),
+                _ => conn_label("modal-conn-status", ui, draft.conn.as_ref()),
+            };
             div()
                 .flex()
                 .items_center()
@@ -1708,25 +1785,10 @@ pub fn provider_modal(
                     )
                     .flex_none()
                     .when(!testing, |d| {
-                        d.on_activate(cx, |this, _window, cx| {
-                            let Some(profile) = this.draft_profile(cx) else {
-                                return;
-                            };
-                            let allow_saved_secret = this
-                                .st
-                                .read(cx)
-                                .draft
-                                .as_ref()
-                                .is_some_and(ProviderDraft::keeps_original_preset);
-                            let key = show_api_key(&profile.preset, profile.provider)
-                                .then(|| this.inp.prov_key.read(cx).value().to_string());
-                            this.st.update(cx, |s, cx| {
-                                s.test_profile(profile, key, true, allow_saved_secret, cx)
-                            });
-                        })
+                        d.on_activate(cx, |this, window, cx| this.test_provider_modal(window, cx))
                     }),
                 )
-                .children(conn_label("modal-conn-status", ui, draft.conn.as_ref()))
+                .children(modal_conn)
         });
 
     let modal_footer = div()
