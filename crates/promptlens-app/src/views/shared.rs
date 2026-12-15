@@ -1556,19 +1556,62 @@ pub fn result_body_card(
     let Some(result) = &s.result else {
         return div().into_any_element();
     };
-    let parsed = this.cached_markdown(&result.text);
-    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
-    let body: AnyElement = if this.editing_draft {
+    let show_scroll_hint = !this.editing_draft && this.result_list_has_scroll_more();
+    let result_card_body: AnyElement = if this.editing_draft {
         div()
-            .w_full()
+            .id("result-scroll")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&this.result_scroll)
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .p(px(14.))
             .child(
-                Textarea::new(&this.inp.draft)
-                    .appearance(false)
-                    .bordered(false),
+                div().w_full().child(
+                    Textarea::new(&this.inp.draft)
+                        .appearance(false)
+                        .bordered(false),
+                ),
             )
             .into_any_element()
     } else {
-        markdown::render_parsed(p, &ui.fonts, &parsed)
+        let parsed = this.cached_markdown(&result.text);
+        let block_count = parsed.blocks.len();
+        this.sync_result_list(block_count);
+        let fonts = ui.fonts.clone();
+        div()
+            .id("result-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .p(px(14.))
+            .child(
+                list(this.result_list.clone(), move |ix, _window, _cx| {
+                    let Some(block) = parsed.blocks.get(ix) else {
+                        return div().into_any_element();
+                    };
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .when(ix + 1 < block_count, |d| d.pb(px(4.)))
+                        .child(markdown::render_block(p, &fonts, ix, block))
+                        .into_any_element()
+                })
+                .flex_1()
+                .w_full()
+                .min_h_0(),
+            )
+            .into_any_element()
     };
     let can_refine = !s.phase.busy() && !this.inp.followup.read(cx).value().trim().is_empty();
     let refine_btn = div()
@@ -1630,21 +1673,7 @@ pub fn result_body_card(
         .min_h_0()
         .min_w_0()
         .gap(px(6.))
-        .child(
-            div()
-                .id("result-scroll")
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_y_scroll()
-                .track_scroll(&this.result_scroll)
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(p.border())
-                .bg(p.card())
-                .p(px(14.))
-                .child(body),
-        )
+        .child(result_card_body)
         .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
         .child(followup_bar)
         .into_any_element()
@@ -1960,12 +1989,10 @@ pub fn progress_view(
                 )
                 .into_any_element()
         } else {
-            let block_count = {
-                let parsed = this.cached_markdown(&stream.text);
-                parsed.blocks.len()
-            };
+            let parsed = this.cached_markdown(&stream.text);
+            let block_count = parsed.blocks.len();
             this.sync_stream_list(s.enhance_gen(), block_count, stream.text.len());
-            let view = cx.entity().downgrade();
+            let truncated = stream.truncated;
             let fonts = ui.fonts.clone();
             div()
                 .id("stream-scroll")
@@ -1974,16 +2001,7 @@ pub fn progress_view(
                 .flex()
                 .flex_col()
                 .child(
-                    list(this.stream_list.clone(), move |ix, _window, cx| {
-                        let Some(view) = view.upgrade() else {
-                            return div().into_any_element();
-                        };
-                        let this = view.read(cx);
-                        let s = this.st.read(cx);
-                        let Some(stream) = &s.stream else {
-                            return div().into_any_element();
-                        };
-                        let parsed = this.cached_markdown(&stream.text);
+                    list(this.stream_list.clone(), move |ix, _window, _cx| {
                         if let Some(block) = parsed.blocks.get(ix) {
                             div()
                                 .w_full()
@@ -1992,11 +2010,7 @@ pub fn progress_view(
                                 .child(markdown::render_block(p, &fonts, ix, block))
                                 .into_any_element()
                         } else if ix == parsed.blocks.len() {
-                            let cursor_color = if stream.truncated {
-                                p.warning()
-                            } else {
-                                p.primary()
-                            };
+                            let cursor_color = if truncated { p.warning() } else { p.primary() };
                             div()
                                 .w(px(2.))
                                 .h(px(15.))
