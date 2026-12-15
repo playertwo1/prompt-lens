@@ -1,0 +1,2513 @@
+use crate::backend::{Backend, RevalidationDelta};
+use crate::cache::track_history_clear_flush;
+use crate::engine::RunOutcome;
+use crate::i18n::Lang;
+use crate::theme::ThemePref;
+use promptlens_core::attachments::{AttachmentError, MAX_IMAGES, SavedAttachment};
+use promptlens_core::cli_runner::{CliKind, DetectedCli};
+use promptlens_core::context::{CancellationToken, ContextBlock, Level};
+use promptlens_core::fallback::{Attempt, ErrorClass, StreamEvent};
+use promptlens_core::pipeline::EnhanceOutput;
+use promptlens_core::presets::{KeySource, Profile};
+use promptlens_core::prompts::Style;
+use promptlens_core::quick::QuickPrompt;
+use promptlens_core::rules::{Rule, Structure};
+use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
+use promptlens_core::storage::{Project, Settings, Storage, new_id, now_ms};
+use promptlens_core::stream::stream_channel;
+use promptlens_core::variables::Variables;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::attachments::{
+    ingest_attachment_bytes, ingest_attachment_paths, remove_rejected_attachments,
+};
+use super::*;
+use gpui::AppContext as _;
+
+#[test]
+fn quick_choices_match_the_stitch_pills() {
+    let labels: Vec<_> = quick_choices().iter().map(QuickSel::label_key).collect();
+    assert_eq!(
+        labels,
+        [
+            "ui.mode_auto",
+            "ui.mode_bugfix",
+            "ui.mode_sdd",
+            "ui.mode_refactor",
+            "ui.mode_review"
+        ]
+    );
+}
+
+#[test]
+fn seed_plan_retries_after_a_run_that_found_no_clis() {
+    // 1ª execução sem CLIs (flag gravada por engano) e depois com CLIs: semeia.
+    assert_eq!(seed_plan(false, false, false, false), SeedPlan::Skip);
+    assert_eq!(seed_plan(false, true, true, false), SeedPlan::Seed);
+    assert_eq!(seed_plan(false, true, false, false), SeedPlan::Seed);
+    // Usuário esvaziou a cadeia de propósito: respeita.
+    assert_eq!(seed_plan(false, true, true, true), SeedPlan::Skip);
+    // Já tem perfis: só marca (uma vez).
+    assert_eq!(seed_plan(true, true, false, false), SeedPlan::MarkSeeded);
+    assert_eq!(seed_plan(true, true, true, false), SeedPlan::Skip);
+    assert_eq!(seed_plan(true, false, false, false), SeedPlan::MarkSeeded);
+}
+
+#[test]
+fn clipboard_is_only_read_when_a_template_asks_for_it() {
+    assert!(mentions_clipboard("cole {{clipboard}} aqui"));
+    assert!(mentions_clipboard("{{ Clipboard }}"));
+    assert!(!mentions_clipboard("branch {{branch}}"));
+    assert!(!mentions_clipboard("sem variáveis"));
+}
+
+#[test]
+fn busy_phases_block_a_second_enhance() {
+    assert!(Phase::Gathering.busy() && Phase::Calling.busy());
+    assert!(!Phase::Idle.busy() && !Phase::Done.busy() && !Phase::Cancelled.busy());
+}
+
+#[test]
+fn footer_line_shows_agent_model_and_effort() {
+    let mut cc = Profile::from_preset("cc", "claude-code");
+    assert_eq!(model_line(Lang::En, &cc), "Claude Code · default · Auto");
+    cc.model = "sonnet".into();
+    cc.effort = Some("high".into());
+    assert_eq!(model_line(Lang::En, &cc), "Claude Code · sonnet · High");
+    let cx = Profile::from_preset("cx", "codex");
+    assert_eq!(model_line(Lang::PtBr, &cx), "Codex CLI · padrão · Auto");
+
+    let mut state = AppState::new();
+    assert_eq!(state.primary_model_line(Lang::En), None);
+    state.profiles = vec![cc];
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Claude Code · sonnet · High")
+    );
+}
+
+#[test]
+fn ago_is_relative_and_localised() {
+    let now = promptlens_core::storage::now_ms();
+    assert_eq!(ago(Lang::PtBr, now), "agora");
+    assert_eq!(ago(Lang::PtBr, now - 5 * 60_000), "há 5 min");
+    assert_eq!(ago(Lang::En, now - 3 * 3_600_000), "3 h ago");
+    assert_eq!(ago(Lang::En, now - 2 * 86_400_000), "2 d ago");
+}
+
+#[test]
+fn quick_tab_follows_improve_and_slots_stay_positional_per_project() {
+    use promptlens_core::quick::{QuickPrompt, QuickScope};
+    assert_eq!(Tab::ALL[1], Tab::Quick);
+    assert_eq!(Tab::Quick.label_key(), "ui.nav_quick");
+
+    let mut state = AppState::new();
+    let pin = |id: &str, slot: u8, scope: QuickScope| QuickPrompt {
+        pin_slot: Some(slot),
+        scope,
+        ..QuickPrompt::new(id, id, "x", 1)
+    };
+    state.quick_lib.prompts = vec![
+        pin("g4", 4, QuickScope::Global),
+        pin("g5", 5, QuickScope::Global),
+        pin("other", 1, QuickScope::project("c:/other")),
+    ];
+    let ids = |s: &AppState| {
+        s.quick_slots()
+            .iter()
+            .map(|p| p.as_ref().map_or("-".to_string(), |p| p.id.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&state),
+        ["-", "-", "-", "g4", "g5", "-", "-", "-"],
+        "projeto alheio não aparece"
+    );
+    state.quick_lib.prompts.retain(|p| p.id != "g4");
+    assert_eq!(
+        ids(&state),
+        ["-", "-", "-", "-", "g5", "-", "-", "-"],
+        "desfixar o 4 não desloca o 5"
+    );
+}
+
+#[test]
+fn app_state_starts_in_floating_mode_with_the_improve_tab() {
+    let state = AppState::new();
+    assert_eq!(state.mode, Mode::Floating);
+    assert_eq!(state.tab, Tab::Improve);
+    assert_eq!(state.quick, QuickSel::Auto);
+    assert!(state.result.is_none() && state.undo.is_empty());
+}
+
+#[test]
+fn stale_enhance_events_are_ignored_across_generations() {
+    let mut state = AppState::new();
+    // Run 1 starts
+    state.enhance_gen = 1;
+    state.cancel = Some(CancellationToken::new());
+    state.undo.push(UndoEntry {
+        text: "first".into(),
+        result: None,
+    });
+    state.phase = Phase::Gathering;
+
+    // User cancels Run 1 -> gen becomes 2, token is taken & cancelled, undo restored
+    let tok1 = state.cancel.clone().unwrap();
+    state.begin_cancel_enhance();
+    assert!(tok1.is_cancelled());
+    assert!(state.cancel.is_none());
+    assert_eq!(state.phase, Phase::Cancelled);
+    assert!(state.undo.is_empty());
+
+    // Run 2 starts immediately -> gen becomes 3
+    state.enhance_gen = 3;
+    state.cancel = Some(CancellationToken::new());
+    state.undo.push(UndoEntry {
+        text: "second".into(),
+        result: None,
+    });
+    state.phase = Phase::Gathering;
+
+    // Stale gather failure from Run 1 must not cancel Run 2 or pop its undo
+    assert!(!state.finish_cancelled_for_gen(1));
+    assert_eq!(state.phase, Phase::Gathering);
+    assert_eq!(state.undo.len(), 1);
+
+    // Stale gather completion from Run 1 must not advance Run 2
+    assert!(!state.advance_gathered_for_gen(1, &ContextBlock::default()));
+    assert_eq!(state.phase, Phase::Gathering);
+
+    // Stale JoinError from Run 1 must not fail Run 2 or pop its undo
+    assert!(!state.apply_join_error_for_gen(1, "boom".into()));
+    assert_eq!(state.phase, Phase::Gathering);
+    assert_eq!(state.undo.len(), 1);
+
+    // Stale RunOutcome from Run 1 must not overwrite Run 2 result or phase
+    let stale_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "stale result".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("m1".into()),
+            ms: 42,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "first".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                1,
+                &stale_outcome,
+                &ContextBlock::default(),
+                "first".into(),
+                QuickSel::Auto,
+                Lang::En
+            )
+            .is_none()
+    );
+    assert_eq!(state.phase, Phase::Gathering);
+    assert!(state.result.is_none());
+
+    // Current generation (3) succeeds and records Conn::Ok
+    assert!(state.advance_gathered_for_gen(3, &ContextBlock::default()));
+    assert_eq!(state.phase, Phase::Calling);
+    let fresh_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "fresh result".into(),
+            truncated: false,
+            profile_id: Some("p2".into()),
+            model: Some("m2".into()),
+            ms: 120,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "second".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    let out = state.apply_enhance_outcome(
+        3,
+        &fresh_outcome,
+        &ContextBlock::default(),
+        "second".into(),
+        QuickSel::Auto,
+        Lang::En,
+    );
+    assert!(out.is_some());
+    assert_eq!(state.phase, Phase::Done);
+    assert_eq!(state.result.as_ref().unwrap().text, "fresh result");
+    assert_eq!(state.conn.get("p2"), Some(&Conn::Ok(120)));
+}
+
+#[test]
+fn out_of_order_live_vars_are_dropped() {
+    let mut state = AppState::new();
+    state.live_vars_gen = 1;
+    let gen1 = state.live_vars_gen;
+    // Project switched -> gen advances to 2
+    state.live_vars_gen = 2;
+    let gen2 = state.live_vars_gen;
+
+    let vars2 = Variables {
+        branch: Some("main".into()),
+        workspace: Some("repo-b".into()),
+        clipboard: None,
+        ..Default::default()
+    };
+    assert!(state.apply_live_vars(gen2, vars2.clone()));
+    assert_eq!(state.live_vars, vars2);
+
+    // Stale gen1 delivery arrives late -> ignored
+    let vars1 = Variables {
+        branch: Some("old".into()),
+        workspace: Some("repo-a".into()),
+        clipboard: None,
+        ..Default::default()
+    };
+    assert!(!state.apply_live_vars(gen1, vars1));
+    assert_eq!(state.live_vars, vars2);
+}
+
+#[test]
+fn out_of_order_key_sources_are_dropped() {
+    let mut state = AppState::new();
+    state.profiles_gen = 1;
+    let gen1 = state.profiles_gen;
+    state.profiles_gen = 2;
+    let gen2 = state.profiles_gen;
+
+    let sources2 = HashMap::from([("p1".to_string(), KeySource::Secret)]);
+    assert!(state.apply_key_sources(gen2, sources2.clone()));
+    assert_eq!(state.key_sources, sources2);
+
+    let sources1 = HashMap::from([("p1".to_string(), KeySource::Env)]);
+    assert!(!state.apply_key_sources(gen1, sources1));
+    assert_eq!(state.key_sources, sources2);
+}
+
+#[test]
+fn sync_chain_user_emptied_reports_only_transitions() {
+    let mut state = AppState::new();
+    assert!(!state.prefs.chain_user_emptied);
+
+    assert!(!state.sync_chain_user_emptied(false));
+    assert!(!state.prefs.chain_user_emptied);
+
+    assert!(state.sync_chain_user_emptied(true));
+    assert!(state.prefs.chain_user_emptied);
+
+    assert!(!state.sync_chain_user_emptied(true));
+    assert!(state.prefs.chain_user_emptied);
+
+    assert!(state.sync_chain_user_emptied(false));
+    assert!(!state.prefs.chain_user_emptied);
+}
+
+#[test]
+fn project_key_uses_cached_key_without_disk_io_and_falls_back_to_normalize() {
+    let mut state = AppState::new();
+    assert_eq!(state.project_key(), None);
+
+    // Regression test: pre-set key is returned verbatim even for a nonexistent path
+    state.project = Some(Project {
+        key: "cached/canonical/key".into(),
+        name: "ghost".into(),
+        path: "/nonexistent/path/that/cannot/be/canonicalized/".into(),
+        pinned: false,
+        last_used_ms: 0,
+    });
+    assert_eq!(state.project_key().as_deref(), Some("cached/canonical/key"));
+
+    // Empty legacy key falls back to pure normalize_project_key without touching disk
+    state.project = Some(Project {
+        key: String::new(),
+        name: "legacy".into(),
+        path: r"\\?\C:\Work\Legacy\".into(),
+        pinned: false,
+        last_used_ms: 0,
+    });
+    assert_eq!(
+        state.project_key().as_deref(),
+        Some(if cfg!(windows) {
+            "c:/work/legacy"
+        } else {
+            "C:/Work/Legacy"
+        })
+    );
+}
+
+#[test]
+fn quick_vars_uses_cached_live_vars_without_git_io() {
+    let mut state = AppState::new();
+    state.project = Some(Project {
+        key: "k".into(),
+        name: "demo-app".into(),
+        path: "/nonexistent/repo".into(),
+        pinned: false,
+        last_used_ms: 0,
+    });
+    state.live_vars = Variables {
+        branch: Some("feat/cached".into()),
+        workspace: None,
+        clipboard: None,
+        ..Default::default()
+    };
+    state.captured_selection = Some("selected code".into());
+    let vars = state.quick_vars_with_clipboard(Some("clip".into()));
+    assert_eq!(vars.branch.as_deref(), Some("feat/cached"));
+    assert_eq!(vars.workspace.as_deref(), Some("demo-app"));
+    assert_eq!(vars.clipboard.as_deref(), Some("clip"));
+    assert_eq!(vars.selection.as_deref(), Some("selected code"));
+    assert!(vars.date.is_some());
+    assert!(vars.time.is_some());
+    assert!(vars.datetime.is_some());
+}
+
+#[test]
+fn format_warnings_summarizes_multiple_entries() {
+    assert_eq!(format_warnings(Lang::En, &[]), None);
+    assert_eq!(
+        format_warnings(Lang::En, &["rules: invalid".into()]).as_deref(),
+        Some("rules: invalid")
+    );
+    assert_eq!(
+        format_warnings(
+            Lang::En,
+            &[
+                "rules: invalid".into(),
+                "quick: invalid".into(),
+                "projects: invalid".into()
+            ]
+        )
+        .as_deref(),
+        Some("rules: invalid (+2 more warnings)")
+    );
+}
+
+fn sample_enhanced(text: &str, original: &str) -> Enhanced {
+    Enhanced {
+        text: text.into(),
+        original: original.into(),
+        model: "Claude Code".into(),
+        profile_id: None,
+        ms: 250,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: Vec::new(),
+        redactions: Vec::new(),
+        notes: Vec::new(),
+        redacted_files: Vec::new(),
+        dropped_attachments: Vec::new(),
+    }
+}
+
+#[test]
+fn has_visible_result_handles_done_and_cancelled_restoration() {
+    let mut state = AppState::new();
+    assert!(!state.has_visible_result());
+
+    state.result = Some(sample_enhanced("enhanced", "original"));
+    state.phase = Phase::Done;
+    assert!(state.has_visible_result());
+
+    // Simula cancelamento de regeneração com resultado anterior restaurado.
+    state.phase = Phase::Cancelled;
+    assert!(state.has_visible_result());
+
+    for hidden in [
+        Phase::Idle,
+        Phase::Gathering,
+        Phase::Calling,
+        Phase::failed("err"),
+    ] {
+        state.phase = hidden;
+        assert!(!state.has_visible_result());
+    }
+
+    // Cancelar primeira melhoria sem resultado anterior continua oculto.
+    state.result = None;
+    state.phase = Phase::Cancelled;
+    assert!(!state.has_visible_result());
+}
+
+#[test]
+fn dismiss_error_restores_done_when_prior_result_exists_or_idle_otherwise() {
+    let mut state = AppState::new();
+    state.phase = Phase::failed("boom");
+    assert!(state.dismiss_error_state());
+    assert_eq!(state.phase, Phase::Idle);
+    assert!(!state.dismiss_error_state());
+
+    state.result = Some(sample_enhanced("previous", "orig"));
+    state.phase = Phase::failed("boom");
+    assert!(!state.has_visible_result());
+    assert!(state.visible_result().is_none());
+    assert!(state.dismiss_error_state());
+    assert_eq!(state.phase, Phase::Done);
+    assert!(state.has_visible_result());
+    assert_eq!(
+        state.visible_result().map(|r| r.text.as_str()),
+        Some("previous")
+    );
+}
+
+#[test]
+fn attempt_reason_uses_structured_fields_and_localized_error_class() {
+    use promptlens_core::fallback::ErrorClass;
+
+    let rate_attempt = Attempt {
+        profile_id: "claude".into(),
+        ok: false,
+        error: Some("error.http_rate_limited: quota".into()),
+        error_key: Some("error.http_rate_limited".into()),
+        detail: Some("quota".into()),
+        status: Some(429),
+        retry_after_secs: Some(15),
+        class: Some(ErrorClass::RateLimited),
+        ms: 120,
+    };
+    let en_reason = attempt_reason(Lang::En, &rate_attempt, "error.http_rate_limited: quota");
+    assert!(en_reason.contains("Rate limit reached"));
+    assert!(en_reason.contains("429 · wait 15s: quota"));
+    assert!(!en_reason.contains("ratelimited"));
+
+    let pt_reason = attempt_reason(Lang::PtBr, &rate_attempt, "error.http_rate_limited: quota");
+    assert!(pt_reason.contains("Limite de requisições atingido"));
+    assert!(pt_reason.contains("429 · aguarde 15s: quota"));
+
+    let fallback_class = Attempt {
+        profile_id: "openai".into(),
+        ok: false,
+        error: Some("custom error".into()),
+        error_key: None,
+        detail: None,
+        status: None,
+        retry_after_secs: None,
+        class: Some(ErrorClass::ServerError),
+        ms: 50,
+    };
+    assert_eq!(
+        attempt_reason(Lang::En, &fallback_class, "custom error"),
+        "Provider server error"
+    );
+    assert_eq!(
+        attempt_reason(Lang::PtBr, &fallback_class, "custom error"),
+        "Erro no servidor do provedor"
+    );
+}
+
+#[test]
+fn replace_result_text_undoable_pushes_undo_snapshot() {
+    let mut state = AppState::new();
+    state.result = Some(sample_enhanced("v2", "v1"));
+    assert!(state.push_result_undo_and_replace("v1".into()));
+    assert_eq!(state.result.as_ref().unwrap().text, "v1");
+    assert_eq!(state.undo.len(), 1);
+    assert_eq!(state.undo[0].result.as_ref().unwrap().text, "v2");
+    // Mesmo texto não empilha entrada redundante.
+    assert!(!state.push_result_undo_and_replace("v1".into()));
+    assert_eq!(state.undo.len(), 1);
+}
+
+#[test]
+fn history_pagination_truncates_and_sets_has_more() {
+    let mk = |id| EntrySummary {
+        id,
+        created_ms: id,
+        project: None,
+        model: "m".into(),
+        original_preview: "o".into(),
+    };
+    let mut exact: Vec<EntrySummary> = (0..100).map(mk).collect();
+    assert!(!AppState::history_page_truncate(
+        &mut exact,
+        AppState::HISTORY_PAGE_SIZE
+    ));
+    assert_eq!(exact.len(), 100);
+
+    let mut extra: Vec<EntrySummary> = (0..101).map(mk).collect();
+    assert!(AppState::history_page_truncate(
+        &mut extra,
+        AppState::HISTORY_PAGE_SIZE
+    ));
+    assert_eq!(extra.len(), 100);
+}
+
+#[test]
+fn history_list_state_and_row_metadata_stay_synchronized() {
+    let mk = |id, project: Option<&str>, original_preview: &str| EntrySummary {
+        id,
+        created_ms: id,
+        project: project.map(String::from),
+        model: format!("model-{id}"),
+        original_preview: original_preview.into(),
+    };
+
+    let mut state = AppState::new();
+    state.lang = Lang::En;
+
+    // Replace page with has_more = true -> item_count = entries + 1 trailing load-more row.
+    state.replace_history_page(
+        vec![
+            mk(1, Some("/repo/prompt-lens"), "  hello\n\tworld  "),
+            mk(2, None, &"x".repeat(120)),
+        ],
+        true,
+    );
+    assert_eq!(state.history.len(), 2);
+    assert_eq!(state.history_rows.len(), 2);
+    assert_eq!(state.history_list.item_count(), 3);
+    assert_eq!(state.history_rows[0].project_label.as_ref(), "prompt-lens");
+    assert_eq!(state.history_rows[0].preview.as_ref(), "hello world");
+    assert_eq!(state.history_rows[0].model.as_ref(), "model-1");
+    assert_eq!(state.history_rows[1].project_label.as_ref(), "No project");
+    assert_eq!(
+        state.history_rows[1].preview.as_ref(),
+        format!("{}…", "x".repeat(HISTORY_PREVIEW_MAX_CHARS))
+    );
+
+    // Switching language refreshes only None-project labels.
+    state.lang = Lang::PtBr;
+    state.refresh_history_no_project_labels();
+    assert_eq!(state.history_rows[0].project_label.as_ref(), "prompt-lens");
+    assert_eq!(state.history_rows[1].project_label.as_ref(), "Sem projeto");
+
+    // Append page with has_more = false -> replaces trailing load-more with new items.
+    state.append_history_page(vec![mk(3, None, "third")], false);
+    assert_eq!(state.history.len(), 3);
+    assert_eq!(state.history_rows.len(), 3);
+    assert_eq!(state.history_list.item_count(), 3);
+
+    // Delete middle entry and then roll back.
+    let removed = state.remove_history_entry(2).expect("entry 2 exists");
+    assert_eq!(state.history.len(), 2);
+    assert_eq!(state.history_rows.len(), 2);
+    assert_eq!(state.history_list.item_count(), 2);
+
+    state.restore_history_entry(removed.0, removed.1, removed.2);
+    assert_eq!(state.history.len(), 3);
+    assert_eq!(state.history_rows.len(), 3);
+    assert_eq!(state.history_list.item_count(), 3);
+    assert_eq!(state.history[1].id, 2);
+
+    // Search start clears has_more and syncs tail count without panicking.
+    state.history_has_more = true;
+    state.sync_history_list_tail();
+    assert_eq!(state.history_list.item_count(), 4);
+    state.history_has_more = false;
+    state.sync_history_list_tail();
+    assert_eq!(state.history_list.item_count(), 3);
+
+    // Scroll to item 2 then replace page -> resets scroll position to top.
+    state.history_list.scroll_to_reveal_item(2);
+    state.replace_history_page(vec![mk(10, None, "fresh")], false);
+    assert_eq!(state.history_list.item_count(), 1);
+    assert_eq!(state.history_list.logical_scroll_top().item_ix, 0);
+}
+
+#[test]
+fn next_history_page_query_uses_keyset_for_chronological_and_offset_for_fts() {
+    let mut state = AppState::new();
+    state.history = vec![
+        EntrySummary {
+            id: 10,
+            created_ms: 2000,
+            project: Some("c:/work/app".into()),
+            model: "gpt-4.1-mini".into(),
+            original_preview: "first".into(),
+        },
+        EntrySummary {
+            id: 9,
+            created_ms: 1500,
+            project: Some("c:/work/app".into()),
+            model: "gpt-4.1-mini".into(),
+            original_preview: "second".into(),
+        },
+    ];
+    state.history_project = Some("c:/work/app".into());
+    state.history_model = Some("gpt-4.1-mini".into());
+
+    let chronological = state.next_history_page_query();
+    assert_eq!(chronological.before, Some((1500, 9)));
+    assert_eq!(chronological.offset, 0);
+    assert_eq!(chronological.limit, AppState::HISTORY_PAGE_SIZE + 1);
+    assert_eq!(chronological.text, None);
+
+    state.history_query = "login".into();
+    let fts = state.next_history_page_query();
+    assert_eq!(fts.before, None);
+    assert_eq!(fts.offset, 2);
+    assert_eq!(fts.text.as_deref(), Some("login"));
+}
+
+#[test]
+fn history_detail_gen_discards_stale_responses() {
+    let mut state = AppState::new();
+    state.history_selected = Some(2);
+    state.history_detail_gen = 5;
+
+    let stale = Entry {
+        id: 2,
+        created_ms: 100,
+        project: None,
+        model: "m".into(),
+        profile_id: "p".into(),
+        style: "balanced".into(),
+        original: "old".into(),
+        enhanced: "enh".into(),
+        duration_ms: 10,
+    };
+    assert!(!state.apply_history_detail_for_gen(4, stale.clone()));
+    assert!(state.history_detail.is_none());
+
+    let wrong_id = Entry {
+        id: 1,
+        ..stale.clone()
+    };
+    assert!(!state.apply_history_detail_for_gen(5, wrong_id));
+    assert!(state.history_detail.is_none());
+
+    assert!(state.apply_history_detail_for_gen(5, stale.clone()));
+    assert_eq!(state.history_detail, Some(stale));
+}
+
+#[test]
+fn stream_batcher_coalesces_deltas_within_30ms_and_resets_immediately() {
+    let mut batcher = StreamBatcher::default();
+    let t0 = std::time::Instant::now();
+    // Primeiro delta libera imediatamente.
+    assert!(batcher.push(StreamEvent::Delta("A".into()), t0));
+    assert_eq!(batcher.take_batch(t0), vec![StreamEvent::Delta("A".into())]);
+
+    // Rajada dentro da janela de 30 ms é acumulada em um único delta.
+    let t1 = t0 + Duration::from_millis(5);
+    assert!(!batcher.push(StreamEvent::Delta("B".into()), t1));
+    assert!(!batcher.push(StreamEvent::Delta("C".into()), t1));
+    let t2 = t0 + Duration::from_millis(31);
+    assert!(batcher.push(StreamEvent::Delta("D".into()), t2));
+    assert_eq!(
+        batcher.take_batch(t2),
+        vec![StreamEvent::Delta("BCD".into())]
+    );
+
+    // Reset descarta delta pendente e sinaliza flush imediato.
+    assert!(!batcher.push(StreamEvent::Delta("lixo".into()), t2));
+    assert!(batcher.push(StreamEvent::Reset, t2));
+    assert_eq!(batcher.take_batch(t2), vec![StreamEvent::Reset]);
+
+    // Started e Truncated liberam imediatamente, preservando delta pendente antes deles.
+    assert!(batcher.push(
+        StreamEvent::Started {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        },
+        t2,
+    ));
+    assert_eq!(
+        batcher.take_batch(t2),
+        vec![StreamEvent::Started {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        }]
+    );
+    assert!(!batcher.push(StreamEvent::Delta("fim".into()), t2));
+    assert!(batcher.push(StreamEvent::Truncated, t2));
+    assert_eq!(
+        batcher.take_batch(t2),
+        vec![StreamEvent::Delta("fim".into()), StreamEvent::Truncated]
+    );
+}
+
+#[test]
+fn stream_consumer_does_not_wake_at_30ms_when_idle_and_flushes_pending_deltas() {
+    let rt = promptlens_core::runtime::shared();
+    rt.block_on(async {
+        let (tx, rx) = stream_channel();
+        let cancel = CancellationToken::new();
+        let armed_timers = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<StreamEvent>>::new()));
+        let idle_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let armed_timers_bg = Arc::clone(&armed_timers);
+        let batches_bg = Arc::clone(&batches);
+        let idle_ticks_bg = Arc::clone(&idle_ticks);
+
+        let consumer = rt.spawn(async move {
+            drive_stream_consumer(
+                rx,
+                cancel,
+                |dur| {
+                    armed_timers_bg.lock().unwrap().push(dur);
+                    async move {
+                        // Use an async sleep via channel timeout on the shared runtime.
+                        let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(dur);
+                            let _ = done_tx.try_send(());
+                        });
+                        let _ = done_rx.recv().await;
+                    }
+                },
+                |action| {
+                    match action {
+                        StreamConsumerAction::Batch(batch) => {
+                            batches_bg.lock().unwrap().push(batch);
+                        }
+                        StreamConsumerAction::IdleTick => {
+                            idle_ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    true
+                },
+            )
+            .await;
+        });
+
+        // Wait 140 ms with no stream events: should arm only the 200 ms idle timer, never 30 ms.
+        std::thread::sleep(Duration::from_millis(140));
+        {
+            let timers = armed_timers.lock().unwrap();
+            assert!(
+                !timers.contains(&STREAM_BATCH_CADENCE),
+                "idle consumer must not arm 30 ms polling timers: {timers:?}"
+            );
+            assert_eq!(timers.as_slice(), &[STREAM_IDLE_CLOCK_CADENCE]);
+        }
+
+        // Wait past the 200 ms idle cadence to confirm the coarse elapsed-clock tick fires once.
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            idle_ticks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "expected coarse 200 ms idle clock tick"
+        );
+        assert!(
+            !armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+            "idle consumer still must not arm 30 ms timers"
+        );
+
+        // Emit Started (flushes immediately), then two rapid Deltas (coalesced via 30 ms timer).
+        tx.send(StreamEvent::Started {
+            profile_id: "p1".into(),
+            model: "m1".into(),
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        tx.send(StreamEvent::Delta("Hel".into())).unwrap();
+        tx.send(StreamEvent::Delta("lo".into())).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        drop(tx);
+        consumer.await.unwrap();
+
+        assert!(
+            armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
+            "pending deltas should arm the 30 ms flush timer"
+        );
+        let received = batches.lock().unwrap();
+        assert_eq!(
+            received.as_slice(),
+            &[
+                vec![StreamEvent::Started {
+                    profile_id: "p1".into(),
+                    model: "m1".into(),
+                }],
+                vec![StreamEvent::Delta("Hello".into())],
+            ]
+        );
+    });
+}
+
+#[test]
+fn streaming_state_handles_deltas_fallback_reset_and_cancel_restoration() {
+    let mut state = AppState::new();
+    let previous = sample_enhanced("anterior", "orig");
+    state.undo.push(UndoEntry {
+        text: "novo".into(),
+        result: Some(previous.clone()),
+    });
+    state.enhance_gen = 7;
+    state.phase = Phase::Calling;
+
+    assert!(state.apply_stream_events(
+        7,
+        &[
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "sonnet".into(),
+            },
+            StreamEvent::Delta("parcial".into()),
+        ]
+    ));
+    assert_eq!(state.stream.as_ref().unwrap().text, "parcial");
+
+    // Fallback reseta buffer e atualiza modelo.
+    assert!(state.apply_stream_events(
+        7,
+        &[
+            StreamEvent::Reset,
+            StreamEvent::Started {
+                profile_id: "p2".into(),
+                model: "gpt-4.1".into(),
+            },
+            StreamEvent::Delta("limpo".into()),
+        ]
+    ));
+    assert_eq!(state.stream.as_ref().unwrap().model, "gpt-4.1");
+    assert_eq!(state.stream.as_ref().unwrap().text, "limpo");
+
+    // Cancelar limpa o stream e restaura o resultado anterior do undo.
+    state.begin_cancel_enhance();
+    assert!(state.stream.is_none());
+    assert_eq!(state.phase, Phase::Cancelled);
+    assert_eq!(state.result, Some(previous));
+}
+
+#[test]
+fn truncated_outcome_preserves_visible_result_with_flag() {
+    let mut state = AppState::new();
+    state.enhance_gen = 3;
+    state.phase = Phase::Calling;
+    let outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "Texto parcial salvo".into(),
+            truncated: true,
+            profile_id: Some("p1".into()),
+            model: Some("sonnet".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 420,
+        }),
+        labels: HashMap::from([("p1".into(), "Claude".into())]),
+        prompt_secrets: 0,
+        sent_prompt: "orig".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        dropped_attachments: Vec::new(),
+        telemetry: None,
+    };
+    let out = state.apply_enhance_outcome(
+        3,
+        &outcome,
+        &ContextBlock::default(),
+        "orig".into(),
+        QuickSel::Auto,
+        Lang::PtBr,
+    );
+    assert!(out.is_some());
+    assert_eq!(state.phase, Phase::Done);
+    assert!(state.has_visible_result());
+    assert!(state.result.as_ref().unwrap().truncated);
+    assert_eq!(state.result.as_ref().unwrap().text, "Texto parcial salvo");
+}
+
+#[test]
+fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
+    use promptlens_core::attachments::{AttachmentKind, RedactedAttachment};
+
+    let dir = std::env::temp_dir().join(format!(
+        "promptlens-state-guard-{}-{}",
+        std::process::id(),
+        new_id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make_guard = |name: &str| {
+        let path = dir.join(name);
+        let secret = "OPENAI_API_KEY=sk-proj-abcdef1234567890abcdef123456";
+        std::fs::write(&path, secret).unwrap();
+        let saved = SavedAttachment {
+            path,
+            name: name.into(),
+            bytes: secret.len() as u64,
+            kind: AttachmentKind::Text,
+        };
+        let prepared = RedactedAttachment::prepare(&saved).unwrap();
+        let temp_path = prepared.path.clone();
+        let guard = Arc::new(prepared.into_guard().unwrap());
+        (temp_path, guard)
+    };
+
+    let mut state = AppState::new();
+    state.enhance_gen = 2;
+    state.phase = Phase::Calling;
+
+    // Stale-generation outcome is ignored and drops its guard immediately.
+    let (stale_path, stale_guard) = make_guard("stale.env");
+    let stale_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "stale".into(),
+            truncated: false,
+            profile_id: None,
+            model: None,
+            ms: 10,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 1,
+        sent_prompt: "stale".into(),
+        redactions: Vec::new(),
+        redacted_files: vec![stale_guard],
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                1,
+                &stale_outcome,
+                &ContextBlock::default(),
+                "stale".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_none()
+    );
+    drop(stale_outcome);
+    assert!(
+        !stale_path.exists(),
+        "stale-generation redacted file should be deleted immediately"
+    );
+
+    // Current-generation outcome transfers guard into AppState.result.
+    let (live_path, live_guard) = make_guard("live.env");
+    let fresh_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "fresh".into(),
+            truncated: false,
+            profile_id: None,
+            model: None,
+            ms: 20,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 1,
+        sent_prompt: "fresh".into(),
+        redactions: Vec::new(),
+        redacted_files: vec![live_guard],
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                2,
+                &fresh_outcome,
+                &ContextBlock::default(),
+                "fresh".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_some()
+    );
+    drop(fresh_outcome);
+    assert!(
+        live_path.exists(),
+        "redacted file should stay alive while held by AppState.result"
+    );
+
+    // Pushing to undo keeps the file alive even after result is replaced.
+    assert!(state.push_result_undo_and_replace("edited".into()));
+    state.result = None;
+    assert!(
+        live_path.exists(),
+        "redacted file should stay alive while held by AppState.undo"
+    );
+
+    // Clearing undo drops the final reference and deletes the temp file.
+    state.undo.clear();
+    assert!(
+        !live_path.exists(),
+        "redacted file should be deleted once result and undo are cleared"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn provider_draft_dirty_check_tracks_all_fields() {
+    let initial = ProviderDraftSnapshot {
+        preset: "anthropic".into(),
+        label: "Anthropic".into(),
+        model: "claude-sonnet".into(),
+        base_url: String::new(),
+        command: String::new(),
+        custom_args: String::new(),
+        max_tokens: "8000".into(),
+        effort: None,
+    };
+    let mut draft = ProviderDraft {
+        editing: Some("p1".into()),
+        original_preset: Some("anthropic".into()),
+        preset: initial.preset.clone(),
+        effort: initial.effort.clone(),
+        conn: None,
+        models: Vec::new(),
+        url_error: None,
+        key_error: None,
+        model_error: None,
+        command_error: None,
+        max_tokens_error: None,
+        initial,
+    };
+    assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
+    assert!(draft.is_dirty("Work Claude", "claude-sonnet", "", "", "", "", "8000"));
+    assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "sk-new", "", "", "8000"));
+    assert!(draft.is_dirty("Anthropic", "claude-opus", "", "", "", "", "8000"));
+    assert!(draft.is_dirty(
+        "Anthropic",
+        "claude-sonnet",
+        "https://api.example.com",
+        "",
+        "",
+        "",
+        "8000"
+    ));
+    assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "claude", "", "8000"));
+    assert!(draft.is_dirty(
+        "Anthropic",
+        "claude-sonnet",
+        "",
+        "",
+        "",
+        "--verbose",
+        "8000"
+    ));
+    assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "16000"));
+
+    draft.preset = "openai".into();
+    assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
+    draft.preset = "anthropic".into();
+    assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
+
+    draft.effort = Some("high".into());
+    assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
+    draft.effort = None;
+    assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
+}
+
+#[test]
+fn history_empty_state_follows_priority_order() {
+    assert_eq!(
+        classify_history_empty_state(true, true, false),
+        HistoryEmptyState::StorageError
+    );
+    assert_eq!(
+        classify_history_empty_state(true, false, true),
+        HistoryEmptyState::StorageError
+    );
+    assert_eq!(
+        classify_history_empty_state(false, true, false),
+        HistoryEmptyState::NoFilterMatches
+    );
+    assert_eq!(
+        classify_history_empty_state(false, true, true),
+        HistoryEmptyState::NoFilterMatches
+    );
+    assert_eq!(
+        classify_history_empty_state(false, false, false),
+        HistoryEmptyState::SavingDisabled
+    );
+    assert_eq!(
+        classify_history_empty_state(false, false, true),
+        HistoryEmptyState::Empty
+    );
+}
+
+#[test]
+fn history_search_and_pagination_errors_are_stored_and_cleared_on_success() {
+    let mut state = AppState::new();
+    state.history_gen = 1;
+    state.history_count = 3;
+    state.history_match_count = 3;
+
+    assert!(state.apply_history_search_result(1, 0, Err("disk I/O error".into())));
+    assert_eq!(
+        state.history_error,
+        Some(HistoryError::Search("disk I/O error".into()))
+    );
+    assert_eq!(state.history_empty_state(), HistoryEmptyState::StorageError);
+    assert_eq!(state.history_match_count, 0);
+
+    let entry = EntrySummary {
+        id: 1,
+        created_ms: 100,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4.1-mini".into(),
+        original_preview: "fix login".into(),
+    };
+    assert!(state.apply_history_search_result(
+        1,
+        0,
+        Ok(HistorySearchPage {
+            entries: vec![entry.clone()],
+            total_count: 2,
+            matched_count: 2,
+            filters: None,
+        }),
+    ));
+    assert_eq!(state.history_error, None);
+    assert_eq!(state.history.len(), 1);
+    assert_eq!(state.history_count, 2);
+    assert_eq!(state.history_match_count, 2);
+
+    state.history_loading_more = true;
+    assert!(state.apply_history_load_more_result(1, Err("database locked".into())));
+    assert!(!state.history_loading_more);
+    assert_eq!(
+        state.history_error,
+        Some(HistoryError::LoadMore("database locked".into()))
+    );
+    assert_eq!(state.history.len(), 1);
+
+    state.history_loading_more = true;
+    assert!(state.apply_history_load_more_result(1, Ok(vec![entry])));
+    assert_eq!(state.history_error, None);
+    assert_eq!(state.history.len(), 2);
+}
+
+#[test]
+fn deferred_history_clear_undo_cancels_with_zero_db_writes_and_flush_commits_scoped_delete() {
+    let h = History::open_in_memory().unwrap();
+    h.add_at(
+        &NewEntry {
+            project: Some("c:/work/app".into()),
+            model: "gpt-4.1-mini".into(),
+            profile_id: "p1".into(),
+            style: "balanced".into(),
+            original: "app prompt".into(),
+            enhanced: "App prompt.".into(),
+            duration_ms: 10,
+        },
+        100,
+    )
+    .unwrap();
+    h.add_at(
+        &NewEntry {
+            project: Some("c:/work/api".into()),
+            model: "gpt-4.1-mini".into(),
+            profile_id: "p1".into(),
+            style: "balanced".into(),
+            original: "api prompt".into(),
+            enhanced: "Api prompt.".into(),
+            duration_ms: 10,
+        },
+        200,
+    )
+    .unwrap();
+
+    let mut state = AppState::new();
+    state.history_project = Some("c:/work/app".into());
+    let q = state.current_history_query();
+    let initial = h.search_summaries(&q).unwrap();
+    state.history = initial.clone();
+    state.history_selected = initial.first().map(|e| e.id);
+    state.history_detail = state.history_selected.and_then(|id| h.get(id).ok());
+    state.history_count = h.count().unwrap();
+    state.history_match_count = h.count_matching(&q).unwrap();
+
+    // Stage clear: hides entries in memory, zero DB writes yet.
+    assert!(state.stage_history_clear().is_some());
+    assert!(state.history.is_empty());
+    assert!(state.history_detail.is_none());
+    assert_eq!(state.history_match_count, 0);
+    assert_eq!(state.history_count, 1);
+    assert!(state.pending_history_clear.is_some());
+    assert_eq!(
+        h.count().unwrap(),
+        2,
+        "DB must remain untouched while undo window is open"
+    );
+
+    // Undo: restores entries, detail, and counts immediately with zero DB writes.
+    assert!(state.restore_pending_history_clear().is_some());
+    assert!(state.pending_history_clear.is_none());
+    assert_eq!(state.history.len(), 1);
+    assert!(state.history_detail.is_some());
+    assert_eq!(state.history_count, 2);
+    assert_eq!(state.history_match_count, 1);
+    assert_eq!(h.count().unwrap(), 2);
+
+    // Stage again and flush: commits only the filtered project rows to SQLite.
+    assert!(state.stage_history_clear().is_some());
+    assert_eq!(state.flush_pending_history_clear_with(&h).unwrap(), 1);
+    assert!(state.pending_history_clear.is_none());
+    assert_eq!(h.count().unwrap(), 1);
+    assert!(
+        h.search_summaries(&Query {
+            text: Some("app".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
+    let remaining = h.search_summaries(&Query::default()).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
+}
+
+#[test]
+fn revalidation_applies_external_updates_and_respects_user_generations() {
+    let mut state = AppState::new();
+    let gens = state.revalidation_gens();
+
+    // Simulate a concurrent user edit to rules before revalidation returns.
+    state.rules.push(Rule {
+        id: "user-rule".into(),
+        text: "User edit".into(),
+        scope: String::new(),
+        enabled: true,
+    });
+    state.synced_gen += 1;
+
+    let ext_settings = Settings {
+        ui_language: "en".into(),
+        ..Settings::default()
+    };
+    let delta = RevalidationDelta {
+        settings: Some(ext_settings),
+        autostart: Some(true),
+        rules: Some(vec![Rule {
+            id: "stale-ext-rule".into(),
+            text: "Should be skipped".into(),
+            scope: String::new(),
+            enabled: true,
+        }]),
+        clis: vec![DetectedCli {
+            kind: CliKind::ClaudeCode,
+            binary: "claude".into(),
+            path: "C:/bin/claude.exe".into(),
+        }],
+        ..Default::default()
+    };
+
+    let (effects, warnings, _) = state.apply_revalidation_delta(gens, delta);
+    assert!(effects.changed);
+    assert!(effects.appearance_changed);
+    assert!(effects.inputs_changed);
+    assert!(effects.clis_changed);
+    assert!(warnings.is_empty());
+    assert_eq!(state.lang, Lang::En);
+    assert!(state.prefs.start_with_windows);
+    assert_eq!(state.clis.len(), 1);
+    // User's concurrent rule edit was NOT clobbered by stale revalidation.
+    assert_eq!(state.rules.len(), 1);
+    assert_eq!(state.rules[0].id, "user-rule");
+}
+
+#[test]
+fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::pipeline::EnhanceError;
+
+    let mut state = AppState::new();
+    assert!(!state.mini_review_pending);
+
+    // Cancelled enhancement does not block auto-hide.
+    state.enhance_gen = 1;
+    state.phase = Phase::Calling;
+    let cancelled = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::Cancelled, "cancelled"),
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "orig".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                1,
+                &cancelled,
+                &ContextBlock::default(),
+                "orig".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_none()
+    );
+    assert_eq!(state.phase, Phase::Cancelled);
+    assert!(!state.mini_review_pending);
+
+    // Successful enhancement marks review pending.
+    state.enhance_gen = 2;
+    state.phase = Phase::Calling;
+    let ok = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "Improved prompt".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("sonnet".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 120,
+        }),
+        labels: HashMap::from([("p1".into(), "Claude".into())]),
+        prompt_secrets: 0,
+        sent_prompt: "orig".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                2,
+                &ok,
+                &ContextBlock::default(),
+                "orig".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_some()
+    );
+    assert_eq!(state.phase, Phase::Done);
+    assert!(state.mini_review_pending);
+
+    // Join error transitions to Failed and marks review pending; dismissing clears it.
+    state.mini_review_pending = false;
+    state.enhance_gen = 3;
+    state.phase = Phase::Calling;
+    assert!(state.apply_join_error_for_gen(3, "task panicked".into()));
+    assert!(matches!(state.phase, Phase::Failed { .. }));
+    assert!(state.mini_review_pending);
+    assert!(state.dismiss_error_state());
+    assert!(!state.mini_review_pending);
+}
+
+#[test]
+fn active_context_count_excludes_unchecked_items() {
+    use promptlens_core::context::Item;
+
+    let block = ContextBlock {
+        items: vec![
+            Item::new("git:diff", "git", "Diff", "diff".into()),
+            Item::new("file:a", "file", "a.rs", "fn a() {}".into()),
+        ],
+        ..Default::default()
+    };
+    let mut state = AppState::new();
+    state.apply_block(&block);
+    assert_eq!(state.active_context_count(), 2);
+    state.excluded.insert("git:diff".into());
+    assert_eq!(state.active_context_count(), 1);
+    state.excluded.insert("file:a".into());
+    assert_eq!(state.active_context_count(), 0);
+}
+
+#[test]
+fn capture_snapshot_and_apply_snapshot_fields_round_trip_mutations() {
+    let mut state = AppState::new();
+    state.settings.ui_language = "en".into();
+    state.settings.context_level = "deep".into();
+    state.prefs.theme = "light".into();
+    state.prefs.last_project = Some("C:/Work/Demo".into());
+    state.projects = vec![Project {
+        key: "c:/work/demo".into(),
+        name: "Demo".into(),
+        path: "C:/Work/Demo".into(),
+        pinned: true,
+        last_used_ms: 42,
+    }];
+    state.profiles = vec![Profile::from_preset("p1", "claude-code")];
+    state.rules = vec![Rule {
+        id: "r1".into(),
+        text: "Always add tests".into(),
+        scope: String::new(),
+        enabled: true,
+    }];
+    state.structures = vec![Structure {
+        id: "custom-1".into(),
+        label: "Custom".into(),
+        sections: vec!["Goal".into()],
+    }];
+    state
+        .quick_lib
+        .prompts
+        .push(QuickPrompt::new("q1", "Fix", "Fix bug", 1));
+    state.history_count = 17;
+
+    let captured = state.capture_snapshot();
+    assert!(
+        captured.warnings.is_empty(),
+        "captured snapshot must not carry stale startup warnings"
+    );
+
+    let mut restored = AppState::new();
+    let warnings = restored.apply_snapshot_fields(captured);
+    assert!(warnings.is_empty());
+    assert_eq!(restored.lang, Lang::En);
+    assert_eq!(restored.theme, ThemePref::Light);
+    assert_eq!(restored.level, Level::Deep);
+    assert_eq!(
+        restored.project.as_ref().map(|p| p.path.as_str()),
+        Some("C:/Work/Demo")
+    );
+    assert_eq!(restored.projects.len(), 1);
+    assert_eq!(restored.profiles.len(), 1);
+    assert_eq!(restored.rules.len(), 1);
+    assert_eq!(restored.structures.len(), 1);
+    assert_eq!(restored.quick_lib.prompts.len(), 1);
+    assert_eq!(restored.history_count, 17);
+}
+
+#[test]
+fn apply_snapshot_fields_preserves_session_hydrated_fields() {
+    let mut state = AppState::new();
+    state.settings.context_level = "basic".into();
+    let snap = state.capture_snapshot();
+
+    let mut restored = AppState::new();
+    restored.session_hydrated = true;
+    restored.level = Level::Max;
+    restored.quick = QuickSel::Style(Style::Review);
+    restored.apply_snapshot_fields(snap);
+
+    assert_eq!(restored.level, Level::Max);
+    assert_eq!(restored.quick, QuickSel::Style(Style::Review));
+}
+
+fn run_headless_gpui_test<F, Fut>(f: F)
+where
+    F: FnOnce(gpui::AsyncApp) -> Fut + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    use std::sync::{Arc, Mutex, OnceLock};
+    static GPUI_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _guard = GPUI_TEST_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_flag = done.clone();
+    let f_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(f)));
+    gpui_platform::headless()
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .run(move |cx| {
+            let f = f_cell.borrow_mut().take().expect("headless test runs once");
+            cx.spawn(async move |cx| {
+                f(cx.clone()).await;
+                done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                cx.update(|cx| {
+                    crate::cache::clear_process_cache(cx);
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+fn make_test_storage(tag: &str) -> (PathBuf, promptlens_core::storage::Storage) {
+    let dir = std::env::temp_dir().join(format!(
+        "promptlens-state-async-flush-{tag}-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let storage = promptlens_core::storage::Storage::open(&dir).unwrap();
+    (dir, storage)
+}
+
+fn seed_history_entry(h: &History, project: Option<&str>, original: &str, at: i64) -> i64 {
+    h.add_at(
+        &NewEntry {
+            project: project.map(ToOwned::to_owned),
+            model: "gpt-4.1-mini".into(),
+            profile_id: "p1".into(),
+            style: "balanced".into(),
+            original: original.into(),
+            enhanced: format!("{original} enhanced."),
+            duration_ms: 10,
+        },
+        at,
+    )
+    .unwrap()
+}
+
+#[test]
+fn flush_pending_history_clear_async_commits_off_ui_thread() {
+    let (dir, storage) = make_test_storage("off-ui");
+    let h = storage.history().unwrap();
+    seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+    seed_history_entry(&h, Some("c:/work/api"), "api prompt", 200);
+    drop(h);
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let h = backend.storage.history().unwrap();
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.history_project = Some("c:/work/app".into());
+                let q = state.current_history_query();
+                state.history = h.search_summaries(&q).unwrap();
+                state.history_count = h.count().unwrap();
+                state.history_match_count = h.count_matching(&q).unwrap();
+                assert!(state.stage_history_clear().is_some());
+                state
+            })
+        });
+
+        let task =
+            cx.update(|cx| entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)));
+        assert!(task.is_some(), "staged clear must return a background task");
+
+        // Regression check: synchronous SQLite calls on the UI thread would already have
+        // deleted the row here before the background task has been polled.
+        cx.update(|cx| {
+            assert!(entity.read(cx).pending_history_clear.is_none());
+        });
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            2,
+            "flush_pending_history_clear_async must not run SQLite synchronously on caller thread"
+        );
+
+        task.unwrap().await;
+
+        assert_eq!(backend_check.storage.history().unwrap().count().unwrap(), 1);
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert_eq!(s.history_count, 1);
+            assert!(s.history_filters_dirty);
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn delete_history_serializes_pending_clear_before_delete() {
+    let (dir, storage) = make_test_storage("delete-order");
+    let h = storage.history().unwrap();
+    let _id_a = seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+    let id_b = seed_history_entry(&h, Some("c:/work/api"), "api prompt 1", 200);
+    let id_c = seed_history_entry(&h, Some("c:/work/api"), "api prompt 2", 300);
+    drop(h);
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let h = backend.storage.history().unwrap();
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.history_project = Some("c:/work/app".into());
+                let q_app = state.current_history_query();
+                state.history = h.search_summaries(&q_app).unwrap();
+                state.history_count = h.count().unwrap();
+                state.history_match_count = h.count_matching(&q_app).unwrap();
+                assert!(state.stage_history_clear().is_some());
+
+                // Switch visible list to api entries while app clear is still pending.
+                state.history_project = Some("c:/work/api".into());
+                let q_api = state.current_history_query();
+                state.history = h.search_summaries(&q_api).unwrap();
+                state.history_match_count = state.history.len() as i64;
+                state
+            })
+        });
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| s.delete_history(id_b, cx));
+            assert!(entity.read(cx).pending_history_clear.is_none());
+        });
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            3,
+            "delete_history must not execute SQLite synchronously on UI thread"
+        );
+
+        crate::cache::await_history_clear_flushes(&mut cx).await;
+
+        let h = backend_check.storage.history().unwrap();
+        let remaining = h.search_summaries(&Query::default()).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, id_c);
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert_eq!(s.history_count, 1);
+            assert_eq!(s.history_match_count, 1);
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn flush_pending_history_clear_async_rolls_back_on_error_only_when_no_newer_clear() {
+    let (dir, storage) = make_test_storage("rollback");
+    let h = storage.history().unwrap();
+    let id_1 = seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+    let initial_summaries = h.search_summaries(&Query::default()).unwrap();
+    drop(h);
+    let db_path = storage.history_path();
+    drop(storage);
+
+    // Replace the SQLite database file with a directory and open a fresh Storage so opening
+    // SQLite fails deterministically without hitting a cached connection.
+    let _ = std::fs::remove_file(&db_path);
+    std::fs::create_dir_all(&db_path).unwrap();
+    let bad_storage = promptlens_core::storage::Storage::open(&dir).unwrap();
+
+    let backend = Backend::new_for_test(bad_storage);
+    run_headless_gpui_test(move |cx| async move {
+        // Case 1: no newer clear pending -> rolls back UI state and reports save error.
+        let summaries_1 = initial_summaries.clone();
+        let backend_1 = backend.clone();
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend_1);
+                state.history = summaries_1;
+                state.history_selected = Some(id_1);
+                state.history_count = 1;
+                state.history_match_count = 1;
+                assert!(state.stage_history_clear().is_some());
+                state
+            })
+        });
+
+        let task =
+            cx.update(|cx| entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)));
+        task.unwrap().await;
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert_eq!(
+                s.history.len(),
+                1,
+                "failed flush must restore previous history"
+            );
+            assert_eq!(s.history_count, 1);
+            assert_eq!(s.history_match_count, 1);
+            assert_eq!(s.history_selected, Some(id_1));
+            assert!(s.notice.is_some(), "failed flush must report save error");
+        });
+
+        // Case 2: a newer clear is staged before the older flush fails -> keep newer clear,
+        // still report save error.
+        let summaries_2 = initial_summaries.clone();
+        let task = cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.notice = None;
+                assert!(s.stage_history_clear().is_some());
+                let task = s.flush_pending_history_clear_async(cx);
+                // Stage a newer clear before task runs.
+                s.history = summaries_2;
+                s.history_count = 1;
+                s.history_match_count = 1;
+                let newer_id = s.stage_history_clear().expect("stage newer clear");
+                (task, newer_id)
+            })
+        });
+        let (task, newer_id) = task;
+        task.unwrap().await;
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert_eq!(
+                s.pending_history_clear.as_ref().map(|p| p.id),
+                Some(newer_id),
+                "failed older flush must not clobber newer pending clear"
+            );
+            assert!(s.history.is_empty());
+            assert!(
+                s.notice.is_some(),
+                "failed older flush must still report save error"
+            );
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn flush_pending_history_clear_async_updates_cached_snapshot_after_entity_drop() {
+    let (dir, storage) = make_test_storage("cache-drop");
+    let h = storage.history().unwrap();
+    seed_history_entry(&h, Some("c:/work/app"), "app 1", 100);
+    seed_history_entry(&h, Some("c:/work/app"), "app 2", 200);
+    seed_history_entry(&h, Some("c:/work/api"), "api 1", 300);
+    drop(h);
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let task = cx.update(|cx| {
+            let mut snap = AppState::new().capture_snapshot();
+            snap.history_count = 3;
+            crate::cache::seed_warm_cache_for_test(cx, backend.clone(), snap);
+
+            let entity = cx.new(|_| {
+                let h = backend.storage.history().unwrap();
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.history_project = Some("c:/work/app".into());
+                let q = state.current_history_query();
+                state.history = h.search_summaries(&q).unwrap();
+                state.history_count = h.count().unwrap();
+                state.history_match_count = h.count_matching(&q).unwrap();
+                assert!(state.stage_history_clear().is_some());
+                state
+            });
+            let task = entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx));
+            drop(entity);
+            task
+        });
+
+        task.unwrap().await;
+
+        assert_eq!(backend_check.storage.history().unwrap().count().unwrap(), 1);
+        let cached_count = cx.update(crate::cache::cached_history_count_for_test);
+        assert_eq!(
+            cached_count,
+            Some(1),
+            "dropped entity flush must update WarmCache snapshot history_count"
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exit_awaits_tracked_inflight_history_clear_flushes() {
+    let (dir, storage) = make_test_storage("exit-await");
+    let h = storage.history().unwrap();
+    seed_history_entry(&h, Some("c:/work/app"), "app 1", 100);
+    seed_history_entry(&h, Some("c:/work/app"), "app 2", 200);
+    drop(h);
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |mut cx| async move {
+        cx.update(|cx| {
+            let entity = cx.new(|_| {
+                let h = backend.storage.history().unwrap();
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                let q = state.current_history_query();
+                state.history = h.search_summaries(&q).unwrap();
+                state.history_count = h.count().unwrap();
+                state.history_match_count = h.count_matching(&q).unwrap();
+                assert!(state.stage_history_clear().is_some());
+                state
+            });
+            if let Some(task) = entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)) {
+                track_history_clear_flush(cx, task);
+            }
+            // Simulate window close dropping AppState before DesktopEvent::Exit.
+            drop(entity);
+        });
+
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            2,
+            "tracked flush should still be pending before awaiting"
+        );
+
+        crate::cache::await_history_clear_flushes(&mut cx).await;
+
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            0,
+            "await_history_clear_flushes must wait for tracked SQLite commits before exit"
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn context_request_forwards_excluded_ids_pre_budget() {
+    let mut state = AppState::new();
+    state.excluded.insert("git:diff".into());
+    state.excluded.insert("file:src/main.rs".into());
+
+    let req = state.context_request("refactor context");
+    assert!(req.options.exclude_ids.contains("git:diff"));
+    assert!(req.options.exclude_ids.contains("file:src/main.rs"));
+    assert_eq!(req.options.exclude_ids.len(), 2);
+}
+
+#[test]
+fn apply_block_retains_excluded_entries_for_reenabling() {
+    use promptlens_core::context::Item;
+
+    let initial = ContextBlock {
+        items: vec![
+            Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+            Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
+            Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+        ],
+        ..Default::default()
+    };
+    let mut state = AppState::new();
+    state.apply_block(&initial);
+    state.excluded.insert("git:diff".into());
+
+    // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
+    // e liberou orçamento para `file:README.md`.
+    let refreshed = ContextBlock {
+        items: vec![
+            Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+            Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
+            Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+        ],
+        ..Default::default()
+    };
+    state.apply_block(&refreshed);
+
+    let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids[0], "extra:AGENTS.md");
+    assert!(ids.contains(&"git:diff"));
+    assert!(ids.contains(&"file:src/lib.rs"));
+    assert!(ids.contains(&"file:README.md"));
+    assert_eq!(state.active_context_count(), 3);
+    assert_eq!(state.context_chars(), 1200);
+
+    // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
+    state.excluded.clear();
+    state.apply_block(&refreshed);
+    assert!(!state.context.iter().any(|c| c.id == "git:diff"));
+}
+
+#[test]
+fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::pipeline::EnhanceError;
+
+    let ok_outcome = |text: &str| RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: text.into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("sonnet".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 90,
+        }),
+        labels: HashMap::from([("p1".into(), "Claude".into())]),
+        prompt_secrets: 0,
+        sent_prompt: "fix login timeout".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+
+    let mut state = AppState::new();
+    // Initial enhancement produces v1.
+    let (gen1, _) = state.begin_enhance_state("fix login timeout".into());
+    state.phase = Phase::Calling;
+    assert!(
+        state
+            .apply_enhance_outcome(
+                gen1,
+                &ok_outcome("v1 enhanced"),
+                &ContextBlock::default(),
+                "fix login timeout".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_some()
+    );
+    assert_eq!(state.result.as_ref().unwrap().text, "v1 enhanced");
+    assert_eq!(state.result.as_ref().unwrap().original, "fix login timeout");
+    assert_eq!(state.undo.len(), 1);
+
+    // First refinement pushes v1 onto undo and preserves original.
+    let (gen2, original2, prior2, instr2, _) =
+        state.begin_refine_state("make it shorter".into()).unwrap();
+    assert_eq!(original2, "fix login timeout");
+    assert_eq!(prior2, "v1 enhanced");
+    assert_eq!(instr2, "make it shorter");
+    assert!(state.result.is_none());
+    assert_eq!(state.undo.len(), 2);
+    assert_eq!(
+        state.undo.last().unwrap().result.as_ref().unwrap().text,
+        "v1 enhanced"
+    );
+
+    state.phase = Phase::Calling;
+    assert!(
+        state
+            .apply_enhance_outcome(
+                gen2,
+                &ok_outcome("v2 shorter"),
+                &ContextBlock::default(),
+                original2,
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_some()
+    );
+    assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+    assert_eq!(state.result.as_ref().unwrap().original, "fix login timeout");
+
+    // Failed refinement restores v2 and pops undo.
+    let (gen3, original3, _, _, _) = state.begin_refine_state("add tests".into()).unwrap();
+    assert_eq!(state.undo.len(), 3);
+    let err_outcome = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: original3.clone(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    state.phase = Phase::Calling;
+    assert!(
+        state
+            .apply_enhance_outcome(
+                gen3,
+                &err_outcome,
+                &ContextBlock::default(),
+                original3,
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_none()
+    );
+    assert!(matches!(state.phase, Phase::Failed { .. }));
+    assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+    assert_eq!(state.undo.len(), 2);
+
+    // Cancelled refinement restores v2 and pops undo.
+    let _ = state
+        .begin_refine_state("use bullet points".into())
+        .unwrap();
+    assert_eq!(state.undo.len(), 3);
+    state.begin_cancel_enhance();
+    assert_eq!(state.phase, Phase::Cancelled);
+    assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+    assert_eq!(state.undo.len(), 2);
+
+    // Sequential undo restores v1, then None (idle).
+    assert_eq!(state.undo_state().as_deref(), Some("fix login timeout"));
+    assert_eq!(state.phase, Phase::Done);
+    assert_eq!(state.result.as_ref().unwrap().text, "v1 enhanced");
+    assert_eq!(state.undo_state().as_deref(), Some("fix login timeout"));
+    assert_eq!(state.phase, Phase::Idle);
+    assert!(state.result.is_none());
+}
+
+#[test]
+fn cached_preview_reused_for_refinement_when_root_and_level_match() {
+    let mut state = AppState::new();
+    state.level = Level::Deep;
+    let root = std::path::PathBuf::from("C:/Work/Demo");
+    let cached = ContextBlock {
+        level: Some(Level::Deep),
+        root: Some(root.display().to_string()),
+        ..Default::default()
+    };
+    state.preview = Some(("different composer text".into(), cached));
+
+    // Normal enhance requires matching prompt text.
+    assert!(
+        state
+            .cached_preview_for("original prompt", Some(&root), false)
+            .is_none()
+    );
+    // Refinement reuses the cached block when root and level match.
+    assert!(
+        state
+            .cached_preview_for("original prompt", Some(&root), true)
+            .is_some()
+    );
+    // Changing level invalidates the cache for refinement.
+    state.level = Level::Standard;
+    assert!(
+        state
+            .cached_preview_for("original prompt", Some(&root), true)
+            .is_none()
+    );
+    // Changing root invalidates the cache for refinement.
+    state.level = Level::Deep;
+    let other_root = std::path::PathBuf::from("C:/Work/Other");
+    assert!(
+        state
+            .cached_preview_for("original prompt", Some(&other_root), true)
+            .is_none()
+    );
+}
+
+#[test]
+fn cancel_draft_test_cancels_active_token_and_bumps_generation() {
+    let mut state = AppState::new();
+    let token = CancellationToken::new();
+    state.draft_test_cancel = Some(token.clone());
+    let before_gen = state.draft_test_gen;
+
+    state.cancel_draft_test();
+
+    assert!(token.is_cancelled());
+    assert!(state.draft_test_cancel.is_none());
+    assert_eq!(state.draft_test_gen, before_gen.wrapping_add(1));
+}
+
+#[test]
+fn primary_model_line_is_none_until_provider_is_active() {
+    let mut state = AppState::new();
+    assert!(state.primary_model_line(Lang::En).is_none());
+    assert!(state.primary_model_line(Lang::PtBr).is_none());
+
+    let mut disabled = Profile::from_preset("p1", "anthropic");
+    disabled.enabled = false;
+    state.profiles.push(disabled);
+    assert!(state.primary_model_line(Lang::En).is_none());
+
+    state.profiles[0].enabled = true;
+    assert!(state.primary_model_line(Lang::En).is_some());
+}
+
+#[test]
+fn apply_enhance_outcome_preserves_error_class_and_failed_profile() {
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::pipeline::EnhanceError;
+
+    let mut state = AppState::new();
+    state.enhance_gen = 1;
+    state.phase = Phase::Calling;
+
+    let auth_outcome = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::ActionFailed, "error.http_unauthorized")
+                .with_status(401),
+            attempts: vec![Attempt {
+                profile_id: "anthropic-1".into(),
+                ok: false,
+                error: Some("401 unauthorized".into()),
+                error_key: Some("error.http_unauthorized".into()),
+                detail: None,
+                status: Some(401),
+                retry_after_secs: None,
+                class: Some(ErrorClass::Auth),
+                ms: 95,
+            }],
+        }),
+        labels: HashMap::from([("anthropic-1".into(), "Anthropic".into())]),
+        prompt_secrets: 0,
+        sent_prompt: "fix bug".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+
+    assert!(
+        state
+            .apply_enhance_outcome(
+                1,
+                &auth_outcome,
+                &ContextBlock::default(),
+                "fix bug".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_none()
+    );
+    assert!(matches!(
+        &state.phase,
+        Phase::Failed {
+            primary_class: Some(ErrorClass::Auth),
+            failed_profile_id: Some(id),
+            ..
+        } if id == "anthropic-1"
+    ));
+
+    state.enhance_gen = 2;
+    state.phase = Phase::Calling;
+    let timeout_outcome = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::Timeout, "error.model_timeout"),
+            attempts: vec![Attempt {
+                profile_id: "ollama-local".into(),
+                ok: false,
+                error: Some("timeout".into()),
+                error_key: Some("error.model_timeout".into()),
+                detail: None,
+                status: None,
+                retry_after_secs: None,
+                class: Some(ErrorClass::Timeout),
+                ms: 60_000,
+            }],
+        }),
+        labels: HashMap::from([("ollama-local".into(), "Ollama".into())]),
+        prompt_secrets: 0,
+        sent_prompt: "fix bug".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                2,
+                &timeout_outcome,
+                &ContextBlock::default(),
+                "fix bug".into(),
+                QuickSel::Auto,
+                Lang::En,
+            )
+            .is_none()
+    );
+    assert!(matches!(
+        &state.phase,
+        Phase::Failed {
+            primary_class: Some(ErrorClass::Timeout),
+            failed_profile_id: Some(id),
+            ..
+        } if id == "ollama-local"
+    ));
+}
+
+#[test]
+fn build_enhanced_records_sequential_fallback_hops() {
+    let state = AppState::new();
+    let out = EnhanceOutput {
+        text: "Structured prompt".into(),
+        truncated: false,
+        profile_id: Some("p-c".into()),
+        model: Some("gemini-2.5-pro".into()),
+        bypassed: false,
+        attempts: vec![
+            Attempt {
+                profile_id: "p-a".into(),
+                ok: false,
+                error: Some("timeout".into()),
+                error_key: Some("error.model_timeout".into()),
+                detail: None,
+                status: None,
+                retry_after_secs: None,
+                class: Some(ErrorClass::Timeout),
+                ms: 60_000,
+            },
+            Attempt {
+                profile_id: "p-b".into(),
+                ok: false,
+                error: Some("429".into()),
+                error_key: Some("error.http_rate_limited".into()),
+                detail: None,
+                status: Some(429),
+                retry_after_secs: None,
+                class: Some(ErrorClass::RateLimited),
+                ms: 140,
+            },
+            Attempt {
+                profile_id: "p-c".into(),
+                ok: true,
+                error: None,
+                error_key: None,
+                detail: None,
+                status: Some(200),
+                retry_after_secs: None,
+                class: None,
+                ms: 1_200,
+            },
+        ],
+        ms: 1_200,
+    };
+    let outcome = RunOutcome {
+        result: Ok(out.clone()),
+        labels: HashMap::from([
+            ("p-a".into(), "Claude Code".into()),
+            ("p-b".into(), "OpenAI GPT-4o".into()),
+            ("p-c".into(), "Gemini 2.5 Pro".into()),
+        ]),
+        prompt_secrets: 0,
+        sent_prompt: "orig".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+
+    let enhanced = state.build_enhanced(
+        &out,
+        &ContextBlock::default(),
+        &outcome,
+        "orig".into(),
+        QuickSel::Auto,
+        Lang::En,
+    );
+    let (lines, winner) = enhanced.fell_back.expect("fallback chain");
+    assert_eq!(winner, "Gemini 2.5 Pro");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].profile_id, "p-a");
+    assert_eq!(lines[0].from, "Claude Code");
+    assert_eq!(lines[0].next_target, "OpenAI GPT-4o");
+    assert_eq!(lines[1].profile_id, "p-b");
+    assert_eq!(lines[1].from, "OpenAI GPT-4o");
+    assert_eq!(lines[1].next_target, "Gemini 2.5 Pro");
+}
+
+#[test]
+fn timeout_clamping_and_continuation_prompt_preserve_inputs() {
+    assert_eq!(clamp_timeout_seconds(0), MIN_TIMEOUT_SECONDS);
+    assert_eq!(clamp_timeout_seconds(60), 60);
+    assert_eq!(clamp_timeout_seconds(9999), MAX_TIMEOUT_SECONDS);
+
+    let pt = build_continuation_prompt(Lang::PtBr, "corrigir parser", "## Objetivo\nParcial");
+    assert!(pt.contains("corrigir parser"));
+    assert!(pt.contains("## Objetivo\nParcial"));
+
+    let en = build_continuation_prompt(Lang::En, "fix parser", "## Goal\nPartial");
+    assert!(en.contains("fix parser"));
+    assert!(en.contains("## Goal\nPartial"));
+}
+
+#[test]
+fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_files() {
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+
+    let dir = std::env::temp_dir().join(format!(
+        "promptlens-state-attach-{}-{}",
+        std::process::id(),
+        new_id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let storage = Storage::open(dir.join("data")).unwrap();
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+
+    let p1 = src.join("1.png");
+    let p2 = src.join("2.png");
+    let p3 = src.join("3.png");
+    let p4 = src.join("4.png");
+    let txt = src.join("notes.txt");
+    for p in [&p1, &p2, &p3, &p4] {
+        std::fs::write(p, PNG).unwrap();
+    }
+    std::fs::write(&txt, b"hello").unwrap();
+
+    let mut state = AppState::new();
+
+    // Sequential: 2 images via paths.
+    let batch1 =
+        ingest_attachment_paths(&storage, &[p1, p2], state.attached_image_count()).unwrap();
+    assert!(state.apply_attach_result(Ok(batch1)).is_ok());
+    assert_eq!(state.attached_image_count(), 2);
+
+    // Sequential: 1 image via bytes (clipboard paste) -> total 3.
+    let batch2 =
+        ingest_attachment_bytes(&storage, "paste.png", PNG, state.attached_image_count()).unwrap();
+    assert!(state.apply_attach_result(Ok(batch2)).is_ok());
+    assert_eq!(state.attached_image_count(), 3);
+
+    // Sequential: 2 more images via paths exceeds MAX_IMAGES (3 + 2 > 4) -> rejected, 0 files written.
+    let files_before = std::fs::read_dir(storage.attachments_dir())
+        .unwrap()
+        .count();
+    let overflow = ingest_attachment_paths(
+        &storage,
+        &[p3.clone(), p4.clone()],
+        state.attached_image_count(),
+    );
+    assert!(matches!(overflow, Err(AttachmentError::TooManyImages)));
+    assert_eq!(
+        std::fs::read_dir(storage.attachments_dir())
+            .unwrap()
+            .count(),
+        files_before
+    );
+
+    // Racing completions: two background tasks both start when attached_image_count() == 3.
+    let existing_at_start = state.attached_image_count();
+    let race_a = ingest_attachment_paths(&storage, &[p3], existing_at_start).unwrap();
+    let race_b = ingest_attachment_paths(&storage, &[txt.clone(), p4], existing_at_start).unwrap();
+    let race_b_paths: Vec<PathBuf> = race_b.iter().map(|a| a.path.clone()).collect();
+    assert!(race_b_paths.iter().all(|p| p.exists()));
+
+    // First completion succeeds (3 + 1 == 4).
+    assert!(state.apply_attach_result(Ok(race_a)).is_ok());
+    assert_eq!(state.attached_image_count(), MAX_IMAGES);
+
+    // Second completion races past MAX_IMAGES (4 + 1 > 4) -> rejected and cleaned up on disk.
+    let (err, rejected) = state.apply_attach_result(Ok(race_b)).unwrap_err();
+    assert!(matches!(err, AttachmentError::TooManyImages));
+    assert_eq!(state.attached_image_count(), MAX_IMAGES);
+    assert_eq!(rejected.len(), 2);
+    remove_rejected_attachments(&storage, &rejected);
+    for path in &race_b_paths {
+        assert!(
+            !path.exists(),
+            "rejected racing attachment must be removed from disk: {}",
+            path.display()
+        );
+    }
+
+    // Text-only attachment is still permitted when 4 images are already attached.
+    let text_batch =
+        ingest_attachment_paths(&storage, &[txt], state.attached_image_count()).unwrap();
+    assert!(state.apply_attach_result(Ok(text_batch)).is_ok());
+    assert_eq!(state.attached_image_count(), MAX_IMAGES);
+    assert_eq!(state.attachments.len(), MAX_IMAGES + 1);
+
+    // Oversized file via path ingestion fails fast with TooLarge without saving anything.
+    let oversized = src.join("huge.bin");
+    let f = std::fs::File::create(&oversized).unwrap();
+    f.set_len((promptlens_core::attachments::MAX_ATTACHMENT_BYTES + 1) as u64)
+        .unwrap();
+    drop(f);
+    let count_before = std::fs::read_dir(storage.attachments_dir())
+        .unwrap()
+        .count();
+    let big_err =
+        ingest_attachment_paths(&storage, &[oversized], state.attached_image_count()).unwrap_err();
+    assert!(matches!(big_err, AttachmentError::TooLarge { .. }));
+    assert_eq!(
+        std::fs::read_dir(storage.attachments_dir())
+            .unwrap()
+            .count(),
+        count_before
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preview_matches_selected_payload_after_exclusion() {
+    use promptlens_core::context::Item;
+    let mut block = ContextBlock {
+        items: vec![
+            Item::new(
+                "git:diff",
+                "git",
+                "Diff",
+                "x".repeat(4000) + "…(diff truncated)",
+            )
+            .with_redactions(2, Vec::new()),
+            Item::new("file:a", "file", "a", "ação".into()),
+        ],
+        secrets_masked: 2,
+        ..Default::default()
+    };
+    let mut state = AppState::new();
+    state.apply_block(&block);
+    assert_eq!(state.context[0].note.as_deref(), Some("trimmed"));
+    assert_eq!(state.active_context_secrets(), 2);
+    state.excluded.insert("git:diff".into());
+    assert_eq!(state.active_context_secrets(), 0);
+    filter_preview(&mut block, &state.excluded);
+    assert_eq!(block.secrets_masked, 0);
+    assert_eq!(state.context_chars(), 4);
+    assert_eq!(
+        state.context_chars(),
+        block.items.iter().map(|item| item.chars).sum::<usize>()
+    );
+    assert!(!block.to_xml().contains("truncated"));
+    assert!(block.to_xml().contains("ação"));
+}
+
+#[test]
+fn active_profile_override_updates_primary_line_and_chain_order() {
+    let mut cc = Profile::from_preset("cc", "claude-code");
+    cc.model = "sonnet".into();
+    let mut cx_prof = Profile::from_preset("cx", "codex");
+    cx_prof.model = "o3-mini".into();
+
+    let mut state = AppState::new();
+    state.profiles = vec![cc, cx_prof];
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Claude Code · sonnet · Auto")
+    );
+    assert_eq!(state.chain_labels().len(), 2);
+
+    state.active_profile_override = Some("cx".into());
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Codex CLI · o3-mini · Auto")
+    );
+    assert!(state.chain_labels()[0].starts_with("Codex"));
+    assert!(state.chain_labels()[1].starts_with("Claude"));
+}
+
+#[test]
+fn return_to_input_state_hides_result_without_destroying_result_or_undo() {
+    let mut state = AppState::new();
+    state.result = Some(Enhanced {
+        text: "enhanced".into(),
+        original: "raw".into(),
+        model: "sonnet".into(),
+        profile_id: Some("cc".into()),
+        ms: 120,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    });
+    state.undo.push(UndoEntry {
+        text: "older".into(),
+        result: None,
+    });
+    state.phase = Phase::Done;
+    assert!(state.has_visible_result());
+
+    assert!(state.return_to_input_state());
+    assert_eq!(state.phase, Phase::Idle);
+    assert!(!state.has_visible_result());
+    assert!(state.result.is_some());
+    assert_eq!(state.undo.len(), 1);
+    assert!(!state.return_to_input_state());
+}
+
+#[test]
+fn quick_sel_draft_str_round_trips() {
+    for quick in [
+        QuickSel::Auto,
+        QuickSel::Style(Style::Bugfix),
+        QuickSel::Style(Style::Refactor),
+        QuickSel::Style(Style::Review),
+        QuickSel::Structure("spec".into()),
+    ] {
+        assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
+    }
+    assert_eq!(QuickSel::from_draft_str("unknown"), QuickSel::Auto);
+}

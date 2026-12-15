@@ -1,0 +1,245 @@
+use super::*;
+use crate::cache::mutate_cached_snapshot;
+use crate::i18n::{trx, tx};
+use gpui::Context;
+use promptlens_core::storage::{StorageError, SyncScope};
+use promptlens_core::variables::{Variables, expand};
+use promptlens_platform::opener::OpenRequest;
+use promptlens_platform::windows::WindowsFileOpener;
+use std::path::Path;
+
+impl AppState {
+    // ------------------------------------------------------------------------------------
+    // Variáveis vivas, sync JSON e arquivos de contexto (P4.3 / P4.4)
+    // ------------------------------------------------------------------------------------
+
+    /// Relê branch e workspace do projeto atual em segundo plano.
+    pub fn refresh_live_vars(&mut self, cx: &mut Context<Self>) {
+        self.live_vars_gen = self.live_vars_gen.wrapping_add(1);
+        let generation = self.live_vars_gen;
+        let root = self.project_path();
+        let name = self.project_name_raw();
+        cx.spawn(async move |this, cx| {
+            let vars = cx
+                .background_executor()
+                .spawn(async move { Variables::from_project(root.as_deref(), &name, None) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.apply_live_vars(generation, vars) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_live_vars(&mut self, generation: u64, vars: Variables) -> bool {
+        if self.live_vars_gen != generation {
+            return false;
+        }
+        self.live_vars = vars;
+        true
+    }
+
+    pub(super) fn project_name_raw(&self) -> String {
+        self.project
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// Expande variáveis vivas (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`, `{{date}}`,
+    /// `{{time}}`, `{{datetime}}`, `{{selection}}`) no texto que vai ser entregue.
+    pub fn expand_for_delivery(&self, text: &str, cx: &gpui::App) -> String {
+        if !text.contains("{{") {
+            return text.to_string();
+        }
+        let clipboard = if mentions_clipboard(text) {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        let vars = self.quick_vars_with_clipboard(clipboard);
+        expand(text, &vars)
+    }
+
+    pub fn set_sync_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.settings.sync_file_path = path.filter(|p| !p.trim().is_empty());
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub fn set_sync_scope(&mut self, scope: SyncScope, cx: &mut Context<Self>) {
+        if self.settings.sync_scope == scope {
+            return;
+        }
+        self.settings.sync_scope = scope;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// Sync ao abrir: puxa o que as outras máquinas mudaram (silencioso se nada mudou).
+    pub(super) fn startup_sync(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.sync_scope.any()
+            || self
+                .settings
+                .sync_file_path
+                .as_deref()
+                .is_none_or(|p| p.trim().is_empty())
+        {
+            return;
+        }
+        self.run_sync(SyncAction::Now, false, cx);
+    }
+
+    pub fn run_sync(&mut self, action: SyncAction, announce: bool, cx: &mut Context<Self>) {
+        let configured = self
+            .settings
+            .sync_file_path
+            .clone()
+            .filter(|p| !p.trim().is_empty());
+        if matches!(action, SyncAction::Now) && configured.is_none() {
+            let text = tx(self.lang, "ui.sync_no_path").to_string();
+            self.notify_user(text, cx);
+            return;
+        }
+        let lang = self.lang;
+        let scope = self.settings.sync_scope;
+        self.synced_gen += 1;
+        let generation = self.synced_gen;
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let is_export = matches!(&action, SyncAction::Export(_));
+                    let result = match (&action, &configured) {
+                        (SyncAction::Now, Some(path)) => backend
+                            .storage
+                            .sync_with_file_with_scope(Path::new(path), scope),
+                        (SyncAction::Export(path), _) => {
+                            backend.storage.export_json_with_scope(path, scope)
+                        }
+                        (SyncAction::Import(path), _) => {
+                            backend.storage.import_json_with_scope(path, scope)
+                        }
+                        (SyncAction::Now, None) => return Err(StorageError::NotFound),
+                    };
+                    let report = result?;
+                    let reload_scope = SyncScope {
+                        rules: !is_export && scope.rules && report.rules.pulled > 0,
+                        structures: !is_export && scope.structures && report.structures.pulled > 0,
+                        quick_prompts: !is_export
+                            && scope.quick_prompts
+                            && report.quick_prompts.pulled > 0,
+                    };
+                    let domains = reload_scope
+                        .any()
+                        .then(|| backend.synced_domains_for_scope(reload_scope));
+                    Ok::<_, StorageError>((report, domains))
+                })
+                .await;
+            let cached_domains = result.as_ref().ok().and_then(|(_, d)| d.clone());
+            let updated = this.update(cx, |state, cx| match result {
+                Ok((report, domains)) => {
+                    if announce || report.pulled > 0 {
+                        let rules_status =
+                            crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
+                        let structures_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.structures,
+                            scope.structures,
+                        );
+                        let quick_status = crate::i18n::format_sync_domain_status(
+                            lang,
+                            report.quick_prompts,
+                            scope.quick_prompts,
+                        );
+                        let text = trx(
+                            lang,
+                            "ui.sync_done",
+                            &[
+                                ("rules", &rules_status),
+                                ("structures", &structures_status),
+                                ("quick", &quick_status),
+                                ("skipped", &report.skipped_secrets.to_string()),
+                            ],
+                        );
+                        state.notify_user(text, cx);
+                    }
+                    if state.synced_gen == generation
+                        && let Some(domains) = domains
+                    {
+                        state.apply_synced_domains(domains, cx);
+                        state.sync_process_cache(cx);
+                    }
+                    cx.notify();
+                }
+                Err(error) => {
+                    eprintln!("PromptLens: sync failed: {error}");
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            });
+            if updated.is_err()
+                && let Some(domains) = cached_domains
+            {
+                cx.update(|cx| {
+                    mutate_cached_snapshot(cx, |snap| {
+                        if let Some(rules) = domains.rules {
+                            snap.rules = rules;
+                        }
+                        if let Some(structures) = domains.structures {
+                            snap.structures = structures;
+                        }
+                        if let Some(quick) = domains.quick {
+                            snap.quick = quick;
+                        }
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Abre um arquivo do contexto (caminho relativo ao projeto) no editor configurado.
+    pub fn open_context_file(&mut self, relative: String, cx: &mut Context<Self>) {
+        let rel = Path::new(&relative);
+        let unsafe_path = rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
+        let Some(root) = self.project_path().filter(|_| !unsafe_path) else {
+            return;
+        };
+        let path = root.join(rel);
+        let editor = self.prefs.editor.clone();
+        let lang = self.lang;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    WindowsFileOpener.open(&OpenRequest {
+                        path,
+                        line: None,
+                        editor,
+                    })
+                })
+                .await;
+            if let Err(error) = result {
+                eprintln!("PromptLens: open context file failed: {error}");
+                let _ = this.update(cx, |state, cx| {
+                    let text = crate::i18n::format_file_open_error(lang, &error);
+                    state.notify_user(text, cx);
+                });
+            }
+        })
+        .detach();
+    }
+}

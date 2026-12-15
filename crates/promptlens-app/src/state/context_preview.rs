@@ -1,0 +1,375 @@
+use super::*;
+use crate::backend::FileStamp;
+use gpui::Context;
+use promptlens_core::context::{CancellationToken, ContextBlock, DEFAULT_EXCLUDES, Level, Request};
+use promptlens_core::storage::{ProjectFilters, sanitize_project_filters};
+use std::collections::HashSet;
+use std::time::Duration;
+
+impl AppState {
+    // ------------------------------------------------------------------------------------
+    // Contexto (preview com checkboxes)
+    // ------------------------------------------------------------------------------------
+
+    pub fn active_project_filters(&self) -> ProjectFilters {
+        self.project_key()
+            .and_then(|k| self.project_filters.get(&k))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn effective_exclude_patterns(&self) -> Vec<String> {
+        let filters = self.active_project_filters();
+        let mut out = Vec::new();
+        if filters.use_default_excludes {
+            for pat in DEFAULT_EXCLUDES.lines() {
+                let s = pat.to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        for pat in filters.exclude_patterns {
+            if !out.contains(&pat) {
+                out.push(pat);
+            }
+        }
+        out
+    }
+
+    pub(super) fn save_active_project_filters(
+        &mut self,
+        filters: ProjectFilters,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.project_key() else {
+            return;
+        };
+        self.project_filters_gen += 1;
+        let clean = sanitize_project_filters(filters);
+        if clean.is_default() {
+            self.project_filters.remove(&key);
+        } else {
+            self.project_filters.insert(key.clone(), clean.clone());
+        }
+        self.sync_process_cache(cx);
+        self.run_bg(
+            cx,
+            move |b| {
+                let res = b
+                    .storage
+                    .save_project_filters_by_key(&key, clean)
+                    .map_err(SaveError::from);
+                let stamp = FileStamp::read(&b.storage.dir().join("project_filters.json"));
+                (res, stamp)
+            },
+            |state, (result, stamp), cx| {
+                state.sync_warm_stamps(cx, |stamps| stamps.project_filters = stamp);
+                state.report_save(result, cx);
+            },
+        );
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn pin_context_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = pattern.trim().replace('\\', "/");
+        let trimmed = trimmed.trim_start_matches("./").trim_start_matches('/');
+        if trimmed.is_empty() || self.project.is_none() {
+            return;
+        }
+        if trimmed.contains("..")
+            || promptlens_core::context::files::is_sensitive(trimmed)
+            || promptlens_core::context::files::is_agent_config(trimmed)
+            || promptlens_core::context::files::is_personal_notes(trimmed)
+            || promptlens_core::context::files::is_binary_path(trimmed)
+        {
+            let msg = self.l().t("ui.pin_file_blocked").to_string();
+            self.notify_user(msg, cx);
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if !filters.always_include.iter().any(|p| p == trimmed) {
+            filters.always_include.push(trimmed.to_string());
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn unpin_context_item(
+        &mut self,
+        path_or_pattern: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        let before = filters.always_include.len();
+        filters.always_include.retain(|p| p != path_or_pattern);
+        if filters.always_include.len() == before {
+            // Se o item veio de um glob, remove os globs que casam com esse caminho.
+            filters.always_include.retain(|pat| {
+                !promptlens_core::context::instructions::matches_extra_pattern(pat, path_or_pattern)
+            });
+        }
+        if filters.always_include.len() != before {
+            self.excluded.remove(&format!("extra:{path_or_pattern}"));
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn add_exclude_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if filters.use_default_excludes && DEFAULT_EXCLUDES.lines().any(|d| d == trimmed) {
+            return;
+        }
+        if !filters.exclude_patterns.iter().any(|p| p == trimmed) {
+            filters.exclude_patterns.push(trimmed.to_string());
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn remove_exclude_pattern(
+        &mut self,
+        pattern: &str,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if filters.use_default_excludes && DEFAULT_EXCLUDES.lines().any(|d| d == pattern) {
+            let mut next: Vec<String> = DEFAULT_EXCLUDES
+                .lines()
+                .filter(|d| *d != pattern)
+                .map(str::to_string)
+                .collect();
+            for custom in filters.exclude_patterns {
+                if custom != pattern && !next.contains(&custom) {
+                    next.push(custom);
+                }
+            }
+            filters.use_default_excludes = false;
+            filters.exclude_patterns = next;
+            self.save_active_project_filters(filters, prompt, cx);
+            return;
+        }
+        let before = filters.exclude_patterns.len();
+        filters.exclude_patterns.retain(|p| p != pattern);
+        if filters.exclude_patterns.len() != before {
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn restore_default_excludes(&mut self, prompt: String, cx: &mut Context<Self>) {
+        if self.project.is_none() {
+            return;
+        }
+        let mut filters = self.active_project_filters();
+        if !filters.use_default_excludes || !filters.exclude_patterns.is_empty() {
+            filters.use_default_excludes = true;
+            filters.exclude_patterns.clear();
+            self.save_active_project_filters(filters, prompt, cx);
+        }
+    }
+
+    pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.project_files.is_empty() {
+            return;
+        }
+        let Some(root) = self.project_path() else {
+            return;
+        };
+        let expected_key = self.project_key();
+        let excludes = self.effective_exclude_patterns();
+        self.run_bg(
+            cx,
+            move |_b| {
+                let cancel = CancellationToken::new();
+                let compiled = promptlens_core::context::files::Excludes::compile(&excludes);
+                let listed = promptlens_core::context::files::walk_files(
+                    &root,
+                    promptlens_core::context::files::MAX_WALK_FILES,
+                    promptlens_core::context::files::MAX_WALK_DEPTH,
+                    &cancel,
+                )
+                .unwrap_or_default();
+                listed
+                    .into_iter()
+                    .filter(|f| {
+                        !promptlens_core::context::files::is_sensitive(f)
+                            && !promptlens_core::context::files::is_agent_config(f)
+                            && !promptlens_core::context::files::is_personal_notes(f)
+                            && !promptlens_core::context::files::is_binary_path(f)
+                            && compiled.allows(f)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |state, files, cx| {
+                if state.project_key() == expected_key && state.project_files.is_empty() {
+                    state.project_files = files;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    pub(super) fn context_request(&self, prompt: &str) -> Request {
+        let mut req = Request::new(prompt, self.level);
+        req.root = self.project_path();
+        req.workspace_name = self
+            .project
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        req.agent = self.settings.agent.clone();
+        req.options.mask_secrets = self.prefs.mask_secrets;
+        let filters = self.active_project_filters();
+        req.options.always_include = filters.always_include;
+        req.options.exclude_patterns = self.effective_exclude_patterns();
+        req.options.exclude_ids = self.excluded.clone();
+
+        req
+    }
+
+    pub fn set_mask_secrets(&mut self, on: bool, prompt: String, cx: &mut Context<Self>) {
+        self.prefs.mask_secrets = on;
+        self.save_prefs(cx);
+        if let Some(backend) = &self.backend {
+            backend.engine.clear_cache();
+        }
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
+    pub fn refresh_context(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        if let Some(old) = self.ctx_cancel.take() {
+            old.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.ctx_cancel = Some(cancel.clone());
+        self.ctx_gen += 1;
+        let generation = self.ctx_gen;
+        self.preview = None;
+        let request = self.context_request(&prompt);
+        cx.spawn(async move |this, cx| {
+            // Pequena espera: digitar rápido não dispara uma coleta nem redesenha por tecla.
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let alive = this
+                .update(cx, |state, cx| {
+                    if state.ctx_gen != generation || cancel.is_cancelled() {
+                        return false;
+                    }
+                    let should_notify = !state.context_busy && state.context.is_empty();
+                    state.context_busy = true;
+                    if should_notify {
+                        cx.notify();
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            let outcome = backend.engine.gather_async(request, cancel).await;
+            let _ = this.update(cx, |state, cx| {
+                if state.ctx_gen != generation {
+                    return;
+                }
+                state.context_busy = false;
+                if let Ok(block) = outcome {
+                    state.apply_block(&block);
+                    state.preview = Some((prompt, block));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_block(&mut self, block: &ContextBlock) {
+        let mut entries: Vec<CtxEntry> = block
+            .items
+            .iter()
+            .map(|i| CtxEntry {
+                id: i.id.clone(),
+                kind: i.kind.clone(),
+                label: i.label.clone(),
+                note: if i.content.ends_with("…(diff truncated)")
+                    || i.content.lines().any(|line| line == "…")
+                {
+                    Some("trimmed".into())
+                } else {
+                    i.note.clone()
+                },
+                chars: i.chars,
+                pinned: i.id.starts_with("extra:"),
+                masked: i.secrets_masked > 0
+                    || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
+                secrets_masked: i.secrets_masked,
+                masked_secrets: i.masked_secrets.clone(),
+            })
+            .collect();
+        if self.level != Level::Off && block.level != Some(Level::Off) {
+            let present: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+            for prev in self.context.drain(..) {
+                if self.excluded.contains(&prev.id) && !present.contains(&prev.id) {
+                    entries.push(prev);
+                }
+            }
+        }
+        // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
+        entries.sort_by_key(|e| !e.pinned);
+        self.context = entries;
+        self.capabilities = block.capabilities.clone();
+        self.ignore_files = block.ignore_files.clone();
+        if !block.files.is_empty() || self.project.is_none() {
+            self.project_files = block.files.clone();
+        }
+    }
+
+    pub fn toggle_context(&mut self, id: &str, prompt: String, cx: &mut Context<Self>) {
+        if self.phase.busy() {
+            return;
+        }
+        if !self.excluded.remove(id) {
+            self.excluded.insert(id.to_string());
+        }
+        self.preview = None;
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn context_chars(&self) -> usize {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .map(|c| c.chars)
+            .sum()
+    }
+
+    pub fn active_context_count(&self) -> usize {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .count()
+    }
+}
+
+pub(super) fn filter_preview(block: &mut ContextBlock, excluded: &HashSet<String>) {
+    block.items.retain(|item| !excluded.contains(&item.id));
+    block.secrets_masked = block.items.iter().map(|item| item.secrets_masked).sum();
+}

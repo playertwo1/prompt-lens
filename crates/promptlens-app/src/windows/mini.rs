@@ -2,14 +2,15 @@
 //! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
 //! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
 
-use crate::app::{ModalFocusTarget, Pop, PromptLens};
+use crate::app::{Pop, PromptLens};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     drag_region, dropped_attachments_banner, fallback_log_compact, jump_to_latest_button,
     level_label_key, level_summary, model_indicator, paste_recovery_banner, quick_prompts_trigger,
-    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
+    render_mini_primary_recovery_action, secrets_banner_compact, setup_card_compact,
+    truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -17,7 +18,6 @@ use gpui::{
     px,
 };
 use gpui_component::input::Textarea;
-use promptlens_core::fallback::ErrorClass;
 
 const MINI_COMPOSER_IDLE_MAX_H: f32 = 150.0;
 const MINI_COMPOSER_COMPACT_MAX_H: f32 = 70.0;
@@ -269,74 +269,13 @@ fn body(
     } = &s.phase
     {
         let full_error = message.clone();
-        let failed_pid = failed_profile_id.clone();
-        let primary_action: AnyElement = match primary_class {
-            Some(ErrorClass::Auth) => ui
-                .btn_primary(
-                    "mini-err-edit-credentials",
-                    ui.l.t("ui.edit_credentials"),
-                    None,
-                    this.focus.get("mini-err-edit-credentials", cx),
-                )
-                .px(px(8.))
-                .py(px(3.))
-                .text_size(px(TEXT_MICRO))
-                .line_height(px(14.))
-                .flex_none()
-                .on_activate(cx, move |this, window, cx| {
-                    this.open_profile_modal_in_workbench(
-                        failed_pid.as_deref(),
-                        ModalFocusTarget::ApiKey,
-                        window,
-                        cx,
-                    )
-                })
-                .into_any_element(),
-            Some(ErrorClass::Timeout) => ui
-                .btn_primary(
-                    "mini-err-increase-timeout",
-                    ui.l.t("ui.increase_timeout"),
-                    None,
-                    this.focus.get("mini-err-increase-timeout", cx),
-                )
-                .px(px(8.))
-                .py(px(3.))
-                .text_size(px(TEXT_MICRO))
-                .line_height(px(14.))
-                .flex_none()
-                .on_activate(cx, |this, window, cx| {
-                    this.open_timeout_settings(window, cx)
-                })
-                .into_any_element(),
-            Some(ErrorClass::RateLimited) => ui
-                .btn_primary(
-                    "mini-err-switch-model",
-                    format!("{} ▾", ui.l.t("ui.switch_model")),
-                    None,
-                    this.focus.get("mini-err-switch-model", cx),
-                )
-                .px(px(8.))
-                .py(px(3.))
-                .text_size(px(TEXT_MICRO))
-                .line_height(px(14.))
-                .flex_none()
-                .on_activate(cx, |this, window, cx| this.open_pop(Pop::Model, window, cx))
-                .into_any_element(),
-            _ => ui
-                .btn_primary(
-                    "mini-err-retry",
-                    ui.l.t("common.retry"),
-                    None,
-                    this.focus.get("mini-err-retry", cx),
-                )
-                .px(px(8.))
-                .py(px(3.))
-                .text_size(px(TEXT_MICRO))
-                .line_height(px(14.))
-                .flex_none()
-                .on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                .into_any_element(),
-        };
+        let primary_action = render_mini_primary_recovery_action(
+            this,
+            ui,
+            *primary_class,
+            failed_profile_id.as_deref(),
+            cx,
+        );
         Some(
             div()
                 .id("mini-error")

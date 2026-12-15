@@ -1,0 +1,448 @@
+use super::platform::*;
+use super::types::*;
+use super::window::*;
+use super::*;
+use crate::i18n::L;
+use crate::state::AppState;
+use gpui::{App, ClipboardItem, Context, ExternalPaths, PathPromptOptions, Window};
+use promptlens_core::cli_runner::CliKind;
+use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
+use promptlens_platform::traits::{PasteError, PasteMode};
+use promptlens_platform::windows::WindowsTerminalLauncher;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::path::PathBuf;
+use std::time::Duration;
+
+impl PromptLens {
+    // ---------------------------------------------------------------------------------------
+    // Trava de 2 cliques (D13): o 1º clique arma (destaque vermelho), o 2º executa
+    // ---------------------------------------------------------------------------------------
+
+    /// `true` no 2º clique (executa); no 1º só arma e some sozinho depois de 4 s.
+    pub fn confirm_click(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.armed.as_deref() == Some(id) {
+            self.armed = None;
+            cx.notify();
+            return true;
+        }
+        self.armed = Some(id.to_string());
+        let armed = id.to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.armed.as_deref() == Some(armed.as_str()) {
+                    this.armed = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        false
+    }
+
+    pub(crate) fn confirm_discard_if_dirty(
+        &mut self,
+        dirty: bool,
+        confirm_id: &str,
+        i18n_key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if dirty && !self.confirm_click(confirm_id, cx) {
+            let msg = self.st.read(cx).l().t(i18n_key).to_string();
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            return false;
+        }
+        true
+    }
+
+    pub fn is_armed(&self, id: &str) -> bool {
+        self.armed.as_deref() == Some(id)
+    }
+
+    pub(crate) fn is_draft_dirty(&self, cx: &App) -> bool {
+        if !self.editing_draft {
+            return false;
+        }
+        let draft = self.inp.draft.read(cx).value();
+        let s = self.st.read(cx);
+        has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
+    }
+
+    pub fn is_provider_draft_dirty(&self, cx: &App) -> bool {
+        let s = self.st.read(cx);
+        let Some(draft) = s.draft.as_ref() else {
+            return false;
+        };
+        let label = self.inp.prov_label.read(cx).value();
+        let model = self.inp.prov_model.read(cx).value();
+        let base_url = self.inp.prov_url.read(cx).value();
+        let api_key = self.inp.prov_key.read(cx).value();
+        let command = self.inp.prov_cmd.read(cx).value();
+        let custom_args = self.inp.prov_args.read(cx).value();
+        let max_tokens = self.inp.prov_max_tokens.read(cx).value();
+        draft.is_dirty(
+            &label,
+            &model,
+            &base_url,
+            &api_key,
+            &command,
+            &custom_args,
+            &max_tokens,
+        )
+    }
+
+    pub fn is_rule_edit_dirty(&self, cx: &App) -> bool {
+        self.rule_edit
+            .as_ref()
+            .is_some_and(|edit| edit.is_dirty(&self.inp.rule_body.read(cx).value()))
+    }
+
+    pub fn is_struct_edit_dirty(&self, cx: &App) -> bool {
+        self.struct_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.struct_label.read(cx).value(),
+                &self.inp.struct_sections.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_quick_edit_dirty(&self, cx: &App) -> bool {
+        self.quick_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.quick_title.read(cx).value(),
+                &self.inp.quick_text.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_folder_edit_dirty(&self, cx: &App) -> bool {
+        self.folder_edit
+            .as_ref()
+            .is_some_and(|edit| edit.is_dirty(&self.inp.quick_folder.read(cx).value()))
+    }
+
+    pub fn active_dirty_inline_confirm_id(&self, cx: &App) -> Option<&'static str> {
+        if self.is_rule_edit_dirty(cx) {
+            Some("discard-rule-edit")
+        } else if self.is_struct_edit_dirty(cx) {
+            Some("discard-struct-edit")
+        } else if self.is_quick_edit_dirty(cx) {
+            Some("discard-quick-edit")
+        } else if self.is_folder_edit_dirty(cx) {
+            Some("discard-folder-edit")
+        } else {
+            None
+        }
+    }
+
+    pub fn undo_result(&mut self, cx: &mut Context<Self>) {
+        if self.st.read(cx).undo.is_empty() {
+            return;
+        }
+        if !self.confirm_discard_if_dirty(
+            self.is_draft_dirty(cx),
+            "undo-discard-draft",
+            "ui.confirm_undo_discard_draft",
+            cx,
+        ) {
+            return;
+        }
+        self.editing_draft = false;
+        self.comparing = false;
+        self.st.update(cx, |s, cx| s.undo(cx));
+        cx.notify();
+    }
+
+    pub fn start_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .st
+            .read(cx)
+            .result
+            .as_ref()
+            .map(|r| r.text.clone())
+            .unwrap_or_default();
+        self.inp.draft.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+        });
+        self.comparing = false;
+        self.editing_draft = true;
+        cx.notify();
+    }
+
+    pub fn commit_draft(&mut self, cx: &mut Context<Self>) {
+        if !self.editing_draft {
+            return;
+        }
+        let text = self.inp.draft.read(cx).value().to_string();
+        self.st.update(cx, |s, cx| s.set_result_text(text, cx));
+        self.editing_draft = false;
+        cx.notify();
+    }
+
+    pub fn finish_editing_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        self.refocus(window, cx);
+    }
+
+    pub fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let msg = self.st.read(cx).l().t("ui.copied").to_string();
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+    }
+
+    pub fn copy_delivery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| s.mini_review_pending = false);
+        self.commit_draft(cx);
+        let text = self.delivery_text(cx);
+        if !text.trim().is_empty() {
+            self.draft_delivered = true;
+            persist_session_draft_in_background(self.storage_dir(cx), None, cx);
+        }
+        self.copy_text(text, cx);
+        self.reconcile_mini_collapse(window, cx);
+    }
+
+    pub fn paste_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, _| s.mini_review_pending = false);
+        self.commit_draft(cx);
+        let text = self.delivery_text(cx);
+        self.paste_text(text, window, cx);
+        self.reconcile_mini_collapse(window, cx);
+    }
+
+    pub(super) fn report_paste_error(
+        &mut self,
+        error: &PasteError,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        eprintln!("PromptLens: paste failed: {error}");
+        let msg = crate::i18n::format_paste_error(self.st.read(cx).lang, error);
+        // O texto continua no composer/resultado; só avisamos e deixamos copiar.
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+    }
+
+    pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if text.trim().is_empty() || !begin_paste_in_flight(&mut self.paste_in_flight) {
+            return;
+        }
+        self.commit_draft(cx);
+        let (mode, preserve_clipboard, lang) = {
+            let s = self.st.read(cx);
+            (
+                PasteMode::from_pref(&s.prefs.paste_shortcut),
+                s.prefs.preserve_clipboard,
+                s.lang,
+            )
+        };
+        let previous = self.previous;
+        let owner = previous.validate_target().and_then(|()| {
+            let handle =
+                window
+                    .window_handle()
+                    .map_err(|e| PasteError::WindowHandleUnavailable {
+                        detail: Some(e.to_string()),
+                    })?;
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return Err(PasteError::WindowHandleUnavailable { detail: None });
+            };
+            Ok(handle.hwnd.get())
+        });
+        let owner = match owner {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.paste_in_flight = false;
+                self.report_paste_error(&error, text, cx);
+                return;
+            }
+        };
+        let paste_payload = text.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    prepare_paste_clipboard(previous, owner, &paste_payload, preserve_clipboard)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.paste_in_flight = false;
+                match result {
+                    // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard
+                    // e a janela do PromptLens continua aberta com o aviso, sem fingir que colou.
+                    Ok((true, _)) => {
+                        let msg = L(this.st.read(cx).lang).t("ui.paste_elevated").to_string();
+                        this.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                    }
+                    Ok((false, backup)) => {
+                        let (window_mode, guards) = this.st.update(cx, |s, _| {
+                            s.paste_recovery = None;
+                            s.paste_manual_retry_only = false;
+                            let guards = s
+                                .result
+                                .as_ref()
+                                .map(|r| r.redacted_files.clone())
+                                .unwrap_or_default();
+                            (s.mode, guards)
+                        });
+                        this.flush_pending_history_clear(cx);
+                        this.save_session(cx);
+                        retain_delivered_redacted_files(guards);
+                        this.sync_process_cache(cx);
+                        close_window(
+                            window,
+                            cx,
+                            previous,
+                            PasteKind::Paste {
+                                mode,
+                                window_mode,
+                                lang,
+                                backup,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        this.report_paste_error(&error, text, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `Disparar CLI`: copia o prompt (reserva) e abre o terminal externo na pasta do projeto com
+    /// o agente escolhido. Nunca pressiona Enter por você.
+    pub fn launch_cli(&mut self, kind: Option<CliKind>, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        let text = self.delivery_text(cx);
+        if !text.trim().is_empty() {
+            self.draft_delivered = true;
+            persist_session_draft_in_background(self.storage_dir(cx), None, cx);
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let (dir, lang, terminal, template) = {
+            let s = self.st.read(cx);
+            (
+                s.project_path(),
+                s.lang,
+                s.prefs.external_terminal.clone(),
+                s.prefs.cli_template.clone(),
+            )
+        };
+        let target = kind
+            .and_then(|k| {
+                k.binary().map(|binary| LaunchTarget::Binary {
+                    binary: binary.to_string(),
+                    prompt_flag: k.interactive_prompt_flag().map(str::to_string),
+                })
+            })
+            .or_else(|| {
+                (!template.trim().is_empty())
+                    .then(|| LaunchTarget::CustomTemplate(template.clone()))
+            });
+        // Sem CLI escolhida e sem template: só abre o terminal (o prompt está no clipboard).
+        let request = LaunchRequest {
+            dir,
+            target,
+            terminal,
+            prompt: text,
+            messages: crate::i18n::terminal_messages(lang),
+        };
+        self.pop = None;
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { WindowsTerminalLauncher.launch(&request) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let msg = match outcome {
+                    Ok(()) => L(lang).t("ui.cli_copied_note").to_string(),
+                    Err(error) => {
+                        eprintln!("PromptLens: terminal launch failed: {error}");
+                        crate::i18n::format_terminal_launch_error(lang, &error)
+                    }
+                };
+                this.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        if self.pop.take().is_some() {
+            self.reconcile_mini_collapse(window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let text = this.composer_text(cx);
+                    this.st.update(cx, |s, cx| s.add_project(path, text, cx));
+                    this.refocus(window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.add_attachment_paths(paths, cx))
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn pick_single_file(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st.update(cx, |s, cx| on_pick(s, path, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn on_drop_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let list = paths.paths().to_vec();
+        if !list.is_empty() {
+            self.st.update(cx, |s, cx| s.add_attachment_paths(list, cx));
+        }
+    }
+}

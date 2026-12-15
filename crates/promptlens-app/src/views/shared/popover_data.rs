@@ -1,0 +1,435 @@
+use super::*;
+use crate::app::{Pop, PromptLens};
+use crate::state::{AppState, QuickSel, Tab};
+use crate::widgets::Ui;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px};
+use promptlens_core::prompts::Style;
+use promptlens_core::rules::built_in_structures;
+use promptlens_core::storage::Project;
+
+// ------------------------------------------------------------------------------------------
+// Popovers
+// ------------------------------------------------------------------------------------------
+
+/// Entradas navegáveis do seletor de projetos (fixados, recentes), já filtradas pela busca.
+pub fn project_entries(s: &AppState, filter: &str) -> Vec<Project> {
+    let needle = filter.trim().to_lowercase();
+    s.projects
+        .iter()
+        .filter(|p| {
+            needle.is_empty()
+                || p.name.to_lowercase().contains(&needle)
+                || p.path.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+pub struct SkillEntry {
+    pub title: String,
+    pub desc: String,
+    pub trigger: String,
+    pub quick: Option<QuickSel>,
+}
+
+pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
+    let mut list = vec![
+        SkillEntry {
+            title: ui.l.t("ui.skill_fix").into(),
+            desc: ui.l.t("ui.skill_fix_desc").into(),
+            trigger: "/fix".into(),
+            quick: Some(QuickSel::Style(Style::Bugfix)),
+        },
+        SkillEntry {
+            title: ui.l.t("ui.skill_sdd").into(),
+            desc: ui.l.t("ui.skill_sdd_desc").into(),
+            trigger: "/sdd".into(),
+            quick: Some(QuickSel::Structure("spec".into())),
+        },
+        SkillEntry {
+            title: ui.l.t("ui.skill_refactor").into(),
+            desc: ui.l.t("ui.skill_refactor_desc").into(),
+            trigger: "/refactor".into(),
+            quick: Some(QuickSel::Style(Style::Refactor)),
+        },
+        SkillEntry {
+            title: ui.l.t("ui.skill_review").into(),
+            desc: ui.l.t("ui.skill_review_desc").into(),
+            trigger: "/review".into(),
+            quick: Some(QuickSel::Style(Style::Review)),
+        },
+    ];
+    for cap in s.capabilities.iter().take(8) {
+        if list.iter().any(|e| e.trigger == cap.trigger) {
+            continue;
+        }
+        list.push(SkillEntry {
+            title: cap.name.clone(),
+            desc: if cap.description.is_empty() {
+                ui.l.t("ui.skill_project").into()
+            } else {
+                cap.description.clone()
+            },
+            trigger: cap.trigger.clone(),
+            quick: None,
+        });
+    }
+    list
+}
+
+/// Estilos disponíveis no seletor: oculta `Style::Custom` quando não há `custom_instructions` configuradas.
+pub fn available_styles(s: &AppState) -> Vec<Style> {
+    let has_custom = !s.settings.custom_instructions.trim().is_empty();
+    Style::ALL
+        .iter()
+        .copied()
+        .filter(|st| *st != Style::Custom || has_custom)
+        .collect()
+}
+
+/// Itens dos menus simples: `(rótulo, selecionado)`.
+pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
+    match pop {
+        Pop::Style => available_styles(s)
+            .into_iter()
+            .map(|st| {
+                (
+                    ui.l.t(style_key(st)).to_string(),
+                    s.settings.style == st.as_str(),
+                )
+            })
+            .collect(),
+        Pop::Output => vec![
+            (
+                ui.l.t("ui.output_auto").to_string(),
+                s.settings.output_language == "auto",
+            ),
+            (
+                ui.l.t("ui.output_en").to_string(),
+                s.settings.output_language == "en",
+            ),
+            (
+                ui.l.t("ui.output_pt").to_string(),
+                s.settings.output_language == "pt",
+            ),
+        ],
+        Pop::Structure => {
+            let mut items = vec![(
+                ui.l.t("ui.structure_none").to_string(),
+                s.settings.structure_id.is_none(),
+            )];
+            for st in built_in_structures()
+                .into_iter()
+                .chain(s.structures.iter().cloned())
+            {
+                let label = structure_label(ui.l.lang(), &st.id, &st.label);
+                items.push((
+                    label,
+                    s.settings.structure_id.as_deref() == Some(st.id.as_str()),
+                ));
+            }
+            items
+        }
+        Pop::HistoryProject => {
+            let mut items = vec![(
+                ui.l.t("ui.all_projects").to_string(),
+                s.history_project.is_none(),
+            )];
+            for key in &s.history_projects {
+                items.push((
+                    short_name(key),
+                    s.history_project.as_deref() == Some(key.as_str()),
+                ));
+            }
+            items
+        }
+        Pop::HistoryModel => {
+            let mut items = vec![(
+                ui.l.t("ui.all_models").to_string(),
+                s.history_model.is_none(),
+            )];
+            for m in &s.history_models {
+                items.push((m.clone(), s.history_model.as_deref() == Some(m.as_str())));
+            }
+            items
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<Style> {
+    let q = query.to_lowercase();
+    available_styles(s)
+        .into_iter()
+        .filter(|st| ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q))
+        .collect()
+}
+
+/// Entradas navegáveis do seletor `+ Fixar arquivo`: padrão digitado (se houver) + arquivos filtrados.
+pub fn pin_file_entries(s: &AppState, query: &str) -> Vec<String> {
+    let trimmed = query.trim().replace('\\', "/");
+    let needle = trimmed.to_lowercase();
+    let mut out = Vec::new();
+    let files: Vec<&String> = s
+        .project_files
+        .iter()
+        .filter(|f| needle.is_empty() || f.to_lowercase().contains(&needle))
+        .take(50)
+        .collect();
+    if !trimmed.is_empty() && !files.iter().any(|f| f.as_str() == trimmed) {
+        out.push(trimmed);
+    }
+    out.extend(files.into_iter().cloned());
+    out
+}
+
+pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
+    let s = this.st.read(cx);
+    let ui = Ui {
+        p: &crate::theme::DARK,
+        fonts: this.fonts.clone(),
+        l: s.l(),
+    };
+    match pop {
+        Pop::Projects => {
+            project_entries(s, this.inp.project_filter.read(cx).value().as_ref()).len() + 2
+        }
+        Pop::PinFile => {
+            pin_file_entries(s, this.inp.pin_file_query.read(cx).value().as_ref()).len()
+        }
+        Pop::QuickPrompts => {
+            let query = this.inp.quick_search.read(cx).value();
+            s.quick_search_index
+                .search(
+                    &s.quick_lib,
+                    s.project_key().as_deref(),
+                    this.quick_pop_scope,
+                    query.as_ref(),
+                )
+                .len()
+        }
+        Pop::Level => 5,
+        Pop::Skills => skill_entries(&ui, s).len(),
+        Pop::Cli => s.clis.len() + 1,
+        Pop::Model => s.profiles.len() + 1,
+        Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
+        other => menu_items(&ui, s, other).len(),
+    }
+}
+
+pub fn pop_apply(
+    this: &mut PromptLens,
+    pop: Pop,
+    index: usize,
+    window: &mut gpui::Window,
+    cx: &mut Context<PromptLens>,
+) {
+    pop_apply_with_shift(this, pop, index, false, window, cx);
+}
+
+pub fn pop_apply_with_shift(
+    this: &mut PromptLens,
+    pop: Pop,
+    index: usize,
+    shift: bool,
+    window: &mut gpui::Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let (items_ui, prompt) = {
+        let s = this.st.read(cx);
+        (
+            Ui {
+                p: &crate::theme::DARK,
+                fonts: this.fonts.clone(),
+                l: s.l(),
+            },
+            this.composer_text(cx),
+        )
+    };
+    match pop {
+        Pop::Projects => {
+            let (entries, filter) = {
+                let s = this.st.read(cx);
+                let filter = this.inp.project_filter.read(cx).value().to_string();
+                (project_entries(s, &filter), filter)
+            };
+            let _ = filter;
+            if index < entries.len() {
+                let project = entries[index].clone();
+                this.st
+                    .update(cx, |s, cx| s.select_project(Some(project), prompt, cx));
+            } else if index == entries.len() {
+                this.st
+                    .update(cx, |s, cx| s.select_project(None, prompt, cx));
+            } else {
+                this.pick_folder(window, cx);
+                return;
+            }
+        }
+        Pop::QuickPrompts => {
+            let id = {
+                let s = this.st.read(cx);
+                let query = this.inp.quick_search.read(cx).value();
+                s.quick_search_index
+                    .search(
+                        &s.quick_lib,
+                        s.project_key().as_deref(),
+                        this.quick_pop_scope,
+                        query.as_ref(),
+                    )
+                    .get(index)
+                    .map(|m| m.prompt.id.clone())
+            };
+            if let Some(id) = id {
+                this.pop_sel = index;
+                this.run_quick(&id, shift, window, cx);
+                // Se armou a trava de 2 cliques, mantém o popover aberto para o 2º disparo.
+                if this.is_armed(&format!("quick:{id}")) {
+                    return;
+                }
+                // Se abriu o formulário dinâmico (`PendingForm`), `run_quick` já fechou o
+                // popover e focou o primeiro campo; não roubar o foco dele.
+                if this.quick_form.is_some() {
+                    return;
+                }
+                this.pop = None;
+                this.pop_anchor = None;
+                this.reconcile_mini_collapse(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+        Pop::Level => {
+            if let Some(level) = LEVELS.get(index).copied() {
+                this.st.update(cx, |s, cx| s.set_level(level, prompt, cx));
+            }
+        }
+        Pop::Skills => {
+            let entry = {
+                let s = this.st.read(cx);
+                skill_entries(&items_ui, s).into_iter().nth(index)
+            };
+            if let Some(entry) = entry {
+                match entry.quick {
+                    Some(quick) => this.st.update(cx, |s, cx| s.set_quick(quick, cx)),
+                    None => {
+                        let text = format!("{} {}", entry.trigger, prompt.trim_start());
+                        this.close_pop(window, cx);
+                        this.set_composer(&text, window, cx);
+                        return;
+                    }
+                }
+            }
+        }
+        Pop::Cli => {
+            // Trava de 2 cliques: o 1º arma a linha (vermelha), o 2º dispara.
+            if !this.confirm_click(&format!("cli:{index}"), cx) {
+                this.pop_sel = index;
+                return;
+            }
+            let kind = this.st.read(cx).clis.get(index).map(|c| c.kind);
+            this.launch_cli(kind, cx);
+            this.close_pop(window, cx);
+            return;
+        }
+        Pop::Model => {
+            let profile_id = this.st.read(cx).profiles.get(index).map(|p| p.id.clone());
+            if let Some(pid) = profile_id {
+                this.st.update(cx, |s, cx| {
+                    s.set_active_profile_override(Some(pid.clone()), cx)
+                });
+                if shift {
+                    this.enhance_with_profile(pid, cx);
+                }
+                this.close_pop(window, cx);
+            } else {
+                this.close_pop(window, cx);
+                this.open_workbench_at(Tab::Models, window, cx);
+            }
+            return;
+        }
+        Pop::Style => {
+            let style = {
+                let s = this.st.read(cx);
+                matching_styles(&items_ui, s, &this.style_query)
+                    .get(index)
+                    .copied()
+            };
+            if let Some(style) = style {
+                this.st.update(cx, |s, cx| s.set_style(style, cx));
+            }
+        }
+        Pop::Output => {
+            let code = ["auto", "en", "pt"].get(index).copied().unwrap_or("auto");
+            this.st.update(cx, |s, cx| s.set_output_language(code, cx));
+        }
+        Pop::Structure => {
+            let id = {
+                let s = this.st.read(cx);
+                let all: Vec<String> = built_in_structures()
+                    .into_iter()
+                    .chain(s.structures.iter().cloned())
+                    .map(|x| x.id)
+                    .collect();
+                if index == 0 {
+                    None
+                } else {
+                    all.get(index - 1).cloned()
+                }
+            };
+            this.st.update(cx, |s, cx| s.set_default_structure(id, cx));
+        }
+        Pop::HistoryProject => {
+            let key = if index == 0 {
+                None
+            } else {
+                this.st.read(cx).history_projects.get(index - 1).cloned()
+            };
+            this.st.update(cx, |s, cx| {
+                s.history_project = key;
+                s.search_history(cx);
+            });
+        }
+        Pop::HistoryModel => {
+            let model = if index == 0 {
+                None
+            } else {
+                this.st.read(cx).history_models.get(index - 1).cloned()
+            };
+            this.st.update(cx, |s, cx| {
+                s.history_model = model;
+                s.search_history(cx);
+            });
+        }
+        Pop::PinFile => {
+            let entry = {
+                let s = this.st.read(cx);
+                let q = this.inp.pin_file_query.read(cx).value().to_string();
+                pin_file_entries(s, &q).get(index).cloned()
+            };
+            if let Some(pat) = entry {
+                this.st
+                    .update(cx, |s, cx| s.pin_context_pattern(pat, prompt, cx));
+            }
+        }
+    }
+    this.close_pop(window, cx);
+}
+
+pub(super) fn popover_header(
+    ui: &Ui,
+    title: impl Into<SharedString>,
+    right: Option<AnyElement>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .px(px(12.))
+        .py(px(8.))
+        .border_b_1()
+        .border_color(ui.p.border())
+        .child(ui.label(title).text_color(ui.p.text()))
+        .children(right)
+}
