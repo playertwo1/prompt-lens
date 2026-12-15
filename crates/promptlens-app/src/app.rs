@@ -212,7 +212,7 @@ fn apply_min_size(mode: Mode, window: &Window) {
 /// Altura alvo do Modo Flutuante (460–560 px) conforme os blocos visíveis no momento e as
 /// linhas do composer (que cresce sozinho de 3 a 6).
 pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
-    if s.has_visible_result() || s.phase.busy() || matches!(s.phase, Phase::Failed(_)) {
+    if s.has_visible_result() || s.phase.busy() || matches!(s.phase, Phase::Failed { .. }) {
         return FLOATING_MAX_HEIGHT;
     }
     let mut h = FLOATING_SIZE.1;
@@ -643,10 +643,20 @@ pub struct Inputs {
     pub prov_url: Entity<InputState>,
     pub prov_cmd: Entity<InputState>,
     pub prov_args: Entity<InputState>,
+    pub prov_max_tokens: Entity<InputState>,
     pub terminal: Entity<InputState>,
     pub editor: Entity<InputState>,
     pub sync_path: Entity<InputState>,
     pub cli_template: Entity<InputState>,
+    pub timeout_secs: Entity<InputState>,
+}
+
+/// Campo inicial focado ao abrir o modal de provedor via ações de recuperação inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalFocusTarget {
+    Default,
+    ApiKey,
+    MaxTokens,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1095,10 +1105,12 @@ impl PromptLens {
             prov_url: input(window, cx, "https://"),
             prov_cmd: input(window, cx, "claude"),
             prov_args: input(window, cx, "--model ..."),
+            prov_max_tokens: input(window, cx, "8000"),
             terminal: input(window, cx, "Windows Terminal"),
             editor: input(window, cx, "VS Code"),
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
+            timeout_secs: input(window, cx, "60"),
         };
         let fonts = Fonts::cached(cx);
         let mut subs = Vec::new();
@@ -1129,7 +1141,7 @@ impl PromptLens {
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
                     }
                     this.st.update(cx, |s, _| {
-                        if matches!(s.phase, Phase::Done | Phase::Failed(_)) {
+                        if matches!(s.phase, Phase::Done | Phase::Failed { .. }) {
                             s.mini_review_pending = true;
                         }
                     });
@@ -1805,6 +1817,38 @@ impl PromptLens {
         self.set_mode(Mode::Workbench, window, cx);
     }
 
+    /// Abre o Workbench na aba Modelos e, se houver perfil correspondente, abre o modal focado em `focus`.
+    pub fn open_profile_modal_in_workbench(
+        &mut self,
+        profile_id: Option<&str>,
+        focus: ModalFocusTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = {
+            let s = self.st.read(cx);
+            let target_id = profile_id
+                .or_else(|| s.result.as_ref().and_then(|r| r.profile_id.as_deref()))
+                .or(s.settings.preferred_profile_id.as_deref());
+            target_id
+                .and_then(|id| s.profiles.iter().find(|p| p.id == id).cloned())
+                .or_else(|| s.profiles.iter().find(|p| p.enabled).cloned())
+                .or_else(|| s.profiles.first().cloned())
+        };
+        self.open_workbench_at(Tab::Models, window, cx);
+        if let Some(profile) = profile {
+            self.open_provider_modal_focused(Some(profile), focus, window, cx);
+        }
+    }
+
+    /// Abre o Workbench na aba Configurações e foca o campo de timeout.
+    pub fn open_timeout_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workbench_at(Tab::Settings, window, cx);
+        self.inp
+            .timeout_secs
+            .update(cx, |i, cx| i.focus(window, cx));
+    }
+
     // ---------------------------------------------------------------------------------------
     // Modo Mini: canto, sempre por cima, recolher/expandir guiado por eventos (zero polling)
     // ---------------------------------------------------------------------------------------
@@ -2418,6 +2462,18 @@ impl PromptLens {
         });
     }
 
+    /// Continua uma resposta truncada com o rascunho preservado na pilha de desfazer.
+    pub fn continue_truncated(&mut self, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.continue_truncated(cx);
+        });
+    }
+
     /// Texto que será entregue: o rascunho em edição, o resultado visível ou, sem resultado, o composer.
     pub fn delivery_text(&self, cx: &App) -> String {
         let state = self.st.read(cx);
@@ -2443,13 +2499,14 @@ impl PromptLens {
 
     /// Mostra nos campos de texto das Configurações os valores salvos.
     pub fn fill_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (terminal, editor, sync, template) = {
+        let (terminal, editor, sync, template, timeout) = {
             let s = self.st.read(cx);
             (
                 s.prefs.external_terminal.clone(),
                 s.prefs.editor.clone(),
                 s.settings.sync_file_path.clone().unwrap_or_default(),
                 s.prefs.cli_template.clone(),
+                s.settings.timeout_seconds.to_string(),
             )
         };
         for (input, value) in [
@@ -2457,6 +2514,7 @@ impl PromptLens {
             (&self.inp.editor, editor),
             (&self.inp.sync_path, sync),
             (&self.inp.cli_template, template),
+            (&self.inp.timeout_secs, timeout),
         ] {
             input.update(cx, |i, cx| i.set_value(value, window, cx));
         }
@@ -2528,7 +2586,16 @@ impl PromptLens {
         let api_key = self.inp.prov_key.read(cx).value();
         let command = self.inp.prov_cmd.read(cx).value();
         let custom_args = self.inp.prov_args.read(cx).value();
-        draft.is_dirty(&label, &model, &base_url, &api_key, &command, &custom_args)
+        let max_tokens = self.inp.prov_max_tokens.read(cx).value();
+        draft.is_dirty(
+            &label,
+            &model,
+            &base_url,
+            &api_key,
+            &command,
+            &custom_args,
+            &max_tokens,
+        )
     }
 
     pub fn is_rule_edit_dirty(&self, cx: &App) -> bool {
@@ -4504,7 +4571,7 @@ mod tests {
             truncated: false,
             dropped_attachments: Vec::new(),
         });
-        state.phase = Phase::Failed("HTTP 429".into());
+        state.phase = Phase::failed("HTTP 429");
         let visible = state.visible_result().map(|r| r.text.as_str());
         assert_eq!(visible, None);
         assert_eq!(
@@ -5299,7 +5366,7 @@ mod tests {
         assert!(!can_auto_collapse_mini(&s, false, false, false));
 
         // Unread error also blocks auto-collapse until dismissed/retried/edited.
-        s.phase = Phase::Failed("HTTP 429".into());
+        s.phase = Phase::failed("HTTP 429");
         assert!(!can_auto_collapse_mini(&s, false, false, false));
 
         // Dismissing the error clears the pending flag and resumes idle auto-collapse.
