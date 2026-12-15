@@ -3907,6 +3907,14 @@ enum PopoverFocusItem {
     Key(String),
 }
 
+#[derive(Default)]
+struct PopoverFocusQueries<'a> {
+    project_filter: &'a str,
+    pin_file_query: &'a str,
+    quick_matches: &'a [QuickPromptMatch<'a>],
+    style_query: &'a str,
+}
+
 fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
     !filter.trim().is_empty() && entries_empty
 }
@@ -3915,14 +3923,11 @@ fn popover_focus_items(
     pop: Pop,
     ui: &Ui,
     s: &AppState,
-    project_filter: &str,
-    pin_file_query: &str,
-    quick_matches: &[QuickPromptMatch<'_>],
-    style_query: &str,
+    queries: PopoverFocusQueries<'_>,
 ) -> Vec<PopoverFocusItem> {
     match pop {
         Pop::Projects => {
-            let entries = project_entries(s, project_filter);
+            let entries = project_entries(s, queries.project_filter);
             let mut items = Vec::with_capacity(entries.len() * 2 + 3);
             items.push(PopoverFocusItem::ProjectFilter);
             for pr in entries
@@ -3939,7 +3944,7 @@ fn popover_focus_items(
         }
         Pop::PinFile => {
             let pinned_count = s.active_project_filters().always_include.len();
-            let entry_count = pin_file_entries(s, pin_file_query).len();
+            let entry_count = pin_file_entries(s, queries.pin_file_query).len();
             let mut items = Vec::with_capacity(1 + pinned_count + entry_count);
             items.push(PopoverFocusItem::PinFileQuery);
             for i in 0..pinned_count {
@@ -3951,12 +3956,12 @@ fn popover_focus_items(
             items
         }
         Pop::QuickPrompts => {
-            let mut items = Vec::with_capacity(quick_matches.len() + 4);
+            let mut items = Vec::with_capacity(queries.quick_matches.len() + 4);
             items.push(PopoverFocusItem::QuickSearch);
             items.push(PopoverFocusItem::Key("qp-scope-all".into()));
             items.push(PopoverFocusItem::Key("qp-scope-project".into()));
             items.push(PopoverFocusItem::Key("qp-scope-global".into()));
-            for m in quick_matches {
+            for m in queries.quick_matches {
                 items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
             }
             items
@@ -3979,7 +3984,7 @@ fn popover_focus_items(
                 "pop-model-configure".into(),
             )))
             .collect(),
-        Pop::Style => (0..matching_styles(ui, s, style_query).len())
+        Pop::Style => (0..matching_styles(ui, s, queries.style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
             .collect(),
         other => (0..menu_items(ui, s, other).len())
@@ -4452,10 +4457,12 @@ pub fn overlay(
         pop,
         ui,
         s,
-        &project_filter_text,
-        &pin_file_query_text,
-        &quick_matches,
-        &this.style_query,
+        PopoverFocusQueries {
+            project_filter: &project_filter_text,
+            pin_file_query: &pin_file_query_text,
+            quick_matches: &quick_matches,
+            style_query: &this.style_query,
+        },
     )
     .into_iter()
     .map(|item| match item {
@@ -4594,7 +4601,7 @@ mod tests {
         ];
 
         assert_eq!(
-            popover_focus_items(Pop::Projects, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Projects, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj:pin-1".into()),
@@ -4607,7 +4614,15 @@ mod tests {
         );
 
         assert_eq!(
-            popover_focus_items(Pop::Projects, &ui, &s, "no-such-project", "", &[], ""),
+            popover_focus_items(
+                Pop::Projects,
+                &ui,
+                &s,
+                PopoverFocusQueries {
+                    project_filter: "no-such-project",
+                    ..Default::default()
+                },
+            ),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj-none".into()),
@@ -4622,7 +4637,7 @@ mod tests {
         let mut s = AppState::new();
 
         assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
             vec![PopoverFocusItem::PinFileQuery]
         );
 
@@ -4634,10 +4649,20 @@ mod tests {
                 ..Default::default()
             },
         );
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+            ]
+        );
+
         s.project_files = vec!["Cargo.toml".into(), "src/main.rs".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::PinFileQuery,
                 PopoverFocusItem::Key("pop-unpin:0".into()),
@@ -4648,7 +4673,15 @@ mod tests {
         );
 
         assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, "", "custom/*.md", &[], ""),
+            popover_focus_items(
+                Pop::PinFile,
+                &ui,
+                &s,
+                PopoverFocusQueries {
+                    pin_file_query: "custom/*.md",
+                    ..Default::default()
+                },
+            ),
             vec![
                 PopoverFocusItem::PinFileQuery,
                 PopoverFocusItem::Key("pop-unpin:0".into()),
@@ -4678,19 +4711,19 @@ mod tests {
         s.history_models = vec!["claude-sonnet".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::Level, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Level, &ui, &s, PopoverFocusQueries::default()),
             (0..5)
                 .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Skills, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Skills, &ui, &s, PopoverFocusQueries::default()),
             (0..skill_entries(&ui, &s).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Cli, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Cli, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-cli:0".into()),
                 PopoverFocusItem::Key("pop-cli:1".into()),
@@ -4698,7 +4731,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Model, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Model, &ui, &s, PopoverFocusQueries::default()),
             s.profiles
                 .iter()
                 .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
@@ -4708,7 +4741,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::QuickPrompts, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::QuickPrompts, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::QuickSearch,
                 PopoverFocusItem::Key("qp-scope-all".into()),
@@ -4724,7 +4757,15 @@ mod tests {
             score: 120,
         }];
         assert_eq!(
-            popover_focus_items(Pop::QuickPrompts, &ui, &s, "", "", &quick_match, ""),
+            popover_focus_items(
+                Pop::QuickPrompts,
+                &ui,
+                &s,
+                PopoverFocusQueries {
+                    quick_matches: &quick_match,
+                    ..Default::default()
+                },
+            ),
             vec![
                 PopoverFocusItem::QuickSearch,
                 PopoverFocusItem::Key("qp-scope-all".into()),
@@ -4734,11 +4775,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Style, &ui, &s, "", "", &[], "zzz-no-match"),
+            popover_focus_items(
+                Pop::Style,
+                &ui,
+                &s,
+                PopoverFocusQueries {
+                    style_query: "zzz-no-match",
+                    ..Default::default()
+                },
+            ),
             Vec::<PopoverFocusItem>::new()
         );
         assert_eq!(
-            popover_focus_items(Pop::Output, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Output, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
@@ -4746,20 +4795,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Structure, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::Structure, &ui, &s, PopoverFocusQueries::default()),
             (0..menu_items(&ui, &s, Pop::Structure).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::HistoryProject, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::HistoryProject, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::HistoryModel, &ui, &s, "", "", &[], ""),
+            popover_focus_items(Pop::HistoryModel, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
