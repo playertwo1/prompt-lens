@@ -655,15 +655,15 @@ impl PromptLens {
             cx.notify();
             return;
         }
-        if let Some(form) = self.quick_form.take() {
-            self.run_quick_with_form_delivery(
-                &form.id,
-                form.append,
-                &form.values,
-                force_composer,
-                window,
-                cx,
-            );
+        let Some((id, append, values)) = self
+            .quick_form
+            .as_ref()
+            .map(|form| (form.id.clone(), form.append, form.values.clone()))
+        else {
+            return;
+        };
+        if self.run_quick_with_form_delivery(&id, append, &values, force_composer, window, cx) {
+            self.quick_form = None;
             self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
@@ -692,7 +692,7 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_quick_with_form_delivery(id, append, values, false, window, cx);
+        let _ = self.run_quick_with_form_delivery(id, append, values, false, window, cx);
     }
 
     fn run_quick_with_form_delivery(
@@ -703,9 +703,9 @@ impl PromptLens {
         force_composer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(prompt) = self.st.read(cx).find_quick(id) else {
-            return;
+            return true;
         };
         // Trava de 2 cliques (D13): o 1º arma em vermelho, o 2º dispara.
         if values.is_empty()
@@ -714,7 +714,7 @@ impl PromptLens {
         {
             let msg = self.st.read(cx).l().t("ui.quick_confirm_hint").to_string();
             self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-            return;
+            return false;
         }
         if values.is_empty() {
             let fields = form_fields(&prompt.text);
@@ -859,7 +859,7 @@ impl PromptLens {
                 }
                 self.quick_form = Some(form);
                 cx.notify();
-                return;
+                return false;
             }
         }
         let (vars, append_mode) = {
@@ -883,10 +883,26 @@ impl PromptLens {
             Delivery::Paste(text) => {
                 let (clean, _) = extract_cursor(&text);
                 self.paste_text(clean, window, cx);
-                return;
+                return true;
             }
             Delivery::Composer(text) => extract_cursor(&text),
         };
+        let has_visible_result = self.st.read(cx).has_visible_result();
+        if has_visible_result
+            && !self.confirm_discard_if_dirty(
+                self.is_draft_dirty(cx),
+                &format!("quick-discard-draft:{id}"),
+                "ui.confirm_discard_edit",
+                cx,
+            )
+        {
+            return false;
+        }
+        if has_visible_result {
+            self.editing_draft = false;
+            self.comparing = false;
+            self.compare_previous = false;
+        }
         self.st.update(cx, |s, cx| {
             // O composer só aparece fora da tela de resultado.
             if s.has_visible_result() {
@@ -914,6 +930,7 @@ impl PromptLens {
         } else {
             self.focus_composer(window, cx);
         }
+        true
     }
 
     /// `Ctrl+1..8`: dispara o snippet do slot `n` (1–8). Slot vazio não faz nada.

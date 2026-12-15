@@ -367,8 +367,13 @@ pub fn draft_editor_visible_in(mode: Mode, tab: Tab) -> bool {
 }
 
 /// `true` quando `editing_draft` está efetivamente ativo e visível no modo e na aba atuais.
-pub fn is_draft_editing_active(editing_draft: bool, mode: Mode, tab: Tab) -> bool {
-    editing_draft && draft_editor_visible_in(mode, tab)
+pub fn is_draft_editing_active(
+    editing_draft: bool,
+    mode: Mode,
+    tab: Tab,
+    has_visible_result: bool,
+) -> bool {
+    editing_draft && has_visible_result && draft_editor_visible_in(mode, tab)
 }
 
 /// `true` quando `Ctrl+Enter` (`PasteToPrevious`) pode entregar o texto atual na janela anterior.
@@ -2573,7 +2578,12 @@ impl PromptLens {
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
         let result = state.visible_result().map(|r| r.text.as_str());
-        let editing_draft = is_draft_editing_active(self.editing_draft, state.mode, state.tab);
+        let editing_draft = is_draft_editing_active(
+            self.editing_draft,
+            state.mode,
+            state.tab,
+            state.has_visible_result(),
+        );
         let text = resolve_delivery_source(editing_draft, &draft, result, &composer);
         state.expand_for_delivery(text, cx)
     }
@@ -2584,7 +2594,12 @@ impl PromptLens {
         let draft = self.inp.draft.read(cx).value();
         let composer = self.inp.composer.read(cx).value();
         let result = state.visible_result().map(|r| r.text.as_str());
-        let editing_draft = is_draft_editing_active(self.editing_draft, state.mode, state.tab);
+        let editing_draft = is_draft_editing_active(
+            self.editing_draft,
+            state.mode,
+            state.tab,
+            state.has_visible_result(),
+        );
         !resolve_delivery_source(editing_draft, &draft, result, &composer)
             .trim()
             .is_empty()
@@ -2682,9 +2697,12 @@ impl PromptLens {
         if !self.editing_draft {
             return false;
         }
-        let draft = self.inp.draft.read(cx).value();
         let s = self.st.read(cx);
-        has_unsaved_draft_edits(true, &draft, s.result.as_ref().map(|r| r.text.as_str()))
+        let Some(result) = s.visible_result() else {
+            return false;
+        };
+        let draft = self.inp.draft.read(cx).value();
+        has_unsaved_draft_edits(true, &draft, Some(result.text.as_str()))
     }
 
     pub fn is_provider_draft_dirty(&self, cx: &App) -> bool {
@@ -3865,14 +3883,8 @@ fn is_editing_draft_visible(
     has_visible_result: bool,
     comparing: bool,
 ) -> bool {
-    if !editing_draft || !has_visible_result {
-        return false;
-    }
-    match mode {
-        Mode::Floating => true,
-        Mode::Workbench => tab == Tab::Improve && !comparing,
-        Mode::Mini => false,
-    }
+    is_draft_editing_active(editing_draft, mode, tab, has_visible_result)
+        && !(mode == Mode::Workbench && comparing)
 }
 
 fn dirty_inline_confirm_id(
@@ -3947,7 +3959,7 @@ fn escape_action(
         EscapeAction::CloseInlineEdit
     } else if busy {
         EscapeAction::CancelEnhance
-    } else if comparing {
+    } else if comparing && has_visible_result {
         EscapeAction::ExitCompare
     } else if mode == Mode::Floating && has_visible_result {
         EscapeAction::ReturnToInput
@@ -5588,14 +5600,46 @@ mod tests {
 
     #[test]
     fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
-        // Visible in Floating and Workbench/Improve.
-        assert!(is_draft_editing_active(true, Mode::Floating, Tab::Settings));
-        assert!(is_draft_editing_active(true, Mode::Workbench, Tab::Improve));
+        // Visible in Floating and Workbench/Improve when a result is visible.
+        assert!(is_draft_editing_active(
+            true,
+            Mode::Floating,
+            Tab::Settings,
+            true
+        ));
+        assert!(is_draft_editing_active(
+            true,
+            Mode::Workbench,
+            Tab::Improve,
+            true
+        ));
         assert!(!is_draft_editing_active(
             false,
             Mode::Workbench,
-            Tab::Improve
+            Tab::Improve,
+            true
         ));
+
+        // Inactive when no result is visible, even in Floating or Workbench/Improve.
+        for (mode, expected_escape) in [
+            (Mode::Floating, EscapeAction::CloseWindow),
+            (Mode::Workbench, EscapeAction::None),
+        ] {
+            let active = is_draft_editing_active(true, mode, Tab::Improve, false);
+            assert!(
+                !active,
+                "draft editor must not be active without a visible result in {mode:?}"
+            );
+            let scope = resolve_focus_scope(false, false, false, false, active, false);
+            assert_eq!(scope, FocusScope::Main);
+            let esc = escape_action(false, false, false, active, false, false, true, false, mode);
+            assert_eq!(esc, expected_escape);
+            assert_eq!(
+                resolve_delivery_source(active, "stale draft", None, "composer prompt"),
+                "composer prompt"
+            );
+            assert_eq!(resolve_delivery_source(active, "stale draft", None, ""), "");
+        }
 
         // Hidden on all non-Improve Workbench tabs and in Mini mode.
         for tab in [
@@ -5606,7 +5650,7 @@ mod tests {
             Tab::Settings,
         ] {
             assert!(
-                !is_draft_editing_active(true, Mode::Workbench, tab),
+                !is_draft_editing_active(true, Mode::Workbench, tab, true),
                 "draft editor must not be active on {tab:?}"
             );
             let scope = resolve_focus_scope(
@@ -5614,7 +5658,7 @@ mod tests {
                 false,
                 false,
                 false,
-                is_draft_editing_active(true, Mode::Workbench, tab),
+                is_draft_editing_active(true, Mode::Workbench, tab, true),
                 false,
             );
             assert_eq!(scope, FocusScope::Main);
@@ -5622,7 +5666,7 @@ mod tests {
                 false,
                 false,
                 false,
-                is_draft_editing_active(true, Mode::Workbench, tab),
+                is_draft_editing_active(true, Mode::Workbench, tab, true),
                 false,
                 false,
                 false,
@@ -5632,13 +5676,18 @@ mod tests {
             assert_eq!(esc, EscapeAction::None);
         }
 
-        assert!(!is_draft_editing_active(true, Mode::Mini, Tab::Improve));
+        assert!(!is_draft_editing_active(
+            true,
+            Mode::Mini,
+            Tab::Improve,
+            true
+        ));
         let mini_scope = resolve_focus_scope(
             false,
             false,
             false,
             false,
-            is_draft_editing_active(true, Mode::Mini, Tab::Improve),
+            is_draft_editing_active(true, Mode::Mini, Tab::Improve, true),
             false,
         );
         assert_eq!(mini_scope, FocusScope::Main);
