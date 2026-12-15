@@ -2,6 +2,7 @@
 //! composer, pills, preview de contexto, resultado, entrega e os popovers (T9–T12).
 
 use crate::app::{Pop, PromptLens, clipboard_image};
+use crate::i18n::L;
 use crate::markdown;
 use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -539,6 +540,9 @@ pub fn context_strip(
     limit: usize,
 ) -> impl IntoElement {
     let p = ui.p;
+    let used = s.context_chars();
+    let budget = s.level.budget();
+    let at_budget = used > 0 && used >= budget;
     let secrets = s.secrets_total();
     let expanded = this.context_strip_expanded;
     let pinned_count = s.context.iter().filter(|c| c.pinned).count();
@@ -568,7 +572,9 @@ pub fn context_strip(
                 .when(pinned && checked, |d| d.border_color(p.primary()))
                 .on_activate(cx, move |this, _window, cx| {
                     let id = id.clone();
-                    this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                    let prompt = this.composer_text(cx);
+                    this.st
+                        .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
                 })
             }))
             .when(s.context.is_empty(), |d| {
@@ -606,6 +612,23 @@ pub fn context_strip(
                             }),
                     )
                 },
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(if at_budget { p.warning() } else { p.border() })
+                    .bg(if at_budget {
+                        p.warning_tint()
+                    } else {
+                        p.card()
+                    })
+                    .child(
+                        ui.mono(format_ctx_budget(ui.l, used, budget), TEXT_MICRO)
+                            .text_color(if at_budget { p.warning() } else { p.text2() }),
+                    ),
             )
             .child(
                 div()
@@ -2888,6 +2911,26 @@ pub fn quick_prompts_popover(
         .into_any_element()
 }
 
+fn format_budget_ktokens(used_chars: usize, budget_chars: usize) -> (String, String) {
+    let used = used_chars.div_ceil(4) as f64 / 1000.0;
+    let budget = (budget_chars / 4) as f64 / 1000.0;
+    (format!("{used:.2}"), format!("{budget:.2}"))
+}
+
+pub fn format_ctx_budget(l: L, used_chars: usize, budget_chars: usize) -> String {
+    let (used, budget) = format_budget_ktokens(used_chars, budget_chars);
+    l.f("ui.ctx_budget", &[("used", &used), ("budget", &budget)])
+}
+
+pub fn format_ctx_budget_chars(l: L, used_chars: usize, budget_chars: usize) -> String {
+    let (used, budget) = format_budget_ktokens(used_chars, budget_chars);
+    let chars = used_chars.to_string();
+    l.f(
+        "ui.ctx_budget_chars",
+        &[("used", &used), ("budget", &budget), ("chars", &chars)],
+    )
+}
+
 pub fn level_popover(
     this: &PromptLens,
     ui: &Ui,
@@ -2897,15 +2940,7 @@ pub fn level_popover(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let used = s.context_chars().div_ceil(4) as f64 / 1000.0;
-    let budget = (s.level.budget() / 4) as f64 / 1000.0;
-    let budget_text = ui.l.f(
-        "ui.ctx_budget",
-        &[
-            ("used", &format!("{used:.2}")),
-            ("budget", &format!("{budget:.2}")),
-        ],
-    );
+    let budget_text = format_ctx_budget(ui.l, s.context_chars(), s.level.budget());
     let checklist: [(&str, Level); 7] = [
         ("ui.ctx_basic", Level::Basic),
         ("ui.ctx_item_rules", Level::PROJECT_FILES),

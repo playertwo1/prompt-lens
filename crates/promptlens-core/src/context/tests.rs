@@ -4054,3 +4054,30 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     );
     assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn selectable_items_can_be_toggled_off() {
+    let d = sample_project();
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
+    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(
+        before.items.iter().any(|i| i.id == "tree")
+            && before
+                .items
+                .iter()
+                .any(|i| i.id == "file:src/auth/session.ts")
+    );
+    req.options.exclude_ids.insert("tree".into());
+    req.options
+        .exclude_ids
+        .insert("file:src/auth/session.ts".into());
+    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(
+        !after
+            .items
+            .iter()
+            .any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts")
+    );
+    assert!(after.items.iter().any(|i| i.id == "workspace"));
+}
