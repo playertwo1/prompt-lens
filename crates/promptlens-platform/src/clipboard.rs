@@ -5,7 +5,6 @@
 pub const CLIPBOARD_SNAPSHOT_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 // Standard Win32 clipboard format IDs (from WinUser.h).
-pub const CF_TEXT: u32 = 1;
 pub const CF_BITMAP: u32 = 2;
 pub const CF_METAFILEPICT: u32 = 3;
 pub const CF_DIB: u32 = 8;
@@ -13,7 +12,6 @@ pub const CF_PALETTE: u32 = 9;
 pub const CF_UNICODETEXT: u32 = 13;
 pub const CF_ENHMETAFILE: u32 = 14;
 pub const CF_HDROP: u32 = 15;
-pub const CF_LOCALE: u32 = 16;
 pub const CF_DIBV5: u32 = 17;
 pub const CF_OWNERDISPLAY: u32 = 0x0080;
 pub const CF_DSPBITMAP: u32 = 0x0082;
