@@ -481,6 +481,56 @@ fn load_more_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
         .into_any_element()
 }
 
+fn detail_error(
+    this: &PromptLens,
+    ui: &Ui,
+    id: i64,
+    error: &str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let detail_msg = (!error.trim().is_empty()).then(|| error.to_string());
+    div()
+        .w_full()
+        .max_w(px(384.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.alpha(p.danger, 0x4D))
+        .bg(p.danger_tint())
+        .px(px(24.))
+        .py(px(20.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            ui.headline_md(ui.l.t("ui.history_detail_error_title"))
+                .text_color(p.danger())
+                .text_center(),
+        )
+        .child(
+            ui.body_sm(ui.l.t("ui.history_detail_error_desc"))
+                .text_color(p.text2())
+                .text_center(),
+        )
+        .when_some(detail_msg, |d, msg| {
+            d.child(ui.micro(msg).text_color(p.muted()).text_center())
+        })
+        .child(
+            div().pt(px(4.)).child(
+                ui.btn_secondary(
+                    "h-detail-retry",
+                    ui.l.t("ui.retry"),
+                    this.focus.get("h-detail-retry", cx),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    this.st.update(cx, |s, cx| s.select_history(Some(id), cx));
+                }),
+            ),
+        )
+        .into_any_element()
+}
+
 fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let id = e.id;
@@ -598,7 +648,14 @@ pub fn render(
         .history_detail
         .as_ref()
         .filter(|e| Some(e.id) == s.history_selected);
-    let loading_detail = s.history_selected.is_some() && selected_detail.is_none();
+    let selected_detail_error = s
+        .history_detail_error
+        .as_ref()
+        .filter(|(id, _)| Some(*id) == s.history_selected)
+        .map(|(id, msg)| (*id, msg.as_str()));
+    let loading_detail = s.history_selected.is_some()
+        && selected_detail.is_none()
+        && selected_detail_error.is_none();
     let query = s.current_history_query();
     let any_filter = query.has_filters();
     let scoped_count = s.scoped_history_count();
@@ -788,15 +845,23 @@ pub fn render(
                         .overflow_y_scroll()
                         .when_some(selected_detail, |d, e| d.child(detail(this, ui, e, cx)))
                         .when(selected_detail.is_none(), |d| {
-                            let msg = if loading_detail {
-                                ui.l.t("ui.loading")
+                            if let Some((id, err_msg)) = selected_detail_error {
+                                d.flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .p(px(24.))
+                                    .child(detail_error(this, ui, id, err_msg, cx))
                             } else {
-                                ui.l.t("ui.history_pick")
-                            };
-                            d.flex()
-                                .items_center()
-                                .justify_center()
-                                .child(ui.body_sm(msg).text_color(p.muted()))
+                                let msg = if loading_detail {
+                                    ui.l.t("ui.loading")
+                                } else {
+                                    ui.l.t("ui.history_pick")
+                                };
+                                d.flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(ui.body_sm(msg).text_color(p.muted()))
+                            }
                         }),
                 ),
         )

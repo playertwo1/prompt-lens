@@ -56,7 +56,7 @@ use promptlens_platform::traits::{FileOpener as _, PasteError, SecretError, Secr
 use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const HISTORY_CLEAR_UNDO_SECS: u64 = 8;
@@ -74,6 +74,94 @@ impl HistoryError {
             HistoryError::Search(msg) | HistoryError::LoadMore(msg) => msg,
         }
     }
+}
+
+/// Erro ao carregar o detalhe completo de uma entrada específica do histórico.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryDetailError {
+    NotFound,
+    Storage(String),
+}
+
+impl From<StorageError> for HistoryDetailError {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::NotFound => Self::NotFound,
+            other => Self::Storage(other.to_string()),
+        }
+    }
+}
+
+/// Resultado de aplicar uma resposta de carregamento de detalhe ao `AppState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryDetailOutcome {
+    Ignored,
+    Loaded,
+    Evicted { next: Option<i64> },
+    Error,
+}
+
+/// Barreira leve para serializar consultas em segundo plano após um commit de limpeza pendente.
+#[derive(Clone)]
+struct HistoryClearBarrier {
+    inner: Arc<(Mutex<Option<bool>>, Condvar)>,
+}
+
+impl HistoryClearBarrier {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new((Mutex::new(None), Condvar::new())),
+        }
+    }
+
+    fn finish(&self, ok: bool) {
+        let (lock, cvar) = &*self.inner;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(ok);
+            cvar.notify_all();
+        }
+    }
+
+    /// Aguarda na thread de segundo plano até o commit terminar; retorna `true` se concluiu sem erro.
+    fn wait(&self) -> bool {
+        let (lock, cvar) = &*self.inner;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        guard.unwrap_or(false)
+    }
+
+    fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+struct HistoryClearGuard {
+    barrier: HistoryClearBarrier,
+}
+
+impl HistoryClearGuard {
+    fn new(barrier: HistoryClearBarrier) -> Self {
+        Self { barrier }
+    }
+
+    fn complete(self, ok: bool) {
+        self.barrier.finish(ok);
+    }
+}
+
+impl Drop for HistoryClearGuard {
+    fn drop(&mut self) {
+        self.barrier.finish(false);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CommittedHistoryClearEffects {
+    needs_refresh: bool,
+    needs_detail: Option<i64>,
 }
 
 /// Classificação do estado vazio da lista de histórico em ordem de prioridade.
@@ -511,6 +599,7 @@ pub struct AppState {
     pub history_rows: Vec<HistoryRowMeta>,
     pub history_list: ListState,
     pub history_detail: Option<Entry>,
+    pub history_detail_error: Option<(i64, String)>,
     pub history_query: String,
     pub history_project: Option<String>,
     pub history_model: Option<String>,
@@ -522,6 +611,7 @@ pub struct AppState {
     pub history_match_count: i64,
     pub history_error: Option<HistoryError>,
     pub pending_history_clear: Option<PendingHistoryClear>,
+    inflight_history_clear: Option<HistoryClearBarrier>,
     history_clear_gen: u64,
     history_gen: u64,
     history_detail_gen: u64,
@@ -734,6 +824,7 @@ impl AppState {
             history_list: ListState::new(0, ListAlignment::Top, px(HISTORY_LIST_OVERDRAW))
                 .with_uniform_item_height(px(HISTORY_ROW_HEIGHT_HINT)),
             history_detail: None,
+            history_detail_error: None,
             history_query: String::new(),
             history_project: None,
             history_model: None,
@@ -745,6 +836,7 @@ impl AppState {
             history_match_count: 0,
             history_error: None,
             pending_history_clear: None,
+            inflight_history_clear: None,
             history_clear_gen: 0,
             history_gen: 0,
             history_detail_gen: 0,
@@ -3065,17 +3157,66 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     fn apply_history_detail_for_gen(&mut self, generation: u64, entry: Entry) -> bool {
-        if self.history_detail_gen != generation || self.history_selected != Some(entry.id) {
-            return false;
+        let id = entry.id;
+        matches!(
+            self.apply_history_detail_result_for_gen(generation, id, Ok(entry)),
+            HistoryDetailOutcome::Loaded
+        )
+    }
+
+    fn apply_history_detail_result_for_gen(
+        &mut self,
+        generation: u64,
+        id: i64,
+        result: Result<Entry, HistoryDetailError>,
+    ) -> HistoryDetailOutcome {
+        if self.history_detail_gen != generation || self.history_selected != Some(id) {
+            return HistoryDetailOutcome::Ignored;
         }
-        self.history_detail = Some(entry);
-        true
+        match result {
+            Ok(entry) => {
+                if entry.id != id {
+                    return HistoryDetailOutcome::Ignored;
+                }
+                self.history_detail = Some(entry);
+                self.history_detail_error = None;
+                HistoryDetailOutcome::Loaded
+            }
+            Err(HistoryDetailError::NotFound) => {
+                let removed = self.remove_history_entry(id);
+                let next = if let Some((idx, _, _)) = removed {
+                    self.history_count = (self.history_count - 1).max(0);
+                    self.history_match_count = (self.history_match_count - 1).max(0);
+                    self.history
+                        .get(idx)
+                        .or_else(|| idx.checked_sub(1).and_then(|prev| self.history.get(prev)))
+                        .or_else(|| self.history.first())
+                        .map(|e| e.id)
+                } else {
+                    self.history.first().map(|e| e.id)
+                };
+                self.history_selected = next;
+                self.history_detail = None;
+                self.history_detail_error = None;
+                self.history_detail_gen += 1;
+                self.history_filters_dirty = true;
+                self.history_filters_gen += 1;
+                HistoryDetailOutcome::Evicted { next }
+            }
+            Err(HistoryDetailError::Storage(msg)) => {
+                self.history_detail = None;
+                self.history_detail_error = Some((id, msg));
+                HistoryDetailOutcome::Error
+            }
+        }
     }
 
     pub fn select_history(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
         self.history_selected = id;
         self.history_detail_gen += 1;
+        self.history_detail_error = None;
         let generation = self.history_detail_gen;
         let Some(id) = id else {
             self.history_detail = None;
@@ -3087,18 +3228,30 @@ impl AppState {
             return;
         }
         self.history_detail = None;
+        let wait_clear = self.inflight_history_clear.clone();
         cx.notify();
         self.run_bg(
             cx,
             move |b| {
+                if let Some(barrier) = wait_clear {
+                    let _ = barrier.wait();
+                }
                 b.storage
                     .history()
                     .and_then(|h| h.get(id))
-                    .map_err(|e| e.to_string())
+                    .map_err(HistoryDetailError::from)
             },
             move |state, result, cx| {
-                if let Ok(entry) = result {
-                    state.apply_history_detail_for_gen(generation, entry);
+                match state.apply_history_detail_result_for_gen(generation, id, result) {
+                    HistoryDetailOutcome::Ignored => return,
+                    HistoryDetailOutcome::Evicted { next } => {
+                        state.sync_process_cache(cx);
+                        if let Some(next_id) = next {
+                            state.select_history(Some(next_id), cx);
+                            return;
+                        }
+                    }
+                    HistoryDetailOutcome::Loaded | HistoryDetailOutcome::Error => {}
                 }
                 cx.notify();
             },
@@ -3108,6 +3261,7 @@ impl AppState {
     pub fn reuse_history(&mut self, id: i64, cx: &mut Context<Self>) {
         self.history_selected = Some(id);
         self.history_detail_gen += 1;
+        self.history_detail_error = None;
         let generation = self.history_detail_gen;
         if let Some(entry) = self.history_detail.as_ref().filter(|e| e.id == id) {
             let text = entry.original.clone();
@@ -3117,22 +3271,38 @@ impl AppState {
             return;
         }
         self.history_detail = None;
+        let wait_clear = self.inflight_history_clear.clone();
         cx.notify();
         self.run_bg(
             cx,
             move |b| {
+                if let Some(barrier) = wait_clear {
+                    let _ = barrier.wait();
+                }
                 b.storage
                     .history()
                     .and_then(|h| h.get(id))
-                    .map_err(|e| e.to_string())
+                    .map_err(HistoryDetailError::from)
             },
             move |state, result, cx| {
-                if let Ok(entry) = result {
-                    let text = entry.original.clone();
-                    if state.apply_history_detail_for_gen(generation, entry) {
-                        state.tab = Tab::Improve;
-                        cx.emit(StateEvent::SetComposer(text));
+                match state.apply_history_detail_result_for_gen(generation, id, result) {
+                    HistoryDetailOutcome::Ignored => return,
+                    HistoryDetailOutcome::Loaded => {
+                        if let Some(text) =
+                            state.history_detail.as_ref().map(|e| e.original.clone())
+                        {
+                            state.tab = Tab::Improve;
+                            cx.emit(StateEvent::SetComposer(text));
+                        }
                     }
+                    HistoryDetailOutcome::Evicted { next } => {
+                        state.sync_process_cache(cx);
+                        if let Some(next_id) = next {
+                            state.select_history(Some(next_id), cx);
+                            return;
+                        }
+                    }
+                    HistoryDetailOutcome::Error => {}
                 }
                 cx.notify();
             },
@@ -3176,13 +3346,21 @@ impl AppState {
                         .is_some_and(|e| Some(e.id) != self.history_selected)
                 {
                     self.history_detail = None;
+                    self.history_detail_error = None;
                     self.history_detail_gen += 1;
+                } else if self
+                    .history_detail_error
+                    .as_ref()
+                    .is_some_and(|(id, _)| Some(*id) != self.history_selected)
+                {
+                    self.history_detail_error = None;
                 }
             }
             Err(error) => {
                 self.replace_history_page(Vec::new(), false);
                 self.history_selected = None;
                 self.history_detail = None;
+                self.history_detail_error = None;
                 self.history_detail_gen += 1;
                 self.history_loading_more = false;
                 self.history_match_count = 0;
@@ -3215,12 +3393,14 @@ impl AppState {
     }
 
     pub fn search_history(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_history_clear_async(cx);
         self.history_gen += 1;
         let generation = self.history_gen;
         self.spawn_history_search(generation, None, cx);
     }
 
     pub fn search_history_debounced(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_history_clear_async(cx);
         self.history_gen += 1;
         let generation = self.history_gen;
         self.spawn_history_search(generation, Some(Duration::from_millis(120)), cx);
@@ -3233,6 +3413,33 @@ impl AppState {
         } else {
             self.search_history(cx);
         }
+    }
+
+    fn execute_history_search(
+        history: &History,
+        query: &Query,
+        fetch_filters: bool,
+    ) -> Result<HistorySearchPage, String> {
+        let list = history.search_summaries(query).map_err(|e| e.to_string())?;
+        let total = history.count().map_err(|e| e.to_string())?;
+        let matched = if query.has_filters() {
+            history.count_matching(query).map_err(|e| e.to_string())?
+        } else {
+            total
+        };
+        let filters = if fetch_filters {
+            let projects = history.projects().unwrap_or_default();
+            let models = history.models().unwrap_or_default();
+            Some((projects, models))
+        } else {
+            None
+        };
+        Ok(HistorySearchPage {
+            entries: list,
+            total_count: total,
+            matched_count: matched,
+            filters,
+        })
     }
 
     fn spawn_history_search(
@@ -3256,6 +3463,7 @@ impl AppState {
         };
         let fetch_filters = self.history_filters_dirty;
         let filters_gen = self.history_filters_gen;
+        let wait_clear = self.inflight_history_clear.clone();
         cx.spawn(async move |this, cx| {
             if let Some(wait) = delay {
                 cx.background_executor().timer(wait).await;
@@ -3269,31 +3477,24 @@ impl AppState {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let history = backend.storage.history().map_err(|e| e.to_string())?;
-                    let list = history
-                        .search_summaries(&query)
-                        .map_err(|e| e.to_string())?;
-                    let total = history.count().map_err(|e| e.to_string())?;
-                    let matched = if query.has_filters() {
-                        history.count_matching(&query).map_err(|e| e.to_string())?
-                    } else {
-                        total
-                    };
-                    let filters = if fetch_filters {
-                        let projects = history.projects().unwrap_or_default();
-                        let models = history.models().unwrap_or_default();
-                        Some((projects, models))
-                    } else {
-                        None
-                    };
-                    Ok::<_, String>(HistorySearchPage {
-                        entries: list,
-                        total_count: total,
-                        matched_count: matched,
-                        filters,
-                    })
+                    if let Some(barrier) = wait_clear
+                        && !barrier.wait()
+                    {
+                        return None;
+                    }
+                    let res = backend
+                        .storage
+                        .history()
+                        .map_err(|e| e.to_string())
+                        .and_then(|history| {
+                            Self::execute_history_search(&history, &query, fetch_filters)
+                        });
+                    Some(res)
                 })
                 .await;
+            let Some(result) = result else {
+                return;
+            };
             let _ = this.update(cx, |state, cx| {
                 if state.apply_history_search_result(generation, filters_gen, result) {
                     if let Some(id) = state.history_selected
@@ -3310,20 +3511,40 @@ impl AppState {
     }
 
     pub fn load_more_history(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_history_clear_async(cx);
         if self.history_loading_more || !self.history_has_more {
             return;
         }
         let generation = self.history_gen;
         self.history_loading_more = true;
         let query = self.next_history_page_query();
+        let wait_clear = self.inflight_history_clear.clone();
         cx.notify();
         self.run_bg(
             cx,
             move |b| {
-                let history = b.storage.history().map_err(|e| e.to_string())?;
-                history.search_summaries(&query).map_err(|e| e.to_string())
+                if let Some(barrier) = wait_clear
+                    && !barrier.wait()
+                {
+                    return None;
+                }
+                let res = b
+                    .storage
+                    .history()
+                    .map_err(|e| e.to_string())
+                    .and_then(|history| {
+                        history.search_summaries(&query).map_err(|e| e.to_string())
+                    });
+                Some(res)
             },
             move |state, result, cx| {
+                let Some(result) = result else {
+                    if state.history_gen == generation {
+                        state.history_loading_more = false;
+                        cx.notify();
+                    }
+                    return;
+                };
                 if state.apply_history_load_more_result(generation, result) {
                     cx.notify();
                 }
@@ -3343,7 +3564,14 @@ impl AppState {
             self.select_history(next, cx);
         } else if self.history_detail.as_ref().is_some_and(|e| e.id == id) {
             self.history_detail = None;
+            self.history_detail_error = None;
             self.history_detail_gen += 1;
+        } else if self
+            .history_detail_error
+            .as_ref()
+            .is_some_and(|(err_id, _)| *err_id == id)
+        {
+            self.history_detail_error = None;
         }
         let Some(backend) = self.backend.clone() else {
             cx.notify();
@@ -3371,6 +3599,7 @@ impl AppState {
                         }
                         state.history_selected = prev_selected;
                         state.history_detail = prev_detail;
+                        state.history_detail_error = None;
                         state.history_detail_gen += 1;
                         if let Some(sel) = state.history_selected
                             && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
@@ -3409,6 +3638,7 @@ impl AppState {
         let prev_selected = self.history_selected.take();
         let prev_has_more = self.history_has_more;
         let prev_detail = self.history_detail.take();
+        self.history_detail_error = None;
         self.history_detail_gen += 1;
         let prev_count = self.history_count;
         let prev_match_count = self.history_match_count;
@@ -3445,6 +3675,7 @@ impl AppState {
         self.history_rows = pending.prev_rows;
         self.history_selected = pending.prev_selected;
         self.history_detail = pending.prev_detail;
+        self.history_detail_error = None;
         self.history_detail_gen += 1;
         self.history_has_more = pending.prev_has_more;
         self.history_list
@@ -3495,6 +3726,227 @@ impl AppState {
         restored
     }
 
+    fn entry_matches_pending_clear(
+        entry: &EntrySummary,
+        pending: &PendingHistoryClear,
+        prev_ids: &HashSet<i64>,
+    ) -> bool {
+        if !pending.scoped || prev_ids.contains(&entry.id) {
+            return true;
+        }
+        if pending.query.text.is_some() {
+            return false;
+        }
+        let project_ok = pending
+            .query
+            .project
+            .as_deref()
+            .is_none_or(|p| entry.project.as_deref() == Some(p));
+        let model_ok = pending
+            .query
+            .model
+            .as_deref()
+            .is_none_or(|m| entry.model == m);
+        project_ok && model_ok
+    }
+
+    fn apply_committed_history_clear(
+        &mut self,
+        pending: &PendingHistoryClear,
+        deleted: usize,
+        total: i64,
+    ) -> CommittedHistoryClearEffects {
+        self.history_count = total;
+        if !self.has_history_filters() {
+            self.history_match_count = total;
+        }
+        self.history_filters_dirty = true;
+        self.history_filters_gen += 1;
+
+        if deleted == 0 || self.history.is_empty() {
+            return CommittedHistoryClearEffects {
+                needs_refresh: false,
+                needs_detail: None,
+            };
+        }
+
+        let prev_ids: HashSet<i64> = pending.prev_history.iter().map(|e| e.id).collect();
+        let prev_selected = self.history_selected;
+        let mut kept_entries = Vec::with_capacity(self.history.len());
+        let mut kept_rows = Vec::with_capacity(self.history_rows.len());
+        let mut removed_count = 0usize;
+
+        for (idx, entry) in std::mem::take(&mut self.history).into_iter().enumerate() {
+            let row = self.history_rows.get(idx).cloned();
+            if Self::entry_matches_pending_clear(&entry, pending, &prev_ids) {
+                removed_count += 1;
+            } else {
+                kept_entries.push(entry);
+                if let Some(meta) = row {
+                    kept_rows.push(meta);
+                }
+            }
+        }
+
+        if removed_count > 0 {
+            if kept_rows.len() == kept_entries.len() {
+                self.history = kept_entries;
+                self.history_rows = kept_rows;
+                if self.history.is_empty() {
+                    self.history_has_more = false;
+                }
+                self.history_list.reset_with_uniform_height(
+                    self.history_list_item_count(),
+                    px(HISTORY_ROW_HEIGHT_HINT),
+                );
+            } else {
+                let has_more = !kept_entries.is_empty() && self.history_has_more;
+                self.replace_history_page(kept_entries, has_more);
+            }
+            if self.has_history_filters() {
+                self.history_match_count = (self.history_match_count - removed_count as i64).max(0);
+            }
+        } else {
+            self.history = kept_entries;
+        }
+
+        let mut selection_changed = false;
+        if self
+            .history_selected
+            .is_some_and(|id| !self.history.iter().any(|e| e.id == id))
+        {
+            self.history_selected = self.history.first().map(|e| e.id);
+            selection_changed = self.history_selected != prev_selected;
+        }
+        if self.history_selected.is_none()
+            || self
+                .history_detail
+                .as_ref()
+                .is_some_and(|e| Some(e.id) != self.history_selected)
+        {
+            self.history_detail = None;
+            self.history_detail_error = None;
+            self.history_detail_gen += 1;
+        } else if self
+            .history_detail_error
+            .as_ref()
+            .is_some_and(|(id, _)| Some(*id) != self.history_selected)
+        {
+            self.history_detail_error = None;
+        }
+
+        let needs_refresh = pending.query.text.is_some() && !self.history.is_empty();
+        let needs_detail = if !needs_refresh && selection_changed {
+            self.history_selected
+                .filter(|&id| self.history_detail.as_ref().is_none_or(|e| e.id != id))
+        } else {
+            None
+        };
+
+        CommittedHistoryClearEffects {
+            needs_refresh,
+            needs_detail,
+        }
+    }
+
+    fn restore_failed_history_clear(&mut self, pending: PendingHistoryClear) {
+        self.history_gen = self.history_gen.wrapping_add(1);
+        self.history = pending.prev_history;
+        self.history_rows = pending.prev_rows;
+        self.history_selected = pending.prev_selected;
+        self.history_detail = pending.prev_detail;
+        self.history_detail_error = None;
+        self.history_detail_gen += 1;
+        self.history_has_more = pending.prev_has_more;
+        self.history_list
+            .reset_with_uniform_height(self.history_list_item_count(), px(HISTORY_ROW_HEIGHT_HINT));
+        self.history_loading_more = false;
+        self.history_count = pending.prev_count;
+        self.history_match_count = pending.prev_match_count;
+    }
+
+    fn flush_pending_history_clear_async(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_history_clear.take() else {
+            return;
+        };
+        self.start_pending_history_clear_commit(pending, false, cx);
+    }
+
+    fn start_pending_history_clear_commit(
+        &mut self,
+        pending: PendingHistoryClear,
+        reconcile_in_memory: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_filters_dirty = true;
+        self.history_filters_gen += 1;
+        if self.backend.is_none() {
+            cx.notify();
+            return;
+        }
+        let prev_barrier = self.inflight_history_clear.clone();
+        let barrier = HistoryClearBarrier::new();
+        self.inflight_history_clear = Some(barrier.clone());
+        let bg_barrier = barrier.clone();
+        let query = pending.query.clone();
+        self.run_bg(
+            cx,
+            move |b| {
+                let guard = HistoryClearGuard::new(bg_barrier);
+                if let Some(prev) = prev_barrier {
+                    let _ = prev.wait();
+                }
+                let res = (|| {
+                    let h = b.storage.history()?;
+                    let deleted = h.clear_matching(&query)?;
+                    let total = h.count()?;
+                    Ok::<_, StorageError>((deleted, total))
+                })();
+                guard.complete(res.is_ok());
+                res
+            },
+            move |state, result, cx| {
+                if state
+                    .inflight_history_clear
+                    .as_ref()
+                    .is_some_and(|cur| cur.ptr_eq(&barrier))
+                {
+                    state.inflight_history_clear = None;
+                }
+                match result {
+                    Ok((deleted, total)) => {
+                        if reconcile_in_memory {
+                            let effects =
+                                state.apply_committed_history_clear(&pending, deleted, total);
+                            state.sync_process_cache(cx);
+                            if effects.needs_refresh {
+                                state.search_history(cx);
+                                return;
+                            }
+                            if let Some(next_id) = effects.needs_detail {
+                                state.select_history(Some(next_id), cx);
+                                return;
+                            }
+                        } else {
+                            state.history_filters_dirty = true;
+                            state.history_filters_gen += 1;
+                            state.sync_process_cache(cx);
+                        }
+                    }
+                    Err(error) => {
+                        if state.pending_history_clear.is_none() {
+                            state.restore_failed_history_clear(pending);
+                            state.sync_process_cache(cx);
+                        }
+                        state.report_save(Err(error.into()), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     fn commit_pending_history_clear(&mut self, clear_id: u64, cx: &mut Context<Self>) {
         if self
             .pending_history_clear
@@ -3506,49 +3958,7 @@ impl AppState {
         let Some(pending) = self.pending_history_clear.take() else {
             return;
         };
-        let query = pending.query.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                let h = b.storage.history()?;
-                let deleted = h.clear_matching(&query)?;
-                let total = h.count()?;
-                Ok::<_, StorageError>((deleted, total))
-            },
-            move |state, result, cx| {
-                match result {
-                    Ok((_, total)) => {
-                        state.history_count = total;
-                        if !state.has_history_filters() {
-                            state.history_match_count = total;
-                        }
-                        state.history_filters_dirty = true;
-                        state.history_filters_gen += 1;
-                        state.sync_process_cache(cx);
-                    }
-                    Err(error) => {
-                        if state.pending_history_clear.is_none() {
-                            state.history = pending.prev_history;
-                            state.history_rows = pending.prev_rows;
-                            state.history_selected = pending.prev_selected;
-                            state.history_detail = pending.prev_detail;
-                            state.history_detail_gen += 1;
-                            state.history_has_more = pending.prev_has_more;
-                            state.history_list.reset_with_uniform_height(
-                                state.history_list_item_count(),
-                                px(HISTORY_ROW_HEIGHT_HINT),
-                            );
-                            state.history_count = pending.prev_count;
-                            state.history_match_count = pending.prev_match_count;
-                            state.sync_process_cache(cx);
-                        }
-                        state.report_save(Err(error.into()), cx);
-                    }
-                }
-                cx.notify();
-            },
-        );
-        cx.notify();
+        self.start_pending_history_clear_commit(pending, true, cx);
     }
 
     /// Confirma no SQLite qualquer limpeza adiada ainda pendente (idempotente).
@@ -3574,28 +3984,15 @@ impl AppState {
         match history.clear_matching(&pending.query) {
             Ok(deleted) => {
                 if let Ok(total) = history.count() {
-                    self.history_count = total;
-                    if !self.has_history_filters() {
-                        self.history_match_count = total;
-                    }
+                    let _ = self.apply_committed_history_clear(&pending, deleted, total);
+                } else {
+                    self.history_filters_dirty = true;
+                    self.history_filters_gen += 1;
                 }
-                self.history_filters_dirty = true;
-                self.history_filters_gen += 1;
                 Ok(deleted)
             }
             Err(error) => {
-                self.history = pending.prev_history;
-                self.history_rows = pending.prev_rows;
-                self.history_selected = pending.prev_selected;
-                self.history_detail = pending.prev_detail;
-                self.history_detail_gen += 1;
-                self.history_has_more = pending.prev_has_more;
-                self.history_list.reset_with_uniform_height(
-                    self.history_list_item_count(),
-                    px(HISTORY_ROW_HEIGHT_HINT),
-                );
-                self.history_count = pending.prev_count;
-                self.history_match_count = pending.prev_match_count;
+                self.restore_failed_history_clear(pending);
                 Err(error)
             }
         }
@@ -5479,6 +5876,265 @@ mod tests {
         let remaining = h.search(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
+    }
+
+    #[test]
+    fn flush_before_search_commits_pending_clear_and_excludes_deleted_rows() {
+        let h = History::open_in_memory().unwrap();
+        let id_app = h
+            .add_at(
+                &NewEntry {
+                    project: Some("c:/work/app".into()),
+                    model: "gpt-4o".into(),
+                    profile_id: "p1".into(),
+                    style: "balanced".into(),
+                    original: "app prompt".into(),
+                    enhanced: "App prompt.".into(),
+                    duration_ms: 10,
+                },
+                100,
+            )
+            .unwrap();
+        let id_api = h
+            .add_at(
+                &NewEntry {
+                    project: Some("c:/work/api".into()),
+                    model: "claude-sonnet-4".into(),
+                    profile_id: "p2".into(),
+                    style: "balanced".into(),
+                    original: "api prompt".into(),
+                    enhanced: "Api prompt.".into(),
+                    duration_ms: 12,
+                },
+                200,
+            )
+            .unwrap();
+
+        let mut state = AppState::new();
+        state.history_project = Some("c:/work/app".into());
+        let scoped_q = state.current_history_query();
+        let initial = h.search_summaries(&scoped_q).unwrap();
+        state.replace_history_page(initial, false);
+        state.history_selected = Some(id_app);
+        state.history_count = h.count().unwrap();
+        state.history_match_count = h.count_matching(&scoped_q).unwrap();
+
+        // Stage filtered clear (undo window open).
+        assert!(state.stage_history_clear().is_some());
+        assert!(state.pending_history_clear.is_some());
+
+        // Reset filters and flush-before-search: deleted row must not reappear.
+        state.history_project = None;
+        assert_eq!(state.flush_pending_history_clear_with(&h).unwrap(), 1);
+        assert!(state.pending_history_clear.is_none());
+
+        state.history_gen += 1;
+        let generation = state.history_gen;
+        let filters_gen = state.history_filters_gen;
+        let page = AppState::execute_history_search(
+            &h,
+            &Query {
+                before: None,
+                limit: AppState::HISTORY_PAGE_SIZE + 1,
+                offset: 0,
+                ..state.current_history_query()
+            },
+            state.history_filters_dirty,
+        );
+        assert!(state.apply_history_search_result(generation, filters_gen, page));
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].id, id_api);
+        assert_eq!(state.history_count, 1);
+        assert_eq!(state.history_match_count, 1);
+        assert_eq!(state.history_selected, Some(id_api));
+        assert_eq!(state.history_projects, vec!["c:/work/api".to_string()]);
+    }
+
+    #[test]
+    fn async_commit_reconciles_in_memory_history_rows_and_selection() {
+        let mut state = AppState::new();
+        let app_row = EntrySummary {
+            id: 1,
+            created_ms: 100,
+            project: Some("c:/work/app".into()),
+            model: "gpt-4o".into(),
+            original_preview: "app prompt".into(),
+        };
+        let api_row = EntrySummary {
+            id: 2,
+            created_ms: 200,
+            project: Some("c:/work/api".into()),
+            model: "claude-sonnet-4".into(),
+            original_preview: "api prompt".into(),
+        };
+        state.history_project = Some("c:/work/app".into());
+        state.replace_history_page(vec![app_row.clone()], false);
+        state.history_selected = Some(1);
+        state.history_count = 2;
+        state.history_match_count = 1;
+
+        assert!(state.stage_history_clear().is_some());
+        let pending = state.pending_history_clear.take().unwrap();
+
+        // Simulate in-memory list holding both rows when async commit finishes.
+        state.history_project = None;
+        state.replace_history_page(vec![app_row, api_row.clone()], false);
+        state.history_selected = Some(1);
+        state.history_detail = Some(Entry {
+            id: 1,
+            created_ms: 100,
+            project: Some("c:/work/app".into()),
+            model: "gpt-4o".into(),
+            profile_id: "p1".into(),
+            style: "balanced".into(),
+            original: "app prompt".into(),
+            enhanced: "App prompt.".into(),
+            duration_ms: 10,
+        });
+
+        let effects = state.apply_committed_history_clear(&pending, 1, 1);
+        assert!(!effects.needs_refresh);
+        assert_eq!(effects.needs_detail, Some(2));
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history_rows.len(), 1);
+        assert_eq!(state.history[0].id, 2);
+        assert_eq!(state.history_selected, Some(2));
+        assert!(state.history_detail.is_none());
+        assert_eq!(state.history_count, 1);
+        assert_eq!(state.history_match_count, 1);
+    }
+
+    #[test]
+    fn detail_not_found_evicts_missing_row_and_advances_selection() {
+        let mut state = AppState::new();
+        let rows = vec![
+            EntrySummary {
+                id: 10,
+                created_ms: 300,
+                project: Some("c:/work/a".into()),
+                model: "gpt-4o".into(),
+                original_preview: "first".into(),
+            },
+            EntrySummary {
+                id: 20,
+                created_ms: 200,
+                project: Some("c:/work/b".into()),
+                model: "gpt-4o".into(),
+                original_preview: "second".into(),
+            },
+        ];
+        state.replace_history_page(rows, false);
+        state.history_count = 2;
+        state.history_match_count = 2;
+        state.history_selected = Some(10);
+        state.history_detail_gen = 3;
+
+        let outcome =
+            state.apply_history_detail_result_for_gen(3, 10, Err(HistoryDetailError::NotFound));
+        assert_eq!(outcome, HistoryDetailOutcome::Evicted { next: Some(20) });
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history_rows.len(), 1);
+        assert_eq!(state.history[0].id, 20);
+        assert_eq!(state.history_selected, Some(20));
+        assert!(state.history_detail.is_none());
+        assert!(state.history_detail_error.is_none());
+        assert_eq!(state.history_count, 1);
+        assert_eq!(state.history_match_count, 1);
+        assert_eq!(state.history_detail_gen, 4);
+
+        // Evicting the final remaining row leaves selection as None (not stuck loading).
+        let outcome =
+            state.apply_history_detail_result_for_gen(4, 20, Err(HistoryDetailError::NotFound));
+        assert_eq!(outcome, HistoryDetailOutcome::Evicted { next: None });
+        assert!(state.history.is_empty());
+        assert!(state.history_rows.is_empty());
+        assert_eq!(state.history_selected, None);
+        assert!(state.history_detail.is_none());
+        assert!(state.history_detail_error.is_none());
+        assert_eq!(state.history_count, 0);
+        assert_eq!(state.history_match_count, 0);
+    }
+
+    #[test]
+    fn detail_storage_error_records_error_and_clears_on_recovery() {
+        let mut state = AppState::new();
+        state.history_selected = Some(7);
+        state.history_detail_gen = 2;
+
+        let err_outcome = state.apply_history_detail_result_for_gen(
+            2,
+            7,
+            Err(HistoryDetailError::Storage("database is locked".into())),
+        );
+        assert_eq!(err_outcome, HistoryDetailOutcome::Error);
+        assert!(state.history_detail.is_none());
+        assert_eq!(
+            state.history_detail_error,
+            Some((7, "database is locked".to_string()))
+        );
+
+        let entry = Entry {
+            id: 7,
+            created_ms: 100,
+            project: None,
+            model: "gpt-4o".into(),
+            profile_id: "p1".into(),
+            style: "balanced".into(),
+            original: "hello".into(),
+            enhanced: "Hello!".into(),
+            duration_ms: 25,
+        };
+        let ok_outcome = state.apply_history_detail_result_for_gen(2, 7, Ok(entry.clone()));
+        assert_eq!(ok_outcome, HistoryDetailOutcome::Loaded);
+        assert_eq!(state.history_detail, Some(entry));
+        assert_eq!(state.history_detail_error, None);
+    }
+
+    #[test]
+    fn detail_result_generation_guard_ignores_stale_ok_not_found_and_storage_errors() {
+        let mut state = AppState::new();
+        state.replace_history_page(
+            vec![EntrySummary {
+                id: 5,
+                created_ms: 100,
+                project: None,
+                model: "gpt-4o".into(),
+                original_preview: "keep me".into(),
+            }],
+            false,
+        );
+        state.history_selected = Some(5);
+        state.history_detail_gen = 10;
+
+        // Stale generation NotFound must NOT evict the current row.
+        assert_eq!(
+            state.apply_history_detail_result_for_gen(9, 5, Err(HistoryDetailError::NotFound)),
+            HistoryDetailOutcome::Ignored
+        );
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history_selected, Some(5));
+
+        // Stale generation Storage error must NOT set history_detail_error.
+        assert_eq!(
+            state.apply_history_detail_result_for_gen(
+                9,
+                5,
+                Err(HistoryDetailError::Storage("busy".into()))
+            ),
+            HistoryDetailOutcome::Ignored
+        );
+        assert_eq!(state.history_detail_error, None);
+
+        // Wrong ID on current generation must be ignored.
+        assert_eq!(
+            state.apply_history_detail_result_for_gen(
+                10,
+                99,
+                Err(HistoryDetailError::Storage("busy".into()))
+            ),
+            HistoryDetailOutcome::Ignored
+        );
+        assert_eq!(state.history_detail_error, None);
     }
 
     #[test]
