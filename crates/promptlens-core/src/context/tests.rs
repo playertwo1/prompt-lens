@@ -4209,3 +4209,51 @@ fn bench_warm_git_gather_10k_files() {
     let _ = engine.gather(&req, &cancel).unwrap();
     measure("5_dirty");
 }
+
+#[test]
+fn as_material_neutralizes_structural_tags_and_preserves_other_angles() {
+    assert_eq!(
+        format::as_material("<item>a</item>"),
+        "&lt;item>a&lt;/item>"
+    );
+    assert_eq!(
+        format::as_material("<Item kind=\"x\">mixed</ITEM> <PROJECT_CONTEXT></ReQuEsT>"),
+        "&lt;Item kind=\"x\">mixed&lt;/ITEM> &lt;PROJECT_CONTEXT>&lt;/ReQuEsT>"
+    );
+    assert_eq!(format::as_material("<item<item>"), "&lt;item&lt;item>");
+    assert_eq!(
+        format::as_material("<item_extra> <request2> <project_context_v2>"),
+        "<item_extra> <request2> <project_context_v2>"
+    );
+    assert_eq!(
+        format::as_material("fn f<T>(x: Vec<T>) -> <div>"),
+        "fn f<T>(x: Vec<T>) -> <div>"
+    );
+}
+
+#[test]
+fn detect_stack_makefile_targets_handle_assignments_double_colon_dots_crlf_and_eof() {
+    let d = TempDir::new("stack_make_targets");
+    d.write(
+        "Makefile",
+        concat!(
+            "CC:=gcc\r\n",
+            "CFLAGS := -O2\r\n",
+            ".PHONY: all build test\r\n",
+            ".DEFAULT_GOAL: build\r\n",
+            "all:: build test\r\n",
+            "build:\r\n",
+            "\tcargo build\r\n",
+            "test:\n",
+            "fmt:\n",
+            "lint:",
+        ),
+    );
+
+    let known = vec!["Makefile".to_string()];
+    let stack = stack::detect_stack_with_mask(&d.0, &known, &[], false);
+    assert_eq!(
+        stack.text.as_deref(),
+        Some("Makefile targets: all, build, test, fmt, lint")
+    );
+}
