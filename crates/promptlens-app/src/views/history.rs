@@ -291,9 +291,8 @@ fn filter_button(
                 .text_color(if active { p.primary() } else { p.muted() })
                 .child("▾"),
         )
-        .on_activate_at(cx, move |this, anchor, window, cx| match anchor {
-            Some(anchor) => this.open_pop_at(pop, anchor, window, cx),
-            None => this.open_pop(pop, window, cx),
+        .on_activate_at(cx, move |this, anchor, window, cx| {
+            this.open_pop_at(pop, anchor, window, cx);
         })
 }
 

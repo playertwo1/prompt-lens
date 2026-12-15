@@ -2100,20 +2100,10 @@ impl PromptLens {
     }
 
     pub fn open_pop(&mut self, pop: Pop, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_pop_internal(pop, None, window, cx);
+        self.open_pop_at(pop, None, window, cx);
     }
 
     pub fn open_pop_at(
-        &mut self,
-        pop: Pop,
-        anchor: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_pop_internal(pop, Some(anchor), window, cx);
-    }
-
-    fn open_pop_internal(
         &mut self,
         pop: Pop,
         anchor: Option<Point<Pixels>>,
