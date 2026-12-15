@@ -422,12 +422,20 @@ impl Backend {
 
     /// Relê todos os domínios sincronizados (`rules`, `structures`, `quick`, `project_filters`).
     pub fn synced_domains(&self) -> SyncedDomains {
-        self.synced_domains_for_scope(SyncScope::all())
+        self.synced_domains_for_scope(SyncScope::default())
     }
 
     /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`, `project_filters`).
     pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
         let mut warnings = Vec::new();
+        let project_filters = scope.any().then(|| {
+            self.load_store(
+                Some("project_filters.json"),
+                StorageDomain::ProjectFilters,
+                || self.storage.all_project_filters(),
+                &mut warnings,
+            )
+        });
         let rules = scope.rules.then(|| {
             self.load_store(
                 Some("rules.json"),
@@ -449,14 +457,6 @@ impl Backend {
                 Some("quick.json"),
                 StorageDomain::Quick,
                 || self.storage.quick(),
-                &mut warnings,
-            )
-        });
-        let project_filters = scope.any().then(|| {
-            self.load_store(
-                Some("project_filters.json"),
-                StorageDomain::ProjectFilters,
-                || self.storage.all_project_filters(),
                 &mut warnings,
             )
         });
@@ -500,12 +500,6 @@ impl Backend {
             &mut warnings,
         );
         backfill_project_keys(&mut projects);
-        let project_filters = self.load_store(
-            Some("project_filters.json"),
-            StorageDomain::ProjectFilters,
-            || self.storage.all_project_filters(),
-            &mut warnings,
-        );
         let synced = self.synced_domains();
         warnings.extend(synced.warnings);
         let telemetry = self.load_store(
@@ -523,10 +517,10 @@ impl Backend {
         Snapshot {
             prefs,
             projects,
-            project_filters,
-            rules: synced.rules,
-            structures: synced.structures,
-            quick: synced.quick,
+            project_filters: synced.project_filters.unwrap_or_default(),
+            rules: synced.rules.unwrap_or_default(),
+            structures: synced.structures.unwrap_or_default(),
+            quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,
             history_count,

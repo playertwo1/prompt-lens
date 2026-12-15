@@ -178,6 +178,8 @@ pub struct Options {
     /// Quando `true` (padrão), mascara segredos reconhecidos durante a coleta.
     pub mask_secrets: bool,
     pub exclude_patterns: Vec<String>,
+    /// Ids desmarcados na UI.
+    pub exclude_ids: HashSet<String>,
     /// Arquivos "Always include" (relativos à raiz).
     pub always_include: Vec<String>,
 }
@@ -189,6 +191,7 @@ impl Default for Options {
             allow_project_files: true,
             mask_secrets: true,
             exclude_patterns: DEFAULT_EXCLUDES.lines().map(str::to_string).collect(),
+            exclude_ids: HashSet::new(),
             always_include: Vec::new(),
         }
     }
@@ -1021,7 +1024,9 @@ impl ContextEngine {
             items.extend(st.readme.clone());
             items.extend(st.catalog.clone());
             items.extend(st.stack.clone());
-            items.extend(st.tree.clone());
+            if !opts.exclude_ids.contains("tree") {
+                items.extend(st.tree.clone());
+            }
 
             // ---- Deep: branch specs, git, arquivos relevantes e regras por escopo.
             if level.at_least(Level::GIT_CHANGES) {
@@ -1160,6 +1165,7 @@ impl ContextEngine {
             }
         }
 
+        items.retain(|i| !opts.exclude_ids.contains(&i.id));
         let items = fit_budget(items, level.budget());
         let (ignore_files, discovered_files) = match &st {
             Some(s) => (s.ignore_files.clone(), s.files.clone()),

@@ -7558,460 +7558,6 @@ mod tests {
     }
 
     #[test]
-    fn revalidation_applies_external_updates_and_respects_user_generations() {
-        let mut state = AppState::new();
-        let gens = state.revalidation_gens();
-
-        // Simulate a concurrent user edit to rules before revalidation returns.
-        state.rules.push(Rule {
-            id: "user-rule".into(),
-            text: "User edit".into(),
-            scope: String::new(),
-            enabled: true,
-        });
-        state.synced_gen += 1;
-
-        let ext_settings = Settings {
-            ui_language: "en".into(),
-            ..Settings::default()
-        };
-        let delta = RevalidationDelta {
-            settings: Some(ext_settings),
-            autostart: Some(true),
-            rules: Some(vec![Rule {
-                id: "stale-ext-rule".into(),
-                text: "Should be skipped".into(),
-                scope: String::new(),
-                enabled: true,
-            }]),
-            clis: vec![DetectedCli {
-                kind: CliKind::ClaudeCode,
-                binary: "claude".into(),
-                path: "C:/bin/claude.exe".into(),
-            }],
-            ..Default::default()
-        };
-
-        let (effects, warnings, _) = state.apply_revalidation_delta(gens, delta);
-        assert!(effects.changed);
-        assert!(effects.appearance_changed);
-        assert!(effects.inputs_changed);
-        assert!(effects.clis_changed);
-        assert!(warnings.is_empty());
-        assert_eq!(state.lang, Lang::En);
-        assert!(state.prefs.start_with_windows);
-        assert_eq!(state.clis.len(), 1);
-        // User's concurrent rule edit was NOT clobbered by stale revalidation.
-        assert_eq!(state.rules.len(), 1);
-        assert_eq!(state.rules[0].id, "user-rule");
-    }
-
-    #[test]
-    fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
-        use promptlens_core::error::{ErrorCode, LlmError};
-        use promptlens_core::pipeline::EnhanceError;
-
-        let mut state = AppState::new();
-        assert!(!state.mini_review_pending);
-
-        // Cancelled enhancement does not block auto-hide.
-        state.enhance_gen = 1;
-        state.phase = Phase::Calling;
-        let cancelled = RunOutcome {
-            result: Err(EnhanceError {
-                error: LlmError::new(ErrorCode::Cancelled, "cancelled"),
-                attempts: Vec::new(),
-            }),
-            labels: HashMap::new(),
-            prompt_secrets: 0,
-            sent_prompt: "orig".into(),
-            redactions: Vec::new(),
-            redacted_files: Vec::new(),
-            telemetry: None,
-            dropped_attachments: Vec::new(),
-        };
-        assert!(
-            state
-                .apply_enhance_outcome(
-                    1,
-                    &cancelled,
-                    &ContextBlock::default(),
-                    "orig".into(),
-                    QuickSel::Auto,
-                    Lang::En,
-                )
-                .is_none()
-        );
-        assert_eq!(state.phase, Phase::Cancelled);
-        assert!(!state.mini_review_pending);
-
-        // Successful enhancement marks review pending.
-        state.enhance_gen = 2;
-        state.phase = Phase::Calling;
-        let ok = RunOutcome {
-            result: Ok(EnhanceOutput {
-                text: "Improved prompt".into(),
-                truncated: false,
-                profile_id: Some("p1".into()),
-                model: Some("sonnet".into()),
-                bypassed: false,
-                attempts: Vec::new(),
-                ms: 120,
-            }),
-            labels: HashMap::from([("p1".into(), "Claude".into())]),
-            prompt_secrets: 0,
-            sent_prompt: "orig".into(),
-            redactions: Vec::new(),
-            redacted_files: Vec::new(),
-            telemetry: None,
-            dropped_attachments: Vec::new(),
-        };
-        assert!(
-            state
-                .apply_enhance_outcome(
-                    2,
-                    &ok,
-                    &ContextBlock::default(),
-                    "orig".into(),
-                    QuickSel::Auto,
-                    Lang::En,
-                )
-                .is_some()
-        );
-        assert_eq!(state.phase, Phase::Done);
-        assert!(state.mini_review_pending);
-
-        // Join error transitions to Failed and marks review pending; dismissing clears it.
-        state.mini_review_pending = false;
-        state.enhance_gen = 3;
-        state.phase = Phase::Calling;
-        assert!(state.apply_join_error_for_gen(3, "task panicked".into()));
-        assert!(matches!(state.phase, Phase::Failed { .. }));
-        assert!(state.mini_review_pending);
-        assert!(state.dismiss_error_state());
-        assert!(!state.mini_review_pending);
-    }
-
-    #[test]
-    fn active_context_count_excludes_unchecked_items() {
-        use promptlens_core::context::Item;
-
-        let block = ContextBlock {
-            items: vec![
-                Item::new("git:diff", "git", "Diff", "diff".into()),
-                Item::new("file:a", "file", "a.rs", "fn a() {}".into()),
-            ],
-            ..Default::default()
-        };
-        let mut state = AppState::new();
-        state.apply_block(&block);
-        assert_eq!(state.active_context_count(), 2);
-        state.excluded.insert("git:diff".into());
-        assert_eq!(state.active_context_count(), 1);
-        state.excluded.insert("file:a".into());
-        assert_eq!(state.active_context_count(), 0);
-    }
-
-    #[test]
-    fn capture_snapshot_and_apply_snapshot_fields_round_trip_mutations() {
-        let mut state = AppState::new();
-        state.settings.ui_language = "en".into();
-        state.settings.context_level = "deep".into();
-        state.prefs.theme = "light".into();
-        state.prefs.last_project = Some("C:/Work/Demo".into());
-        state.projects = vec![Project {
-            key: "c:/work/demo".into(),
-            name: "Demo".into(),
-            path: "C:/Work/Demo".into(),
-            pinned: true,
-            last_used_ms: 42,
-        }];
-        state.profiles = vec![Profile::from_preset("p1", "claude-code")];
-        state.rules = vec![Rule {
-            id: "r1".into(),
-            text: "Always add tests".into(),
-            scope: String::new(),
-            enabled: true,
-        }];
-        state.structures = vec![Structure {
-            id: "custom-1".into(),
-            label: "Custom".into(),
-            sections: vec!["Goal".into()],
-        }];
-        state
-            .quick_lib
-            .prompts
-            .push(QuickPrompt::new("q1", "Fix", "Fix bug", 1));
-        state.history_count = 17;
-
-        let captured = state.capture_snapshot();
-        assert!(
-            captured.warnings.is_empty(),
-            "captured snapshot must not carry stale startup warnings"
-        );
-
-        let mut restored = AppState::new();
-        let warnings = restored.apply_snapshot_fields(captured);
-        assert!(warnings.is_empty());
-        assert_eq!(restored.lang, Lang::En);
-        assert_eq!(restored.theme, ThemePref::Light);
-        assert_eq!(restored.level, Level::Deep);
-        assert_eq!(
-            restored.project.as_ref().map(|p| p.path.as_str()),
-            Some("C:/Work/Demo")
-        );
-        assert_eq!(restored.projects.len(), 1);
-        assert_eq!(restored.profiles.len(), 1);
-        assert_eq!(restored.rules.len(), 1);
-        assert_eq!(restored.structures.len(), 1);
-        assert_eq!(restored.quick_lib.prompts.len(), 1);
-        assert_eq!(restored.history_count, 17);
-    }
-
-    #[test]
-    fn apply_snapshot_fields_preserves_session_hydrated_fields() {
-        let mut state = AppState::new();
-        state.settings.context_level = "basic".into();
-        let snap = state.capture_snapshot();
-
-        let mut restored = AppState::new();
-        restored.session_hydrated = true;
-        restored.level = Level::Max;
-        restored.quick = QuickSel::Style(Style::Review);
-        restored.apply_snapshot_fields(snap);
-
-        assert_eq!(restored.level, Level::Max);
-        assert_eq!(restored.quick, QuickSel::Style(Style::Review));
-    }
-
-    #[test]
-    fn revalidation_applies_external_updates_and_respects_user_generations() {
-        let mut state = AppState::new();
-        let gens = state.revalidation_gens();
-
-        // Simulate a concurrent user edit to rules before revalidation returns.
-        state.rules.push(Rule {
-            id: "user-rule".into(),
-            text: "User edit".into(),
-            scope: String::new(),
-            enabled: true,
-        });
-        state.synced_gen += 1;
-
-        let ext_settings = Settings {
-            ui_language: "en".into(),
-            ..Settings::default()
-        };
-        let delta = RevalidationDelta {
-            settings: Some(ext_settings),
-            autostart: Some(true),
-            rules: Some(vec![Rule {
-                id: "stale-ext-rule".into(),
-                text: "Should be skipped".into(),
-                scope: String::new(),
-                enabled: true,
-            }]),
-            clis: vec![DetectedCli {
-                kind: CliKind::ClaudeCode,
-                binary: "claude".into(),
-                path: "C:/bin/claude.exe".into(),
-            }],
-            ..Default::default()
-        };
-
-        let (effects, warnings, _) = state.apply_revalidation_delta(gens, delta);
-        assert!(effects.changed);
-        assert!(effects.appearance_changed);
-        assert!(effects.inputs_changed);
-        assert!(effects.clis_changed);
-        assert!(warnings.is_empty());
-        assert_eq!(state.lang, Lang::En);
-        assert!(state.prefs.start_with_windows);
-        assert_eq!(state.clis.len(), 1);
-        // User's concurrent rule edit was NOT clobbered by stale revalidation.
-        assert_eq!(state.rules.len(), 1);
-        assert_eq!(state.rules[0].id, "user-rule");
-    }
-
-    #[test]
-    fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
-        use promptlens_core::error::{ErrorCode, LlmError};
-        use promptlens_core::pipeline::EnhanceError;
-
-        let mut state = AppState::new();
-        assert!(!state.mini_review_pending);
-
-        // Cancelled enhancement does not block auto-hide.
-        state.enhance_gen = 1;
-        state.phase = Phase::Calling;
-        let cancelled = RunOutcome {
-            result: Err(EnhanceError {
-                error: LlmError::new(ErrorCode::Cancelled, "cancelled"),
-                attempts: Vec::new(),
-            }),
-            labels: HashMap::new(),
-            prompt_secrets: 0,
-            sent_prompt: "orig".into(),
-            redactions: Vec::new(),
-            redacted_files: Vec::new(),
-            telemetry: None,
-            dropped_attachments: Vec::new(),
-        };
-        assert!(
-            state
-                .apply_enhance_outcome(
-                    1,
-                    &cancelled,
-                    &ContextBlock::default(),
-                    "orig".into(),
-                    QuickSel::Auto,
-                    Lang::En,
-                )
-                .is_none()
-        );
-        assert_eq!(state.phase, Phase::Cancelled);
-        assert!(!state.mini_review_pending);
-
-        // Successful enhancement marks review pending.
-        state.enhance_gen = 2;
-        state.phase = Phase::Calling;
-        let ok = RunOutcome {
-            result: Ok(EnhanceOutput {
-                text: "Improved prompt".into(),
-                truncated: false,
-                profile_id: Some("p1".into()),
-                model: Some("sonnet".into()),
-                bypassed: false,
-                attempts: Vec::new(),
-                ms: 120,
-            }),
-            labels: HashMap::from([("p1".into(), "Claude".into())]),
-            prompt_secrets: 0,
-            sent_prompt: "orig".into(),
-            redactions: Vec::new(),
-            redacted_files: Vec::new(),
-            telemetry: None,
-            dropped_attachments: Vec::new(),
-        };
-        assert!(
-            state
-                .apply_enhance_outcome(
-                    2,
-                    &ok,
-                    &ContextBlock::default(),
-                    "orig".into(),
-                    QuickSel::Auto,
-                    Lang::En,
-                )
-                .is_some()
-        );
-        assert_eq!(state.phase, Phase::Done);
-        assert!(state.mini_review_pending);
-
-        // Join error transitions to Failed and marks review pending; dismissing clears it.
-        state.mini_review_pending = false;
-        state.enhance_gen = 3;
-        state.phase = Phase::Calling;
-        assert!(state.apply_join_error_for_gen(3, "task panicked".into()));
-        assert!(matches!(state.phase, Phase::Failed { .. }));
-        assert!(state.mini_review_pending);
-        assert!(state.dismiss_error_state());
-        assert!(!state.mini_review_pending);
-    }
-
-    #[test]
-    fn active_context_count_excludes_unchecked_items() {
-        use promptlens_core::context::Item;
-
-        let block = ContextBlock {
-            items: vec![
-                Item::new("git:diff", "git", "Diff", "diff".into()),
-                Item::new("file:a", "file", "a.rs", "fn a() {}".into()),
-            ],
-            ..Default::default()
-        };
-        let mut state = AppState::new();
-        state.apply_block(&block);
-        assert_eq!(state.active_context_count(), 2);
-        state.excluded.insert("git:diff".into());
-        assert_eq!(state.active_context_count(), 1);
-        state.excluded.insert("file:a".into());
-        assert_eq!(state.active_context_count(), 0);
-    }
-
-    #[test]
-    fn capture_snapshot_and_apply_snapshot_fields_round_trip_mutations() {
-        let mut state = AppState::new();
-        state.settings.ui_language = "en".into();
-        state.settings.context_level = "deep".into();
-        state.prefs.theme = "light".into();
-        state.prefs.last_project = Some("C:/Work/Demo".into());
-        state.projects = vec![Project {
-            key: "c:/work/demo".into(),
-            name: "Demo".into(),
-            path: "C:/Work/Demo".into(),
-            pinned: true,
-            last_used_ms: 42,
-        }];
-        state.profiles = vec![Profile::from_preset("p1", "claude-code")];
-        state.rules = vec![Rule {
-            id: "r1".into(),
-            text: "Always add tests".into(),
-            scope: String::new(),
-            enabled: true,
-        }];
-        state.structures = vec![Structure {
-            id: "custom-1".into(),
-            label: "Custom".into(),
-            sections: vec!["Goal".into()],
-        }];
-        state
-            .quick_lib
-            .prompts
-            .push(QuickPrompt::new("q1", "Fix", "Fix bug", 1));
-        state.history_count = 17;
-
-        let captured = state.capture_snapshot();
-        assert!(
-            captured.warnings.is_empty(),
-            "captured snapshot must not carry stale startup warnings"
-        );
-
-        let mut restored = AppState::new();
-        let warnings = restored.apply_snapshot_fields(captured);
-        assert!(warnings.is_empty());
-        assert_eq!(restored.lang, Lang::En);
-        assert_eq!(restored.theme, ThemePref::Light);
-        assert_eq!(restored.level, Level::Deep);
-        assert_eq!(
-            restored.project.as_ref().map(|p| p.path.as_str()),
-            Some("C:/Work/Demo")
-        );
-        assert_eq!(restored.projects.len(), 1);
-        assert_eq!(restored.profiles.len(), 1);
-        assert_eq!(restored.rules.len(), 1);
-        assert_eq!(restored.structures.len(), 1);
-        assert_eq!(restored.quick_lib.prompts.len(), 1);
-        assert_eq!(restored.history_count, 17);
-    }
-
-    #[test]
-    fn apply_snapshot_fields_preserves_session_hydrated_fields() {
-        let mut state = AppState::new();
-        state.settings.context_level = "basic".into();
-        let snap = state.capture_snapshot();
-
-        let mut restored = AppState::new();
-        restored.session_hydrated = true;
-        restored.level = Level::Max;
-        restored.quick = QuickSel::Style(Style::Review);
-        restored.apply_snapshot_fields(snap);
-
-        assert_eq!(restored.level, Level::Max);
-        assert_eq!(restored.quick, QuickSel::Style(Style::Review));
-    }
-
-    #[test]
     fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_files() {
         const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
 
@@ -8536,51 +8082,6 @@ mod tests {
         state.apply_block(&refreshed);
         assert!(!state.context.iter().any(|c| c.id == "git:diff"));
     }
-}
-
-fn ingest_attachment_paths(
-    storage: &Storage,
-    paths: &[PathBuf],
-    existing_images: usize,
-) -> Result<Vec<SavedAttachment>, AttachmentError> {
-    let store = AttachmentStore::new(storage);
-    let mut files = Vec::new();
-    for path in paths {
-        if !path.is_file() {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
-        let bytes = read_attachment_file(path)?;
-        files.push((name, bytes));
-    }
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let refs: Vec<(&str, &[u8])> = files
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    store.save_all_with_existing_images(&refs, existing_images)
-}
-
-fn ingest_attachment_bytes(
-    storage: &Storage,
-    name: &str,
-    bytes: &[u8],
-    existing_images: usize,
-) -> Result<Vec<SavedAttachment>, AttachmentError> {
-    AttachmentStore::new(storage)
-        .save_with_existing_images(name, bytes, existing_images)
-        .map(|a| vec![a])
-}
-
-fn remove_rejected_attachments(storage: &Storage, rejected: &[SavedAttachment]) {
-    let store = AttachmentStore::new(storage);
-    for item in rejected {
-        store.remove(item);
-    }
 
     #[test]
     fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
@@ -8985,6 +8486,51 @@ fn remove_rejected_attachments(storage: &Storage, rejected: &[SavedAttachment]) 
 
         state.profiles[0].enabled = true;
         assert!(state.primary_model_line(Lang::En).is_some());
+    }
+}
+
+fn ingest_attachment_paths(
+    storage: &Storage,
+    paths: &[PathBuf],
+    existing_images: usize,
+) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    let store = AttachmentStore::new(storage);
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
+        let bytes = read_attachment_file(path)?;
+        files.push((name, bytes));
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    store.save_all_with_existing_images(&refs, existing_images)
+}
+
+fn ingest_attachment_bytes(
+    storage: &Storage,
+    name: &str,
+    bytes: &[u8],
+    existing_images: usize,
+) -> Result<Vec<SavedAttachment>, AttachmentError> {
+    AttachmentStore::new(storage)
+        .save_with_existing_images(name, bytes, existing_images)
+        .map(|a| vec![a])
+}
+
+fn remove_rejected_attachments(storage: &Storage, rejected: &[SavedAttachment]) {
+    let store = AttachmentStore::new(storage);
+    for item in rejected {
+        store.remove(item);
     }
 }
 

@@ -1631,7 +1631,12 @@ pub fn result_header(
 }
 
 /// Corpo rolável do cartão de resultado (markdown ou editor de rascunho) + dica de rolagem.
-pub fn result_body_card(this: &PromptLens, ui: &Ui, s: &AppState) -> AnyElement {
+pub fn result_body_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let Some(result) = &s.result else {
         return div().into_any_element();
@@ -1748,7 +1753,7 @@ pub fn result_card(
         .min_w_0()
         .gap(px(8.))
         .child(result_header(this, ui, s, false, cx))
-        .child(result_body_card(this, ui, s))
+        .child(result_body_card(this, ui, s, cx))
         .into_any_element()
 }
 
@@ -3906,10 +3911,6 @@ fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
     !filter.trim().is_empty() && entries_empty
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure helper computes popover focus order from filter inputs without needing PromptLens"
-)]
 fn popover_focus_items(
     pop: Pop,
     ui: &Ui,

@@ -228,7 +228,7 @@ fn result_body(
     let content: AnyElement = if this.comparing {
         crate::views::improve::comparison::panel(this, ui, s, pane_w, cx)
     } else {
-        result_body_card(this, ui, s)
+        result_body_card(this, ui, s, cx)
     };
     div()
         .flex()
