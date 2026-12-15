@@ -36,7 +36,8 @@ use promptlens_core::fallback::{
 };
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{
-    KeySource, PRESETS, Profile, detect_present_env_vars, secret_key_name,
+    KeySource, PRESETS, Profile, ProviderKind, detect_present_env_vars, preset_or_custom,
+    secret_key_name,
 };
 use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
@@ -353,6 +354,7 @@ impl Phase {
 pub enum Conn {
     Testing,
     Ok(u64),
+    OnlineModelsDisabled,
     AuthRequired(String),
     Failed(String),
 }
@@ -727,6 +729,35 @@ pub struct ProviderDraftSnapshot {
     pub effort: Option<String>,
 }
 
+/// Chave normalizada `(preset_id, base_url)` para cache em memória do catálogo de modelos.
+pub fn model_catalog_cache_key(preset: &str, base_url: &str) -> (String, String) {
+    let raw = if base_url.trim().is_empty() {
+        preset_or_custom(preset).base_url
+    } else {
+        base_url.trim()
+    };
+    let trimmed = raw.trim().trim_end_matches('/');
+    let normalized = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if let Some((host, path)) = rest.split_once('/') {
+            format!(
+                "{}://{}/{}",
+                scheme.to_ascii_lowercase(),
+                host.to_ascii_lowercase(),
+                path.trim_end_matches('/')
+            )
+        } else {
+            format!(
+                "{}://{}",
+                scheme.to_ascii_lowercase(),
+                rest.to_ascii_lowercase()
+            )
+        }
+    } else {
+        trimmed.to_string()
+    };
+    (preset.to_string(), normalized)
+}
+
 /// Rascunho do modal "Adicionar Provedor de IA" (os campos de texto vivem nas views).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderDraft {
@@ -736,6 +767,7 @@ pub struct ProviderDraft {
     pub effort: Option<String>,
     pub conn: Option<Conn>,
     pub models: Vec<ModelInfo>,
+    pub model_highlight: usize,
     /// Chaves i18n da validação inline do modal (`None` = campo sem erro).
     pub url_error: Option<&'static str>,
     pub key_error: Option<&'static str>,
@@ -876,6 +908,8 @@ pub struct AppState {
     project_filters_gen: u64,
 
     pub conn: HashMap<String, Conn>,
+    /// Cache em memória (apenas na sessão atual) de catálogos de modelos por `(preset, base_url)`.
+    pub model_catalog_cache: HashMap<(String, String), Vec<ModelInfo>>,
     pub draft: Option<ProviderDraft>,
     draft_test_cancel: Option<CancellationToken>,
     draft_test_gen: u64,
@@ -1138,6 +1172,7 @@ impl AppState {
             prefs_gen: 0,
             project_filters_gen: 0,
             conn: HashMap::new(),
+            model_catalog_cache: HashMap::new(),
             draft: None,
             draft_test_cancel: None,
             draft_test_gen: 0,
@@ -5911,7 +5946,11 @@ impl AppState {
             generation
         };
         let allow_env = self.settings.allow_env_keys;
+        let online_models = self.prefs.online_models;
         let lang = self.lang;
+        let cache_preset = profile.preset.clone();
+        let cache_base_url = profile.base_url.clone();
+        let is_cli_profile = profile.provider == ProviderKind::Cli;
         cx.notify();
         let cancel_for_task = cancel.clone();
         cx.spawn(async move |this, cx| {
@@ -5921,6 +5960,7 @@ impl AppState {
                 key,
                 allow_env,
                 allow_saved_secret,
+                online_models,
                 cancel_for_task,
             ));
             let outcome = handle.await;
@@ -5941,18 +5981,31 @@ impl AppState {
                     state.profile_test_cancels.remove(&id);
                 }
                 let conn = match &outcome {
-                    Ok(Ok((ms, _))) => Conn::Ok(*ms),
+                    Ok(Ok(res)) if res.online_models_skipped => Conn::OnlineModelsDisabled,
+                    Ok(Ok(res)) => Conn::Ok(res.ms),
                     Ok(Err(e)) if e.message == "error.cli_sign_in" => {
                         Conn::AuthRequired(promptlens_core::i18n::error_text(lang, e))
                     }
                     Ok(Err(e)) => Conn::Failed(promptlens_core::i18n::error_text(lang, e)),
                     Err(e) => Conn::Failed(e.to_string()),
                 };
+                if let Ok(Ok(res)) = &outcome
+                    && !res.online_models_skipped
+                    && !is_cli_profile
+                    && !res.models.is_empty()
+                {
+                    state.cache_models(&cache_preset, &cache_base_url, res.models.clone());
+                }
                 if for_draft {
                     if let Some(d) = &mut state.draft {
                         d.conn = Some(conn.clone());
-                        if let Ok(Ok((_, models))) = &outcome {
-                            d.models = models.iter().take(8).cloned().collect();
+                        if let Ok(Ok(res)) = &outcome {
+                            if res.online_models_skipped {
+                                d.models.clear();
+                            } else {
+                                d.models = res.models.clone();
+                            }
+                            d.model_highlight = 0;
                         }
                         if d.editing.is_some() {
                             state.conn.insert(id, conn);
@@ -5965,6 +6018,20 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    pub fn cached_models(&self, preset: &str, base_url: &str) -> Vec<ModelInfo> {
+        self.model_catalog_cache
+            .get(&model_catalog_cache_key(preset, base_url))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn cache_models(&mut self, preset: &str, base_url: &str, models: Vec<ModelInfo>) {
+        if !models.is_empty() {
+            self.model_catalog_cache
+                .insert(model_catalog_cache_key(preset, base_url), models);
+        }
     }
 
     pub fn average_ms(&self, profile_id: &str) -> Option<u64> {
@@ -7192,6 +7259,7 @@ mod tests {
             effort: initial.effort.clone(),
             conn: None,
             models: Vec::new(),
+            model_highlight: 0,
             url_error: None,
             key_error: None,
             model_error: None,
@@ -9582,4 +9650,35 @@ fn move_rule_swaps_across_interleaved_project_scopes_and_respects_boundaries() {
         .map(|r| r.id.as_str())
         .collect();
     assert_eq!(global_ids, ["g2", "g1"]);
+}
+
+#[test]
+fn model_catalog_cache_normalizes_base_url_and_reuses_full_list() {
+    assert_eq!(
+        model_catalog_cache_key("openai", ""),
+        model_catalog_cache_key("openai", "  HTTPS://API.OPENAI.COM/v1/  ")
+    );
+    assert_eq!(
+        model_catalog_cache_key("custom", "http://127.0.0.1:11434/v1///"),
+        (
+            "custom".to_string(),
+            "http://127.0.0.1:11434/v1".to_string()
+        )
+    );
+
+    let mut state = AppState::new();
+    let models: Vec<ModelInfo> = (1..=25)
+        .map(|i| ModelInfo {
+            id: format!("gpt-4.{i}"),
+            name: format!("GPT 4.{i}"),
+        })
+        .collect();
+    state.cache_models("openai", "https://api.openai.com/v1/", models.clone());
+
+    assert_eq!(state.cached_models("openai", ""), models);
+    assert_eq!(
+        state.cached_models("openai", "https://api.openai.com/v1"),
+        models
+    );
+    assert!(state.cached_models("openrouter", "").is_empty());
 }
