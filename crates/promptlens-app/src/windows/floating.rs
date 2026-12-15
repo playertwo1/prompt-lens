@@ -199,7 +199,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 fn result_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let banners: Vec<AnyElement> = [
         paste_recovery_banner(this, ui, s, cx),
-        truncation_banner(ui, s),
+        truncation_banner(this, ui, s, cx),
         dropped_attachments_banner(this, ui, s, cx),
         secrets_banner(this, ui, s, cx),
         fallback_log(ui, s),
