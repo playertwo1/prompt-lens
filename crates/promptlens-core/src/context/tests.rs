@@ -2130,7 +2130,6 @@ fn bench_high_df_pruning_2000_files() {
     );
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     // Cold run builds TrigramIndex and ContentCache.
     let c0 = Instant::now();
@@ -3756,7 +3755,6 @@ fn high_df_target_is_pruned_with_bounded_disk_reads() {
     );
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let caches = RelevantCaches {
@@ -3825,7 +3823,6 @@ fn high_df_probing_preserves_hot_content_cache_entries() {
     let mut req = request(&d.0, "inspect common_evict_probe", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let small_cache = Arc::new(Mutex::new(ContentCache::with_max_bytes(4096)));
@@ -3910,7 +3907,6 @@ fn trigram_false_positives_do_not_drop_rare_keyword() {
     let mut req = request(&d.0, "fix zxqk_rare_pair", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let caches = RelevantCaches {
@@ -3981,7 +3977,6 @@ fn overflow_paths_remain_searchable_per_target() {
     let mut req = request(&d.0, "fix overflow_unique_marker", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let caches = RelevantCaches {
@@ -4027,7 +4022,6 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     let mut req = request(&d.0, "fix cancel_high_df_marker", Level::Deep);
     req.options.allow_git = false;
     req.options.mask_secrets = false;
-    req.options.allow_personal_skills = false;
 
     let st = build_static_for_test(&d.0, &req.options, &ok);
     let caches = RelevantCaches {
