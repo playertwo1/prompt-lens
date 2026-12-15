@@ -9,7 +9,7 @@ use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
     AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
-    WindowControlArea, canvas, div, point, prelude::*, px,
+    WindowControlArea, canvas, div, list, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -1594,32 +1594,78 @@ pub fn progress_view(
                 )
             });
 
-        let content: AnyElement = if stream.text.is_empty() {
+        let scroll_body: AnyElement = if stream.text.is_empty() {
+            this.sync_stream_list(s.enhance_gen(), 0, 0);
             div()
-                .flex()
+                .id("stream-scroll")
                 .flex_1()
-                .items_center()
-                .gap(px(8.))
-                .py(px(12.))
-                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .min_h_0()
+                .overflow_y_scroll()
                 .child(
-                    ui.body_sm(ui.l.t("ui.waiting_first_token"))
-                        .text_color(p.text2()),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(12.))
+                        .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                        .child(
+                            ui.body_sm(ui.l.t("ui.waiting_first_token"))
+                                .text_color(p.text2()),
+                        ),
                 )
                 .into_any_element()
         } else {
-            let parsed = this.cached_markdown(&stream.text);
-            let cursor_color = if stream.truncated {
-                p.warning()
-            } else {
-                p.primary()
+            let block_count = {
+                let parsed = this.cached_markdown(&stream.text);
+                parsed.blocks.len()
             };
+            this.sync_stream_list(s.enhance_gen(), block_count, stream.text.len());
+            let view = cx.entity().downgrade();
+            let fonts = ui.fonts.clone();
             div()
+                .id("stream-scroll")
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(markdown::render_parsed(p, &ui.fonts, &parsed))
-                .child(div().w(px(2.)).h(px(15.)).bg(cursor_color))
+                .child(
+                    list(this.stream_list.clone(), move |ix, _window, cx| {
+                        let Some(view) = view.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        let this = view.read(cx);
+                        let s = this.st.read(cx);
+                        let Some(stream) = &s.stream else {
+                            return div().into_any_element();
+                        };
+                        let parsed = this.cached_markdown(&stream.text);
+                        if let Some(block) = parsed.blocks.get(ix) {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pb(px(4.))
+                                .child(markdown::render_block(p, &fonts, ix, block))
+                                .into_any_element()
+                        } else if ix == parsed.blocks.len() {
+                            let cursor_color = if stream.truncated {
+                                p.warning()
+                            } else {
+                                p.primary()
+                            };
+                            div()
+                                .w(px(2.))
+                                .h(px(15.))
+                                .bg(cursor_color)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    })
+                    .flex_1()
+                    .w_full()
+                    .min_h_0(),
+                )
                 .into_any_element()
         };
 
@@ -1639,15 +1685,7 @@ pub fn progress_view(
             .bg(p.card())
             .p(px(14.))
             .child(head)
-            .child(
-                div()
-                    .id("stream-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&this.stream_scroll)
-                    .child(content),
-            )
+            .child(scroll_body)
             .when(show_jump_to_latest, |d| {
                 d.child(
                     div()
@@ -4001,12 +4039,7 @@ mod tests {
         );
 
         assert_eq!(
-            popover_focus_items(
-                Pop::PinFile,
-                &ui,
-                &s,
-                "", "custom/*.md", &[], ""
-            ),
+            popover_focus_items(Pop::PinFile, &ui, &s, "", "custom/*.md", &[], ""),
             vec![
                 PopoverFocusItem::PinFileQuery,
                 PopoverFocusItem::Key("pop-unpin:0".into()),
