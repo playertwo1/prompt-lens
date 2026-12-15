@@ -444,20 +444,32 @@ pub fn quick_pills(
 }
 
 /// Botão compacto para abrir o popover de busca de Quick Prompts (`Ctrl+K`).
-pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
+pub fn quick_prompts_trigger(
+    this: &PromptLens,
+    ui: &Ui,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let open = this.pop == Some(Pop::QuickPrompts);
-    div()
-        .id("floating-quick-prompts-trigger")
+    let id = if compact {
+        "mini-quick-prompts"
+    } else {
+        "floating-quick-prompts-trigger"
+    };
+    let (gap, pad_x, pad_y) = if compact { (4., 6., 2.) } else { (6., 8., 3.) };
+    let trigger = div()
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .py(px(3.))
+        .gap(px(gap))
+        .px(px(pad_x))
+        .py(px(pad_y))
         .rounded(px(RADIUS_SM))
         .border_1()
         .cursor_pointer()
+        .when(compact, |d| d.text_size(px(TEXT_MICRO)))
         .when(open, |d| {
             d.border_color(p.primary())
                 .bg(p.primary_tint())
@@ -473,13 +485,29 @@ pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens
                         .text_color(p.primary())
                 })
         })
-        .focusable_ring(this.focus.get("floating-quick-prompts-trigger", cx), p)
-        .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
-            p.primary()
-        } else {
-            p.text()
-        }))
-        .child(ui.kbd("Ctrl+K"))
+        .focusable_ring(this.focus.get(id, cx), p);
+    let trigger = if compact {
+        let tip = ui.l.t("ui.quick_open_picker");
+        trigger
+            .child("✦")
+            .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
+                p.primary()
+            } else {
+                p.text2()
+            }))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+    } else {
+        trigger
+            .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
+                p.primary()
+            } else {
+                p.text()
+            }))
+            .child(ui.kbd("Ctrl+K"))
+    };
+    trigger
         .on_activate(cx, |this, window, cx| {
             this.open_pop(Pop::QuickPrompts, window, cx)
         })
@@ -2532,7 +2560,7 @@ pub fn projects_popover(
     panel.into_any_element()
 }
 
-fn quick_preview_line(text: &str, max: usize) -> String {
+pub(crate) fn quick_preview_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())
@@ -3230,6 +3258,7 @@ pub fn menu_popover(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PopoverFocusItem {
     ProjectFilter,
+    PinFileQuery,
     QuickSearch,
     Key(String),
 }
@@ -3238,11 +3267,16 @@ fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
     !filter.trim().is_empty() && entries_empty
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure helper computes popover focus order from filter inputs without needing PromptLens"
+)]
 fn popover_focus_items(
     pop: Pop,
     ui: &Ui,
     s: &AppState,
     project_filter: &str,
+    pin_file_query: &str,
     quick_search: &str,
     quick_pop_scope: QuickScopeFilter,
     style_query: &str,
@@ -3262,6 +3296,19 @@ fn popover_focus_items(
             }
             items.push(PopoverFocusItem::Key("pop-proj-none".into()));
             items.push(PopoverFocusItem::Key("pop-proj-add".into()));
+            items
+        }
+        Pop::PinFile => {
+            let pinned_count = s.active_project_filters().always_include.len();
+            let entry_count = pin_file_entries(s, pin_file_query).len();
+            let mut items = Vec::with_capacity(1 + pinned_count + entry_count);
+            items.push(PopoverFocusItem::PinFileQuery);
+            for i in 0..pinned_count {
+                items.push(PopoverFocusItem::Key(format!("pop-unpin:{i}")));
+            }
+            for i in 0..entry_count {
+                items.push(PopoverFocusItem::Key(format!("pop-pin-file:{i}")));
+            }
             items
         }
         Pop::QuickPrompts => {
@@ -3315,10 +3362,17 @@ pub fn pin_file_popover(
     s: &AppState,
     width: f32,
     max_height: f32,
+    window: &Window,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let query = this.inp.pin_file_query.read(cx).value().to_string();
+    let query_focused = this
+        .inp
+        .pin_file_query
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
     let trimmed = query.trim().replace('\\', "/");
     let entries = pin_file_entries(s, &query);
     let pinned_patterns = s.active_project_filters().always_include;
@@ -3335,8 +3389,9 @@ pub fn pin_file_popover(
         .child(
             div().flex_none().px(px(10.)).py(px(8.)).child(
                 ui.field_frame()
-                    .border_color(p.primary())
-                    .shadow(focus_ring(p))
+                    .when(query_focused, |d| {
+                        d.border_color(p.primary()).shadow(focus_ring(p))
+                    })
                     .child(
                         gpui_component::input::Input::new(&this.inp.pin_file_query)
                             .appearance(false)
@@ -3688,7 +3743,15 @@ pub fn overlay(
             window,
             cx,
         ),
-        Pop::PinFile => pin_file_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::PinFile => pin_file_popover(
+            this,
+            ui,
+            s,
+            placement.width,
+            placement.max_height,
+            window,
+            cx,
+        ),
         Pop::QuickPrompts => quick_prompts_popover(
             this,
             ui,
@@ -3713,12 +3776,14 @@ pub fn overlay(
         ),
     };
     let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
+    let pin_file_query_text = this.inp.pin_file_query.read(cx).value().to_string();
     let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
     let tab_order: Vec<FocusHandle> = popover_focus_items(
         pop,
         ui,
         s,
         &project_filter_text,
+        &pin_file_query_text,
         &quick_search_text,
         this.quick_pop_scope,
         &this.style_query,
@@ -3726,6 +3791,7 @@ pub fn overlay(
     .into_iter()
     .map(|item| match item {
         PopoverFocusItem::ProjectFilter => this.inp.project_filter.read(cx).focus_handle(cx),
+        PopoverFocusItem::PinFileQuery => this.inp.pin_file_query.read(cx).focus_handle(cx),
         PopoverFocusItem::QuickSearch => this.inp.quick_search.read(cx).focus_handle(cx),
         PopoverFocusItem::Key(key) => this.focus.get(key, cx),
     })
@@ -3859,7 +3925,16 @@ mod tests {
         ];
 
         assert_eq!(
-            popover_focus_items(Pop::Projects, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(
+                Pop::Projects,
+                &ui,
+                &s,
+                "",
+                "",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj:pin-1".into()),
@@ -3878,6 +3953,7 @@ mod tests {
                 &s,
                 "no-such-project",
                 "",
+                "",
                 QuickScopeFilter::All,
                 ""
             ),
@@ -3885,6 +3961,57 @@ mod tests {
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj-none".into()),
                 PopoverFocusItem::Key("pop-proj-add".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn pin_file_popover_focus_order_includes_search_unpin_chips_and_rows() {
+        let ui = test_ui();
+        let mut s = AppState::new();
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            vec![PopoverFocusItem::PinFileQuery]
+        );
+
+        s.project = Some(make_project("proj-1", "prompt-lens", false));
+        s.project_filters.insert(
+            "proj-1".into(),
+            promptlens_core::storage::ProjectFilters {
+                always_include: vec!["Cargo.toml".into(), "src/*.rs".into()],
+                ..Default::default()
+            },
+        );
+        s.project_files = vec!["Cargo.toml".into(), "src/main.rs".into()];
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+                PopoverFocusItem::Key("pop-pin-file:0".into()),
+                PopoverFocusItem::Key("pop-pin-file:1".into()),
+            ]
+        );
+
+        assert_eq!(
+            popover_focus_items(
+                Pop::PinFile,
+                &ui,
+                &s,
+                "",
+                "custom/*.md",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+                PopoverFocusItem::Key("pop-pin-file:0".into()),
             ]
         );
     }
@@ -3909,19 +4036,19 @@ mod tests {
         s.history_models = vec!["claude-sonnet".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::Level, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Level, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
             (0..5)
                 .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Skills, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Skills, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
             (0..skill_entries(&ui, &s).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Cli, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Cli, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
             vec![
                 PopoverFocusItem::Key("pop-cli:0".into()),
                 PopoverFocusItem::Key("pop-cli:1".into()),
@@ -3929,7 +4056,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Model, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Model, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
             s.profiles
                 .iter()
                 .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
@@ -3943,6 +4070,7 @@ mod tests {
                 Pop::QuickPrompts,
                 &ui,
                 &s,
+                "",
                 "",
                 "zzz-no-match",
                 QuickScopeFilter::All,
@@ -3962,13 +4090,14 @@ mod tests {
                 &s,
                 "",
                 "",
+                "",
                 QuickScopeFilter::All,
                 "zzz-no-match"
             ),
             Vec::<PopoverFocusItem>::new()
         );
         assert_eq!(
-            popover_focus_items(Pop::Output, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Output, &ui, &s, "", "", "", QuickScopeFilter::All, ""),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
@@ -3976,7 +4105,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Structure, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(
+                Pop::Structure,
+                &ui,
+                &s,
+                "",
+                "",
+                "",
+                QuickScopeFilter::All,
+                ""
+            ),
             (0..menu_items(&ui, &s, Pop::Structure).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
                 .collect::<Vec<_>>()
@@ -3986,6 +4124,7 @@ mod tests {
                 Pop::HistoryProject,
                 &ui,
                 &s,
+                "",
                 "",
                 "",
                 QuickScopeFilter::All,
@@ -4001,6 +4140,7 @@ mod tests {
                 Pop::HistoryModel,
                 &ui,
                 &s,
+                "",
                 "",
                 "",
                 QuickScopeFilter::All,
