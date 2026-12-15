@@ -354,6 +354,242 @@ fn fold_text(text: &str) -> String {
     out
 }
 
+/// Índice pré-normalizado de pastas e snippets para evitar recomputar [`fold_text`]
+/// a cada frame ou tecla digitada na busca de Quick Prompts.
+#[derive(Debug, Clone, Default)]
+pub struct QuickSearchIndex {
+    folders: Vec<IndexedFolder>,
+    prompts: Vec<IndexedPrompt>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedFolder {
+    id: String,
+    name_folded: String,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedPrompt {
+    id: String,
+    title_folded: String,
+    text_folded: String,
+}
+
+impl QuickSearchIndex {
+    /// Constrói o índice pré-normalizado a partir da biblioteca atual.
+    pub fn new(lib: &QuickLibrary) -> Self {
+        let folders = lib
+            .folders
+            .iter()
+            .map(|f| IndexedFolder {
+                id: f.id.clone(),
+                name_folded: fold_text(&f.name),
+            })
+            .collect();
+        let prompts = lib
+            .prompts
+            .iter()
+            .map(|p| IndexedPrompt {
+                id: p.id.clone(),
+                title_folded: fold_text(&p.title),
+                text_folded: fold_text(&p.text),
+            })
+            .collect();
+        Self { folders, prompts }
+    }
+
+    fn matches_library(&self, lib: &QuickLibrary) -> bool {
+        self.prompts.len() == lib.prompts.len()
+            && self.folders.len() == lib.folders.len()
+            && self
+                .prompts
+                .iter()
+                .zip(&lib.prompts)
+                .all(|(indexed, prompt)| indexed.id == prompt.id)
+            && self
+                .folders
+                .iter()
+                .zip(&lib.folders)
+                .all(|(indexed, folder)| indexed.id == folder.id)
+    }
+
+    /// Executa a busca de Quick Prompts usando textos pré-normalizados, com a mesma
+    /// semântica de ranqueamento e desempate de [`search_quick_prompts`].
+    ///
+    /// Se o índice estiver dessincronizado com `lib` (por exemplo, mutação direta em testes),
+    /// recua automaticamente para [`search_quick_prompts`].
+    pub fn search<'a>(
+        &self,
+        lib: &'a QuickLibrary,
+        project_key: Option<&str>,
+        scope: QuickScopeFilter,
+        query: &str,
+    ) -> Vec<QuickPromptMatch<'a>> {
+        if !self.matches_library(lib) {
+            return search_quick_prompts(lib, project_key, scope, query);
+        }
+
+        let query_folded = fold_text(query);
+        let terms: Vec<&str> = query_folded.split_whitespace().collect();
+        if terms.is_empty() {
+            return search_empty_query(lib, project_key, scope);
+        }
+
+        let folder_map: HashMap<&str, (&str, &str)> = lib
+            .folders
+            .iter()
+            .zip(&self.folders)
+            .filter(|(f, _)| f.scope.applies_to(project_key))
+            .map(|(f, idx)| (f.id.as_str(), (f.name.as_str(), idx.name_folded.as_str())))
+            .collect();
+
+        let normalized_query = terms.join(" ");
+
+        let mut matches: Vec<QuickPromptMatch<'a>> = lib
+            .prompts
+            .iter()
+            .zip(&self.prompts)
+            .filter(|(p, _)| p.scope.applies_to(project_key) && scope.matches(&p.scope))
+            .filter_map(|(prompt, indexed)| {
+                let folder_info = prompt
+                    .folder_id
+                    .as_deref()
+                    .and_then(|id| folder_map.get(id));
+                let folder_name = folder_info.map(|(name, _)| *name);
+                let folder_folded = folder_info.map_or("", |(_, folded)| *folded);
+
+                let mut score = 0i32;
+                for term in &terms {
+                    let mut term_score = score_term_in_title(&indexed.title_folded, term);
+                    if term_score == 0 {
+                        term_score = score_term_in_folder(folder_folded, term);
+                    }
+                    if term_score == 0 && indexed.text_folded.contains(term) {
+                        term_score = 20;
+                    }
+                    if term_score == 0 {
+                        return None;
+                    }
+                    score += term_score;
+                }
+
+                score += title_phrase_bonus(&indexed.title_folded, &normalized_query)
+                    + project_boost(prompt)
+                    + slot_boost(prompt);
+
+                Some(QuickPromptMatch {
+                    prompt,
+                    folder_name,
+                    score,
+                })
+            })
+            .collect();
+
+        sort_matches(&mut matches);
+        matches
+    }
+}
+
+fn project_boost(prompt: &QuickPrompt) -> i32 {
+    if !prompt.scope.is_global() { 45 } else { 0 }
+}
+
+fn slot_boost(prompt: &QuickPrompt) -> i32 {
+    prompt
+        .pin_slot
+        .map_or(0, |s| 30 + (SLOT_COUNT as i32 + 1 - i32::from(s)))
+}
+
+fn score_term_in_title(title_folded: &str, term: &str) -> i32 {
+    if title_folded.starts_with(term) {
+        120
+    } else if title_folded.split_whitespace().any(|w| w.starts_with(term)) {
+        100
+    } else if title_folded.contains(term) {
+        80
+    } else {
+        0
+    }
+}
+
+fn score_term_in_folder(folder_folded: &str, term: &str) -> i32 {
+    if folder_folded.is_empty() {
+        0
+    } else if folder_folded.starts_with(term) {
+        60
+    } else if folder_folded.contains(term) {
+        40
+    } else {
+        0
+    }
+}
+
+fn title_phrase_bonus(title_folded: &str, normalized_query: &str) -> i32 {
+    if title_folded == normalized_query {
+        500
+    } else if title_folded.starts_with(normalized_query) {
+        350
+    } else if title_folded
+        .split_whitespace()
+        .any(|w| w.starts_with(normalized_query))
+    {
+        220
+    } else {
+        0
+    }
+}
+
+fn sort_matches(matches: &mut [QuickPromptMatch<'_>]) {
+    matches.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| {
+                a.prompt
+                    .pin_slot
+                    .unwrap_or(u8::MAX)
+                    .cmp(&b.prompt.pin_slot.unwrap_or(u8::MAX))
+            })
+            .then_with(|| b.prompt.updated_at.cmp(&a.prompt.updated_at))
+            .then_with(|| a.prompt.id.cmp(&b.prompt.id))
+    });
+}
+
+fn search_empty_query<'a>(
+    lib: &'a QuickLibrary,
+    project_key: Option<&str>,
+    scope: QuickScopeFilter,
+) -> Vec<QuickPromptMatch<'a>> {
+    let folder_names: HashMap<&str, &str> = lib
+        .folders
+        .iter()
+        .filter(|f| f.scope.applies_to(project_key))
+        .map(|f| (f.id.as_str(), f.name.as_str()))
+        .collect();
+
+    let mut matches: Vec<QuickPromptMatch<'a>> = lib
+        .prompts
+        .iter()
+        .filter(|p| p.scope.applies_to(project_key) && scope.matches(&p.scope))
+        .map(|prompt| {
+            let folder_name = prompt
+                .folder_id
+                .as_deref()
+                .and_then(|id| folder_names.get(id).copied());
+            let empty_score = if prompt.pin_slot.is_some() { 200 } else { 0 }
+                + slot_boost(prompt)
+                + if !prompt.scope.is_global() { 100 } else { 0 };
+            QuickPromptMatch {
+                prompt,
+                folder_name,
+                score: empty_score,
+            }
+        })
+        .collect();
+
+    sort_matches(&mut matches);
+    matches
+}
+
 /// Busca pura e local sobre Quick Prompts visíveis no projeto atual.
 ///
 /// Filtra por `scope` (`All`, `Project`, `Global`), casa termos de forma insensível a maiúsculas
@@ -365,6 +601,12 @@ pub fn search_quick_prompts<'a>(
     scope: QuickScopeFilter,
     query: &str,
 ) -> Vec<QuickPromptMatch<'a>> {
+    let query_folded = fold_text(query);
+    let terms: Vec<&str> = query_folded.split_whitespace().collect();
+    if terms.is_empty() {
+        return search_empty_query(lib, project_key, scope);
+    }
+
     let folder_map: HashMap<&str, (&str, String)> = lib
         .folders
         .iter()
@@ -372,8 +614,7 @@ pub fn search_quick_prompts<'a>(
         .map(|f| (f.id.as_str(), (f.name.as_str(), fold_text(&f.name))))
         .collect();
 
-    let query_folded = fold_text(query);
-    let terms: Vec<&str> = query_folded.split_whitespace().collect();
+    let normalized_query = terms.join(" ");
 
     let mut matches: Vec<QuickPromptMatch<'a>> = lib
         .prompts
@@ -387,46 +628,20 @@ pub fn search_quick_prompts<'a>(
             let folder_name = folder_info.map(|(name, _)| *name);
             let folder_folded = folder_info.map_or("", |(_, folded)| folded.as_str());
 
-            let project_boost = if !prompt.scope.is_global() { 45 } else { 0 };
-            let slot_boost = prompt
-                .pin_slot
-                .map_or(0, |s| 30 + (SLOT_COUNT as i32 + 1 - i32::from(s)));
-
-            if terms.is_empty() {
-                let empty_score = if prompt.pin_slot.is_some() { 200 } else { 0 }
-                    + slot_boost
-                    + if !prompt.scope.is_global() { 100 } else { 0 };
-                return Some(QuickPromptMatch {
-                    prompt,
-                    folder_name,
-                    score: empty_score,
-                });
-            }
-
             let title_folded = fold_text(&prompt.title);
-            let text_folded = fold_text(&prompt.text);
+            let mut text_folded: Option<String> = None;
 
             let mut score = 0i32;
             for term in &terms {
-                let mut term_score = 0i32;
-                if title_folded.starts_with(term) {
-                    term_score = term_score.max(120);
-                } else if title_folded.split_whitespace().any(|w| w.starts_with(term)) {
-                    term_score = term_score.max(100);
-                } else if title_folded.contains(term) {
-                    term_score = term_score.max(80);
+                let mut term_score = score_term_in_title(&title_folded, term);
+                if term_score == 0 {
+                    term_score = score_term_in_folder(folder_folded, term);
                 }
-
-                if !folder_folded.is_empty() {
-                    if folder_folded.starts_with(term) {
-                        term_score = term_score.max(60);
-                    } else if folder_folded.contains(term) {
-                        term_score = term_score.max(40);
+                if term_score == 0 {
+                    let body = text_folded.get_or_insert_with(|| fold_text(&prompt.text));
+                    if body.contains(term) {
+                        term_score = 20;
                     }
-                }
-
-                if text_folded.contains(term) {
-                    term_score = term_score.max(20);
                 }
 
                 if term_score == 0 {
@@ -435,19 +650,9 @@ pub fn search_quick_prompts<'a>(
                 score += term_score;
             }
 
-            let normalized_query = terms.join(" ");
-            if title_folded == normalized_query {
-                score += 500;
-            } else if title_folded.starts_with(&normalized_query) {
-                score += 350;
-            } else if title_folded
-                .split_whitespace()
-                .any(|w| w.starts_with(&normalized_query))
-            {
-                score += 220;
-            }
-
-            score += project_boost + slot_boost;
+            score += title_phrase_bonus(&title_folded, &normalized_query)
+                + project_boost(prompt)
+                + slot_boost(prompt);
 
             Some(QuickPromptMatch {
                 prompt,
@@ -457,19 +662,7 @@ pub fn search_quick_prompts<'a>(
         })
         .collect();
 
-    matches.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| {
-                a.prompt
-                    .pin_slot
-                    .unwrap_or(u8::MAX)
-                    .cmp(&b.prompt.pin_slot.unwrap_or(u8::MAX))
-            })
-            .then_with(|| b.prompt.updated_at.cmp(&a.prompt.updated_at))
-            .then_with(|| a.prompt.id.cmp(&b.prompt.id))
-    });
-
+    sort_matches(&mut matches);
     matches
 }
 
@@ -1361,6 +1554,197 @@ mod tests {
             elapsed.as_millis() < 50,
             "search over 500 prompts took {:?}",
             elapsed
+        );
+    }
+
+    #[test]
+    fn quick_search_index_matches_stateless_search_exactly() {
+        let mut f_global = QuickFolder::new("f-global", "Revisão de Código", 10);
+        f_global.scope = QuickScope::Global;
+        let mut f_proj = QuickFolder::new("f-proj", "Migrações SQL", 12);
+        f_proj.scope = QuickScope::project("c:/app");
+        let mut f_other = QuickFolder::new("f-other", "Outro Projeto", 14);
+        f_other.scope = QuickScope::project("c:/other");
+
+        let prompts = vec![
+            QuickPrompt {
+                folder_id: Some("f-global".into()),
+                pin_slot: Some(1),
+                ..QuickPrompt::new(
+                    "p1",
+                    "Ação rápida",
+                    "Verificar exceções e migrações críticas",
+                    100,
+                )
+            },
+            QuickPrompt {
+                folder_id: Some("f-proj".into()),
+                scope: QuickScope::project("c:/app"),
+                pin_slot: Some(2),
+                ..QuickPrompt::new(
+                    "p2",
+                    "Review SQL",
+                    "Revisar índices e plano de execução",
+                    200,
+                )
+            },
+            QuickPrompt {
+                folder_id: Some("f-global".into()),
+                ..QuickPrompt::new(
+                    "p3",
+                    "Revisa\u{0303}o NFD",
+                    "Checar regressões de desempenho",
+                    150,
+                )
+            },
+            QuickPrompt {
+                folder_id: Some("f-proj".into()),
+                scope: QuickScope::project("c:/app"),
+                ..QuickPrompt::new("p4", "Checklist", "Confirmar cobertura de testes", 150)
+            },
+            QuickPrompt {
+                folder_id: Some("f-other".into()),
+                scope: QuickScope::project("c:/other"),
+                ..QuickPrompt::new("p5", "Ação outro", "Não deve aparecer em c:/app", 300)
+            },
+            QuickPrompt::new("p6", "Sem pasta", "Corpo com acento: coração e ação", 150),
+        ];
+
+        let lib = QuickLibrary {
+            folders: vec![f_global, f_proj, f_other],
+            prompts,
+        };
+        let index = QuickSearchIndex::new(&lib);
+
+        let project_keys = [None, Some("c:/app"), Some("c:/other")];
+        let scopes = [
+            QuickScopeFilter::All,
+            QuickScopeFilter::Project,
+            QuickScopeFilter::Global,
+        ];
+        let queries = [
+            "",
+            "   ",
+            "review",
+            "review sql",
+            "ACAO rapida",
+            "aca\u{0303}o",
+            "revisao",
+            "codigo migracoes",
+            "coracao",
+            "migracoes checklist",
+            "zzz-no-match",
+        ];
+
+        for project_key in project_keys {
+            for scope in scopes {
+                for query in queries {
+                    let expected: Vec<(&str, i32, Option<&str>)> =
+                        search_quick_prompts(&lib, project_key, scope, query)
+                            .into_iter()
+                            .map(|m| (m.prompt.id.as_str(), m.score, m.folder_name))
+                            .collect();
+                    let actual: Vec<(&str, i32, Option<&str>)> = index
+                        .search(&lib, project_key, scope, query)
+                        .into_iter()
+                        .map(|m| (m.prompt.id.as_str(), m.score, m.folder_name))
+                        .collect();
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch for project_key={project_key:?}, scope={scope:?}, query={query:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quick_search_index_falls_back_when_library_mutated_directly() {
+        let mut lib = QuickLibrary {
+            folders: vec![QuickFolder::new("f1", "Code Review", 1)],
+            prompts: vec![QuickPrompt {
+                folder_id: Some("f1".into()),
+                ..QuickPrompt::new("p1", "Original", "body one", 1)
+            }],
+        };
+        let index = QuickSearchIndex::new(&lib);
+
+        // Push a new prompt directly without rebuilding the index (length mismatch).
+        lib.prompts
+            .push(QuickPrompt::new("p2", "Fresh Prompt", "needle_added", 2));
+        let hits = index.search(&lib, None, QuickScopeFilter::All, "needle_added");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].prompt.id, "p2");
+
+        // Replace prompt with same length but different ID (ID mismatch).
+        let index_two = QuickSearchIndex::new(&lib);
+        lib.prompts[1] = QuickPrompt::new("p3", "Replaced Prompt", "needle_replaced", 3);
+        let hits = index_two.search(&lib, None, QuickScopeFilter::All, "needle_replaced");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].prompt.id, "p3");
+
+        // Replace folder ID without rebuilding the index (folder ID mismatch).
+        let index_three = QuickSearchIndex::new(&lib);
+        lib.folders[0] = QuickFolder::new("f2", "Security Audit", 4);
+        lib.prompts[0].folder_id = Some("f2".into());
+        let hits = index_three.search(&lib, None, QuickScopeFilter::All, "security");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].prompt.id, "p1");
+        assert_eq!(hits[0].folder_name, Some("Security Audit"));
+    }
+
+    #[test]
+    fn quick_search_index_over_500_max_length_prompts_stays_fast() {
+        let folders: Vec<QuickFolder> = (0..20)
+            .map(|i| QuickFolder::new(format!("f{i}"), format!("Pasta {i}"), i as i64))
+            .collect();
+        let filler = "Texto de revisão com acentuação e código Rust. ".repeat(425);
+        assert!(filler.chars().count() >= MAX_QUICK_TEXT_CHARS - 100);
+        let body: String = filler.chars().take(MAX_QUICK_TEXT_CHARS).collect();
+        let prompts: Vec<QuickPrompt> = (0..MAX_QUICK_PROMPTS)
+            .map(|i| QuickPrompt {
+                folder_id: Some(format!("f{}", i % 20)),
+                scope: if i % 3 == 0 {
+                    QuickScope::project("c:/app")
+                } else {
+                    QuickScope::Global
+                },
+                pin_slot: (i < SLOT_COUNT).then_some((i + 1) as u8),
+                ..QuickPrompt::new(
+                    format!("p{i}"),
+                    format!("Snippet {i} revisão"),
+                    if i == MAX_QUICK_PROMPTS - 1 {
+                        format!("{body} zzz_tail_needle")
+                    } else {
+                        body.clone()
+                    },
+                    i as i64,
+                )
+            })
+            .collect();
+        let lib = QuickLibrary { folders, prompts };
+        let index = QuickSearchIndex::new(&lib);
+
+        // Worst-case miss scan across all 500 x 20,000-char bodies must not re-fold text.
+        // Without pre-folding, debug builds take >1,000ms and release builds take ~135ms.
+        let started = Instant::now();
+        let hits = index.search(
+            &lib,
+            Some("c:/app"),
+            QuickScopeFilter::All,
+            "zzz_tail_needle",
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].prompt.id, format!("p{}", MAX_QUICK_PROMPTS - 1));
+        let budget_ms = if cfg!(debug_assertions) { 100 } else { 15 };
+        assert!(
+            elapsed.as_millis() < budget_ms,
+            "indexed search over {}x{} prompts took {:?} (budget {}ms)",
+            MAX_QUICK_PROMPTS,
+            MAX_QUICK_TEXT_CHARS,
+            elapsed,
+            budget_ms
         );
     }
 
