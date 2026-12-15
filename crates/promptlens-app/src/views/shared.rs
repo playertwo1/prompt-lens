@@ -444,20 +444,32 @@ pub fn quick_pills(
 }
 
 /// Botão compacto para abrir o popover de busca de Quick Prompts (`Ctrl+K`).
-pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
+pub fn quick_prompts_trigger(
+    this: &PromptLens,
+    ui: &Ui,
+    compact: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let open = this.pop == Some(Pop::QuickPrompts);
-    div()
-        .id("floating-quick-prompts-trigger")
+    let id = if compact {
+        "mini-quick-prompts"
+    } else {
+        "floating-quick-prompts-trigger"
+    };
+    let (gap, pad_x, pad_y) = if compact { (4., 6., 2.) } else { (6., 8., 3.) };
+    let trigger = div()
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .py(px(3.))
+        .gap(px(gap))
+        .px(px(pad_x))
+        .py(px(pad_y))
         .rounded(px(RADIUS_SM))
         .border_1()
         .cursor_pointer()
+        .when(compact, |d| d.text_size(px(TEXT_MICRO)))
         .when(open, |d| {
             d.border_color(p.primary())
                 .bg(p.primary_tint())
@@ -473,13 +485,29 @@ pub fn quick_prompts_trigger(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens
                         .text_color(p.primary())
                 })
         })
-        .focusable_ring(this.focus.get("floating-quick-prompts-trigger", cx), p)
-        .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
-            p.primary()
-        } else {
-            p.text()
-        }))
-        .child(ui.kbd("Ctrl+K"))
+        .focusable_ring(this.focus.get(id, cx), p);
+    let trigger = if compact {
+        let tip = ui.l.t("ui.quick_open_picker");
+        trigger
+            .child("✦")
+            .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
+                p.primary()
+            } else {
+                p.text2()
+            }))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+    } else {
+        trigger
+            .child(ui.micro(ui.l.t("ui.quick_title")).text_color(if open {
+                p.primary()
+            } else {
+                p.text()
+            }))
+            .child(ui.kbd("Ctrl+K"))
+    };
+    trigger
         .on_activate(cx, |this, window, cx| {
             this.open_pop(Pop::QuickPrompts, window, cx)
         })
@@ -2447,7 +2475,7 @@ pub fn projects_popover(
     panel.into_any_element()
 }
 
-fn quick_preview_line(text: &str, max: usize) -> String {
+pub(crate) fn quick_preview_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())
@@ -3145,18 +3173,18 @@ pub fn menu_popover(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PopoverFocusItem {
     ProjectFilter,
-    QuickSearch,
     PinFileQuery,
+    QuickSearch,
     Key(String),
 }
 
 #[derive(Default)]
 struct PopoverFocusQueries<'a> {
     project_filter: &'a str,
+    pin_file_query: &'a str,
     quick_search: &'a str,
     quick_pop_scope: QuickScopeFilter,
     style_query: &'a str,
-    pin_file_query: &'a str,
 }
 
 fn show_projects_empty(filter: &str, entries_empty: bool) -> bool {
@@ -3186,6 +3214,19 @@ fn popover_focus_items(
             items.push(PopoverFocusItem::Key("pop-proj-add".into()));
             items
         }
+        Pop::PinFile => {
+            let pinned_count = s.active_project_filters().always_include.len();
+            let entry_count = pin_file_entries(s, queries.pin_file_query).len();
+            let mut items = Vec::with_capacity(1 + pinned_count + entry_count);
+            items.push(PopoverFocusItem::PinFileQuery);
+            for i in 0..pinned_count {
+                items.push(PopoverFocusItem::Key(format!("pop-unpin:{i}")));
+            }
+            for i in 0..entry_count {
+                items.push(PopoverFocusItem::Key(format!("pop-pin-file:{i}")));
+            }
+            items
+        }
         Pop::QuickPrompts => {
             let project_key = s.project_key();
             let matches = search_quick_prompts(
@@ -3201,19 +3242,6 @@ fn popover_focus_items(
             items.push(PopoverFocusItem::Key("qp-scope-global".into()));
             for m in matches {
                 items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
-            }
-            items
-        }
-        Pop::PinFile => {
-            let pinned_count = s.active_project_filters().always_include.len();
-            let entries = pin_file_entries(s, queries.pin_file_query);
-            let mut items = Vec::with_capacity(1 + pinned_count + entries.len());
-            items.push(PopoverFocusItem::PinFileQuery);
-            for i in 0..pinned_count {
-                items.push(PopoverFocusItem::Key(format!("pop-unpin:{i}")));
-            }
-            for i in 0..entries.len() {
-                items.push(PopoverFocusItem::Key(format!("pop-pin-file:{i}")));
             }
             items
         }
@@ -3632,25 +3660,25 @@ pub fn overlay(
         ),
     };
     let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
-    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
     let pin_file_query_text = this.inp.pin_file_query.read(cx).value().to_string();
+    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
     let tab_order: Vec<FocusHandle> = popover_focus_items(
         pop,
         ui,
         s,
         PopoverFocusQueries {
             project_filter: &project_filter_text,
+            pin_file_query: &pin_file_query_text,
             quick_search: &quick_search_text,
             quick_pop_scope: this.quick_pop_scope,
             style_query: &this.style_query,
-            pin_file_query: &pin_file_query_text,
         },
     )
     .into_iter()
     .map(|item| match item {
         PopoverFocusItem::ProjectFilter => this.inp.project_filter.read(cx).focus_handle(cx),
-        PopoverFocusItem::QuickSearch => this.inp.quick_search.read(cx).focus_handle(cx),
         PopoverFocusItem::PinFileQuery => this.inp.pin_file_query.read(cx).focus_handle(cx),
+        PopoverFocusItem::QuickSearch => this.inp.quick_search.read(cx).focus_handle(cx),
         PopoverFocusItem::Key(key) => this.focus.get(key, cx),
     })
     .collect();
@@ -3814,6 +3842,66 @@ mod tests {
     }
 
     #[test]
+    fn pin_file_popover_focus_order_includes_search_unpin_chips_and_rows() {
+        let ui = test_ui();
+        let mut s = AppState::new();
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+            vec![PopoverFocusItem::PinFileQuery]
+        );
+
+        s.project = Some(make_project("proj-1", "prompt-lens", false));
+        s.project_filters.insert(
+            "proj-1".into(),
+            promptlens_core::storage::ProjectFilters {
+                always_include: vec!["Cargo.toml".into(), "src/*.rs".into()],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+            ]
+        );
+
+        s.project_files = vec!["Cargo.toml".into(), "src/main.rs".into()];
+
+        assert_eq!(
+            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+                PopoverFocusItem::Key("pop-pin-file:0".into()),
+                PopoverFocusItem::Key("pop-pin-file:1".into()),
+            ]
+        );
+
+        assert_eq!(
+            popover_focus_items(
+                Pop::PinFile,
+                &ui,
+                &s,
+                PopoverFocusQueries {
+                    pin_file_query: "custom/*.md",
+                    ..Default::default()
+                },
+            ),
+            vec![
+                PopoverFocusItem::PinFileQuery,
+                PopoverFocusItem::Key("pop-unpin:0".into()),
+                PopoverFocusItem::Key("pop-unpin:1".into()),
+                PopoverFocusItem::Key("pop-pin-file:0".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn other_popovers_focus_order_matches_visible_controls() {
         let ui = test_ui();
         let mut s = AppState::new();
@@ -3877,51 +3965,6 @@ mod tests {
                 PopoverFocusItem::Key("qp-scope-all".into()),
                 PopoverFocusItem::Key("qp-scope-project".into()),
                 PopoverFocusItem::Key("qp-scope-global".into()),
-            ]
-        );
-        assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
-            vec![PopoverFocusItem::PinFileQuery]
-        );
-        let project = make_project("proj-1", "prompt-lens", false);
-        s.project = Some(project.clone());
-        s.project_filters.insert(
-            project.key.clone(),
-            promptlens_core::storage::ProjectFilters {
-                always_include: vec!["Cargo.toml".into(), "src/main.rs".into()],
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
-            vec![
-                PopoverFocusItem::PinFileQuery,
-                PopoverFocusItem::Key("pop-unpin:0".into()),
-                PopoverFocusItem::Key("pop-unpin:1".into()),
-            ]
-        );
-        s.project_files = vec![
-            "src/main.rs".into(),
-            "src/app.rs".into(),
-            "README.md".into(),
-        ];
-        assert_eq!(
-            popover_focus_items(
-                Pop::PinFile,
-                &ui,
-                &s,
-                PopoverFocusQueries {
-                    pin_file_query: "src/",
-                    ..Default::default()
-                },
-            ),
-            vec![
-                PopoverFocusItem::PinFileQuery,
-                PopoverFocusItem::Key("pop-unpin:0".into()),
-                PopoverFocusItem::Key("pop-unpin:1".into()),
-                PopoverFocusItem::Key("pop-pin-file:0".into()),
-                PopoverFocusItem::Key("pop-pin-file:1".into()),
-                PopoverFocusItem::Key("pop-pin-file:2".into()),
             ]
         );
         assert_eq!(
