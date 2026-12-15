@@ -4,7 +4,6 @@ use crate::clipboard::{
 };
 use crate::geometry::{
     Corner, Rect, STANDARD_DPI, centered_rect_clamped, corner_rect, resolve_active_monitor,
-    scale_factor_from_dpi,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
@@ -966,10 +965,6 @@ pub struct ActiveMonitor {
 }
 
 impl ActiveMonitor {
-    pub fn scale_factor(&self) -> f32 {
-        scale_factor_from_dpi(self.dpi)
-    }
-
     pub fn display_id(&self) -> Option<u64> {
         (self.handle != 0).then_some(self.handle as usize as u64)
     }
