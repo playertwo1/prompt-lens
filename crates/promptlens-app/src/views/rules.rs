@@ -8,8 +8,7 @@ use crate::views::shared::editor_action_buttons;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, PathPromptOptions, Point, Styled,
-    Window, div,
-    prelude::*, px,
+    Window, div, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::prompts::{Style, SystemPromptInput, build_system_prompt};
