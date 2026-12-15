@@ -366,6 +366,7 @@ pub struct CtxEntry {
     pub kind: String,
     pub label: String,
     pub note: Option<String>,
+    pub content: String,
     pub chars: usize,
     pub pinned: bool,
     pub masked: bool,
@@ -2714,6 +2715,7 @@ impl AppState {
                 } else {
                     i.note.clone()
                 },
+                content: i.content.clone(),
                 chars: i.chars,
                 pinned: i.id.starts_with("extra:"),
                 masked: i.secrets_masked > 0
@@ -3576,12 +3578,7 @@ impl AppState {
             .collect();
         let fell_back =
             (!failed.is_empty() && out.profile_id.is_some()).then(|| (failed, model.clone()));
-        let masked_labels: Vec<String> = self
-            .context
-            .iter()
-            .filter(|c| c.masked && !self.excluded.contains(&c.id))
-            .map(|c| c.label.clone())
-            .collect();
+        let masked_labels = self.active_context_masked_labels();
         let mut redactions = outcome.redactions.clone();
         for item in &block.items {
             if !item.masked_secrets.is_empty() {
@@ -3737,6 +3734,51 @@ impl AppState {
                 result: Some(current),
             });
         }
+    }
+
+    /// Itens de contexto ativos (não excluídos), prontos para empacotamento em `<project_context>`.
+    pub fn active_context_items(&self) -> Vec<promptlens_core::context::Item> {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .map(|c| promptlens_core::context::Item {
+                id: c.id.clone(),
+                kind: c.kind.clone(),
+                label: c.label.clone(),
+                note: c.note.clone(),
+                content: c.content.clone(),
+                chars: c.chars,
+                secrets_masked: c.secrets_masked,
+                masked_secrets: c.masked_secrets.clone(),
+            })
+            .collect()
+    }
+
+    /// Payload XML `<project_context>` empacotado com os itens ativos atuais (já redigidos).
+    pub fn packed_context_preview(&self) -> String {
+        let items = self.active_context_items();
+        promptlens_core::context::format_project_context(&items)
+    }
+
+    /// Entradas nomeadas de segredos mascarados nos itens de contexto ativos (pré-envio).
+    pub fn active_context_redactions(&self) -> Vec<RedactionGroup> {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id) && !c.masked_secrets.is_empty())
+            .map(|c| RedactionGroup {
+                source: RedactionSource::Context(c.label.clone()),
+                entries: c.masked_secrets.clone(),
+            })
+            .collect()
+    }
+
+    /// Rótulos dos itens de contexto ativos que tiveram segredos mascarados.
+    pub fn active_context_masked_labels(&self) -> Vec<String> {
+        self.context
+            .iter()
+            .filter(|c| c.masked && !self.excluded.contains(&c.id))
+            .map(|c| c.label.clone())
+            .collect()
     }
 
     /// Substitui o texto do resultado empilhando o estado atual em `undo` (usado por reversões do diff).
@@ -8602,6 +8644,79 @@ mod tests {
         state.excluded.clear();
         state.apply_block(&refreshed);
         assert!(!state.context.iter().any(|c| c.id == "git:diff"));
+    }
+
+    #[test]
+    fn apply_block_retains_redacted_content_and_packed_preview_matches_sent_xml() {
+        use promptlens_core::context::secrets::RedactionEntry;
+        use promptlens_core::context::{Item, format_project_context};
+
+        let config_item = Item::new(
+            "file:src/auth/config.rs",
+            "file",
+            "src/auth/config.rs",
+            "pub const KEY: &str = \"[REDACTED_OPENAI_API_KEY]\";\n".into(),
+        )
+        .with_redactions(
+            1,
+            vec![RedactionEntry {
+                label: "OPENAI_API_KEY".into(),
+                placeholder: "[REDACTED_OPENAI_API_KEY]".into(),
+                count: 1,
+            }],
+        );
+        let diff_item = Item::new(
+            "git:diff",
+            "git",
+            "git diff",
+            "+ let token = \"[REDACTED_GITHUB_TOKEN]\";\n".into(),
+        )
+        .with_redactions(
+            1,
+            vec![RedactionEntry {
+                label: "GITHUB_TOKEN".into(),
+                placeholder: "[REDACTED_GITHUB_TOKEN]".into(),
+                count: 1,
+            }],
+        );
+        let block = ContextBlock {
+            items: vec![config_item.clone(), diff_item.clone()],
+            ..Default::default()
+        };
+
+        let mut state = AppState::new();
+        state.apply_block(&block);
+
+        assert_eq!(state.context.len(), 2);
+        assert_eq!(state.context[0].content, config_item.content);
+        assert_eq!(state.context[1].content, diff_item.content);
+        assert_eq!(
+            state.packed_context_preview(),
+            format_project_context(&[config_item.clone(), diff_item.clone()])
+        );
+        assert_eq!(state.active_context_secrets(), 2);
+        assert_eq!(state.active_context_redactions().len(), 2);
+
+        // Excluir `git:diff` deve omiti-lo tanto do XML empacotado quanto do resumo de segredos.
+        state.excluded.insert("git:diff".into());
+        assert_eq!(
+            state.packed_context_preview(),
+            format_project_context(&[config_item])
+        );
+        assert!(!state.packed_context_preview().contains("git diff"));
+        assert_eq!(state.active_context_secrets(), 1);
+
+        let redactions = state.active_context_redactions();
+        assert_eq!(redactions.len(), 1);
+        assert_eq!(
+            redactions[0].source,
+            RedactionSource::Context("src/auth/config.rs".into())
+        );
+        assert_eq!(redactions[0].entries.len(), 1);
+        assert_eq!(
+            redactions[0].entries[0].placeholder,
+            "[REDACTED_OPENAI_API_KEY]"
+        );
     }
 
     #[test]

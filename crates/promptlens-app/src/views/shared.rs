@@ -789,6 +789,7 @@ pub fn context_strip(
     let budget = s.level.budget();
     let at_budget = used > 0 && used >= budget;
     let secrets = s.secrets_total();
+    let has_payload = !s.context.is_empty() && !s.context_busy;
     let expanded = this.context_strip_expanded;
     let pinned_count = s.context.iter().filter(|c| c.pinned).count();
     let visible_cap = if expanded {
@@ -798,108 +799,182 @@ pub fn context_strip(
     };
     let hidden_count = s.context.len().saturating_sub(visible_cap);
     let shown = s.context.iter().take(visible_cap);
-    div().flex().flex_col().gap(px(8.)).child(
+    let secrets_chip: AnyElement = if secrets > 0 {
+        let label = format!(
+            "⚠ {} ({})",
+            ui.l.f("ui.secrets_n", &[("count", &secrets.to_string())]),
+            ui.l.t("ui.inspect")
+        );
         div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .children(shown.enumerate().map(|(i, c)| {
-                let id = c.id.clone();
-                let checked = !s.excluded.contains(&c.id);
-                let pinned = c.pinned;
-                ui.check_chip(
-                    ("ctx", i),
-                    c.label.clone(),
-                    checked,
-                    this.focus.get(format!("ctx:{}", c.id), cx),
-                )
-                .when(pinned && checked, |d| d.border_color(p.primary()))
-                .on_activate(cx, move |this, _window, cx| {
-                    let id = id.clone();
-                    let prompt = this.composer_text(cx);
-                    this.st
-                        .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
-                })
-            }))
-            .when(s.context.is_empty(), |d| {
-                let text = if s.context_busy {
-                    ui.l.t("ui.ctx_gathering")
-                } else {
-                    ui.l.t("ui.ctx_empty")
-                };
-                d.child(ui.micro(text).text_color(p.muted()))
+            .id("ctx-strip-secrets-btn")
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .cursor_pointer()
+            .focusable_ring(this.focus.get("ctx-strip-secrets-btn", cx), p)
+            .child(ui.mono(label, TEXT_MICRO).text_color(p.warning()))
+            .on_activate(cx, |this, _window, cx| {
+                this.inspect_pre_send_secrets = !this.inspect_pre_send_secrets;
+                cx.notify();
             })
-            .when(
-                hidden_count > 0 || (expanded && s.context.len() > limit.max(pinned_count)),
-                |d| {
-                    let label = if expanded {
-                        ui.l.t("ui.show_less").to_string()
+            .into_any_element()
+    } else {
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .child(
+                ui.mono(
+                    ui.l.f("ui.secrets_n", &[("count", &secrets.to_string())]),
+                    TEXT_MICRO,
+                )
+                .text_color(p.text2()),
+            )
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .children(shown.enumerate().map(|(i, c)| {
+                    let id = c.id.clone();
+                    let checked = !s.excluded.contains(&c.id);
+                    let pinned = c.pinned;
+                    ui.check_chip(
+                        ("ctx", i),
+                        c.label.clone(),
+                        checked,
+                        this.focus.get(format!("ctx:{}", c.id), cx),
+                    )
+                    .when(pinned && checked, |d| d.border_color(p.primary()))
+                    .on_activate(cx, move |this, _window, cx| {
+                        let id = id.clone();
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
+                    })
+                }))
+                .when(s.context.is_empty(), |d| {
+                    let text = if s.context_busy {
+                        ui.l.t("ui.ctx_gathering")
                     } else {
-                        ui.l.f("ui.n_items", &[("count", &hidden_count.to_string())])
+                        ui.l.t("ui.ctx_empty")
+                    };
+                    d.child(ui.micro(text).text_color(p.muted()))
+                })
+                .when(
+                    hidden_count > 0 || (expanded && s.context.len() > limit.max(pinned_count)),
+                    |d| {
+                        let label = if expanded {
+                            ui.l.t("ui.show_less").to_string()
+                        } else {
+                            ui.l.f("ui.n_items", &[("count", &hidden_count.to_string())])
+                        };
+                        d.child(
+                            div()
+                                .id("ctx-strip-toggle")
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border_control())
+                                .bg(p.card())
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.hover()))
+                                .focusable_ring(this.focus.get("ctx-strip-toggle", cx), p)
+                                .child(ui.micro(label).text_color(p.primary()))
+                                .on_activate(cx, |this, _window, cx| {
+                                    this.context_strip_expanded = !this.context_strip_expanded;
+                                    cx.notify();
+                                }),
+                        )
+                    },
+                )
+                .when(has_payload, |d| {
+                    let active = this.preview_context_payload;
+                    let label = if active {
+                        ui.l.t("ui.hide_payload")
+                    } else {
+                        ui.l.t("ui.view_payload")
                     };
                     d.child(
                         div()
-                            .id("ctx-strip-toggle")
+                            .id("ctx-strip-payload-btn")
                             .px(px(8.))
                             .py(px(3.))
                             .rounded(px(RADIUS_SM))
                             .border_1()
-                            .border_color(p.border_control())
-                            .bg(p.card())
                             .cursor_pointer()
-                            .hover(move |s| s.bg(p.hover()))
-                            .focusable_ring(this.focus.get("ctx-strip-toggle", cx), p)
-                            .child(ui.micro(label).text_color(p.primary()))
+                            .when(active, |d| {
+                                d.border_color(p.primary())
+                                    .bg(p.primary_tint())
+                                    .text_color(p.primary())
+                            })
+                            .when(!active, |d| {
+                                d.border_color(p.border_control())
+                                    .bg(p.card())
+                                    .text_color(p.text2())
+                                    .hover(move |s| s.bg(p.hover()))
+                            })
+                            .focusable_ring(this.focus.get("ctx-strip-payload-btn", cx), p)
+                            .child(ui.micro(label).text_color(if active {
+                                p.primary()
+                            } else {
+                                p.text2()
+                            }))
                             .on_activate(cx, |this, _window, cx| {
-                                this.context_strip_expanded = !this.context_strip_expanded;
+                                this.preview_context_payload = !this.preview_context_payload;
                                 cx.notify();
                             }),
                     )
-                },
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(if at_budget { p.warning() } else { p.border() })
-                    .bg(if at_budget {
-                        p.warning_tint()
-                    } else {
-                        p.card()
-                    })
-                    .child(
-                        ui.mono(format_ctx_budget(ui.l, used, budget), TEXT_MICRO)
-                            .text_color(if at_budget { p.warning() } else { p.text2() }),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(if secrets > 0 { p.warning() } else { p.border() })
-                    .bg(if secrets > 0 {
-                        p.warning_tint()
-                    } else {
-                        p.card()
-                    })
-                    .child(
-                        ui.mono(
-                            ui.l.f("ui.secrets_n", &[("count", &secrets.to_string())]),
-                            TEXT_MICRO,
-                        )
-                        .text_color(if secrets > 0 {
-                            p.warning()
+                })
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(if at_budget { p.warning() } else { p.border() })
+                        .bg(if at_budget {
+                            p.warning_tint()
                         } else {
-                            p.text2()
-                        }),
-                    ),
-            ),
-    )
+                            p.card()
+                        })
+                        .child(
+                            ui.mono(format_ctx_budget(ui.l, used, budget), TEXT_MICRO)
+                                .text_color(if at_budget { p.warning() } else { p.text2() }),
+                        ),
+                )
+                .child(secrets_chip),
+        )
+        .when(this.inspect_pre_send_secrets && secrets > 0, |d| {
+            d.child(pre_send_redactions_panel(
+                ui,
+                s,
+                "floating-presend-secrets",
+                96.0,
+            ))
+        })
+        .when(this.preview_context_payload && has_payload, |d| {
+            d.child(packed_context_preview_panel(
+                ui,
+                s,
+                "floating-payload-preview",
+                140.0,
+            ))
+        })
 }
 
 /// Indicador do rodapé (`● Claude Code · haiku · Auto`).
@@ -1034,6 +1109,256 @@ fn format_redaction_entry(entry: &promptlens_core::context::secrets::RedactionEn
         format!("{} ×{} → {}", entry.label, entry.count, entry.placeholder)
     } else {
         format!("{} → {}", entry.label, entry.placeholder)
+    }
+}
+
+fn format_redaction_groups(
+    groups: &[crate::engine::RedactionGroup],
+    lang: crate::i18n::Lang,
+) -> Vec<(String, String)> {
+    groups
+        .iter()
+        .map(|group| {
+            let source = group.source.label(lang);
+            let items: Vec<String> = group.entries.iter().map(format_redaction_entry).collect();
+            (source, items.join(" · "))
+        })
+        .collect()
+}
+
+/// Divide uma linha em segmentos `(trecho, eh_placeholder_redigido)` para destaque visual.
+fn split_redaction_markers(line: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut pos = 0usize;
+    let mut plain_start = 0usize;
+    while pos < bytes.len() {
+        if bytes[pos] == b'[' {
+            let rest = &line[pos..];
+            if rest.starts_with(promptlens_core::context::secrets::REDACTED) {
+                if plain_start < pos {
+                    out.push((&line[plain_start..pos], false));
+                }
+                let end = pos + promptlens_core::context::secrets::REDACTED.len();
+                out.push((&line[pos..end], true));
+                pos = end;
+                plain_start = pos;
+                continue;
+            }
+            if let Some(after_prefix) = rest.strip_prefix("[REDACTED_")
+                && let Some(close_rel) = after_prefix.find(']')
+            {
+                let kind = &after_prefix[..close_rel];
+                if !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    if plain_start < pos {
+                        out.push((&line[plain_start..pos], false));
+                    }
+                    let end = pos + "[REDACTED_".len() + close_rel + 1;
+                    out.push((&line[pos..end], true));
+                    pos = end;
+                    plain_start = pos;
+                    continue;
+                }
+            }
+        }
+        let ch_len = line[pos..].chars().next().map_or(1, char::len_utf8);
+        pos += ch_len;
+    }
+    if plain_start < line.len() {
+        out.push((&line[plain_start..], false));
+    }
+    if out.is_empty() {
+        out.push(("", false));
+    }
+    out
+}
+
+const PREVIEW_MAX_LINES: usize = 250;
+
+/// Painel âmbar pré-envio com os placeholders de segredos mascarados por item de contexto ativo.
+pub fn pre_send_redactions_panel(
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    max_h: f32,
+) -> AnyElement {
+    let p = ui.p;
+    let groups = s.active_context_redactions();
+    let formatted = format_redaction_groups(&groups, ui.l.lang());
+    let mut panel = div()
+        .id(id)
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.warning())
+        .bg(p.warning_tint())
+        .flex()
+        .flex_col()
+        .gap(px(6.));
+    if !formatted.is_empty() {
+        for (idx, (source, entries)) in formatted.into_iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                ui.mono(source, TEXT_MICRO)
+                                    .text_color(p.warning())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .when(idx == 0, |d| {
+                                d.child(
+                                    ui.micro(ui.l.t("ui.auto_masking_active"))
+                                        .text_color(p.warning()),
+                                )
+                            }),
+                    )
+                    .child(ui.mono(entries, TEXT_MICRO).text_color(p.text2())),
+            );
+        }
+    } else {
+        let labels = s.active_context_masked_labels();
+        let fallback = if labels.is_empty() {
+            ui.l.t("ui.inspect_none").to_string()
+        } else {
+            labels.join(", ")
+        };
+        panel = panel.child(ui.mono(fallback, TEXT_MICRO).text_color(p.text2()));
+    }
+    panel.into_any_element()
+}
+
+/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
+pub fn redacted_code_preview(
+    ui: &Ui,
+    id: impl Into<gpui::ElementId>,
+    content: &str,
+    max_h: f32,
+) -> AnyElement {
+    let p = ui.p;
+    let all_lines: Vec<&str> = content.lines().collect();
+    let total_lines = all_lines.len();
+    let shown = total_lines.min(PREVIEW_MAX_LINES);
+    let mut box_div = div()
+        .id(id)
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .flex()
+        .flex_col()
+        .gap(px(2.));
+    for (idx, line) in all_lines.into_iter().take(shown).enumerate() {
+        let segments = split_redaction_markers(line);
+        let mut line_row = div().flex().flex_wrap().items_baseline().gap(px(2.)).child(
+            ui.mono(format!("{:>3}", idx + 1), TEXT_MICRO)
+                .text_color(p.muted())
+                .pr(px(8.))
+                .flex_none(),
+        );
+        for (seg, is_redacted) in segments {
+            if is_redacted {
+                line_row = line_row.child(
+                    div()
+                        .px(px(4.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(p.warning())
+                        .bg(p.warning_tint())
+                        .child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.warning())),
+                );
+            } else {
+                line_row =
+                    line_row.child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.text()));
+            }
+        }
+        box_div = box_div.child(line_row);
+    }
+    if total_lines > PREVIEW_MAX_LINES {
+        let remaining = (total_lines - PREVIEW_MAX_LINES).to_string();
+        box_div = box_div.child(
+            ui.mono(
+                ui.l.f("ui.preview_lines_more", &[("count", &remaining)]),
+                TEXT_MICRO,
+            )
+            .text_color(p.muted()),
+        );
+    }
+    box_div.into_any_element()
+}
+
+/// Pré-visualização do payload XML `<project_context>` empacotado com os itens ativos.
+pub fn packed_context_preview_panel(
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    max_h: f32,
+) -> AnyElement {
+    let p = ui.p;
+    let xml = s.packed_context_preview();
+    if xml.is_empty() {
+        return div()
+            .id(id)
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .child(
+                ui.body_sm(ui.l.t("ui.payload_empty_active"))
+                    .text_color(p.muted()),
+            )
+            .into_any_element();
+    }
+    redacted_code_preview(ui, id, &xml, max_h)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SecretsBannerData {
+    count: usize,
+    redactions: Vec<crate::engine::RedactionGroup>,
+    masked_labels: Vec<String>,
+    pre_send: bool,
+}
+
+fn secrets_banner_data(s: &AppState) -> Option<SecretsBannerData> {
+    if let Some(result) = s.result.as_ref() {
+        if result.secrets == 0 {
+            return None;
+        }
+        Some(SecretsBannerData {
+            count: result.secrets,
+            redactions: result.redactions.clone(),
+            masked_labels: result.masked_labels.clone(),
+            pre_send: false,
+        })
+    } else {
+        let count = s.active_context_secrets();
+        if count == 0 {
+            return None;
+        }
+        Some(SecretsBannerData {
+            count,
+            redactions: s.active_context_redactions(),
+            masked_labels: s.active_context_masked_labels(),
+            pre_send: true,
+        })
     }
 }
 
@@ -1363,38 +1688,36 @@ fn secrets_banner_inner(
     compact: bool,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
-    let result = s.result.as_ref()?;
-    if result.secrets == 0 {
-        return None;
-    }
+    let data = secrets_banner_data(s)?;
     let p = ui.p;
-    let count = result.secrets.to_string();
+    let count = data.count.to_string();
+    let pre_send = data.pre_send;
+    let expanded = if pre_send {
+        this.inspect_pre_send_secrets
+    } else {
+        this.inspect
+    };
     let summary = if compact {
         ui.l.f("ui.secrets_banner_compact", &[("count", &count)])
     } else {
         let base_summary = ui.l.f("ui.secrets_banner", &[("count", &count)]);
-        let label_summary = summarize_secret_labels(&result.redactions);
+        let label_summary = summarize_secret_labels(&data.redactions);
         if label_summary.is_empty() {
             base_summary
         } else {
             format!("{base_summary} ({label_summary})")
         }
     };
-    let detail: Option<AnyElement> = if this.inspect {
+    let detail: Option<AnyElement> = if expanded {
         if compact {
             let lang = ui.l.lang();
-            let lines: Vec<String> = if !result.redactions.is_empty() {
-                result
-                    .redactions
-                    .iter()
-                    .map(|g| {
-                        let entries: Vec<String> =
-                            g.entries.iter().map(format_redaction_entry).collect();
-                        format!("{}: {}", g.source.label(lang), entries.join(", "))
-                    })
+            let lines: Vec<String> = if !data.redactions.is_empty() {
+                format_redaction_groups(&data.redactions, lang)
+                    .into_iter()
+                    .map(|(source, entries)| format!("{source}: {entries}"))
                     .collect()
-            } else if !result.masked_labels.is_empty() {
-                vec![result.masked_labels.join(", ")]
+            } else if !data.masked_labels.is_empty() {
+                vec![data.masked_labels.join(", ")]
             } else {
                 vec![ui.l.t("ui.inspect_none").to_string()]
             };
@@ -1416,7 +1739,7 @@ fn secrets_banner_inner(
                     )
                     .into_any_element(),
             )
-        } else if !result.redactions.is_empty() {
+        } else if !data.redactions.is_empty() {
             let lang = ui.l.lang();
             Some(
                 div()
@@ -1429,28 +1752,29 @@ fn secrets_banner_inner(
                     .pt(px(4.))
                     .border_t_1()
                     .border_color(p.border())
-                    .children(result.redactions.iter().map(|group| {
-                        let source = group.source.label(lang);
-                        let items: Vec<String> =
-                            group.entries.iter().map(format_redaction_entry).collect();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                ui.micro(source)
-                                    .text_color(p.text())
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(ui.mono(items.join(" · "), TEXT_MICRO).text_color(p.text2()))
-                    }))
+                    .children(
+                        format_redaction_groups(&data.redactions, lang)
+                            .into_iter()
+                            .map(|(source, items)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        ui.micro(source)
+                                            .text_color(p.text())
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(ui.mono(items, TEXT_MICRO).text_color(p.text2()))
+                            }),
+                    )
                     .into_any_element(),
             )
         } else {
-            let names = if result.masked_labels.is_empty() {
+            let names = if data.masked_labels.is_empty() {
                 ui.l.t("ui.inspect_none").to_string()
             } else {
-                result.masked_labels.join(", ")
+                data.masked_labels.join(", ")
             };
             Some(
                 div()
@@ -1521,8 +1845,12 @@ fn secrets_banner_inner(
                                 b.px(px(6.)).py(px(1.)).text_size(px(TEXT_MICRO))
                             })
                             .text_color(p.warning())
-                            .on_activate(cx, |this, _window, cx| {
-                                this.inspect = !this.inspect;
+                            .on_activate(cx, move |this, _window, cx| {
+                                if pre_send {
+                                    this.inspect_pre_send_secrets = !this.inspect_pre_send_secrets;
+                                } else {
+                                    this.inspect = !this.inspect;
+                                }
                                 cx.notify();
                             }),
                     ),
@@ -5212,5 +5540,97 @@ mod tests {
         assert!(profile_shows_vision_badge(&s, &openai));
         assert!(profile_shows_vision_badge(&s, &codex));
         assert!(!profile_shows_vision_badge(&s, &ollama));
+    }
+
+    #[test]
+    fn pre_send_secrets_banner_data_omits_excluded_items_and_formats_placeholders() {
+        use crate::state::CtxEntry;
+        use promptlens_core::context::secrets::RedactionEntry;
+
+        let mut s = AppState::new();
+        assert_eq!(secrets_banner_data(&s), None);
+
+        s.context = vec![
+            CtxEntry {
+                id: "file:src/auth/config.rs".into(),
+                kind: "file".into(),
+                label: "src/auth/config.rs".into(),
+                note: None,
+                content: "pub const KEY: &str = \"[REDACTED_OPENAI_API_KEY]\";".into(),
+                chars: 50,
+                pinned: false,
+                masked: true,
+                secrets_masked: 2,
+                masked_secrets: vec![
+                    RedactionEntry {
+                        label: "OPENAI_API_KEY".into(),
+                        placeholder: "[REDACTED_OPENAI_API_KEY]".into(),
+                        count: 1,
+                    },
+                    RedactionEntry {
+                        label: "GITHUB_TOKEN".into(),
+                        placeholder: "[REDACTED_GITHUB_TOKEN]".into(),
+                        count: 1,
+                    },
+                ],
+            },
+            CtxEntry {
+                id: "file:.env.local".into(),
+                kind: "file".into(),
+                label: ".env.local".into(),
+                note: None,
+                content: "STRIPE_KEY=[REDACTED_STRIPE_KEY]".into(),
+                chars: 32,
+                pinned: false,
+                masked: true,
+                secrets_masked: 1,
+                masked_secrets: vec![RedactionEntry {
+                    label: "STRIPE_KEY".into(),
+                    placeholder: "[REDACTED_STRIPE_KEY]".into(),
+                    count: 1,
+                }],
+            },
+        ];
+
+        // Excluir `.env.local` deve manter apenas `src/auth/config.rs` no pré-envio.
+        s.excluded.insert("file:.env.local".into());
+        let data = secrets_banner_data(&s).expect("pre-send secrets banner data");
+        assert!(data.pre_send);
+        assert_eq!(data.count, 2);
+        assert_eq!(data.redactions.len(), 1);
+
+        let formatted = format_redaction_groups(&data.redactions, Lang::PtBr);
+        assert_eq!(
+            formatted,
+            vec![(
+                "src/auth/config.rs".into(),
+                "OPENAI_API_KEY → [REDACTED_OPENAI_API_KEY] · GITHUB_TOKEN → [REDACTED_GITHUB_TOKEN]"
+                    .into()
+            )]
+        );
+        assert!(!formatted[0].1.contains("STRIPE_KEY"));
+
+        // Excluir todos os itens com segredos desativa o banner pré-envio.
+        s.excluded.insert("file:src/auth/config.rs".into());
+        assert_eq!(secrets_banner_data(&s), None);
+    }
+
+    #[test]
+    fn split_redaction_markers_highlights_typed_and_generic_placeholders() {
+        let line = r#"pub key = "[REDACTED_OPENAI_API_KEY]"; // fallback [redacted]"#;
+        let parts = split_redaction_markers(line);
+        assert_eq!(
+            parts,
+            vec![
+                (r#"pub key = ""#, false),
+                ("[REDACTED_OPENAI_API_KEY]", true),
+                (r#""; // fallback "#, false),
+                ("[redacted]", true),
+            ]
+        );
+        assert_eq!(
+            split_redaction_markers("let plain = [1, 2, 3];"),
+            vec![("let plain = [1, 2, 3];", false)]
+        );
     }
 }
