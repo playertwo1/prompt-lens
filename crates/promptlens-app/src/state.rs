@@ -1125,6 +1125,14 @@ impl AppState {
         }
     }
 
+    /// Limpa o alerta persistente de recuperação de colagem.
+    pub fn clear_paste_recovery(&mut self) -> bool {
+        let had = self.paste_recovery.is_some() || self.paste_manual_retry_only;
+        self.paste_recovery = None;
+        self.paste_manual_retry_only = false;
+        had
+    }
+
     pub fn l(&self) -> L {
         L(self.lang)
     }
@@ -8866,6 +8874,19 @@ fn remove_rejected_attachments(storage: &Storage, rejected: &[SavedAttachment]) 
         let en = build_continuation_prompt(Lang::En, "fix parser", "## Goal\nPartial");
         assert!(en.contains("fix parser"));
         assert!(en.contains("## Goal\nPartial"));
+    }
+
+    #[test]
+    fn clear_paste_recovery_resets_banner_and_retry_flag() {
+        let mut state = AppState::new();
+        assert!(!state.clear_paste_recovery());
+
+        state.paste_recovery = Some(PasteFailureReason::FocusTimeout);
+        state.paste_manual_retry_only = true;
+        assert!(state.clear_paste_recovery());
+        assert!(state.paste_recovery.is_none());
+        assert!(!state.paste_manual_retry_only);
+        assert!(!state.clear_paste_recovery());
     }
 }
 

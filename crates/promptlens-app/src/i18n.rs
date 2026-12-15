@@ -380,6 +380,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.compare_short", "Comparar", "Compare"),
     ("ui.model_ready", "Pronto", "Ready"),
     ("ui.model_offline", "Offline", "Offline"),
+    ("ui.model_vision", "Visão", "Vision"),
     ("ui.dismiss_error", "Dispensar", "Dismiss"),
     (
         "ui.back_to_result",
