@@ -1,6 +1,7 @@
 //! Aba **Modelos & Fallback** (T4) e modal **Adicionar Provedor de IA** (T13).
 
 use crate::app::{PromptLens, framed_input, framed_input_state};
+use crate::i18n::L;
 use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot};
 use crate::theme::{RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::conn_label;
@@ -10,7 +11,7 @@ use gpui::{
     ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::Input;
-use promptlens_core::cli_runner::{CliKind, DetectedCli};
+use promptlens_core::cli_runner::{CliKind, DetectedCli, parse_custom_args_for_command};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
     KeySource, Profile, ProviderKind, effective_base_url, effective_model, preset_or_custom,
@@ -361,13 +362,48 @@ fn model_controls(
     col.into_any_element()
 }
 
-fn key_text(ui: &Ui, profile: &Profile, source: Option<KeySource>) -> String {
+fn key_text(l: L, profile: &Profile, source: Option<KeySource>) -> String {
     match (profile.provider, source) {
-        (ProviderKind::Cli, _) => ui.l.t("ui.subscription").to_string(),
-        (_, Some(KeySource::Secret)) => ui.l.t("ui.key_ok").to_string(),
-        (_, Some(KeySource::Env)) => ui.l.t("ui.key_env").to_string(),
-        (_, Some(KeySource::NotNeeded)) => ui.l.t("ui.key_local").to_string(),
-        _ => ui.l.t("ui.key_none").to_string(),
+        (ProviderKind::Cli, _) if profile.preset == "custom-cli" => {
+            l.t("ui.custom_cli").to_string()
+        }
+        (ProviderKind::Cli, _) => l.t("ui.subscription").to_string(),
+        (_, Some(KeySource::Secret)) => l.t("ui.key_ok").to_string(),
+        (_, Some(KeySource::Env)) => l.t("ui.key_env").to_string(),
+        (_, Some(KeySource::NotNeeded)) => l.t("ui.key_local").to_string(),
+        _ => l.t("ui.key_none").to_string(),
+    }
+}
+
+fn chain_row_detail(l: L, profile: &Profile, source: Option<KeySource>) -> String {
+    let key = key_text(l, profile, source);
+    if profile.provider == ProviderKind::Cli {
+        if profile.preset == "custom-cli" {
+            let cmd = profile.command.trim();
+            if cmd.is_empty() {
+                key
+            } else {
+                format!("{key} · {cmd}")
+            }
+        } else {
+            key
+        }
+    } else {
+        let model = effective_model(profile);
+        let model_text = if model.is_empty() {
+            "—".to_string()
+        } else {
+            model
+        };
+        let url = effective_base_url(profile);
+        if url.is_empty() {
+            format!("{model_text} · {key}")
+        } else {
+            format!(
+                "{model_text} · {key} · {}",
+                url.trim_start_matches("https://")
+            )
+        }
     }
 }
 
@@ -458,25 +494,7 @@ fn chain_section(
                     let edit_profile = profile.clone();
                     let test_profile = profile.clone();
                     let source = s.key_sources.get(&profile.id).copied();
-                    let model = effective_model(profile);
-                    let model_text = if model.is_empty() {
-                        "—".to_string()
-                    } else {
-                        model
-                    };
-                    let url = effective_base_url(profile);
-                    let detail = if profile.provider == ProviderKind::Cli {
-                        key_text(ui, profile, source)
-                    } else if url.is_empty() {
-                        format!("{} · {}", model_text, key_text(ui, profile, source))
-                    } else {
-                        format!(
-                            "{} · {} · {}",
-                            model_text,
-                            key_text(ui, profile, source),
-                            url.trim_start_matches("https://")
-                        )
-                    };
+                    let detail = chain_row_detail(ui.l, profile, source);
                     let latency = s
                         .average_ms(&profile.id)
                         .map(|ms| ui.l.f("models.latency", &[("ms", &ms.to_string())]));
@@ -747,6 +765,10 @@ fn show_api_key(preset_id: &str, kind: ProviderKind) -> bool {
     kind != ProviderKind::Cli && !matches!(preset_id, "ollama" | "lmstudio")
 }
 
+fn show_model_field(preset_id: &str) -> bool {
+    preset_id != "custom-cli"
+}
+
 fn is_subscription_cli(preset_id: &str) -> bool {
     matches!(preset_id, "claude-code" | "codex" | "agy-cli")
 }
@@ -819,7 +841,8 @@ fn draft_uses_saved_secret(draft: &ProviderDraft, source: Option<KeySource>) -> 
     draft.keeps_original_preset() && source == Some(KeySource::Secret)
 }
 
-/// Campos obrigatórios vazios como chaves i18n: `(URL base, chave de API, modelo, comando)`.
+/// Campos obrigatórios/inválidos como chaves i18n:
+/// `(URL base, chave de API, modelo, comando, argumentos extras)`.
 #[expect(
     clippy::too_many_arguments,
     reason = "pure validation helper keeps all provider modal checks in one place"
@@ -833,7 +856,9 @@ fn validate_provider_fields(
     has_active_env_key: bool,
     model: &str,
     cmd: &str,
+    custom_args: &str,
 ) -> (
+    Option<&'static str>,
     Option<&'static str>,
     Option<&'static str>,
     Option<&'static str>,
@@ -852,11 +877,19 @@ fn validate_provider_fields(
         && api_key.trim().is_empty()
         && !has_saved_secret
         && !has_active_env_key;
+    let args_error = (preset_id == "custom-cli")
+        .then(|| {
+            parse_custom_args_for_command(cmd, custom_args)
+                .err()
+                .map(|e| e.i18n_key())
+        })
+        .flatten();
     (
         (preset_id == "custom" && trimmed_url.is_empty()).then_some("ui.base_url_required"),
         key_missing.then_some("ui.api_key_required"),
         (api && model.trim().is_empty()).then_some("ui.model_required"),
         (preset_id == "custom-cli" && cmd.trim().is_empty()).then_some("ui.command_required"),
+        args_error,
     )
 }
 
@@ -914,6 +947,7 @@ impl PromptLens {
                 key_error: None,
                 model_error: None,
                 command_error: None,
+                args_error: None,
                 initial,
             });
             cx.notify();
@@ -993,6 +1027,7 @@ impl PromptLens {
                 d.key_error = None;
                 d.model_error = None;
                 d.command_error = None;
+                d.args_error = None;
             }
             cx.notify();
         });
@@ -1034,7 +1069,11 @@ impl PromptLens {
         profile.provider = preset_or_custom(&draft.preset).provider;
         profile.label =
             resolved_profile_label(&self.inp.prov_label.read(cx).value(), &draft.preset);
-        profile.model = self.inp.prov_model.read(cx).value().trim().to_string();
+        profile.model = if show_model_field(&draft.preset) {
+            self.inp.prov_model.read(cx).value().trim().to_string()
+        } else {
+            String::new()
+        };
         profile.base_url = self.inp.prov_url.read(cx).value().trim().to_string();
         profile.command = self.inp.prov_cmd.read(cx).value().trim().to_string();
         profile.custom_args = self.inp.prov_args.read(cx).value().trim().to_string();
@@ -1064,20 +1103,23 @@ impl PromptLens {
                 && (s.detected_env_vars.contains(&env_var) || editing_env);
             (saved, active_env, !same_preset && had_saved_secret)
         };
-        let (url_error, key_error, model_error, command_error) = validate_provider_fields(
-            &profile.preset,
-            profile.provider,
-            &profile.base_url,
-            &api_key,
-            has_saved_secret,
-            has_active_env_key,
-            &profile.model,
-            &profile.command,
-        );
+        let (url_error, key_error, model_error, command_error, args_error) =
+            validate_provider_fields(
+                &profile.preset,
+                profile.provider,
+                &profile.base_url,
+                &api_key,
+                has_saved_secret,
+                has_active_env_key,
+                &profile.model,
+                &profile.command,
+                &profile.custom_args,
+            );
         if url_error
             .or(key_error)
             .or(model_error)
             .or(command_error)
+            .or(args_error)
             .is_some()
         {
             self.st.update(cx, |s, cx| {
@@ -1086,11 +1128,14 @@ impl PromptLens {
                     d.key_error = key_error;
                     d.model_error = model_error;
                     d.command_error = command_error;
+                    d.args_error = args_error;
                 }
                 cx.notify();
             });
             let first = if command_error.is_some() {
                 &self.inp.prov_cmd
+            } else if args_error.is_some() {
+                &self.inp.prov_args
             } else if url_error.is_some() {
                 &self.inp.prov_url
             } else if key_error.is_some() {
@@ -1121,6 +1166,8 @@ pub fn provider_modal(
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
     let is_cli = preset.provider == ProviderKind::Cli;
+    let is_custom_cli = preset.id == "custom-cli";
+    let show_model = show_model_field(preset.id);
     let show_chips = show_preset_chips(draft.editing.as_deref(), preset.id);
     let show_url = show_base_url(preset.provider);
     let has_api_key = show_api_key(preset.id, preset.provider);
@@ -1217,15 +1264,17 @@ pub fn provider_modal(
             input_handles.push(key_focus.clone());
             tab_order.push(key_focus);
         }
-    } else if preset.id == "custom-cli" {
+    } else if is_custom_cli {
         for focus in [cmd_focus, args_focus] {
             input_handles.push(focus.clone());
             tab_order.push(focus);
         }
     }
-    input_handles.push(model_focus.clone());
-    tab_order.push(model_focus);
-    tab_order.extend(suggest_handles.iter().cloned());
+    if show_model {
+        input_handles.push(model_focus.clone());
+        tab_order.push(model_focus);
+        tab_order.extend(suggest_handles.iter().cloned());
+    }
     tab_order.extend(effort_handles.iter().cloned());
     if !testing {
         tab_order.push(test_focus.clone());
@@ -1359,7 +1408,75 @@ pub fn provider_modal(
                 )
             })
         })
-        .when(is_cli && preset.id == "custom-cli", |d| {
+        .when(is_cli && is_custom_cli, |d| {
+            let cmd_raw = this.inp.prov_cmd.read(cx).value().to_string();
+            let args_raw = this.inp.prov_args.read(cx).value().to_string();
+            let parsed_args = parse_custom_args_for_command(&cmd_raw, &args_raw);
+            let live_args_error = parsed_args.as_ref().err().map(|e| e.i18n_key());
+            let active_args_error = draft.args_error.or(live_args_error);
+            let preview_cmd = cmd_raw.trim().to_string();
+            let preview_box = div()
+                .p(px(10.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if parsed_args.is_err() {
+                    p.danger()
+                } else {
+                    p.border()
+                })
+                .bg(p.surface())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.));
+            let preview_content = match parsed_args {
+                Ok(tokens) => {
+                    let cmd_chip = div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(p.border())
+                        .bg(p.hover())
+                        .child(if preview_cmd.is_empty() {
+                            ui.mono(ui.l.t("ui.command_preview_empty_cmd"), TEXT_MICRO)
+                                .text_color(p.muted())
+                        } else {
+                            ui.mono(preview_cmd, TEXT_MICRO).text_color(p.text())
+                        });
+                    preview_box
+                        .child(cmd_chip)
+                        .children(tokens.into_iter().map(|tok| {
+                            let is_flag = tok.starts_with('-');
+                            let display = if tok.is_empty() {
+                                "\"\"".to_string()
+                            } else {
+                                tok
+                            };
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.hover())
+                                .child(ui.mono(display, TEXT_MICRO).text_color(if is_flag {
+                                    p.primary()
+                                } else {
+                                    p.text()
+                                }))
+                        }))
+                        .child(
+                            ui.mono(ui.l.t("ui.command_preview_stdin"), TEXT_MICRO)
+                                .text_color(p.muted())
+                                .ml(px(2.)),
+                        )
+                }
+                Err(err) => preview_box.child(
+                    ui.mono(ui.l.t(err.i18n_key()), TEXT_MICRO)
+                        .text_color(p.danger()),
+                ),
+            };
             d.child(
                 div()
                     .flex()
@@ -1378,52 +1495,76 @@ pub fn provider_modal(
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(4.))
                     .child(ui.field_label(ui.l.t("ui.custom_args")))
-                    .child(framed_input(ui, &this.inp.prov_args)),
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.prov_args,
+                        active_args_error.is_some(),
+                    ))
+                    .when_some(active_args_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    })
+                    .when(active_args_error.is_none(), |d| {
+                        d.child(
+                            ui.micro(ui.l.t("ui.custom_args_hint"))
+                                .text_color(p.muted()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(ui.field_label(ui.l.t("ui.command_preview")))
+                    .child(preview_content),
             )
         })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(ui.field_label(ui.l.t(if is_cli {
-                    "ui.cli_model_id"
-                } else {
-                    "ui.default_model"
-                })))
-                .child(framed_input_state(
-                    ui,
-                    &this.inp.prov_model,
-                    draft.model_error.is_some(),
-                ))
-                .when_some(draft.model_error, |d, key| {
-                    d.child(ui.field_error(ui.l.t(key)))
-                })
-                .when(!suggestions.is_empty(), |d| {
-                    d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
-                        suggestions.into_iter().enumerate().map(|(i, m)| {
-                            let value = m.clone();
-                            div()
-                                .id(("suggest", i))
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(RADIUS_SM))
-                                .border_1()
-                                .border_color(p.border())
-                                .cursor_pointer()
-                                .hover(|d| d.bg(p.hover()))
-                                .focusable_ring(suggest_handles[i].clone(), p)
-                                .child(ui.mono(m, TEXT_MICRO))
-                                .on_activate(cx, move |this, window, cx| {
-                                    let value = value.clone();
-                                    this.inp
-                                        .prov_model
-                                        .update(cx, |i, cx| i.set_value(value, window, cx));
-                                })
-                        }),
+        .when(show_model, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.field_label(ui.l.t(if is_cli {
+                        "ui.cli_model_id"
+                    } else {
+                        "ui.default_model"
+                    })))
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.prov_model,
+                        draft.model_error.is_some(),
                     ))
-                }),
-        )
+                    .when_some(draft.model_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    })
+                    .when(!suggestions.is_empty(), |d| {
+                        d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
+                            suggestions.into_iter().enumerate().map(|(i, m)| {
+                                let value = m.clone();
+                                div()
+                                    .id(("suggest", i))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.border())
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(p.hover()))
+                                    .focusable_ring(suggest_handles[i].clone(), p)
+                                    .child(ui.mono(m, TEXT_MICRO))
+                                    .on_activate(cx, move |this, window, cx| {
+                                        let value = value.clone();
+                                        this.inp
+                                            .prov_model
+                                            .update(cx, |i, cx| i.set_value(value, window, cx));
+                                    })
+                            }),
+                        ))
+                    }),
+            )
+        })
         .children(effort_row)
         .child({
             div()
@@ -1595,12 +1736,26 @@ mod tests {
         assert!(!show_api_key("lmstudio", ProviderKind::OpenAi));
         assert!(!show_api_key("claude-code", ProviderKind::Cli));
         assert!(show_api_key("custom", ProviderKind::OpenAi));
+        assert!(!show_model_field("custom-cli"));
+        assert!(show_model_field("claude-code"));
+        assert!(show_model_field("openai"));
         assert_eq!(
-            validate_provider_fields("custom", ProviderKind::OpenAi, "", "", false, false, "", ""),
+            validate_provider_fields(
+                "custom",
+                ProviderKind::OpenAi,
+                "",
+                "",
+                false,
+                false,
+                "",
+                "",
+                ""
+            ),
             (
                 Some("ui.base_url_required"),
                 Some("ui.api_key_required"),
                 Some("ui.model_required"),
+                None,
                 None
             )
         );
@@ -1613,9 +1768,10 @@ mod tests {
                 false,
                 false,
                 "gpt-4.1-mini",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1626,9 +1782,10 @@ mod tests {
                 false,
                 false,
                 "claude-haiku-4-5",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1639,9 +1796,10 @@ mod tests {
                 true,
                 false,
                 "gemini-2.5-flash",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1652,9 +1810,10 @@ mod tests {
                 false,
                 true,
                 "gpt-4.1-mini",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1665,9 +1824,64 @@ mod tests {
                 false,
                 false,
                 "",
-                "   "
+                "   ",
+                ""
             ),
-            (None, None, None, Some("ui.command_required"))
+            (None, None, None, Some("ui.command_required"), None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.exe",
+                r#"--config "C:\Program Files\App\cfg.json" --flag"#
+            ),
+            (None, None, None, None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.exe",
+                r#"--config "C:\Program Files\App\cfg.json"#
+            ),
+            (
+                None,
+                None,
+                None,
+                None,
+                Some("ui.custom_args_unclosed_quote")
+            )
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.cmd",
+                "--flag a&b"
+            ),
+            (
+                None,
+                None,
+                None,
+                None,
+                Some("ui.custom_args_unsafe_cmd_shim")
+            )
         );
         assert_eq!(
             validate_provider_fields(
@@ -1678,9 +1892,10 @@ mod tests {
                 false,
                 false,
                 "llama3",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         for local_url in [
             "http://127.0.0.1:8080/v1",
@@ -1697,9 +1912,10 @@ mod tests {
                     false,
                     false,
                     "local-model",
+                    "",
                     ""
                 ),
-                (None, None, None, None),
+                (None, None, None, None, None),
                 "{local_url}"
             );
         }
@@ -1712,9 +1928,10 @@ mod tests {
                 false,
                 false,
                 "gpt-4o-mini",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1725,9 +1942,10 @@ mod tests {
                 false,
                 false,
                 "local-model",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1738,9 +1956,40 @@ mod tests {
                 false,
                 false,
                 "claude-haiku-4-5",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
+        );
+    }
+
+    #[test]
+    fn chain_row_labels_distinguish_custom_cli_from_subscription_clis() {
+        let mut custom = Profile::from_preset("p-custom", "custom-cli");
+        custom.command = r"C:\Tools\my-cli.exe".to_string();
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::En), &custom, None),
+            r"Custom CLI · C:\Tools\my-cli.exe"
+        );
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::PtBr), &custom, None),
+            r"CLI personalizada · C:\Tools\my-cli.exe"
+        );
+
+        custom.command.clear();
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::En), &custom, None),
+            "Custom CLI"
+        );
+
+        let claude = Profile::from_preset("p-claude", "claude-code");
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::En), &claude, None),
+            "Subscription"
+        );
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::PtBr), &claude, None),
+            "Assinatura"
         );
     }
 
@@ -1833,6 +2082,7 @@ mod tests {
             key_error: None,
             model_error: None,
             command_error: None,
+            args_error: None,
             initial: ProviderDraftSnapshot {
                 preset: "anthropic".to_string(),
                 label: "Anthropic".to_string(),

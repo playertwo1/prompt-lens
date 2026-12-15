@@ -1120,6 +1120,7 @@ impl PromptLens {
             ("prov_key", &inp.prov_key),
             ("prov_model", &inp.prov_model),
             ("prov_cmd", &inp.prov_cmd),
+            ("prov_args", &inp.prov_args),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -1127,6 +1128,9 @@ impl PromptLens {
                 move |this, _, event: &InputEvent, _window, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.clear_field_error(field, cx);
+                        if matches!(field, "prov_cmd" | "prov_args") {
+                            cx.notify();
+                        }
                     }
                 },
             ));
@@ -1354,7 +1358,12 @@ impl PromptLens {
                     "prov_url" => draft.url_error.take(),
                     "prov_key" => draft.key_error.take(),
                     "prov_model" => draft.model_error.take(),
-                    "prov_cmd" => draft.command_error.take(),
+                    "prov_cmd" => {
+                        let cmd_err = draft.command_error.take();
+                        let args_err = draft.args_error.take();
+                        cmd_err.or(args_err)
+                    }
+                    "prov_args" => draft.args_error.take(),
                     _ => None,
                 }
             }),

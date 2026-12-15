@@ -343,6 +343,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.effort_high", "High", "High"),
     ("ui.model_custom", "Outro…", "Other…"),
     ("ui.subscription", "Assinatura", "Subscription"),
+    ("ui.custom_cli", "CLI personalizada", "Custom CLI"),
     (
         "ui.save_quick_prompt",
         "Salvar como Quick Prompt",
@@ -695,6 +696,18 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Model ID (empty = CLI default)",
     ),
     ("ui.custom_args", "Argumentos extras", "Extra arguments"),
+    (
+        "ui.custom_args_hint",
+        "Suporta argumentos entre aspas e caminhos do Windows.",
+        "Supports quoted arguments and Windows paths.",
+    ),
+    ("ui.command_preview", "Prévia do comando", "Command preview"),
+    ("ui.command_preview_empty_cmd", "<comando>", "<command>"),
+    (
+        "ui.command_preview_stdin",
+        "< prompt via stdin",
+        "< prompt via stdin",
+    ),
     (
         "ui.cli_desc_claude",
         "Usa a sessão autenticada da CLI claude local.",
@@ -1214,6 +1227,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.command_required",
         "Informe o comando da CLI.",
         "Enter the CLI command.",
+    ),
+    (
+        "ui.custom_args_unclosed_quote",
+        "Feche todas as aspas abertas em Argumentos extras.",
+        "Close all open quotes in Extra arguments.",
+    ),
+    (
+        "ui.custom_args_control_char",
+        "Argumentos extras não podem conter quebras de linha ou caracteres nulos.",
+        "Extra arguments cannot contain newlines or NUL characters.",
+    ),
+    (
+        "ui.custom_args_unsafe_cmd_shim",
+        "Scripts .cmd/.bat não aceitam metacaracteres de shell (\", %, ^, &, |, <, >, !) nos argumentos.",
+        ".cmd/.bat shims cannot accept shell metacharacters (\", %, ^, &, |, <, >, !) in arguments.",
     ),
     ("ui.clear_filters", "Limpar filtros", "Clear filters"),
     ("ui.load_more", "Carregar mais", "Load more"),

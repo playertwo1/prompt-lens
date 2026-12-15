@@ -156,4 +156,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "error.cli_unsafe_arg",
         "An argument contains characters that are not allowed.",
     ),
+    (
+        "error.cli_unclosed_quote",
+        "Extra arguments contain an unclosed quote.",
+    ),
 ];
