@@ -12,7 +12,7 @@ use crate::backend::{
 };
 use crate::cache::{
     BackendLoad, cached_file_stamps, mutate_cached_snapshot, mutate_cached_stamps, request_backend,
-    sync_cached_snapshot, sync_cached_stamps,
+    sync_cached_snapshot, sync_cached_stamps, track_history_clear_flush,
 };
 use crate::engine::{
     DroppedAttachment, RedactionGroup, RedactionSource, RunJob, RunOutcome, run_job,
@@ -21,7 +21,7 @@ use crate::engine::{
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
 use crate::theme::ThemePref;
-use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, px};
+use gpui::{Context, EventEmitter, ListAlignment, ListState, SharedString, Task, px};
 use promptlens_core::attachments::{
     AttachmentError, AttachmentStore, MAX_IMAGES, RedactedFileGuard, SavedAttachment,
     read_attachment_file,
@@ -39,9 +39,9 @@ use promptlens_core::presets::{
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, SLOT_COUNT, assign_slot,
-    merge_imported_library, merge_starter_pack, parse_imported_snippets, resolve_slots,
-    sanitize_library, starter_pack,
+    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    assign_slot, merge_imported_library, merge_starter_pack, parse_imported_snippets,
+    resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
@@ -192,6 +192,27 @@ impl QuickSel {
             QuickSel::Style(Style::Review) => "ui.mode_review",
             QuickSel::Structure(id) if id == "spec" => "ui.mode_sdd",
             _ => "ui.mode_auto",
+        }
+    }
+
+    pub fn to_draft_str(&self) -> String {
+        match self {
+            QuickSel::Auto => "auto".to_string(),
+            QuickSel::Style(style) => format!("style:{}", style.as_str()),
+            QuickSel::Structure(id) => format!("structure:{id}"),
+        }
+    }
+
+    pub fn from_draft_str(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if let Some(style) = trimmed.strip_prefix("style:") {
+            Style::parse(style).map_or(QuickSel::Auto, QuickSel::Style)
+        } else if let Some(id) = trimmed.strip_prefix("structure:")
+            && !id.is_empty()
+        {
+            QuickSel::Structure(id.to_string())
+        } else {
+            QuickSel::Auto
         }
     }
 }
@@ -504,6 +525,16 @@ pub struct UndoEntry {
     pub result: Option<Enhanced>,
 }
 
+struct EnhanceRun {
+    backend: Arc<Backend>,
+    generation: u64,
+    cancel: CancellationToken,
+    prompt: String,
+    profile_override: Option<String>,
+    prior_result: Option<String>,
+    refinement: Option<String>,
+}
+
 /// Snapshot inicial dos campos do modal de provedor para detectar alterações não salvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDraftSnapshot {
@@ -592,6 +623,8 @@ pub struct AppState {
     pub structures: Vec<Structure>,
     /// Quick Prompts e pastas (P5).
     pub quick_lib: QuickLibrary,
+    /// Índice pré-normalizado para busca rápida de Quick Prompts.
+    pub quick_search_index: QuickSearchIndex,
     /// Aba Quick Prompts: `true` = grade, `false` = lista.
     pub quick_grid: bool,
     /// Filtro de escopo da biblioteca na aba Quick Prompts.
@@ -650,6 +683,10 @@ pub struct AppState {
 
     pub conn: HashMap<String, Conn>,
     pub draft: Option<ProviderDraft>,
+    draft_test_cancel: Option<CancellationToken>,
+    draft_test_gen: u64,
+    profile_test_cancels: HashMap<String, (u64, CancellationToken)>,
+    profile_test_gen: u64,
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
     live_vars_gen: u64,
@@ -661,6 +698,8 @@ pub struct AppState {
     pub paste_recovery: Option<PasteFailureReason>,
     /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
     pub paste_manual_retry_only: bool,
+    /// Perfil escolhido inline no seletor de modelos (`Pop::Model`) para a próxima execução.
+    pub active_profile_override: Option<String>,
 }
 
 /// Overscan vertical (px) usado pela lista virtualizada do Histórico.
@@ -764,6 +803,8 @@ pub enum StateEvent {
     EnhanceStarted,
     /// Uma melhoria terminou (sucesso, erro ou cancelamento): o Modo Mini pode reavaliar o auto-ocultar.
     EnhanceFinished,
+    /// Usuário tentou melhorar sem nenhum provedor ativo: abrir o Workbench em Modelos com o modal aberto.
+    OpenProviderSetup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -837,6 +878,7 @@ impl AppState {
             rules: Vec::new(),
             structures: Vec::new(),
             quick_lib: QuickLibrary::default(),
+            quick_search_index: QuickSearchIndex::default(),
             quick_grid: true,
             quick_library_scope: QuickScopeFilter::All,
             append_mode: false,
@@ -888,13 +930,23 @@ impl AppState {
             project_filters_gen: 0,
             conn: HashMap::new(),
             draft: None,
+            draft_test_cancel: None,
+            draft_test_gen: 0,
+            profile_test_cancels: HashMap::new(),
+            profile_test_gen: 0,
             live_vars: Variables::default(),
             live_vars_gen: 0,
             captured_selection: None,
             session_hydrated: false,
             paste_recovery: None,
             paste_manual_retry_only: false,
+            active_profile_override: None,
         }
+    }
+
+    /// Geração atual do ciclo de melhoria (incrementada a cada nova requisição ou cancelamento).
+    pub fn enhance_gen(&self) -> u64 {
+        self.enhance_gen
     }
 
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
@@ -905,6 +957,36 @@ impl AppState {
     /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).
     pub fn visible_result(&self) -> Option<&Enhanced> {
         self.result.as_ref().filter(|_| self.has_visible_result())
+    }
+
+    /// Volta do resultado visível para o composer sem destruir `result` nem `undo`.
+    pub fn return_to_input_state(&mut self) -> bool {
+        if !self.has_visible_result() {
+            return false;
+        }
+        self.mini_review_pending = false;
+        self.phase = Phase::Idle;
+        true
+    }
+
+    /// Perfil ativo selecionado (override da sessão ou preferido salvo nas configurações).
+    pub fn active_profile_id(&self) -> Option<&str> {
+        self.active_profile_override
+            .as_deref()
+            .or(self.settings.preferred_profile_id.as_deref())
+    }
+
+    /// Atualiza o perfil ativo selecionado no popover sem disparar uma melhoria imediata.
+    pub fn set_active_profile_override(
+        &mut self,
+        profile_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_profile_override == profile_id {
+            return;
+        }
+        self.active_profile_override = profile_id;
+        cx.notify();
     }
 
     /// Sai de `Phase::Failed`: restaura `Phase::Done` quando há resultado anterior ou `Phase::Idle`.
@@ -1008,6 +1090,11 @@ impl AppState {
         }
     }
 
+    pub fn set_quick_lib(&mut self, lib: QuickLibrary) {
+        self.quick_search_index = QuickSearchIndex::new(&lib);
+        self.quick_lib = lib;
+    }
+
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
         self.synced_gen += 1;
         if let Some(rules) = domains.rules {
@@ -1017,7 +1104,7 @@ impl AppState {
             self.structures = structures;
         }
         if let Some(quick) = domains.quick {
-            self.quick_lib = quick;
+            self.set_quick_lib(quick);
         }
         self.sync_process_cache(cx);
         let warnings: Vec<String> = domains
@@ -1459,7 +1546,7 @@ impl AppState {
             if let Some(quick) = delta.quick
                 && quick != self.quick_lib
             {
-                self.quick_lib = quick;
+                self.set_quick_lib(quick);
                 effects.changed = true;
             }
         }
@@ -1512,7 +1599,7 @@ impl AppState {
         self.telemetry = snap.telemetry;
         self.rules = snap.rules;
         self.structures = snap.structures;
-        self.quick_lib = snap.quick;
+        self.set_quick_lib(snap.quick);
         self.history_count = snap.history_count;
         self.history_match_count = snap.history_count;
         snap.warnings
@@ -2012,9 +2099,9 @@ impl AppState {
         cx.notify();
     }
 
-    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
-    pub fn chain_labels(&self) -> Vec<String> {
-        let source: Vec<Profile> = if self.profiles.is_empty() {
+    /// Lista de perfis habilitados (ou CLIs detectadas), com o perfil ativo selecionado em 1º lugar.
+    fn ordered_enabled_profiles(&self) -> Vec<Profile> {
+        let mut source: Vec<Profile> = if self.profiles.is_empty() {
             crate::backend::profiles_from_clis(&self.clis)
         } else {
             self.profiles
@@ -2023,7 +2110,25 @@ impl AppState {
                 .cloned()
                 .collect()
         };
-        source.into_iter().map(|p| p.label).collect()
+        if let Some(active_id) = self.active_profile_id() {
+            if let Some(pos) = source.iter().position(|p| p.id == active_id) {
+                if pos > 0 {
+                    let chosen = source.remove(pos);
+                    source.insert(0, chosen);
+                }
+            } else if let Some(chosen) = self.profiles.iter().find(|p| p.id == active_id).cloned() {
+                source.insert(0, chosen);
+            }
+        }
+        source
+    }
+
+    /// Rótulos da cadeia de modelos (a salva, ou as CLIs detectadas enquanto nada foi salvo).
+    pub fn chain_labels(&self) -> Vec<String> {
+        self.ordered_enabled_profiles()
+            .into_iter()
+            .map(|p| p.label)
+            .collect()
     }
 
     // ------------------------------------------------------------------------------------
@@ -2134,6 +2239,7 @@ impl AppState {
             });
         }
         if filters.always_include.len() != before {
+            self.excluded.remove(&format!("extra:{path_or_pattern}"));
             self.save_active_project_filters(filters, prompt, cx);
         }
     }
@@ -2252,6 +2358,7 @@ impl AppState {
         let filters = self.active_project_filters();
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
+        req.options.exclude_ids = self.excluded.clone();
 
         req
     }
@@ -2340,6 +2447,14 @@ impl AppState {
                 masked_secrets: i.masked_secrets.clone(),
             })
             .collect();
+        if self.level != Level::Off && block.level != Some(Level::Off) {
+            let present: HashSet<String> = entries.iter().map(|e| e.id.clone()).collect();
+            for prev in self.context.drain(..) {
+                if self.excluded.contains(&prev.id) && !present.contains(&prev.id) {
+                    entries.push(prev);
+                }
+            }
+        }
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
@@ -2350,13 +2465,15 @@ impl AppState {
         }
     }
 
-    pub fn toggle_context(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn toggle_context(&mut self, id: &str, prompt: String, cx: &mut Context<Self>) {
         if self.phase.busy() {
             return;
         }
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
+        self.preview = None;
+        self.refresh_context(prompt, cx);
         cx.notify();
     }
 
@@ -2608,6 +2725,82 @@ impl AppState {
         self.enhance_inner(prompt, Some(profile_id), cx);
     }
 
+    pub fn refine(&mut self, instruction: String, cx: &mut Context<Self>) {
+        if self.phase.busy() || instruction.trim().is_empty() || self.result.is_none() {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            let text = tx(self.lang, "ui.loading").to_string();
+            self.notify_user(text, cx);
+            return;
+        };
+        let Some((generation, original, prior_result, instruction, cancel)) =
+            self.begin_refine_state(instruction)
+        else {
+            return;
+        };
+        self.spawn_enhance_job(
+            EnhanceRun {
+                backend,
+                generation,
+                cancel,
+                prompt: original,
+                profile_override: None,
+                prior_result: Some(prior_result),
+                refinement: Some(instruction),
+            },
+            cx,
+        );
+    }
+
+    fn begin_enhance_state(&mut self, prompt: String) -> (u64, CancellationToken) {
+        self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        let generation = self.enhance_gen;
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.undo.push(UndoEntry {
+            text: prompt,
+            result: self.result.take(),
+        });
+        self.stream = None;
+        self.paste_recovery = None;
+        self.paste_manual_retry_only = false;
+        self.mini_review_pending = false;
+        self.phase = Phase::Gathering;
+        (generation, cancel)
+    }
+
+    fn begin_refine_state(
+        &mut self,
+        instruction: String,
+    ) -> Option<(u64, String, String, String, CancellationToken)> {
+        if self.phase.busy() || instruction.trim().is_empty() {
+            return None;
+        }
+        let current = self.result.as_ref()?;
+        let original = current.original.clone();
+        let prior_result = current.text.clone();
+        let (generation, cancel) = self.begin_enhance_state(original.clone());
+        Some((generation, original, prior_result, instruction, cancel))
+    }
+
+    fn cached_preview_for(
+        &self,
+        prompt: &str,
+        root: Option<&std::path::Path>,
+        is_refinement: bool,
+    ) -> Option<ContextBlock> {
+        let expected_root = root.map(|p| p.display().to_string());
+        self.preview
+            .as_ref()
+            .filter(|(text, block)| {
+                (is_refinement || text == prompt)
+                    && block.level == Some(self.level)
+                    && block.root == expected_root
+            })
+            .map(|(_, block)| block.clone())
+    }
+
     fn enhance_inner(
         &mut self,
         prompt: String,
@@ -2623,34 +2816,45 @@ impl AppState {
             return;
         }
         let Some(backend) = self.backend.clone() else {
+            if self.loaded && self.primary_model_line(self.lang).is_none() {
+                let text = tx(self.lang, "ui.setup_required_notice").to_string();
+                self.notify_user(text, cx);
+                cx.emit(StateEvent::OpenProviderSetup);
+                return;
+            }
             let text = tx(self.lang, "ui.loading").to_string();
             self.notify_user(text, cx);
             return;
         };
-        self.enhance_gen = self.enhance_gen.wrapping_add(1);
-        let generation = self.enhance_gen;
+        let (generation, cancel) = self.begin_enhance_state(prompt.clone());
+        self.spawn_enhance_job(
+            EnhanceRun {
+                backend,
+                generation,
+                cancel,
+                prompt,
+                profile_override,
+                prior_result: None,
+                refinement: None,
+            },
+            cx,
+        );
+    }
+
+    fn spawn_enhance_job(&mut self, run: EnhanceRun, cx: &mut Context<Self>) {
+        let EnhanceRun {
+            backend,
+            generation,
+            cancel,
+            prompt,
+            profile_override,
+            prior_result,
+            refinement,
+        } = run;
         let live_vars_gen = self.live_vars_gen;
-        let cancel = CancellationToken::new();
-        self.cancel = Some(cancel.clone());
-        self.undo.push(UndoEntry {
-            text: prompt.clone(),
-            result: self.result.take(),
-        });
-        self.stream = None;
-        self.paste_recovery = None;
-        self.paste_manual_retry_only = false;
-        self.mini_review_pending = false;
-        self.phase = Phase::Gathering;
+        let is_refinement = prior_result.is_some() && refinement.is_some();
         let request = self.context_request(&prompt);
-        let preview = self
-            .preview
-            .as_ref()
-            .filter(|(text, block)| {
-                text == &prompt
-                    && block.level == Some(self.level)
-                    && block.root == request.root.as_ref().map(|p| p.display().to_string())
-            })
-            .map(|(_, block)| block.clone());
+        let preview = self.cached_preview_for(&prompt, request.root.as_deref(), is_refinement);
         let excluded = self.excluded.clone();
         let quick = self.quick.clone();
         let structure = match &quick {
@@ -2671,6 +2875,8 @@ impl AppState {
             self.clis.clone(),
             self.attachments.clone(),
         );
+        let effective_profile_override =
+            profile_override.or_else(|| self.active_profile_override.clone());
         cx.emit(StateEvent::EnhanceStarted);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2701,8 +2907,9 @@ impl AppState {
             }
             // Excluir depois do orçamento evita enviar material que ficou fora da prévia.
             filter_preview(&mut block, &excluded);
-            // Variáveis vivas: expandidas em regras, estrutura e prompt antes de qualquer envio.
+            // Variáveis vivas: expandidas em regras, estrutura, prompt e instrução de refinamento.
             let wants_clipboard = mentions_clipboard(&prompt)
+                || refinement.as_deref().is_some_and(mentions_clipboard)
                 || rules.iter().any(|r| mentions_clipboard(r))
                 || structure.as_ref().is_some_and(|s| {
                     mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
@@ -2746,9 +2953,12 @@ impl AppState {
             }
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
+            let expanded_refinement = refinement.map(|instr| expand(&instr, &vars));
             let job = RunJob {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
+                prior_result,
+                refinement: expanded_refinement,
                 context: block.clone(),
                 style,
                 structure,
@@ -2760,7 +2970,8 @@ impl AppState {
                 mask_secrets: prefs.mask_secrets,
                 profiles,
                 clis,
-                preferred: profile_override.or_else(|| settings.preferred_profile_id.clone()),
+                preferred: effective_profile_override
+                    .or_else(|| settings.preferred_profile_id.clone()),
                 fallback: settings.fallback_enabled,
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
@@ -3019,16 +3230,21 @@ impl AppState {
         .detach();
     }
 
+    fn undo_state(&mut self) -> Option<String> {
+        let entry = self.undo.pop()?;
+        self.result = entry.result;
+        self.phase = if self.result.is_some() {
+            Phase::Done
+        } else {
+            Phase::Idle
+        };
+        Some(entry.text)
+    }
+
     /// `Desfazer`: volta ao texto e ao resultado anteriores ao último "Melhorar".
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(entry) = self.undo.pop() {
-            self.result = entry.result;
-            self.phase = if self.result.is_some() {
-                Phase::Done
-            } else {
-                Phase::Idle
-            };
-            cx.emit(StateEvent::SetComposer(entry.text));
+        if let Some(text) = self.undo_state() {
+            cx.emit(StateEvent::SetComposer(text));
             cx.notify();
         }
     }
@@ -3498,9 +3714,9 @@ impl AppState {
     }
 
     pub fn delete_history(&mut self, id: i64, cx: &mut Context<Self>) {
-        if let Err(error) = self.flush_pending_history_clear() {
-            self.report_save(Err(error.into()), cx);
-        }
+        let pending_clear = self.pending_history_clear.take();
+        let pending_query = pending_clear.as_ref().map(|p| p.query.clone());
+        let had_pending_clear = pending_clear.is_some();
         let removed = self.remove_history_entry(id);
         let prev_selected = self.history_selected;
         let prev_detail = self.history_detail.clone();
@@ -3515,48 +3731,118 @@ impl AppState {
             cx.notify();
             return;
         };
-        cx.spawn(async move |this, cx| {
-            let result = cx
+        let task = cx.spawn(async move |this, cx| {
+            let (clear_result, delete_result, total_after) = cx
                 .background_executor()
-                .spawn(async move { backend.storage.history().and_then(|h| h.delete(id)) })
+                .spawn(async move {
+                    let history = match backend.storage.history() {
+                        Ok(h) => h,
+                        Err(error) => {
+                            let clear_err = pending_query.map(|_| {
+                                Err(StorageError::Io(std::io::Error::other(error.to_string())))
+                            });
+                            return (clear_err, Err(error), None);
+                        }
+                    };
+                    let clear_result =
+                        pending_query.map(|query| history.clear_matching(&query).map(|_| ()));
+                    let delete_result = history.delete(id);
+                    let total_after = if clear_result.as_ref().is_some_and(Result::is_ok) {
+                        history.count().ok()
+                    } else {
+                        None
+                    };
+                    (clear_result, delete_result, total_after)
+                })
                 .await;
-            let deleted = matches!(result, Ok(true));
+            let deleted = matches!(delete_result, Ok(true));
+            let clear_succeeded = clear_result.as_ref().is_some_and(Result::is_ok);
+            let clear_err_msg = clear_result
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .map(ToString::to_string);
             let updated = this.update(cx, |state, cx| {
-                match result {
+                let mut rolled_back_clear = false;
+                if let Some(Err(error)) = clear_result {
+                    if let Some(pending) = pending_clear
+                        && state.pending_history_clear.is_none()
+                    {
+                        state.rollback_pending_history_clear(pending);
+                        state.sync_process_cache(cx);
+                        rolled_back_clear = true;
+                    }
+                    state.report_save(Err(error.into()), cx);
+                } else if clear_succeeded {
+                    if let Some(total) = total_after {
+                        state.apply_committed_history_total(total);
+                    }
+                    state.history_filters_dirty = true;
+                    state.history_filters_gen += 1;
+                }
+
+                match delete_result {
                     Ok(true) => {
-                        state.history_count = (state.history_count - 1).max(0);
-                        state.history_match_count = (state.history_match_count - 1).max(0);
+                        if rolled_back_clear {
+                            let _ = state.remove_history_entry(id);
+                        }
+                        if total_after.is_none() {
+                            state.history_count = (state.history_count - 1).max(0);
+                            state.history_match_count = (state.history_match_count - 1).max(0);
+                        } else if state.has_history_filters() {
+                            state.history_match_count = (state.history_match_count - 1).max(0);
+                        }
                         state.history_filters_dirty = true;
                         state.history_filters_gen += 1;
                         state.sync_process_cache(cx);
                     }
-                    Ok(false) => {}
-                    Err(error) => {
-                        if let Some((idx, entry, meta)) = removed {
-                            state.restore_history_entry(idx, entry, meta);
+                    Ok(false) => {
+                        if clear_succeeded {
+                            state.sync_process_cache(cx);
                         }
-                        state.history_selected = prev_selected;
-                        state.history_detail = prev_detail;
-                        state.history_detail_gen += 1;
-                        if let Some(sel) = state.history_selected
-                            && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
-                        {
-                            state.select_history(Some(sel), cx);
+                    }
+                    Err(error) => {
+                        if !rolled_back_clear {
+                            if let Some((idx, entry, meta)) = removed {
+                                state.restore_history_entry(idx, entry, meta);
+                            }
+                            state.history_selected = prev_selected;
+                            state.history_detail = prev_detail;
+                            state.history_detail_gen += 1;
+                            if let Some(sel) = state.history_selected
+                                && state.history_detail.as_ref().is_none_or(|e| e.id != sel)
+                            {
+                                state.select_history(Some(sel), cx);
+                            }
                         }
                         state.report_save(Err(error.into()), cx);
                     }
                 }
                 cx.notify();
             });
-            if updated.is_err() && deleted {
-                cx.update(|cx| {
-                    mutate_cached_snapshot(cx, |snap| {
-                        snap.history_count = (snap.history_count - 1).max(0);
+            if updated.is_err() {
+                if let Some(error) = clear_err_msg {
+                    eprintln!("PromptLens: failed to flush pending history clear: {error}");
+                }
+                if let Some(total) = total_after {
+                    cx.update(|cx| {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.history_count = total;
+                        });
                     });
-                });
+                } else if deleted {
+                    cx.update(|cx| {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.history_count = (snap.history_count - 1).max(0);
+                        });
+                    });
+                }
             }
-        })
-        .detach();
+        });
+        if had_pending_clear {
+            track_history_clear_flush(cx, task);
+        } else {
+            task.detach();
+        }
         cx.notify();
     }
 
@@ -3626,8 +3912,8 @@ impl AppState {
     }
 
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.flush_pending_history_clear() {
-            self.report_save(Err(error.into()), cx);
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
         }
         let Some(clear_id) = self.stage_history_clear() else {
             cx.notify();
@@ -3661,6 +3947,31 @@ impl AppState {
         restored
     }
 
+    fn rollback_pending_history_clear(&mut self, pending: PendingHistoryClear) {
+        self.history = pending.prev_history;
+        self.history_rows = pending.prev_rows;
+        self.history_selected = pending.prev_selected;
+        self.history_detail = pending.prev_detail;
+        self.history_detail_gen += 1;
+        self.history_has_more = pending.prev_has_more;
+        self.history_list
+            .reset_with_uniform_height(self.history_list_item_count(), px(HISTORY_ROW_HEIGHT_HINT));
+        self.history_count = pending.prev_count;
+        self.history_match_count = pending.prev_match_count;
+    }
+
+    fn apply_committed_history_total(&mut self, total: i64) {
+        if let Some(pending) = &mut self.pending_history_clear {
+            pending.prev_count = total;
+            self.history_count = (total - pending.affected_count).max(0);
+        } else {
+            self.history_count = total;
+            if !self.has_history_filters() {
+                self.history_match_count = total;
+            }
+        }
+    }
+
     fn commit_pending_history_clear(&mut self, clear_id: u64, cx: &mut Context<Self>) {
         if self
             .pending_history_clear
@@ -3669,52 +3980,67 @@ impl AppState {
         {
             return;
         }
-        let Some(pending) = self.pending_history_clear.take() else {
-            return;
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
+        }
+    }
+
+    /// Confirma no SQLite qualquer limpeza adiada ainda pendente fora da thread de UI.
+    /// Retorna `None` se não houver limpeza pendente ou backend carregado.
+    pub fn flush_pending_history_clear_async(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        let pending = self.pending_history_clear.take()?;
+        let Some(backend) = self.backend.clone() else {
+            cx.notify();
+            return None;
         };
         let query = pending.query.clone();
-        self.run_bg(
-            cx,
-            move |b| {
-                let h = b.storage.history()?;
-                let deleted = h.clear_matching(&query)?;
-                let total = h.count()?;
-                Ok::<_, StorageError>((deleted, total))
-            },
-            move |state, result, cx| {
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let h = backend.storage.history()?;
+                    let deleted = h.clear_matching(&query)?;
+                    let total = h.count()?;
+                    Ok::<_, StorageError>((deleted, total))
+                })
+                .await;
+            let committed_total = result.as_ref().ok().map(|(_, total)| *total);
+            let error_msg = result.as_ref().err().map(ToString::to_string);
+            let updated = this.update(cx, |state, cx| {
                 match result {
                     Ok((_, total)) => {
-                        state.history_count = total;
-                        if !state.has_history_filters() {
-                            state.history_match_count = total;
-                        }
+                        state.apply_committed_history_total(total);
                         state.history_filters_dirty = true;
                         state.history_filters_gen += 1;
                         state.sync_process_cache(cx);
                     }
                     Err(error) => {
                         if state.pending_history_clear.is_none() {
-                            state.history = pending.prev_history;
-                            state.history_rows = pending.prev_rows;
-                            state.history_selected = pending.prev_selected;
-                            state.history_detail = pending.prev_detail;
-                            state.history_detail_gen += 1;
-                            state.history_has_more = pending.prev_has_more;
-                            state.history_list.reset_with_uniform_height(
-                                state.history_list_item_count(),
-                                px(HISTORY_ROW_HEIGHT_HINT),
-                            );
-                            state.history_count = pending.prev_count;
-                            state.history_match_count = pending.prev_match_count;
+                            state.rollback_pending_history_clear(pending);
                             state.sync_process_cache(cx);
                         }
                         state.report_save(Err(error.into()), cx);
                     }
                 }
                 cx.notify();
-            },
-        );
+            });
+            if updated.is_err() {
+                if let Some(total) = committed_total {
+                    cx.update(|cx| {
+                        mutate_cached_snapshot(cx, |snap| {
+                            snap.history_count = total;
+                        });
+                    });
+                } else if let Some(error) = error_msg {
+                    eprintln!("PromptLens: failed to flush pending history clear: {error}");
+                }
+            }
+        });
         cx.notify();
+        Some(task)
     }
 
     /// Confirma no SQLite qualquer limpeza adiada ainda pendente (idempotente).
@@ -3750,18 +4076,7 @@ impl AppState {
                 Ok(deleted)
             }
             Err(error) => {
-                self.history = pending.prev_history;
-                self.history_rows = pending.prev_rows;
-                self.history_selected = pending.prev_selected;
-                self.history_detail = pending.prev_detail;
-                self.history_detail_gen += 1;
-                self.history_has_more = pending.prev_has_more;
-                self.history_list.reset_with_uniform_height(
-                    self.history_list_item_count(),
-                    px(HISTORY_ROW_HEIGHT_HINT),
-                );
-                self.history_count = pending.prev_count;
-                self.history_match_count = pending.prev_match_count;
+                self.rollback_pending_history_clear(pending);
                 Err(error)
             }
         }
@@ -4012,7 +4327,7 @@ impl AppState {
             self.prefs.quick_user_emptied = emptied;
             self.save_prefs(cx);
         }
-        self.quick_lib = lib.clone();
+        self.set_quick_lib(lib.clone());
         self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 
@@ -4126,15 +4441,7 @@ impl AppState {
     /// Resumo do 1º modelo da cadeia para o rodapé: `Claude Code · haiku · Medium`.
     /// `None` quando não há nada configurado nem detectado.
     pub fn primary_model_line(&self, lang: Lang) -> Option<String> {
-        let source: Vec<Profile> = if self.profiles.is_empty() {
-            crate::backend::profiles_from_clis(&self.clis)
-        } else {
-            self.profiles
-                .iter()
-                .filter(|p| p.enabled)
-                .cloned()
-                .collect()
-        };
+        let source = self.ordered_enabled_profiles();
         let first = source.first()?;
         Some(model_line(lang, first))
     }
@@ -4310,6 +4617,7 @@ impl AppState {
             None => profiles.push(profile.clone()),
         }
         self.set_profiles_and_sync_emptied(profiles, cx);
+        self.cancel_draft_test();
         self.draft = None;
         let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         let profile_id = profile.id;
@@ -4332,6 +4640,14 @@ impl AppState {
         );
     }
 
+    /// Cancela qualquer teste de conexão em andamento no modal de provedor e invalida resultados antigos.
+    pub fn cancel_draft_test(&mut self) {
+        self.draft_test_gen = self.draft_test_gen.wrapping_add(1);
+        if let Some(cancel) = self.draft_test_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
     pub fn test_profile(
         &mut self,
         profile: Profile,
@@ -4344,14 +4660,30 @@ impl AppState {
             return;
         };
         let id = profile.id.clone();
-        self.conn.insert(id.clone(), Conn::Testing);
-        if for_draft && let Some(d) = &mut self.draft {
-            d.conn = Some(Conn::Testing);
-        }
+        let cancel = CancellationToken::new();
+        let generation = if for_draft {
+            self.cancel_draft_test();
+            self.draft_test_cancel = Some(cancel.clone());
+            if let Some(d) = &mut self.draft {
+                d.conn = Some(Conn::Testing);
+            }
+            self.draft_test_gen
+        } else {
+            self.profile_test_gen = self.profile_test_gen.wrapping_add(1);
+            let generation = self.profile_test_gen;
+            if let Some((_, prev)) = self
+                .profile_test_cancels
+                .insert(id.clone(), (generation, cancel.clone()))
+            {
+                prev.cancel();
+            }
+            self.conn.insert(id.clone(), Conn::Testing);
+            generation
+        };
         let allow_env = self.settings.allow_env_keys;
-        let online = self.prefs.online_models;
         let lang = self.lang;
         cx.notify();
+        let cancel_for_task = cancel.clone();
         cx.spawn(async move |this, cx| {
             let handle = promptlens_core::runtime::shared().spawn(test_connection(
                 backend,
@@ -4359,9 +4691,25 @@ impl AppState {
                 key,
                 allow_env,
                 allow_saved_secret,
+                cancel_for_task,
             ));
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
+                if for_draft {
+                    if state.draft_test_gen != generation || cancel.is_cancelled() {
+                        return;
+                    }
+                    state.draft_test_cancel = None;
+                } else {
+                    let is_current = state
+                        .profile_test_cancels
+                        .get(&id)
+                        .is_some_and(|(g, _)| *g == generation);
+                    if !is_current || cancel.is_cancelled() {
+                        return;
+                    }
+                    state.profile_test_cancels.remove(&id);
+                }
                 let conn = match &outcome {
                     Ok(Ok((ms, _))) => Conn::Ok(*ms),
                     Ok(Err(e)) if e.message == "error.cli_sign_in" => {
@@ -4370,13 +4718,19 @@ impl AppState {
                     Ok(Err(e)) => Conn::Failed(promptlens_core::i18n::error_text(lang, e)),
                     Err(e) => Conn::Failed(e.to_string()),
                 };
-                if for_draft && let Some(d) = &mut state.draft {
-                    d.conn = Some(conn.clone());
-                    if online && let Ok(Ok((_, models))) = &outcome {
-                        d.models = models.iter().take(8).cloned().collect();
+                if for_draft {
+                    if let Some(d) = &mut state.draft {
+                        d.conn = Some(conn.clone());
+                        if let Ok(Ok((_, models))) = &outcome {
+                            d.models = models.iter().take(8).cloned().collect();
+                        }
+                        if d.editing.is_some() {
+                            state.conn.insert(id, conn);
+                        }
                     }
+                } else {
+                    state.conn.insert(id, conn);
                 }
-                state.conn.insert(id, conn);
                 cx.notify();
             });
         })
@@ -4543,6 +4897,7 @@ pub fn ago(lang: Lang, created_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     #[test]
     fn quick_choices_match_the_stitch_pills() {
@@ -5996,6 +6351,616 @@ mod tests {
         assert_eq!(restored.quick, QuickSel::Style(Style::Review));
     }
 
+    fn run_headless_gpui_test<F, Fut>(f: F)
+    where
+        F: FnOnce(gpui::AsyncApp) -> Fut + 'static,
+        Fut: std::future::Future<Output = ()> + 'static,
+    {
+        use std::sync::{Arc, Mutex, OnceLock};
+        static GPUI_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _guard = GPUI_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = done.clone();
+        let f_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(f)));
+        gpui_platform::headless()
+            .with_quit_mode(gpui::QuitMode::Explicit)
+            .run(move |cx| {
+                let f = f_cell.borrow_mut().take().expect("headless test runs once");
+                cx.spawn(async move |cx| {
+                    f(cx.clone()).await;
+                    done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    cx.update(|cx| {
+                        crate::cache::clear_process_cache(cx);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn make_test_storage(tag: &str) -> (PathBuf, promptlens_core::storage::Storage) {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-state-async-flush-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = promptlens_core::storage::Storage::open(&dir).unwrap();
+        (dir, storage)
+    }
+
+    fn seed_history_entry(h: &History, project: Option<&str>, original: &str, at: i64) -> i64 {
+        h.add_at(
+            &NewEntry {
+                project: project.map(ToOwned::to_owned),
+                model: "gpt-4.1-mini".into(),
+                profile_id: "p1".into(),
+                style: "balanced".into(),
+                original: original.into(),
+                enhanced: format!("{original} enhanced."),
+                duration_ms: 10,
+            },
+            at,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn flush_pending_history_clear_async_commits_off_ui_thread() {
+        let (dir, storage) = make_test_storage("off-ui");
+        let h = storage.history().unwrap();
+        seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+        seed_history_entry(&h, Some("c:/work/api"), "api prompt", 200);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |cx| async move {
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    state.history_project = Some("c:/work/app".into());
+                    let q = state.current_history_query();
+                    state.history = h.search_summaries(&q).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                })
+            });
+
+            let task =
+                cx.update(|cx| entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)));
+            assert!(task.is_some(), "staged clear must return a background task");
+
+            // Regression check: synchronous SQLite calls on the UI thread would already have
+            // deleted the row here before the background task has been polled.
+            cx.update(|cx| {
+                assert!(entity.read(cx).pending_history_clear.is_none());
+            });
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                2,
+                "flush_pending_history_clear_async must not run SQLite synchronously on caller thread"
+            );
+
+            task.unwrap().await;
+
+            assert_eq!(backend_check.storage.history().unwrap().count().unwrap(), 1);
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(s.history_count, 1);
+                assert!(s.history_filters_dirty);
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_history_serializes_pending_clear_before_delete() {
+        let (dir, storage) = make_test_storage("delete-order");
+        let h = storage.history().unwrap();
+        let _id_a = seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+        let id_b = seed_history_entry(&h, Some("c:/work/api"), "api prompt 1", 200);
+        let id_c = seed_history_entry(&h, Some("c:/work/api"), "api prompt 2", 300);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |mut cx| async move {
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    state.history_project = Some("c:/work/app".into());
+                    let q_app = state.current_history_query();
+                    state.history = h.search_summaries(&q_app).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q_app).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+
+                    // Switch visible list to api entries while app clear is still pending.
+                    state.history_project = Some("c:/work/api".into());
+                    let q_api = state.current_history_query();
+                    state.history = h.search_summaries(&q_api).unwrap();
+                    state.history_match_count = state.history.len() as i64;
+                    state
+                })
+            });
+
+            cx.update(|cx| {
+                entity.update(cx, |s, cx| s.delete_history(id_b, cx));
+                assert!(entity.read(cx).pending_history_clear.is_none());
+            });
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                3,
+                "delete_history must not execute SQLite synchronously on UI thread"
+            );
+
+            crate::cache::await_history_clear_flushes(&mut cx).await;
+
+            let h = backend_check.storage.history().unwrap();
+            let remaining = h.search_summaries(&Query::default()).unwrap();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, id_c);
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(s.history_count, 1);
+                assert_eq!(s.history_match_count, 1);
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_pending_history_clear_async_rolls_back_on_error_only_when_no_newer_clear() {
+        let (dir, storage) = make_test_storage("rollback");
+        let h = storage.history().unwrap();
+        let id_1 = seed_history_entry(&h, Some("c:/work/app"), "app prompt", 100);
+        let initial_summaries = h.search_summaries(&Query::default()).unwrap();
+        drop(h);
+        let db_path = storage.history_path();
+        drop(storage);
+
+        // Replace the SQLite database file with a directory and open a fresh Storage so opening
+        // SQLite fails deterministically without hitting a cached connection.
+        let _ = std::fs::remove_file(&db_path);
+        std::fs::create_dir_all(&db_path).unwrap();
+        let bad_storage = promptlens_core::storage::Storage::open(&dir).unwrap();
+
+        let backend = Backend::new_for_test(bad_storage);
+        run_headless_gpui_test(move |cx| async move {
+            // Case 1: no newer clear pending -> rolls back UI state and reports save error.
+            let summaries_1 = initial_summaries.clone();
+            let backend_1 = backend.clone();
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend_1);
+                    state.history = summaries_1;
+                    state.history_selected = Some(id_1);
+                    state.history_count = 1;
+                    state.history_match_count = 1;
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                })
+            });
+
+            let task =
+                cx.update(|cx| entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx)));
+            task.unwrap().await;
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(
+                    s.history.len(),
+                    1,
+                    "failed flush must restore previous history"
+                );
+                assert_eq!(s.history_count, 1);
+                assert_eq!(s.history_match_count, 1);
+                assert_eq!(s.history_selected, Some(id_1));
+                assert!(s.notice.is_some(), "failed flush must report save error");
+            });
+
+            // Case 2: a newer clear is staged before the older flush fails -> keep newer clear,
+            // still report save error.
+            let summaries_2 = initial_summaries.clone();
+            let task = cx.update(|cx| {
+                entity.update(cx, |s, cx| {
+                    s.notice = None;
+                    assert!(s.stage_history_clear().is_some());
+                    let task = s.flush_pending_history_clear_async(cx);
+                    // Stage a newer clear before task runs.
+                    s.history = summaries_2;
+                    s.history_count = 1;
+                    s.history_match_count = 1;
+                    let newer_id = s.stage_history_clear().expect("stage newer clear");
+                    (task, newer_id)
+                })
+            });
+            let (task, newer_id) = task;
+            task.unwrap().await;
+            cx.update(|cx| {
+                let s = entity.read(cx);
+                assert_eq!(
+                    s.pending_history_clear.as_ref().map(|p| p.id),
+                    Some(newer_id),
+                    "failed older flush must not clobber newer pending clear"
+                );
+                assert!(s.history.is_empty());
+                assert!(
+                    s.notice.is_some(),
+                    "failed older flush must still report save error"
+                );
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_pending_history_clear_async_updates_cached_snapshot_after_entity_drop() {
+        let (dir, storage) = make_test_storage("cache-drop");
+        let h = storage.history().unwrap();
+        seed_history_entry(&h, Some("c:/work/app"), "app 1", 100);
+        seed_history_entry(&h, Some("c:/work/app"), "app 2", 200);
+        seed_history_entry(&h, Some("c:/work/api"), "api 1", 300);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |cx| async move {
+            let task = cx.update(|cx| {
+                let mut snap = AppState::new().capture_snapshot();
+                snap.history_count = 3;
+                crate::cache::seed_warm_cache_for_test(cx, backend.clone(), snap);
+
+                let entity = cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    state.history_project = Some("c:/work/app".into());
+                    let q = state.current_history_query();
+                    state.history = h.search_summaries(&q).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                });
+                let task = entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx));
+                drop(entity);
+                task
+            });
+
+            task.unwrap().await;
+
+            assert_eq!(backend_check.storage.history().unwrap().count().unwrap(), 1);
+            let cached_count = cx.update(crate::cache::cached_history_count_for_test);
+            assert_eq!(
+                cached_count,
+                Some(1),
+                "dropped entity flush must update WarmCache snapshot history_count"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_awaits_tracked_inflight_history_clear_flushes() {
+        let (dir, storage) = make_test_storage("exit-await");
+        let h = storage.history().unwrap();
+        seed_history_entry(&h, Some("c:/work/app"), "app 1", 100);
+        seed_history_entry(&h, Some("c:/work/app"), "app 2", 200);
+        drop(h);
+
+        let backend = Backend::new_for_test(storage);
+        let backend_check = backend.clone();
+        run_headless_gpui_test(move |mut cx| async move {
+            cx.update(|cx| {
+                let entity = cx.new(|_| {
+                    let h = backend.storage.history().unwrap();
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = Some(backend.clone());
+                    let q = state.current_history_query();
+                    state.history = h.search_summaries(&q).unwrap();
+                    state.history_count = h.count().unwrap();
+                    state.history_match_count = h.count_matching(&q).unwrap();
+                    assert!(state.stage_history_clear().is_some());
+                    state
+                });
+                if let Some(task) =
+                    entity.update(cx, |s, cx| s.flush_pending_history_clear_async(cx))
+                {
+                    track_history_clear_flush(cx, task);
+                }
+                // Simulate window close dropping AppState before DesktopEvent::Exit.
+                drop(entity);
+            });
+
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                2,
+                "tracked flush should still be pending before awaiting"
+            );
+
+            crate::cache::await_history_clear_flushes(&mut cx).await;
+
+            assert_eq!(
+                backend_check.storage.history().unwrap().count().unwrap(),
+                0,
+                "await_history_clear_flushes must wait for tracked SQLite commits before exit"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_request_forwards_excluded_ids_pre_budget() {
+        let mut state = AppState::new();
+        state.excluded.insert("git:diff".into());
+        state.excluded.insert("file:src/main.rs".into());
+
+        let req = state.context_request("refactor context");
+        assert!(req.options.exclude_ids.contains("git:diff"));
+        assert!(req.options.exclude_ids.contains("file:src/main.rs"));
+        assert_eq!(req.options.exclude_ids.len(), 2);
+    }
+
+    #[test]
+    fn apply_block_retains_excluded_entries_for_reenabling() {
+        use promptlens_core::context::Item;
+
+        let initial = ContextBlock {
+            items: vec![
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+                Item::new("git:diff", "git", "git diff", "d".repeat(1200)),
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+            ],
+            ..Default::default()
+        };
+        let mut state = AppState::new();
+        state.apply_block(&initial);
+        state.excluded.insert("git:diff".into());
+
+        // Simula recoleta pós-exclusão em que `git:diff` foi descartado antes de `fit_budget`
+        // e liberou orçamento para `file:README.md`.
+        let refreshed = ContextBlock {
+            items: vec![
+                Item::new("file:src/lib.rs", "file", "src/lib.rs", "l".repeat(200)),
+                Item::new("file:README.md", "file", "README.md", "r".repeat(600)),
+                Item::new("extra:AGENTS.md", "file", "AGENTS.md", "a".repeat(400)),
+            ],
+            ..Default::default()
+        };
+        state.apply_block(&refreshed);
+
+        let ids: Vec<&str> = state.context.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids[0], "extra:AGENTS.md");
+        assert!(ids.contains(&"git:diff"));
+        assert!(ids.contains(&"file:src/lib.rs"));
+        assert!(ids.contains(&"file:README.md"));
+        assert_eq!(state.active_context_count(), 3);
+        assert_eq!(state.context_chars(), 1200);
+
+        // Limpar exclusões (como ao trocar de projeto) remove linhas antigas na próxima coleta.
+        state.excluded.clear();
+        state.apply_block(&refreshed);
+        assert!(!state.context.iter().any(|c| c.id == "git:diff"));
+    }
+
+    #[test]
+    fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
+        use promptlens_core::error::{ErrorCode, LlmError};
+        use promptlens_core::pipeline::EnhanceError;
+
+        let ok_outcome = |text: &str| RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: text.into(),
+                truncated: false,
+                profile_id: Some("p1".into()),
+                model: Some("sonnet".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 90,
+            }),
+            labels: HashMap::from([("p1".into(), "Claude".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "fix login timeout".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+
+        let mut state = AppState::new();
+        // Initial enhancement produces v1.
+        let (gen1, _) = state.begin_enhance_state("fix login timeout".into());
+        state.phase = Phase::Calling;
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    gen1,
+                    &ok_outcome("v1 enhanced"),
+                    &ContextBlock::default(),
+                    "fix login timeout".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        assert_eq!(state.result.as_ref().unwrap().text, "v1 enhanced");
+        assert_eq!(state.result.as_ref().unwrap().original, "fix login timeout");
+        assert_eq!(state.undo.len(), 1);
+
+        // First refinement pushes v1 onto undo and preserves original.
+        let (gen2, original2, prior2, instr2, _) =
+            state.begin_refine_state("make it shorter".into()).unwrap();
+        assert_eq!(original2, "fix login timeout");
+        assert_eq!(prior2, "v1 enhanced");
+        assert_eq!(instr2, "make it shorter");
+        assert!(state.result.is_none());
+        assert_eq!(state.undo.len(), 2);
+        assert_eq!(
+            state.undo.last().unwrap().result.as_ref().unwrap().text,
+            "v1 enhanced"
+        );
+
+        state.phase = Phase::Calling;
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    gen2,
+                    &ok_outcome("v2 shorter"),
+                    &ContextBlock::default(),
+                    original2,
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_some()
+        );
+        assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+        assert_eq!(state.result.as_ref().unwrap().original, "fix login timeout");
+
+        // Failed refinement restores v2 and pops undo.
+        let (gen3, original3, _, _, _) = state.begin_refine_state("add tests".into()).unwrap();
+        assert_eq!(state.undo.len(), 3);
+        let err_outcome = RunOutcome {
+            result: Err(EnhanceError {
+                error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+                attempts: Vec::new(),
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: original3.clone(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+        state.phase = Phase::Calling;
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    gen3,
+                    &err_outcome,
+                    &ContextBlock::default(),
+                    original3,
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        assert!(matches!(state.phase, Phase::Failed(_)));
+        assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+        assert_eq!(state.undo.len(), 2);
+
+        // Cancelled refinement restores v2 and pops undo.
+        let _ = state
+            .begin_refine_state("use bullet points".into())
+            .unwrap();
+        assert_eq!(state.undo.len(), 3);
+        state.begin_cancel_enhance();
+        assert_eq!(state.phase, Phase::Cancelled);
+        assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
+        assert_eq!(state.undo.len(), 2);
+
+        // Sequential undo restores v1, then None (idle).
+        assert_eq!(state.undo_state().as_deref(), Some("fix login timeout"));
+        assert_eq!(state.phase, Phase::Done);
+        assert_eq!(state.result.as_ref().unwrap().text, "v1 enhanced");
+        assert_eq!(state.undo_state().as_deref(), Some("fix login timeout"));
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(state.result.is_none());
+    }
+
+    #[test]
+    fn cached_preview_reused_for_refinement_when_root_and_level_match() {
+        let mut state = AppState::new();
+        state.level = Level::Deep;
+        let root = std::path::PathBuf::from("C:/Work/Demo");
+        let cached = ContextBlock {
+            level: Some(Level::Deep),
+            root: Some(root.display().to_string()),
+            ..Default::default()
+        };
+        state.preview = Some(("different composer text".into(), cached));
+
+        // Normal enhance requires matching prompt text.
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&root), false)
+                .is_none()
+        );
+        // Refinement reuses the cached block when root and level match.
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&root), true)
+                .is_some()
+        );
+        // Changing level invalidates the cache for refinement.
+        state.level = Level::Standard;
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&root), true)
+                .is_none()
+        );
+        // Changing root invalidates the cache for refinement.
+        state.level = Level::Deep;
+        let other_root = std::path::PathBuf::from("C:/Work/Other");
+        assert!(
+            state
+                .cached_preview_for("original prompt", Some(&other_root), true)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cancel_draft_test_cancels_active_token_and_bumps_generation() {
+        let mut state = AppState::new();
+        let token = CancellationToken::new();
+        state.draft_test_cancel = Some(token.clone());
+        let before_gen = state.draft_test_gen;
+
+        state.cancel_draft_test();
+
+        assert!(token.is_cancelled());
+        assert!(state.draft_test_cancel.is_none());
+        assert_eq!(state.draft_test_gen, before_gen.wrapping_add(1));
+    }
+
+    #[test]
+    fn primary_model_line_is_none_until_provider_is_active() {
+        let mut state = AppState::new();
+        assert!(state.primary_model_line(Lang::En).is_none());
+        assert!(state.primary_model_line(Lang::PtBr).is_none());
+
+        let mut disabled = Profile::from_preset("p1", "anthropic");
+        disabled.enabled = false;
+        state.profiles.push(disabled);
+        assert!(state.primary_model_line(Lang::En).is_none());
+
+        state.profiles[0].enabled = true;
+        assert!(state.primary_model_line(Lang::En).is_some());
+    }
+
     #[test]
     fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_files() {
         const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
@@ -6196,4 +7161,77 @@ fn preview_matches_selected_payload_after_exclusion() {
     );
     assert!(!block.to_xml().contains("truncated"));
     assert!(block.to_xml().contains("ação"));
+}
+
+#[test]
+fn active_profile_override_updates_primary_line_and_chain_order() {
+    let mut cc = Profile::from_preset("cc", "claude-code");
+    cc.model = "sonnet".into();
+    let mut cx_prof = Profile::from_preset("cx", "codex");
+    cx_prof.model = "o3-mini".into();
+
+    let mut state = AppState::new();
+    state.profiles = vec![cc, cx_prof];
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Claude Code · sonnet · Auto")
+    );
+    assert_eq!(state.chain_labels().len(), 2);
+
+    state.active_profile_override = Some("cx".into());
+    assert_eq!(
+        state.primary_model_line(Lang::En).as_deref(),
+        Some("Codex CLI · o3-mini · Auto")
+    );
+    assert!(state.chain_labels()[0].starts_with("Codex"));
+    assert!(state.chain_labels()[1].starts_with("Claude"));
+}
+
+#[test]
+fn return_to_input_state_hides_result_without_destroying_result_or_undo() {
+    let mut state = AppState::new();
+    state.result = Some(Enhanced {
+        text: "enhanced".into(),
+        original: "raw".into(),
+        model: "sonnet".into(),
+        profile_id: Some("cc".into()),
+        ms: 120,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    });
+    state.undo.push(UndoEntry {
+        text: "older".into(),
+        result: None,
+    });
+    state.phase = Phase::Done;
+    assert!(state.has_visible_result());
+
+    assert!(state.return_to_input_state());
+    assert_eq!(state.phase, Phase::Idle);
+    assert!(!state.has_visible_result());
+    assert!(state.result.is_some());
+    assert_eq!(state.undo.len(), 1);
+    assert!(!state.return_to_input_state());
+}
+
+#[test]
+fn quick_sel_draft_str_round_trips() {
+    for quick in [
+        QuickSel::Auto,
+        QuickSel::Style(Style::Bugfix),
+        QuickSel::Style(Style::Refactor),
+        QuickSel::Style(Style::Review),
+        QuickSel::Structure("spec".into()),
+    ] {
+        assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
+    }
+    assert_eq!(QuickSel::from_draft_str("unknown"), QuickSel::Auto);
 }

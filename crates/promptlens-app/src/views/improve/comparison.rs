@@ -86,7 +86,7 @@ pub(crate) fn should_stack_sides(pane_w: f32) -> bool {
     pane_w < STACK_BREAKPOINT_PX
 }
 
-pub(super) fn panel(
+pub(crate) fn panel(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
