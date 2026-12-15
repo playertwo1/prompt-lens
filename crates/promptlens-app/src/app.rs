@@ -7,7 +7,8 @@ use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::{self, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
-    AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
+    AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, RulesTab, StateEvent, Tab,
+    UndoEntry,
 };
 use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
@@ -1387,14 +1388,34 @@ impl PromptLens {
 
     pub fn focus_scope(&self, cx: &App) -> FocusScope {
         let s = self.st.read(cx);
-        let editing_draft = is_draft_editing_active(self.editing_draft, s.mode, s.tab);
         resolve_focus_scope(
             self.hotkey_rec.is_some(),
             self.quick_form.is_some(),
             s.draft.is_some(),
             self.pop.is_some(),
-            editing_draft,
+            is_editing_draft_visible(
+                self.editing_draft,
+                s.mode,
+                s.tab,
+                s.has_visible_result(),
+                self.comparing,
+            ),
             s.phase.busy(),
+        )
+    }
+
+    fn visible_inline_edit(&self, cx: &App) -> Option<VisibleInlineEdit> {
+        let s = self.st.read(cx);
+        visible_inline_edit(
+            s.mode,
+            s.tab,
+            s.rules_tab,
+            InlineEditPresence {
+                rule: self.rule_edit.is_some(),
+                structure: self.struct_edit.is_some(),
+                quick: self.quick_edit.is_some(),
+                folder: self.folder_edit.is_some(),
+            },
         )
     }
 
@@ -1965,20 +1986,41 @@ impl PromptLens {
         if self.hotkey_rec.is_some() {
             return;
         }
-        let (draft_open, mode, tab, busy) = {
+        let (draft_open, mode, tab, rules_tab, has_visible_result, busy) = {
             let s = self.st.read(cx);
-            (s.draft.is_some(), s.mode, s.tab, s.phase.busy())
+            (
+                s.draft.is_some(),
+                s.mode,
+                s.tab,
+                s.rules_tab,
+                s.has_visible_result(),
+                s.phase.busy(),
+            )
         };
-        let editing_draft = is_draft_editing_active(self.editing_draft, mode, tab);
+        let editing_draft_visible = is_editing_draft_visible(
+            self.editing_draft,
+            mode,
+            tab,
+            has_visible_result,
+            self.comparing,
+        );
+        let active_inline_edit = visible_inline_edit(
+            mode,
+            tab,
+            rules_tab,
+            InlineEditPresence {
+                rule: self.rule_edit.is_some(),
+                structure: self.struct_edit.is_some(),
+                quick: self.quick_edit.is_some(),
+                folder: self.folder_edit.is_some(),
+            },
+        );
         match escape_action(
             self.quick_form.is_some(),
             self.pop.is_some(),
             draft_open,
-            editing_draft,
-            self.rule_edit.is_some()
-                || self.struct_edit.is_some()
-                || self.quick_edit.is_some()
-                || self.folder_edit.is_some(),
+            editing_draft_visible,
+            active_inline_edit.is_some(),
             busy,
             mode,
         ) {
@@ -2015,10 +2057,13 @@ impl PromptLens {
                 {
                     return;
                 }
-                self.rule_edit = None;
-                self.struct_edit = None;
-                self.quick_edit = None;
-                self.folder_edit = None;
+                clear_visible_inline_edit(
+                    active_inline_edit,
+                    &mut self.rule_edit,
+                    &mut self.struct_edit,
+                    &mut self.quick_edit,
+                    &mut self.folder_edit,
+                );
                 self.refocus(window, cx);
                 cx.notify();
             }
@@ -2285,17 +2330,15 @@ impl PromptLens {
     }
 
     pub fn active_dirty_inline_confirm_id(&self, cx: &App) -> Option<&'static str> {
-        if self.is_rule_edit_dirty(cx) {
-            Some("discard-rule-edit")
-        } else if self.is_struct_edit_dirty(cx) {
-            Some("discard-struct-edit")
-        } else if self.is_quick_edit_dirty(cx) {
-            Some("discard-quick-edit")
-        } else if self.is_folder_edit_dirty(cx) {
-            Some("discard-folder-edit")
-        } else {
-            None
-        }
+        let visible_edit = self.visible_inline_edit(cx);
+        let is_dirty = match visible_edit {
+            Some(VisibleInlineEdit::Rule) => self.is_rule_edit_dirty(cx),
+            Some(VisibleInlineEdit::Struct) => self.is_struct_edit_dirty(cx),
+            Some(VisibleInlineEdit::Quick) => self.is_quick_edit_dirty(cx),
+            Some(VisibleInlineEdit::Folder) => self.is_folder_edit_dirty(cx),
+            None => false,
+        };
+        dirty_inline_confirm_id(visible_edit, is_dirty)
     }
 
     pub fn undo_result(&mut self, cx: &mut Context<Self>) {
@@ -3236,6 +3279,98 @@ pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) ->
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisibleInlineEdit {
+    Rule,
+    Struct,
+    Quick,
+    Folder,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct InlineEditPresence {
+    rule: bool,
+    structure: bool,
+    quick: bool,
+    folder: bool,
+}
+
+fn visible_inline_edit(
+    mode: Mode,
+    tab: Tab,
+    rules_tab: RulesTab,
+    open: InlineEditPresence,
+) -> Option<VisibleInlineEdit> {
+    if mode != Mode::Workbench {
+        return None;
+    }
+    match tab {
+        Tab::Rules => match rules_tab {
+            RulesTab::Rules if open.rule => Some(VisibleInlineEdit::Rule),
+            RulesTab::Structures if open.structure => Some(VisibleInlineEdit::Struct),
+            _ => None,
+        },
+        Tab::Quick => {
+            if open.quick {
+                Some(VisibleInlineEdit::Quick)
+            } else if open.folder {
+                Some(VisibleInlineEdit::Folder)
+            } else {
+                None
+            }
+        }
+        Tab::Improve | Tab::Models | Tab::History | Tab::Settings => None,
+    }
+}
+
+fn is_editing_draft_visible(
+    editing_draft: bool,
+    mode: Mode,
+    tab: Tab,
+    has_visible_result: bool,
+    comparing: bool,
+) -> bool {
+    if !editing_draft || !has_visible_result {
+        return false;
+    }
+    match mode {
+        Mode::Floating => true,
+        Mode::Workbench => tab == Tab::Improve && !comparing,
+        Mode::Mini => false,
+    }
+}
+
+fn dirty_inline_confirm_id(
+    visible_edit: Option<VisibleInlineEdit>,
+    is_dirty: bool,
+) -> Option<&'static str> {
+    if !is_dirty {
+        return None;
+    }
+    match visible_edit? {
+        VisibleInlineEdit::Rule => Some("discard-rule-edit"),
+        VisibleInlineEdit::Struct => Some("discard-struct-edit"),
+        VisibleInlineEdit::Quick => Some("discard-quick-edit"),
+        VisibleInlineEdit::Folder => Some("discard-folder-edit"),
+    }
+}
+
+fn clear_visible_inline_edit<R, S, Q, F>(
+    visible_edit: Option<VisibleInlineEdit>,
+    rule_edit: &mut Option<R>,
+    struct_edit: &mut Option<S>,
+    quick_edit: &mut Option<Q>,
+    folder_edit: &mut Option<F>,
+) {
+    match visible_edit {
+        Some(VisibleInlineEdit::Rule) => *rule_edit = None,
+        Some(VisibleInlineEdit::Struct) => *struct_edit = None,
+        Some(VisibleInlineEdit::Quick) => *quick_edit = None,
+        Some(VisibleInlineEdit::Folder) => *folder_edit = None,
+        None => {}
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EscapeAction {
     CloseQuickForm,
     ClosePop,
@@ -3407,6 +3542,404 @@ mod tests {
         assert_eq!(
             escape_action(false, false, false, false, true, true, Mode::Workbench),
             EscapeAction::CloseInlineEdit
+        );
+    }
+
+    #[test]
+    fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
+        let all_open = InlineEditPresence {
+            rule: true,
+            structure: true,
+            quick: true,
+            folder: true,
+        };
+
+        // Floating and Mini modes never expose Workbench inline editors.
+        for mode in [Mode::Floating, Mode::Mini] {
+            for tab in Tab::ALL {
+                for rules_tab in [RulesTab::Rules, RulesTab::Structures] {
+                    assert_eq!(visible_inline_edit(mode, tab, rules_tab, all_open), None);
+                }
+            }
+        }
+
+        // Workbench Rules tab distinguishes between Rules and Structures subtabs.
+        assert_eq!(
+            visible_inline_edit(Mode::Workbench, Tab::Rules, RulesTab::Rules, all_open),
+            Some(VisibleInlineEdit::Rule)
+        );
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Rules,
+                RulesTab::Rules,
+                InlineEditPresence {
+                    structure: true,
+                    quick: true,
+                    folder: true,
+                    ..InlineEditPresence::default()
+                },
+            ),
+            None
+        );
+        assert_eq!(
+            visible_inline_edit(Mode::Workbench, Tab::Rules, RulesTab::Structures, all_open),
+            Some(VisibleInlineEdit::Struct)
+        );
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Rules,
+                RulesTab::Structures,
+                InlineEditPresence {
+                    rule: true,
+                    quick: true,
+                    folder: true,
+                    ..InlineEditPresence::default()
+                },
+            ),
+            None
+        );
+
+        // Workbench Quick tab exposes quick_edit or folder_edit only.
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Quick,
+                RulesTab::Rules,
+                InlineEditPresence {
+                    rule: true,
+                    quick: true,
+                    ..InlineEditPresence::default()
+                },
+            ),
+            Some(VisibleInlineEdit::Quick)
+        );
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Quick,
+                RulesTab::Rules,
+                InlineEditPresence {
+                    rule: true,
+                    folder: true,
+                    ..InlineEditPresence::default()
+                },
+            ),
+            Some(VisibleInlineEdit::Folder)
+        );
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Quick,
+                RulesTab::Rules,
+                InlineEditPresence {
+                    rule: true,
+                    structure: true,
+                    ..InlineEditPresence::default()
+                },
+            ),
+            None
+        );
+
+        // Other Workbench tabs never expose inline editors.
+        for tab in [Tab::Improve, Tab::Models, Tab::History, Tab::Settings] {
+            for rules_tab in [RulesTab::Rules, RulesTab::Structures] {
+                assert_eq!(
+                    visible_inline_edit(Mode::Workbench, tab, rules_tab, all_open),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn editing_draft_visibility_matches_result_card_render_conditions() {
+        // Floating renders result_card only when a result is visible.
+        assert!(is_editing_draft_visible(
+            true,
+            Mode::Floating,
+            Tab::History,
+            true,
+            true
+        ));
+        assert!(!is_editing_draft_visible(
+            true,
+            Mode::Floating,
+            Tab::Improve,
+            false,
+            false
+        ));
+        assert!(!is_editing_draft_visible(
+            false,
+            Mode::Floating,
+            Tab::Improve,
+            true,
+            false
+        ));
+
+        // Mini mode never renders result_card.
+        assert!(!is_editing_draft_visible(
+            true,
+            Mode::Mini,
+            Tab::Improve,
+            true,
+            false
+        ));
+
+        // Workbench renders result_card only on Tab::Improve with a visible result and !comparing.
+        assert!(is_editing_draft_visible(
+            true,
+            Mode::Workbench,
+            Tab::Improve,
+            true,
+            false
+        ));
+        assert!(!is_editing_draft_visible(
+            true,
+            Mode::Workbench,
+            Tab::Improve,
+            true,
+            true
+        ));
+        assert!(!is_editing_draft_visible(
+            true,
+            Mode::Workbench,
+            Tab::Improve,
+            false,
+            false
+        ));
+        for tab in [
+            Tab::Quick,
+            Tab::Models,
+            Tab::Rules,
+            Tab::History,
+            Tab::Settings,
+        ] {
+            assert!(!is_editing_draft_visible(
+                true,
+                Mode::Workbench,
+                tab,
+                true,
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
+        let all_open = InlineEditPresence {
+            rule: true,
+            structure: true,
+            quick: true,
+            folder: true,
+        };
+
+        // Floating and Mini ignore hidden Workbench editors: cancel when busy, close when idle.
+        for mode in [Mode::Floating, Mode::Mini] {
+            let visible_edit = visible_inline_edit(mode, Tab::Rules, RulesTab::Rules, all_open);
+            let visible_draft = is_editing_draft_visible(true, mode, Tab::Rules, false, false);
+            assert_eq!(
+                escape_action(
+                    false,
+                    false,
+                    false,
+                    visible_draft,
+                    visible_edit.is_some(),
+                    true,
+                    mode,
+                ),
+                EscapeAction::CancelEnhance
+            );
+            assert_eq!(
+                escape_action(
+                    false,
+                    false,
+                    false,
+                    visible_draft,
+                    visible_edit.is_some(),
+                    false,
+                    mode,
+                ),
+                EscapeAction::CloseWindow
+            );
+        }
+
+        // Hidden draft in Mini mode does not hijack Escape even when a result exists.
+        let mini_draft = is_editing_draft_visible(true, Mode::Mini, Tab::Improve, true, false);
+        assert_eq!(
+            escape_action(false, false, false, mini_draft, false, false, Mode::Mini),
+            EscapeAction::CloseWindow
+        );
+
+        // Workbench tabs without visible editors ignore hidden inline editors and hidden draft.
+        for tab in [Tab::History, Tab::Models, Tab::Settings] {
+            let visible_edit = visible_inline_edit(Mode::Workbench, tab, RulesTab::Rules, all_open);
+            let visible_draft = is_editing_draft_visible(true, Mode::Workbench, tab, true, false);
+            assert_eq!(dirty_inline_confirm_id(visible_edit, true), None);
+            assert_eq!(
+                escape_action(
+                    false,
+                    false,
+                    false,
+                    visible_draft,
+                    visible_edit.is_some(),
+                    true,
+                    Mode::Workbench,
+                ),
+                EscapeAction::CancelEnhance
+            );
+            assert_eq!(
+                escape_action(
+                    false,
+                    false,
+                    false,
+                    visible_draft,
+                    visible_edit.is_some(),
+                    false,
+                    Mode::Workbench,
+                ),
+                EscapeAction::None
+            );
+        }
+
+        // Rules subtabs ignore the other subtab's open editor.
+        let hidden_rule_on_structs = visible_inline_edit(
+            Mode::Workbench,
+            Tab::Rules,
+            RulesTab::Structures,
+            InlineEditPresence {
+                rule: true,
+                ..InlineEditPresence::default()
+            },
+        );
+        assert_eq!(hidden_rule_on_structs, None);
+        assert_eq!(
+            escape_action(
+                false,
+                false,
+                false,
+                false,
+                hidden_rule_on_structs.is_some(),
+                false,
+                Mode::Workbench,
+            ),
+            EscapeAction::None
+        );
+
+        // Visible draft on Workbench Improve (not comparing) still triggers StopEditingDraft.
+        let visible_improve_draft =
+            is_editing_draft_visible(true, Mode::Workbench, Tab::Improve, true, false);
+        assert_eq!(
+            escape_action(
+                false,
+                false,
+                false,
+                visible_improve_draft,
+                false,
+                false,
+                Mode::Workbench,
+            ),
+            EscapeAction::StopEditingDraft
+        );
+    }
+
+    #[test]
+    fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
+        assert_eq!(
+            dirty_inline_confirm_id(Some(VisibleInlineEdit::Rule), true),
+            Some("discard-rule-edit")
+        );
+        assert_eq!(
+            dirty_inline_confirm_id(Some(VisibleInlineEdit::Rule), false),
+            None
+        );
+        assert_eq!(
+            dirty_inline_confirm_id(Some(VisibleInlineEdit::Struct), true),
+            Some("discard-struct-edit")
+        );
+        assert_eq!(
+            dirty_inline_confirm_id(Some(VisibleInlineEdit::Quick), true),
+            Some("discard-quick-edit")
+        );
+        assert_eq!(
+            dirty_inline_confirm_id(Some(VisibleInlineEdit::Folder), true),
+            Some("discard-folder-edit")
+        );
+        assert_eq!(dirty_inline_confirm_id(None, true), None);
+
+        // Closing Quick editor leaves Rule, Struct, and Folder intact.
+        let mut rule = Some("rule");
+        let mut structure = Some("struct");
+        let mut quick = Some("quick");
+        let mut folder = Some("folder");
+        clear_visible_inline_edit(
+            Some(VisibleInlineEdit::Quick),
+            &mut rule,
+            &mut structure,
+            &mut quick,
+            &mut folder,
+        );
+        assert_eq!(rule, Some("rule"));
+        assert_eq!(structure, Some("struct"));
+        assert_eq!(quick, None);
+        assert_eq!(folder, Some("folder"));
+
+        // Closing Rule editor leaves Struct and Folder intact.
+        clear_visible_inline_edit(
+            Some(VisibleInlineEdit::Rule),
+            &mut rule,
+            &mut structure,
+            &mut quick,
+            &mut folder,
+        );
+        assert_eq!(rule, None);
+        assert_eq!(structure, Some("struct"));
+        assert_eq!(folder, Some("folder"));
+
+        // Closing Struct editor leaves Folder intact.
+        clear_visible_inline_edit(
+            Some(VisibleInlineEdit::Struct),
+            &mut rule,
+            &mut structure,
+            &mut quick,
+            &mut folder,
+        );
+        assert_eq!(structure, None);
+        assert_eq!(folder, Some("folder"));
+
+        // Closing Folder editor clears Folder.
+        clear_visible_inline_edit(
+            Some(VisibleInlineEdit::Folder),
+            &mut rule,
+            &mut structure,
+            &mut quick,
+            &mut folder,
+        );
+        assert_eq!(folder, None);
+    }
+
+    #[test]
+    fn focus_scope_ignores_hidden_editing_draft() {
+        let hidden_on_quick =
+            is_editing_draft_visible(true, Mode::Workbench, Tab::Quick, true, false);
+        assert_eq!(
+            resolve_focus_scope(false, false, false, false, hidden_on_quick, false),
+            FocusScope::Main
+        );
+
+        let hidden_comparing =
+            is_editing_draft_visible(true, Mode::Workbench, Tab::Improve, true, true);
+        assert_eq!(
+            resolve_focus_scope(false, false, false, false, hidden_comparing, false),
+            FocusScope::Main
+        );
+
+        let visible_on_improve =
+            is_editing_draft_visible(true, Mode::Workbench, Tab::Improve, true, false);
+        assert_eq!(
+            resolve_focus_scope(false, false, false, false, visible_on_improve, false),
+            FocusScope::EditingDraft
         );
     }
 
