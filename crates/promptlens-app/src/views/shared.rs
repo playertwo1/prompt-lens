@@ -8,9 +8,9 @@ use crate::state::{AppState, Conn, Mode, Phase, QuickSel, Tab, quick_choices};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
-    AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
-    WindowControlArea, canvas, div, list, point, prelude::*, px,
+    AnyElement, Context, Div, ElementId, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled,
+    Window, WindowControlArea, canvas, div, list, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
@@ -731,6 +731,41 @@ pub fn shortcut_hint(ui: &Ui, key: &str, label: impl Into<SharedString>) -> impl
         .gap(px(6.))
         .child(ui.kbd(key.to_string()))
         .child(ui.micro(label))
+}
+
+/// Linha de ações de editor/modal: Cancelar (com confirmação de 2 cliques quando armado) + Salvar.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared editor footer helper takes explicit IDs, focus handles, and callbacks"
+)]
+pub fn editor_action_buttons(
+    this: &PromptLens,
+    ui: &Ui,
+    armed_key: &str,
+    cancel_id: impl Into<ElementId>,
+    save_id: impl Into<ElementId>,
+    save_label: impl Into<SharedString>,
+    cancel_focus: FocusHandle,
+    save_focus: FocusHandle,
+    on_cancel: impl Fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>) + 'static,
+    on_save: impl Fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>) + 'static,
+    cx: &Context<PromptLens>,
+) -> Div {
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(
+            if this.is_armed(armed_key) {
+                ui.btn_confirm(cancel_id, ui.l.t("ui.cancel"), true, cancel_focus)
+            } else {
+                ui.btn_secondary(cancel_id, ui.l.t("ui.cancel"), cancel_focus)
+            }
+            .on_activate(cx, on_cancel),
+        )
+        .child(
+            ui.btn_primary(save_id, save_label, None, save_focus)
+                .on_activate(cx, on_save),
+        )
 }
 
 // ------------------------------------------------------------------------------------------

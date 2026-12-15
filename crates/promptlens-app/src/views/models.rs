@@ -4,7 +4,7 @@ use crate::app::{ModalFocusTarget, PromptLens, framed_input, framed_input_state}
 use crate::i18n::L;
 use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot};
 use crate::theme::{RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::conn_label;
+use crate::views::shared::{conn_label, editor_action_buttons};
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
@@ -1807,23 +1807,19 @@ pub fn provider_modal(
                 .child(ui.kbd("Esc"))
                 .child(ui.micro(ui.l.t("ui.cancel"))),
         )
-        .child(
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    if this.is_armed("discard-provider-modal") {
-                        ui.btn_confirm("modal-cancel", ui.l.t("ui.cancel"), true, cancel_focus)
-                    } else {
-                        ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
-                    }
-                    .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
-                )
-                .child(
-                    ui.btn_primary("modal-save", ui.l.t("ui.save_provider"), None, save_focus)
-                        .on_activate(cx, |this, window, cx| this.save_provider_modal(window, cx)),
-                ),
-        );
+        .child(editor_action_buttons(
+            this,
+            ui,
+            "discard-provider-modal",
+            "modal-cancel",
+            "modal-save",
+            ui.l.t("ui.save_provider"),
+            cancel_focus,
+            save_focus,
+            |this, window, cx| this.close_provider_modal(window, cx),
+            |this, window, cx| this.save_provider_modal(window, cx),
+            cx,
+        ));
 
     let panel = ui.modal_shell(
         "modal-scroll",
