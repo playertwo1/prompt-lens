@@ -10,13 +10,13 @@ use crate::widgets::{KeyboardControl as _, Ui, focus_ring, trap_modal_tab};
 use gpui::{
     AnyElement, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, PathBuilder, SharedString, Styled, Window,
-    WindowControlArea, canvas, div, point, prelude::*, px,
+    WindowControlArea, canvas, div, list, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
 use promptlens_core::fallback::ErrorClass;
 use promptlens_core::prompts::Style;
-use promptlens_core::quick::{DeliveryMode, QuickScopeFilter, search_quick_prompts};
+use promptlens_core::quick::{DeliveryMode, QuickPromptMatch, QuickScopeFilter};
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
@@ -658,7 +658,8 @@ pub fn context_strip(
     )
 }
 
-/// Indicador do rodapé (`● Claude Code · haiku · Auto`). Clicável: abre a aba Modelos no Workbench.
+/// Indicador do rodapé (`● Claude Code · haiku · Auto`).
+/// No Flutuante/Mini abre `Pop::Model` inline; no Workbench abre a aba Modelos.
 pub fn model_indicator(
     this: &PromptLens,
     ui: &Ui,
@@ -668,6 +669,8 @@ pub fn model_indicator(
     let p = ui.p;
     let line = s.primary_model_line(ui.l.lang());
     let configured = line.is_some();
+    let inline_popover = matches!(s.mode, Mode::Floating | Mode::Mini);
+    let model_open = this.pop == Some(Pop::Model);
     let tip = [
         line.clone().unwrap_or_default(),
         s.chain_labels().join(" → "),
@@ -685,6 +688,11 @@ pub fn model_indicator(
         p.success()
     } else {
         p.danger()
+    };
+    let trailing = if inline_popover {
+        if model_open { "▾" } else { "▴" }
+    } else {
+        "⚙"
     };
     div()
         .id("model-indicator")
@@ -705,9 +713,14 @@ pub fn model_indicator(
         .focusable_ring(this.focus.get("model-indicator", cx), p)
         .child(div().size(px(6.)).flex_none().rounded(px(9999.)).bg(dot))
         .child(ui.micro(text).min_w_0().truncate())
-        .child(ui.micro("⚙").flex_none().text_color(p.muted()))
+        .child(ui.micro(trailing).flex_none().text_color(p.muted()))
         .on_activate(cx, |this, window, cx| {
-            this.open_workbench_at(Tab::Models, window, cx)
+            let mode = this.st.read(cx).mode;
+            if matches!(mode, Mode::Floating | Mode::Mini) {
+                this.open_pop(Pop::Model, window, cx);
+            } else {
+                this.open_workbench_at(Tab::Models, window, cx);
+            }
         })
 }
 
@@ -1417,30 +1430,34 @@ pub fn result_badge(ui: &Ui, s: &AppState) -> Option<AnyElement> {
     )
 }
 
-/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
-pub fn result_card(
+/// Cabeçalho do resultado: badge do modo rápido + ações inline (`Back to input`, `Compare`,
+/// `Regenerate` no Modo Flutuante, além de `Undo` e `Edit draft`).
+pub fn result_header(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    floating_actions: bool,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let Some(result) = &s.result else {
         return div().into_any_element();
     };
-    let parsed = this.cached_markdown(&result.text);
-    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
-    let head = div()
+    div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
+        .gap(px(8.))
         .child(
             div()
                 .flex()
                 .items_center()
+                .min_w_0()
                 .gap(px(8.))
                 .child(
                     div()
+                        .flex_none()
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(9999.))
@@ -1450,13 +1467,52 @@ pub fn result_card(
                                 .text_color(p.primary()),
                         ),
                 )
-                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery"))),
+                .child(ui.body_sm(ui.l.t("ui.ready_for_delivery")).truncate()),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(4.))
+                .when(floating_actions, |d| {
+                    d.child(
+                        ui.btn_ghost(
+                            "back-to-input",
+                            ui.l.t("ui.back_to_input"),
+                            this.focus.get("back-to-input", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| this.return_to_input(window, cx)),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "floating-compare",
+                            if this.comparing {
+                                ui.l.t("ui.result")
+                            } else {
+                                ui.l.t("ui.compare_short")
+                            },
+                            this.focus.get("floating-compare", cx),
+                        )
+                        .when(this.comparing, |b| {
+                            b.bg(p.primary_tint()).text_color(p.primary())
+                        })
+                        .on_activate(cx, |this, _window, cx| {
+                            this.commit_draft(cx);
+                            this.compare_previous = false;
+                            this.comparing = !this.comparing;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        ui.btn_ghost(
+                            "floating-regenerate",
+                            ui.l.t("ui.regenerate"),
+                            this.focus.get("floating-regenerate", cx),
+                        )
+                        .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
+                    )
+                })
                 .child({
                     let can_undo = !s.undo.is_empty();
                     let undo_label = format!("↶ {}", ui.l.t("ui.undo"));
@@ -1485,7 +1541,23 @@ pub fn result_card(
                     )
                     .on_activate(cx, |this, window, cx| this.start_editing_draft(window, cx))
                 }),
-        );
+        )
+        .into_any_element()
+}
+
+/// Corpo rolável do cartão de resultado (markdown ou editor de rascunho) + dica de rolagem.
+pub fn result_body_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let Some(result) = &s.result else {
+        return div().into_any_element();
+    };
+    let parsed = this.cached_markdown(&result.text);
+    let show_scroll_hint = !this.editing_draft && this.result_has_scroll_more();
     let body: AnyElement = if this.editing_draft {
         div()
             .w_full()
@@ -1498,14 +1570,66 @@ pub fn result_card(
     } else {
         markdown::render_parsed(p, &ui.fonts, &parsed)
     };
+    let can_refine = !s.phase.busy() && !this.inp.followup.read(cx).value().trim().is_empty();
+    let refine_btn = div()
+        .id("refine-submit")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .when(can_refine, |d| {
+            d.bg(p.primary_tint())
+                .border_color(p.primary())
+                .cursor_pointer()
+                .hover(|h| h.bg(p.primary_ring()))
+                .focusable_ring(this.focus.get("refine-submit", cx), p)
+                .on_activate(cx, |this, _window, cx| this.refine(cx))
+        })
+        .when(!can_refine, |d| d.bg(p.card()).border_color(p.border()))
+        .child(ui.label(ui.l.t("ui.refine")).text_color(if can_refine {
+            p.primary()
+        } else {
+            p.muted()
+        }))
+        .child(ui.kbd("Enter"));
+    let followup_bar = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.primary())
+        .bg(p.surface())
+        .child(
+            div()
+                .flex_none()
+                .pl(px(2.))
+                .text_size(px(TEXT_SMALL))
+                .text_color(p.primary())
+                .child("✦"),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                gpui_component::input::Input::new(&this.inp.followup)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(refine_btn);
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .gap(px(8.))
-        .child(head)
+        .gap(px(6.))
         .child(
             div()
                 .id("result-scroll")
@@ -1522,6 +1646,29 @@ pub fn result_card(
                 .child(body),
         )
         .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
+        .child(followup_bar)
+        .into_any_element()
+}
+
+/// Cartão com o resultado em markdown (ou o editor de rascunho), com rolagem.
+pub fn result_card(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    if s.result.is_none() {
+        return div().into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .gap(px(8.))
+        .child(result_header(this, ui, s, false, cx))
+        .child(result_body_card(this, ui, s, cx))
         .into_any_element()
 }
 
@@ -1739,7 +1886,9 @@ pub fn progress_view(
         } else {
             ui.l.t("ui.streaming").to_string()
         };
-        let show_jump_to_latest = !this.stream_auto_follow && this.stream_has_scroll_more();
+        let show_jump_to_latest = !stream.text.is_empty()
+            && !this.stream_list.is_following_tail()
+            && this.stream_list_has_scroll_more();
         let head = div()
             .flex()
             .flex_none()
@@ -1789,32 +1938,78 @@ pub fn progress_view(
                 )
             });
 
-        let content: AnyElement = if stream.text.is_empty() {
+        let scroll_body: AnyElement = if stream.text.is_empty() {
+            this.sync_stream_list(s.enhance_gen(), 0, 0);
             div()
-                .flex()
+                .id("stream-scroll")
                 .flex_1()
-                .items_center()
-                .gap(px(8.))
-                .py(px(12.))
-                .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                .min_h_0()
+                .overflow_y_scroll()
                 .child(
-                    ui.body_sm(ui.l.t("ui.waiting_first_token"))
-                        .text_color(p.text2()),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(12.))
+                        .child(div().size(px(8.)).rounded(px(9999.)).bg(p.primary()))
+                        .child(
+                            ui.body_sm(ui.l.t("ui.waiting_first_token"))
+                                .text_color(p.text2()),
+                        ),
                 )
                 .into_any_element()
         } else {
-            let parsed = this.cached_markdown(&stream.text);
-            let cursor_color = if stream.truncated {
-                p.warning()
-            } else {
-                p.primary()
+            let block_count = {
+                let parsed = this.cached_markdown(&stream.text);
+                parsed.blocks.len()
             };
+            this.sync_stream_list(s.enhance_gen(), block_count, stream.text.len());
+            let view = cx.entity().downgrade();
+            let fonts = ui.fonts.clone();
             div()
+                .id("stream-scroll")
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(markdown::render_parsed(p, &ui.fonts, &parsed))
-                .child(div().w(px(2.)).h(px(15.)).bg(cursor_color))
+                .child(
+                    list(this.stream_list.clone(), move |ix, _window, cx| {
+                        let Some(view) = view.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        let this = view.read(cx);
+                        let s = this.st.read(cx);
+                        let Some(stream) = &s.stream else {
+                            return div().into_any_element();
+                        };
+                        let parsed = this.cached_markdown(&stream.text);
+                        if let Some(block) = parsed.blocks.get(ix) {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pb(px(4.))
+                                .child(markdown::render_block(p, &fonts, ix, block))
+                                .into_any_element()
+                        } else if ix == parsed.blocks.len() {
+                            let cursor_color = if stream.truncated {
+                                p.warning()
+                            } else {
+                                p.primary()
+                            };
+                            div()
+                                .w(px(2.))
+                                .h(px(15.))
+                                .bg(cursor_color)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    })
+                    .flex_1()
+                    .w_full()
+                    .min_h_0(),
+                )
                 .into_any_element()
         };
 
@@ -1834,15 +2029,7 @@ pub fn progress_view(
             .bg(p.card())
             .p(px(14.))
             .child(head)
-            .child(
-                div()
-                    .id("stream-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&this.stream_scroll)
-                    .child(content),
-            )
+            .child(scroll_body)
             .when(show_jump_to_latest, |d| {
                 d.child(
                     div()
@@ -1945,7 +2132,7 @@ pub fn failure_view(
                 ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
                     .child(ui.kbd("Ctrl+R"))
                     .flex_none()
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                     .into_any_element(),
             );
             actions.push(
@@ -1985,7 +2172,7 @@ pub fn failure_view(
                 ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
                     .child(ui.kbd("Ctrl+R"))
                     .flex_none()
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                     .into_any_element(),
             );
             actions.push(
@@ -2029,7 +2216,7 @@ pub fn failure_view(
                 ui.btn_secondary("retry", ui.l.t("common.retry"), this.focus.get("retry", cx))
                     .child(ui.kbd("Ctrl+R"))
                     .flex_none()
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                     .into_any_element(),
             );
         }
@@ -2042,7 +2229,7 @@ pub fn failure_view(
                     this.focus.get("retry", cx),
                 )
                 .flex_none()
-                .on_activate(cx, |this, _window, cx| this.enhance(cx))
+                .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                 .into_any_element(),
             );
             actions.push(
@@ -2273,9 +2460,7 @@ fn setup_card_inner(
                         None,
                         this.focus.get(format!("{id_prefix}-setup-configure"), cx),
                     )
-                    .on_activate(cx, |this, window, cx| {
-                        this.open_workbench_at(Tab::Models, window, cx)
-                    }),
+                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx)),
                 )
                 .when(has_clis, |d| {
                     d.child(
@@ -2501,13 +2686,14 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         }
         Pop::QuickPrompts => {
             let query = this.inp.quick_search.read(cx).value();
-            search_quick_prompts(
-                &s.quick_lib,
-                s.project_key().as_deref(),
-                this.quick_pop_scope,
-                query.as_ref(),
-            )
-            .len()
+            s.quick_search_index
+                .search(
+                    &s.quick_lib,
+                    s.project_key().as_deref(),
+                    this.quick_pop_scope,
+                    query.as_ref(),
+                )
+                .len()
         }
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
@@ -2571,14 +2757,15 @@ pub fn pop_apply_with_shift(
             let id = {
                 let s = this.st.read(cx);
                 let query = this.inp.quick_search.read(cx).value();
-                search_quick_prompts(
-                    &s.quick_lib,
-                    s.project_key().as_deref(),
-                    this.quick_pop_scope,
-                    query.as_ref(),
-                )
-                .get(index)
-                .map(|m| m.prompt.id.clone())
+                s.quick_search_index
+                    .search(
+                        &s.quick_lib,
+                        s.project_key().as_deref(),
+                        this.quick_pop_scope,
+                        query.as_ref(),
+                    )
+                    .get(index)
+                    .map(|m| m.prompt.id.clone())
             };
             if let Some(id) = id {
                 this.pop_sel = index;
@@ -2635,7 +2822,12 @@ pub fn pop_apply_with_shift(
         Pop::Model => {
             let profile_id = this.st.read(cx).profiles.get(index).map(|p| p.id.clone());
             if let Some(pid) = profile_id {
-                this.enhance_with_profile(pid, cx);
+                this.st.update(cx, |s, cx| {
+                    s.set_active_profile_override(Some(pid.clone()), cx)
+                });
+                if shift {
+                    this.enhance_with_profile(pid, cx);
+                }
                 this.close_pop(window, cx);
             } else {
                 this.close_pop(window, cx);
@@ -2952,7 +3144,7 @@ pub(crate) fn quick_preview_line(text: &str, max: usize) -> String {
 pub fn quick_prompts_popover(
     this: &PromptLens,
     ui: &Ui,
-    s: &AppState,
+    matches: &[QuickPromptMatch<'_>],
     width: f32,
     max_height: f32,
     window: &Window,
@@ -2966,14 +3158,7 @@ pub fn quick_prompts_popover(
         .read(cx)
         .focus_handle(cx)
         .is_focused(window);
-    let query = this.inp.quick_search.read(cx).value().to_string();
-    let project_key = s.project_key();
-    let matches = search_quick_prompts(
-        &s.quick_lib,
-        project_key.as_deref(),
-        this.quick_pop_scope,
-        &query,
-    );
+    let query = this.inp.quick_search.read(cx).value();
     let match_count = matches.len();
     let filtering = !query.trim().is_empty() || this.quick_pop_scope != QuickScopeFilter::All;
 
@@ -3655,8 +3840,7 @@ enum PopoverFocusItem {
 struct PopoverFocusQueries<'a> {
     project_filter: &'a str,
     pin_file_query: &'a str,
-    quick_search: &'a str,
-    quick_pop_scope: QuickScopeFilter,
+    quick_matches: &'a [QuickPromptMatch<'a>],
     style_query: &'a str,
 }
 
@@ -3701,19 +3885,13 @@ fn popover_focus_items(
             items
         }
         Pop::QuickPrompts => {
-            let project_key = s.project_key();
-            let matches = search_quick_prompts(
-                &s.quick_lib,
-                project_key.as_deref(),
-                queries.quick_pop_scope,
-                queries.quick_search,
-            );
-            let mut items = Vec::with_capacity(matches.len() + 4);
+            let quick_matches = queries.quick_matches;
+            let mut items = Vec::with_capacity(quick_matches.len() + 4);
             items.push(PopoverFocusItem::QuickSearch);
             items.push(PopoverFocusItem::Key("qp-scope-all".into()));
             items.push(PopoverFocusItem::Key("qp-scope-project".into()));
             items.push(PopoverFocusItem::Key("qp-scope-global".into()));
-            for m in matches {
+            for m in quick_matches {
                 items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
             }
             items
@@ -3923,11 +4101,33 @@ pub fn model_popover(
         .max_h(px(max_height))
         .flex()
         .flex_col()
-        .child(popover_header(
-            ui,
-            ui.l.t("ui.switch_model_title"),
-            Some(ui.kbd("Esc").into_any_element()),
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(p.border())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            ui.label(ui.l.t("ui.switch_model_title"))
+                                .text_color(p.text()),
+                        )
+                        .child(
+                            ui.micro(ui.l.t("ui.switch_model_subtitle"))
+                                .text_color(p.muted()),
+                        ),
+                )
+                .child(ui.kbd("Esc")),
+        )
         .child(
             div()
                 .id("model-pop-scroll")
@@ -4050,7 +4250,12 @@ pub fn overlay(
                     None,
                 )
             }
-            (Mode::Floating, Pop::Model) => (Some(160.), None, None, Some(52.)),
+            (Mode::Floating, Pop::Model) => (
+                Some(if s.has_visible_result() { 112. } else { 14. }),
+                None,
+                None,
+                Some(52.),
+            ),
             (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
             (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
@@ -4090,6 +4295,18 @@ pub fn overlay(
         },
         OVERLAY_MARGIN,
     );
+    let quick_matches: Vec<QuickPromptMatch<'_>> = if pop == Pop::QuickPrompts {
+        let query = this.inp.quick_search.read(cx).value();
+        let project_key = s.project_key();
+        s.quick_search_index.search(
+            &s.quick_lib,
+            project_key.as_deref(),
+            this.quick_pop_scope,
+            query.as_ref(),
+        )
+    } else {
+        Vec::new()
+    };
     let panel = match pop {
         Pop::Projects => projects_popover(
             this,
@@ -4112,7 +4329,7 @@ pub fn overlay(
         Pop::QuickPrompts => quick_prompts_popover(
             this,
             ui,
-            s,
+            &quick_matches,
             placement.width,
             placement.max_height,
             window,
@@ -4134,7 +4351,6 @@ pub fn overlay(
     };
     let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
     let pin_file_query_text = this.inp.pin_file_query.read(cx).value().to_string();
-    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
     let tab_order: Vec<FocusHandle> = popover_focus_items(
         pop,
         ui,
@@ -4142,8 +4358,7 @@ pub fn overlay(
         PopoverFocusQueries {
             project_filter: &project_filter_text,
             pin_file_query: &pin_file_query_text,
-            quick_search: &quick_search_text,
-            quick_pop_scope: this.quick_pop_scope,
+            quick_matches: &quick_matches,
             style_query: &this.style_query,
         },
     )
@@ -4424,12 +4639,28 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
+            popover_focus_items(Pop::QuickPrompts, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::QuickSearch,
+                PopoverFocusItem::Key("qp-scope-all".into()),
+                PopoverFocusItem::Key("qp-scope-project".into()),
+                PopoverFocusItem::Key("qp-scope-global".into()),
+            ]
+        );
+        let quick_prompt =
+            promptlens_core::quick::QuickPrompt::new("qp-1", "Review", "Check diff", 1);
+        let quick_match = [QuickPromptMatch {
+            prompt: &quick_prompt,
+            folder_name: None,
+            score: 120,
+        }];
+        assert_eq!(
             popover_focus_items(
                 Pop::QuickPrompts,
                 &ui,
                 &s,
                 PopoverFocusQueries {
-                    quick_search: "zzz-no-match",
+                    quick_matches: &quick_match,
                     ..Default::default()
                 },
             ),
@@ -4438,6 +4669,7 @@ mod tests {
                 PopoverFocusItem::Key("qp-scope-all".into()),
                 PopoverFocusItem::Key("qp-scope-project".into()),
                 PopoverFocusItem::Key("qp-scope-global".into()),
+                PopoverFocusItem::Key("pop-quick:qp-1".into()),
             ]
         );
         assert_eq!(
