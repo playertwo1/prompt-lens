@@ -168,4 +168,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "error.cli_unsafe_arg",
         "Um argumento contém caracteres que não são permitidos.",
     ),
+    (
+        "error.cli_unclosed_quote",
+        "Os argumentos extras contêm aspas não fechadas.",
+    ),
 ];

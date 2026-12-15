@@ -530,6 +530,7 @@ pub struct ProviderDraft {
     pub key_error: Option<&'static str>,
     pub model_error: Option<&'static str>,
     pub command_error: Option<&'static str>,
+    pub args_error: Option<&'static str>,
     pub initial: ProviderDraftSnapshot,
 }
 
@@ -5902,6 +5903,7 @@ mod tests {
             key_error: None,
             model_error: None,
             command_error: None,
+            args_error: None,
             initial,
         };
         assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
