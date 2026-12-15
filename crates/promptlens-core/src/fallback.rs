@@ -188,6 +188,20 @@ impl Telemetry {
         s.last_error = error;
     }
 
+    pub fn merge(&mut self, delta: &Telemetry) {
+        for (profile_id, incoming) in &delta.profiles {
+            if incoming.runs == 0 {
+                continue;
+            }
+            let s = self.profiles.entry(profile_id.clone()).or_default();
+            s.runs = s.runs.saturating_add(incoming.runs);
+            s.failures = s.failures.saturating_add(incoming.failures);
+            s.total_ms = s.total_ms.saturating_add(incoming.total_ms);
+            s.last_ms = incoming.last_ms;
+            s.last_error = incoming.last_error;
+        }
+    }
+
     pub fn stats(&self, profile_id: &str) -> Option<&ProfileStats> {
         self.profiles.get(profile_id)
     }
@@ -771,6 +785,54 @@ mod tests {
         assert!(!json.contains("sk-"));
         let back: Telemetry = serde_json::from_str(&json).unwrap();
         assert_eq!(&back, &*t);
+    }
+
+    #[test]
+    fn telemetry_merge_combines_counters_and_updates_latest_fields() {
+        let mut base = Telemetry::default();
+        base.record("a", 100, Some(ErrorClass::Timeout));
+        base.record("b", 250, None);
+
+        let mut delta = Telemetry::default();
+        delta.record("a", 40, None);
+        delta.record("a", 60, Some(ErrorClass::RateLimited));
+        delta.record("c", 80, None);
+        // Zero-run entry must be ignored so it does not clobber existing latest fields.
+        delta.profiles.insert("b".into(), ProfileStats::default());
+
+        base.merge(&delta);
+
+        let a = base.stats("a").unwrap();
+        assert_eq!(a.runs, 3);
+        assert_eq!(a.failures, 2);
+        assert_eq!(a.total_ms, 200);
+        assert_eq!(a.last_ms, 60);
+        assert_eq!(a.last_error, Some(ErrorClass::RateLimited));
+
+        let b = base.stats("b").unwrap();
+        assert_eq!(b.runs, 1);
+        assert_eq!(b.failures, 0);
+        assert_eq!(b.total_ms, 250);
+        assert_eq!(b.last_ms, 250);
+        assert_eq!(b.last_error, None);
+
+        let c = base.stats("c").unwrap();
+        assert_eq!(c.runs, 1);
+        assert_eq!(c.failures, 0);
+        assert_eq!(c.total_ms, 80);
+        assert_eq!(c.last_ms, 80);
+        assert_eq!(c.last_error, None);
+
+        // Subsequent successful run clears last_error.
+        let mut recovery = Telemetry::default();
+        recovery.record("a", 50, None);
+        base.merge(&recovery);
+        let a = base.stats("a").unwrap();
+        assert_eq!(a.runs, 4);
+        assert_eq!(a.failures, 2);
+        assert_eq!(a.total_ms, 250);
+        assert_eq!(a.last_ms, 50);
+        assert_eq!(a.last_error, None);
     }
 
     #[test]
