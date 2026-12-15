@@ -31,7 +31,9 @@ use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
     CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, Request,
 };
-use promptlens_core::fallback::{Attempt, FallbackOn, StreamEvent, Telemetry};
+use promptlens_core::fallback::{
+    Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
+};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{
     KeySource, PRESETS, Profile, detect_present_env_vars, secret_key_name,
@@ -234,11 +236,23 @@ pub enum Phase {
     Gathering,
     Calling,
     Done,
-    Failed(String),
+    Failed {
+        message: String,
+        primary_class: Option<ErrorClass>,
+        failed_profile_id: Option<String>,
+    },
     Cancelled,
 }
 
 impl Phase {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self::Failed {
+            message: message.into(),
+            primary_class: None,
+            failed_profile_id: None,
+        }
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self, Phase::Gathering | Phase::Calling)
     }
@@ -268,8 +282,10 @@ pub struct CtxEntry {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FallbackLine {
+    pub profile_id: String,
     pub from: String,
     pub reason: String,
+    pub next_target: String,
 }
 
 /// Cadência de agrupamento de deltas de streaming para limitar repaints no GPUI.
@@ -530,6 +546,8 @@ struct EnhanceRun {
     generation: u64,
     cancel: CancellationToken,
     prompt: String,
+    /// Texto exibido/registrado como original (difere de `prompt` ao continuar uma resposta truncada).
+    original_prompt: String,
     profile_override: Option<String>,
     prior_result: Option<String>,
     refinement: Option<String>,
@@ -544,6 +562,7 @@ pub struct ProviderDraftSnapshot {
     pub base_url: String,
     pub command: String,
     pub custom_args: String,
+    pub max_tokens: String,
     pub effort: Option<String>,
 }
 
@@ -561,11 +580,16 @@ pub struct ProviderDraft {
     pub key_error: Option<&'static str>,
     pub model_error: Option<&'static str>,
     pub command_error: Option<&'static str>,
+    pub max_tokens_error: Option<&'static str>,
     pub initial: ProviderDraftSnapshot,
 }
 
 impl ProviderDraft {
     /// Indica se algum campo do modal foi alterado em relação ao estado inicial.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "compares all provider modal input fields against the initial snapshot"
+    )]
     pub fn is_dirty(
         &self,
         label: &str,
@@ -574,6 +598,7 @@ impl ProviderDraft {
         api_key: &str,
         command: &str,
         custom_args: &str,
+        max_tokens: &str,
     ) -> bool {
         !api_key.is_empty()
             || self.preset != self.initial.preset
@@ -583,6 +608,7 @@ impl ProviderDraft {
             || base_url != self.initial.base_url
             || command != self.initial.command
             || custom_args != self.initial.custom_args
+            || max_tokens != self.initial.max_tokens
     }
 }
 
@@ -991,7 +1017,7 @@ impl AppState {
 
     /// Sai de `Phase::Failed`: restaura `Phase::Done` quando há resultado anterior ou `Phase::Idle`.
     pub fn dismiss_error_state(&mut self) -> bool {
-        if !matches!(self.phase, Phase::Failed(_)) {
+        if !matches!(self.phase, Phase::Failed { .. }) {
             return false;
         }
         self.mini_review_pending = false;
@@ -2704,7 +2730,7 @@ impl AppState {
         }
         self.cancel = None;
         self.stream = None;
-        self.phase = Phase::Failed(error);
+        self.phase = Phase::failed(error);
         self.mini_review_pending = true;
         if let Some(entry) = self.undo.pop() {
             self.result = entry.result;
@@ -2713,7 +2739,7 @@ impl AppState {
     }
 
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
-        self.enhance_inner(prompt, None, cx);
+        self.enhance_inner(prompt, None, None, cx);
     }
 
     pub fn enhance_with_profile(
@@ -2722,7 +2748,19 @@ impl AppState {
         profile_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.enhance_inner(prompt, Some(profile_id), cx);
+        self.enhance_inner(prompt, Some(profile_id), None, cx);
+    }
+
+    /// Continua uma resposta truncada preservando o rascunho atual na pilha de desfazer.
+    pub fn continue_truncated(&mut self, cx: &mut Context<Self>) {
+        let Some(result) = self.visible_result() else {
+            return;
+        };
+        let original = result.original.clone();
+        let partial = result.text.clone();
+        let profile_id = result.profile_id.clone();
+        let prompt = build_continuation_prompt(self.lang, &original, &partial);
+        self.enhance_inner(prompt, profile_id, Some(original), cx);
     }
 
     pub fn refine(&mut self, instruction: String, cx: &mut Context<Self>) {
@@ -2744,6 +2782,7 @@ impl AppState {
                 backend,
                 generation,
                 cancel,
+                original_prompt: original.clone(),
                 prompt: original,
                 profile_override: None,
                 prior_result: Some(prior_result),
@@ -2805,6 +2844,7 @@ impl AppState {
         &mut self,
         prompt: String,
         profile_override: Option<String>,
+        undo_text: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.phase.busy() {
@@ -2826,13 +2866,15 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         };
-        let (generation, cancel) = self.begin_enhance_state(prompt.clone());
+        let original_prompt = undo_text.unwrap_or_else(|| prompt.clone());
+        let (generation, cancel) = self.begin_enhance_state(original_prompt.clone());
         self.spawn_enhance_job(
             EnhanceRun {
                 backend,
                 generation,
                 cancel,
                 prompt,
+                original_prompt,
                 profile_override,
                 prior_result: None,
                 refinement: None,
@@ -2847,6 +2889,7 @@ impl AppState {
             generation,
             cancel,
             prompt,
+            original_prompt,
             profile_override,
             prior_result,
             refinement,
@@ -3020,7 +3063,9 @@ impl AppState {
             .detach();
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| match outcome {
-                Ok(outcome) => state.finish_enhance(generation, outcome, block, prompt, quick, cx),
+                Ok(outcome) => {
+                    state.finish_enhance(generation, outcome, block, original_prompt, quick, cx)
+                }
                 Err(error) => {
                     if state.apply_join_error_for_gen(generation, error.to_string()) {
                         cx.emit(StateEvent::EnhanceFinished);
@@ -3062,6 +3107,15 @@ impl AppState {
                 if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
                     self.phase = Phase::Cancelled;
                 } else {
+                    let primary_attempt = error
+                        .attempts
+                        .iter()
+                        .find(|a| !a.ok && a.class.is_some())
+                        .or_else(|| error.attempts.iter().find(|a| !a.ok));
+                    let primary_class = primary_attempt
+                        .and_then(|a| a.class)
+                        .or_else(|| Some(classify_error(&error.error)));
+                    let failed_profile_id = primary_attempt.map(|a| a.profile_id.clone());
                     for a in error.attempts.iter().filter(|a| !a.ok) {
                         let raw = a.error.as_deref().unwrap_or("");
                         if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
@@ -3073,7 +3127,11 @@ impl AppState {
                             text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
                         }
                     }
-                    self.phase = Phase::Failed(text);
+                    self.phase = Phase::Failed {
+                        message: text,
+                        primary_class,
+                        failed_profile_id,
+                    };
                     self.mini_review_pending = true;
                 }
                 if let Some(entry) = self.undo.pop() {
@@ -3131,20 +3189,30 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| id.to_string())
         };
+        let model = out.profile_id.as_deref().map(label_of).unwrap_or_default();
         let failed: Vec<FallbackLine> = out
             .attempts
             .iter()
-            .filter(|a| !a.ok)
-            .map(|a| FallbackLine {
-                from: label_of(&a.profile_id),
-                reason: a
-                    .error
-                    .as_deref()
-                    .map(|e| attempt_reason(lang, a, e))
-                    .unwrap_or_default(),
+            .enumerate()
+            .filter(|(_, a)| !a.ok)
+            .map(|(idx, a)| {
+                let next_target = out
+                    .attempts
+                    .get(idx + 1)
+                    .map(|next| label_of(&next.profile_id))
+                    .unwrap_or_else(|| model.clone());
+                FallbackLine {
+                    profile_id: a.profile_id.clone(),
+                    from: label_of(&a.profile_id),
+                    reason: a
+                        .error
+                        .as_deref()
+                        .map(|e| attempt_reason(lang, a, e))
+                        .unwrap_or_default(),
+                    next_target,
+                }
             })
             .collect();
-        let model = out.profile_id.as_deref().map(label_of).unwrap_or_default();
         let fell_back =
             (!failed.is_empty() && out.profile_id.is_some()).then(|| (failed, model.clone()));
         let masked_labels: Vec<String> = self
@@ -4756,6 +4824,12 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_timeout_seconds(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        self.settings.timeout_seconds = clamp_timeout_seconds(seconds);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     pub fn set_allow_env_keys(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.allow_env_keys = on;
         self.settings_gen += 1;
@@ -5309,7 +5383,7 @@ mod tests {
             Phase::Idle,
             Phase::Gathering,
             Phase::Calling,
-            Phase::Failed("err".into()),
+            Phase::failed("err"),
         ] {
             state.phase = hidden;
             assert!(!state.has_visible_result());
@@ -5324,13 +5398,13 @@ mod tests {
     #[test]
     fn dismiss_error_restores_done_when_prior_result_exists_or_idle_otherwise() {
         let mut state = AppState::new();
-        state.phase = Phase::Failed("boom".into());
+        state.phase = Phase::failed("boom");
         assert!(state.dismiss_error_state());
         assert_eq!(state.phase, Phase::Idle);
         assert!(!state.dismiss_error_state());
 
         state.result = Some(sample_enhanced("previous", "orig"));
-        state.phase = Phase::Failed("boom".into());
+        state.phase = Phase::failed("boom");
         assert!(!state.has_visible_result());
         assert!(state.visible_result().is_none());
         assert!(state.dismiss_error_state());
@@ -5923,6 +5997,7 @@ mod tests {
             base_url: String::new(),
             command: String::new(),
             custom_args: String::new(),
+            max_tokens: "8000".into(),
             effort: None,
         };
         let mut draft = ProviderDraft {
@@ -5936,32 +6011,43 @@ mod tests {
             key_error: None,
             model_error: None,
             command_error: None,
+            max_tokens_error: None,
             initial,
         };
-        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
-        assert!(draft.is_dirty("Work Claude", "claude-sonnet", "", "", "", ""));
-        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "sk-new", "", ""));
-        assert!(draft.is_dirty("Anthropic", "claude-opus", "", "", "", ""));
+        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
+        assert!(draft.is_dirty("Work Claude", "claude-sonnet", "", "", "", "", "8000"));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "sk-new", "", "", "8000"));
+        assert!(draft.is_dirty("Anthropic", "claude-opus", "", "", "", "", "8000"));
         assert!(draft.is_dirty(
             "Anthropic",
             "claude-sonnet",
             "https://api.example.com",
             "",
             "",
-            ""
+            "",
+            "8000"
         ));
-        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "claude", ""));
-        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "--verbose"));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "claude", "", "8000"));
+        assert!(draft.is_dirty(
+            "Anthropic",
+            "claude-sonnet",
+            "",
+            "",
+            "",
+            "--verbose",
+            "8000"
+        ));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "16000"));
 
         draft.preset = "openai".into();
-        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
         draft.preset = "anthropic".into();
-        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
 
         draft.effort = Some("high".into());
-        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        assert!(draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
         draft.effort = None;
-        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", ""));
+        assert!(!draft.is_dirty("Anthropic", "claude-sonnet", "", "", "", "", "8000"));
     }
 
     #[test]
@@ -6253,7 +6339,7 @@ mod tests {
         state.enhance_gen = 3;
         state.phase = Phase::Calling;
         assert!(state.apply_join_error_for_gen(3, "task panicked".into()));
-        assert!(matches!(state.phase, Phase::Failed(_)));
+        assert!(matches!(state.phase, Phase::Failed { .. }));
         assert!(state.mini_review_pending);
         assert!(state.dismiss_error_state());
         assert!(!state.mini_review_pending);
@@ -6868,7 +6954,7 @@ mod tests {
                 )
                 .is_none()
         );
-        assert!(matches!(state.phase, Phase::Failed(_)));
+        assert!(matches!(state.phase, Phase::Failed { .. }));
         assert_eq!(state.result.as_ref().unwrap().text, "v2 shorter");
         assert_eq!(state.undo.len(), 2);
 
@@ -6959,6 +7045,203 @@ mod tests {
 
         state.profiles[0].enabled = true;
         assert!(state.primary_model_line(Lang::En).is_some());
+    }
+
+    #[test]
+    fn apply_enhance_outcome_preserves_error_class_and_failed_profile() {
+        use promptlens_core::error::{ErrorCode, LlmError};
+        use promptlens_core::pipeline::EnhanceError;
+
+        let mut state = AppState::new();
+        state.enhance_gen = 1;
+        state.phase = Phase::Calling;
+
+        let auth_outcome = RunOutcome {
+            result: Err(EnhanceError {
+                error: LlmError::new(ErrorCode::ActionFailed, "error.http_unauthorized")
+                    .with_status(401),
+                attempts: vec![Attempt {
+                    profile_id: "anthropic-1".into(),
+                    ok: false,
+                    error: Some("401 unauthorized".into()),
+                    error_key: Some("error.http_unauthorized".into()),
+                    detail: None,
+                    status: Some(401),
+                    retry_after_secs: None,
+                    class: Some(ErrorClass::Auth),
+                    ms: 95,
+                }],
+            }),
+            labels: HashMap::from([("anthropic-1".into(), "Anthropic".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "fix bug".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    1,
+                    &auth_outcome,
+                    &ContextBlock::default(),
+                    "fix bug".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        assert!(matches!(
+            &state.phase,
+            Phase::Failed {
+                primary_class: Some(ErrorClass::Auth),
+                failed_profile_id: Some(id),
+                ..
+            } if id == "anthropic-1"
+        ));
+
+        state.enhance_gen = 2;
+        state.phase = Phase::Calling;
+        let timeout_outcome = RunOutcome {
+            result: Err(EnhanceError {
+                error: LlmError::new(ErrorCode::Timeout, "error.model_timeout"),
+                attempts: vec![Attempt {
+                    profile_id: "ollama-local".into(),
+                    ok: false,
+                    error: Some("timeout".into()),
+                    error_key: Some("error.model_timeout".into()),
+                    detail: None,
+                    status: None,
+                    retry_after_secs: None,
+                    class: Some(ErrorClass::Timeout),
+                    ms: 60_000,
+                }],
+            }),
+            labels: HashMap::from([("ollama-local".into(), "Ollama".into())]),
+            prompt_secrets: 0,
+            sent_prompt: "fix bug".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+        assert!(
+            state
+                .apply_enhance_outcome(
+                    2,
+                    &timeout_outcome,
+                    &ContextBlock::default(),
+                    "fix bug".into(),
+                    QuickSel::Auto,
+                    Lang::En,
+                )
+                .is_none()
+        );
+        assert!(matches!(
+            &state.phase,
+            Phase::Failed {
+                primary_class: Some(ErrorClass::Timeout),
+                failed_profile_id: Some(id),
+                ..
+            } if id == "ollama-local"
+        ));
+    }
+
+    #[test]
+    fn build_enhanced_records_sequential_fallback_hops() {
+        let state = AppState::new();
+        let out = EnhanceOutput {
+            text: "Structured prompt".into(),
+            truncated: false,
+            profile_id: Some("p-c".into()),
+            model: Some("gemini-2.5-pro".into()),
+            bypassed: false,
+            attempts: vec![
+                Attempt {
+                    profile_id: "p-a".into(),
+                    ok: false,
+                    error: Some("timeout".into()),
+                    error_key: Some("error.model_timeout".into()),
+                    detail: None,
+                    status: None,
+                    retry_after_secs: None,
+                    class: Some(ErrorClass::Timeout),
+                    ms: 60_000,
+                },
+                Attempt {
+                    profile_id: "p-b".into(),
+                    ok: false,
+                    error: Some("429".into()),
+                    error_key: Some("error.http_rate_limited".into()),
+                    detail: None,
+                    status: Some(429),
+                    retry_after_secs: None,
+                    class: Some(ErrorClass::RateLimited),
+                    ms: 140,
+                },
+                Attempt {
+                    profile_id: "p-c".into(),
+                    ok: true,
+                    error: None,
+                    error_key: None,
+                    detail: None,
+                    status: Some(200),
+                    retry_after_secs: None,
+                    class: None,
+                    ms: 1_200,
+                },
+            ],
+            ms: 1_200,
+        };
+        let outcome = RunOutcome {
+            result: Ok(out.clone()),
+            labels: HashMap::from([
+                ("p-a".into(), "Claude Code".into()),
+                ("p-b".into(), "OpenAI GPT-4o".into()),
+                ("p-c".into(), "Gemini 2.5 Pro".into()),
+            ]),
+            prompt_secrets: 0,
+            sent_prompt: "orig".into(),
+            redactions: Vec::new(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: Vec::new(),
+        };
+
+        let enhanced = state.build_enhanced(
+            &out,
+            &ContextBlock::default(),
+            &outcome,
+            "orig".into(),
+            QuickSel::Auto,
+            Lang::En,
+        );
+        let (lines, winner) = enhanced.fell_back.expect("fallback chain");
+        assert_eq!(winner, "Gemini 2.5 Pro");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].profile_id, "p-a");
+        assert_eq!(lines[0].from, "Claude Code");
+        assert_eq!(lines[0].next_target, "OpenAI GPT-4o");
+        assert_eq!(lines[1].profile_id, "p-b");
+        assert_eq!(lines[1].from, "OpenAI GPT-4o");
+        assert_eq!(lines[1].next_target, "Gemini 2.5 Pro");
+    }
+
+    #[test]
+    fn timeout_clamping_and_continuation_prompt_preserve_inputs() {
+        assert_eq!(clamp_timeout_seconds(0), MIN_TIMEOUT_SECONDS);
+        assert_eq!(clamp_timeout_seconds(60), 60);
+        assert_eq!(clamp_timeout_seconds(9999), MAX_TIMEOUT_SECONDS);
+
+        let pt = build_continuation_prompt(Lang::PtBr, "corrigir parser", "## Objetivo\nParcial");
+        assert!(pt.contains("corrigir parser"));
+        assert!(pt.contains("## Objetivo\nParcial"));
+
+        let en = build_continuation_prompt(Lang::En, "fix parser", "## Goal\nPartial");
+        assert!(en.contains("fix parser"));
+        assert!(en.contains("## Goal\nPartial"));
     }
 
     #[test]
@@ -7070,6 +7353,25 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+pub const MIN_TIMEOUT_SECONDS: u64 = 5;
+pub const MAX_TIMEOUT_SECONDS: u64 = 600;
+
+pub fn clamp_timeout_seconds(seconds: u64) -> u64 {
+    seconds.clamp(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
+}
+
+/// Monta o prompt de continuação preservando o pedido original e o rascunho parcial gerado.
+pub fn build_continuation_prompt(lang: Lang, original: &str, partial: &str) -> String {
+    match lang {
+        Lang::PtBr => format!(
+            "Continue e conclua o prompt estruturado abaixo a partir de onde ele foi interrompido pelo limite de tokens, preservando todo o conteúdo já produzido e mantendo a mesma estrutura.\n\nPedido original:\n{original}\n\nRascunho parcial preservado:\n{partial}"
+        ),
+        Lang::En => format!(
+            "Continue and finish the structured prompt below from where it stopped at the token limit, preserving all content already produced and keeping the same structure.\n\nOriginal request:\n{original}\n\nPreserved partial draft:\n{partial}"
+        ),
     }
 }
 
