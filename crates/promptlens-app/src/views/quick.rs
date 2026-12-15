@@ -22,7 +22,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
-    append_to_draft, run_quick, search_quick_prompts, visible_folders, visible_prompts,
+    append_to_draft, run_quick, visible_folders, visible_prompts,
 };
 use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
@@ -942,24 +942,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (title, text, edit) = match prompt {
@@ -1038,14 +1034,12 @@ impl PromptLens {
     }
 
     pub fn cancel_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         self.quick_edit = None;
@@ -1094,24 +1088,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (name, edit) = match folder {
@@ -1168,14 +1158,12 @@ impl PromptLens {
     }
 
     pub fn cancel_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         self.folder_edit = None;
@@ -1921,7 +1909,8 @@ pub fn render(
     let query_active = !query.trim().is_empty();
     let filtering = query_active || scope != QuickScopeFilter::All;
     let matched_ids: HashSet<&str> = if filtering {
-        search_quick_prompts(&s.quick_lib, key.as_deref(), scope, &query)
+        s.quick_search_index
+            .search(&s.quick_lib, key.as_deref(), scope, &query)
             .into_iter()
             .map(|m| m.prompt.id.as_str())
             .collect()
