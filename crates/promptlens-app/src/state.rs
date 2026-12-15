@@ -39,9 +39,9 @@ use promptlens_core::presets::{
 use promptlens_core::prompts::Style;
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, SLOT_COUNT, assign_slot,
-    export_espanso_yaml, export_quick_library_json, merge_imported_library, merge_starter_pack,
-    parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
+    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    assign_slot, export_espanso_yaml, export_quick_library_json, merge_imported_library,
+    merge_starter_pack, parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{Rule, Structure, applicable_rules, find_structure, project_scope};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
@@ -592,6 +592,8 @@ pub struct AppState {
     pub structures: Vec<Structure>,
     /// Quick Prompts e pastas (P5).
     pub quick_lib: QuickLibrary,
+    /// Índice pré-normalizado para busca rápida de Quick Prompts.
+    pub quick_search_index: QuickSearchIndex,
     /// Aba Quick Prompts: `true` = grade, `false` = lista.
     pub quick_grid: bool,
     /// Filtro de escopo da biblioteca na aba Quick Prompts.
@@ -844,6 +846,7 @@ impl AppState {
             rules: Vec::new(),
             structures: Vec::new(),
             quick_lib: QuickLibrary::default(),
+            quick_search_index: QuickSearchIndex::default(),
             quick_grid: true,
             quick_library_scope: QuickScopeFilter::All,
             append_mode: false,
@@ -1015,6 +1018,11 @@ impl AppState {
         }
     }
 
+    pub fn set_quick_lib(&mut self, lib: QuickLibrary) {
+        self.quick_search_index = QuickSearchIndex::new(&lib);
+        self.quick_lib = lib;
+    }
+
     fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
         self.synced_gen += 1;
         if let Some(rules) = domains.rules {
@@ -1024,7 +1032,7 @@ impl AppState {
             self.structures = structures;
         }
         if let Some(quick) = domains.quick {
-            self.quick_lib = quick;
+            self.set_quick_lib(quick);
         }
         if let Some(project_filters) = domains.project_filters {
             self.project_filters_gen += 1;
@@ -1481,7 +1489,7 @@ impl AppState {
             if let Some(quick) = delta.quick
                 && quick != self.quick_lib
             {
-                self.quick_lib = quick;
+                self.set_quick_lib(quick);
                 effects.changed = true;
             }
         }
@@ -1534,7 +1542,7 @@ impl AppState {
         self.telemetry = snap.telemetry;
         self.rules = snap.rules;
         self.structures = snap.structures;
-        self.quick_lib = snap.quick;
+        self.set_quick_lib(snap.quick);
         self.history_count = snap.history_count;
         self.history_match_count = snap.history_count;
         snap.warnings
@@ -4250,7 +4258,7 @@ impl AppState {
             self.prefs.quick_user_emptied = emptied;
             self.save_prefs(cx);
         }
-        self.quick_lib = lib.clone();
+        self.set_quick_lib(lib.clone());
         self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 

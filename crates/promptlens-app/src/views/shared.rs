@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::input::Textarea;
 use promptlens_core::context::Level;
 use promptlens_core::prompts::Style;
-use promptlens_core::quick::{DeliveryMode, QuickScopeFilter, search_quick_prompts};
+use promptlens_core::quick::{DeliveryMode, QuickPromptMatch, QuickScopeFilter};
 use promptlens_core::rules::built_in_structures;
 use promptlens_core::storage::Project;
 use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
@@ -2012,13 +2012,14 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         }
         Pop::QuickPrompts => {
             let query = this.inp.quick_search.read(cx).value();
-            search_quick_prompts(
-                &s.quick_lib,
-                s.project_key().as_deref(),
-                this.quick_pop_scope,
-                query.as_ref(),
-            )
-            .len()
+            s.quick_search_index
+                .search(
+                    &s.quick_lib,
+                    s.project_key().as_deref(),
+                    this.quick_pop_scope,
+                    query.as_ref(),
+                )
+                .len()
         }
         Pop::Level => 5,
         Pop::Skills => skill_entries(&ui, s).len(),
@@ -2082,14 +2083,15 @@ pub fn pop_apply_with_shift(
             let id = {
                 let s = this.st.read(cx);
                 let query = this.inp.quick_search.read(cx).value();
-                search_quick_prompts(
-                    &s.quick_lib,
-                    s.project_key().as_deref(),
-                    this.quick_pop_scope,
-                    query.as_ref(),
-                )
-                .get(index)
-                .map(|m| m.prompt.id.clone())
+                s.quick_search_index
+                    .search(
+                        &s.quick_lib,
+                        s.project_key().as_deref(),
+                        this.quick_pop_scope,
+                        query.as_ref(),
+                    )
+                    .get(index)
+                    .map(|m| m.prompt.id.clone())
             };
             if let Some(id) = id {
                 this.pop_sel = index;
@@ -2463,7 +2465,7 @@ fn quick_preview_line(text: &str, max: usize) -> String {
 pub fn quick_prompts_popover(
     this: &PromptLens,
     ui: &Ui,
-    s: &AppState,
+    matches: &[QuickPromptMatch<'_>],
     width: f32,
     max_height: f32,
     window: &Window,
@@ -2477,14 +2479,7 @@ pub fn quick_prompts_popover(
         .read(cx)
         .focus_handle(cx)
         .is_focused(window);
-    let query = this.inp.quick_search.read(cx).value().to_string();
-    let project_key = s.project_key();
-    let matches = search_quick_prompts(
-        &s.quick_lib,
-        project_key.as_deref(),
-        this.quick_pop_scope,
-        &query,
-    );
+    let query = this.inp.quick_search.read(cx).value();
     let match_count = matches.len();
     let filtering = !query.trim().is_empty() || this.quick_pop_scope != QuickScopeFilter::All;
 
@@ -3158,8 +3153,7 @@ fn popover_focus_items(
     ui: &Ui,
     s: &AppState,
     project_filter: &str,
-    quick_search: &str,
-    quick_pop_scope: QuickScopeFilter,
+    quick_matches: &[QuickPromptMatch<'_>],
     style_query: &str,
 ) -> Vec<PopoverFocusItem> {
     match pop {
@@ -3180,19 +3174,12 @@ fn popover_focus_items(
             items
         }
         Pop::QuickPrompts => {
-            let project_key = s.project_key();
-            let matches = search_quick_prompts(
-                &s.quick_lib,
-                project_key.as_deref(),
-                quick_pop_scope,
-                quick_search,
-            );
-            let mut items = Vec::with_capacity(matches.len() + 4);
+            let mut items = Vec::with_capacity(quick_matches.len() + 4);
             items.push(PopoverFocusItem::QuickSearch);
             items.push(PopoverFocusItem::Key("qp-scope-all".into()));
             items.push(PopoverFocusItem::Key("qp-scope-project".into()));
             items.push(PopoverFocusItem::Key("qp-scope-global".into()));
-            for m in matches {
+            for m in quick_matches {
                 items.push(PopoverFocusItem::Key(format!("pop-quick:{}", m.prompt.id)));
             }
             items
@@ -3561,6 +3548,18 @@ pub fn overlay(
         },
         OVERLAY_MARGIN,
     );
+    let quick_matches: Vec<QuickPromptMatch<'_>> = if pop == Pop::QuickPrompts {
+        let query = this.inp.quick_search.read(cx).value();
+        let project_key = s.project_key();
+        s.quick_search_index.search(
+            &s.quick_lib,
+            project_key.as_deref(),
+            this.quick_pop_scope,
+            query.as_ref(),
+        )
+    } else {
+        Vec::new()
+    };
     let panel = match pop {
         Pop::Projects => projects_popover(
             this,
@@ -3575,7 +3574,7 @@ pub fn overlay(
         Pop::QuickPrompts => quick_prompts_popover(
             this,
             ui,
-            s,
+            &quick_matches,
             placement.width,
             placement.max_height,
             window,
@@ -3596,14 +3595,12 @@ pub fn overlay(
         ),
     };
     let project_filter_text = this.inp.project_filter.read(cx).value().to_string();
-    let quick_search_text = this.inp.quick_search.read(cx).value().to_string();
     let tab_order: Vec<FocusHandle> = popover_focus_items(
         pop,
         ui,
         s,
         &project_filter_text,
-        &quick_search_text,
-        this.quick_pop_scope,
+        &quick_matches,
         &this.style_query,
     )
     .into_iter()
@@ -3742,7 +3739,7 @@ mod tests {
         ];
 
         assert_eq!(
-            popover_focus_items(Pop::Projects, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Projects, &ui, &s, "", &[], ""),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj:pin-1".into()),
@@ -3755,15 +3752,7 @@ mod tests {
         );
 
         assert_eq!(
-            popover_focus_items(
-                Pop::Projects,
-                &ui,
-                &s,
-                "no-such-project",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::Projects, &ui, &s, "no-such-project", &[], ""),
             vec![
                 PopoverFocusItem::ProjectFilter,
                 PopoverFocusItem::Key("pop-proj-none".into()),
@@ -3792,19 +3781,19 @@ mod tests {
         s.history_models = vec!["claude-sonnet".into()];
 
         assert_eq!(
-            popover_focus_items(Pop::Level, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Level, &ui, &s, "", &[], ""),
             (0..5)
                 .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Skills, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Skills, &ui, &s, "", &[], ""),
             (0..skill_entries(&ui, &s).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(Pop::Cli, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Cli, &ui, &s, "", &[], ""),
             vec![
                 PopoverFocusItem::Key("pop-cli:0".into()),
                 PopoverFocusItem::Key("pop-cli:1".into()),
@@ -3812,7 +3801,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Model, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Model, &ui, &s, "", &[], ""),
             s.profiles
                 .iter()
                 .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
@@ -3822,15 +3811,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(
-                Pop::QuickPrompts,
-                &ui,
-                &s,
-                "",
-                "zzz-no-match",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::QuickPrompts, &ui, &s, "", &[], ""),
             vec![
                 PopoverFocusItem::QuickSearch,
                 PopoverFocusItem::Key("qp-scope-all".into()),
@@ -3838,20 +3819,29 @@ mod tests {
                 PopoverFocusItem::Key("qp-scope-global".into()),
             ]
         );
+        let quick_prompt =
+            promptlens_core::quick::QuickPrompt::new("qp-1", "Review", "Check diff", 1);
+        let quick_match = [QuickPromptMatch {
+            prompt: &quick_prompt,
+            folder_name: None,
+            score: 120,
+        }];
         assert_eq!(
-            popover_focus_items(
-                Pop::Style,
-                &ui,
-                &s,
-                "",
-                "",
-                QuickScopeFilter::All,
-                "zzz-no-match"
-            ),
+            popover_focus_items(Pop::QuickPrompts, &ui, &s, "", &quick_match, ""),
+            vec![
+                PopoverFocusItem::QuickSearch,
+                PopoverFocusItem::Key("qp-scope-all".into()),
+                PopoverFocusItem::Key("qp-scope-project".into()),
+                PopoverFocusItem::Key("qp-scope-global".into()),
+                PopoverFocusItem::Key("pop-quick:qp-1".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::Style, &ui, &s, "", &[], "zzz-no-match"),
             Vec::<PopoverFocusItem>::new()
         );
         assert_eq!(
-            popover_focus_items(Pop::Output, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Output, &ui, &s, "", &[], ""),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
@@ -3859,36 +3849,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            popover_focus_items(Pop::Structure, &ui, &s, "", "", QuickScopeFilter::All, ""),
+            popover_focus_items(Pop::Structure, &ui, &s, "", &[], ""),
             (0..menu_items(&ui, &s, Pop::Structure).len())
                 .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            popover_focus_items(
-                Pop::HistoryProject,
-                &ui,
-                &s,
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::HistoryProject, &ui, &s, "", &[], ""),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
             ]
         );
         assert_eq!(
-            popover_focus_items(
-                Pop::HistoryModel,
-                &ui,
-                &s,
-                "",
-                "",
-                QuickScopeFilter::All,
-                ""
-            ),
+            popover_focus_items(Pop::HistoryModel, &ui, &s, "", &[], ""),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),
