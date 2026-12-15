@@ -3896,42 +3896,42 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
-        relevant_files(
-            &d.0,
-            &st,
-            &caches,
-            &req,
-            Level::Deep,
-            &HashSet::new(),
-            None,
-            &cancelled
-        )
+        relevant_files(RelevanceInputs {
+            root: &d.0,
+            st: &st,
+            caches: &caches,
+            req: &req,
+            level: Level::Deep,
+            changed: &HashSet::new(),
+            git_sync: None,
+            cancel: &cancelled,
+        })
         .is_err()
     );
 
     // Warm up, then verify cancelled token stops warm metadata scan.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &ok_cancel,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &ok_cancel,
+    })
     .unwrap();
     assert!(
-        relevant_files(
-            &d.0,
-            &st,
-            &caches,
-            &req,
-            Level::Deep,
-            &HashSet::new(),
-            None,
-            &cancelled
-        )
+        relevant_files(RelevanceInputs {
+            root: &d.0,
+            st: &st,
+            caches: &caches,
+            req: &req,
+            level: Level::Deep,
+            changed: &HashSet::new(),
+            git_sync: None,
+            cancel: &cancelled,
+        })
         .is_err()
     );
 }
@@ -3961,16 +3961,16 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     };
 
     // Warm TrigramIndex, then evict ContentCache.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &ok,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &ok,
+    })
     .unwrap();
     caches.contents.lock().unwrap().entries.clear();
     caches.contents.lock().unwrap().order.clear();
@@ -3980,16 +3980,16 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
-        relevant_files(
-            &d.0,
-            &st,
-            &caches,
-            &req,
-            Level::Deep,
-            &HashSet::new(),
-            None,
-            &cancelled,
-        )
+        relevant_files(RelevanceInputs {
+            root: &d.0,
+            st: &st,
+            caches: &caches,
+            req: &req,
+            level: Level::Deep,
+            changed: &HashSet::new(),
+            git_sync: None,
+            cancel: &cancelled,
+        })
         .is_err()
     );
     assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
@@ -5082,16 +5082,16 @@ fn high_df_target_is_pruned_with_bounded_disk_reads() {
     };
 
     // Cold pass warms TrigramIndex.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
 
     // Evict ContentCache to simulate a large repo where hot cache doesn't hold all files.
@@ -5100,16 +5100,16 @@ fn high_df_target_is_pruned_with_bounded_disk_reads() {
     caches.contents.lock().unwrap().approx_bytes = 0;
     engine.stats.disk_reads.store(0, Ordering::Relaxed);
 
-    let (items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let (items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
 
     let reads = engine.stats.disk_reads.load(Ordering::Relaxed);
@@ -5153,16 +5153,16 @@ fn high_df_probing_preserves_hot_content_cache_entries() {
     };
 
     // Cold pass indexes all files into TrigramIndex.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
 
     // Seed small ContentCache with only the hot file.
@@ -5180,16 +5180,16 @@ fn high_df_probing_preserves_hot_content_cache_entries() {
     }
 
     // Warm pass probes common_evict_probe (> max_df) from disk and must not evict hot_keep.rs.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
 
     let cc = small_cache.lock().unwrap();
@@ -5238,16 +5238,16 @@ fn trigram_false_positives_do_not_drop_rare_keyword() {
     };
 
     // Cold pass warms TrigramIndex.
-    let (cold_items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let (cold_items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
     // Confirm TrigramIndex indeed returned > max_df candidates (including false positives).
     let trigram_cands = caches
@@ -5270,16 +5270,16 @@ fn trigram_false_positives_do_not_drop_rare_keyword() {
     caches.contents.lock().unwrap().order.clear();
     caches.contents.lock().unwrap().approx_bytes = 0;
 
-    let (warm_items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let (warm_items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
     let warm_ids: Vec<&str> = warm_items.iter().map(|i| i.id.as_str()).collect();
     assert!(warm_ids.contains(&"file:src/true_hit_a.rs"), "{warm_ids:?}");
@@ -5312,16 +5312,16 @@ fn overflow_paths_remain_searchable_per_target() {
     // Simulate a TrigramIndex already at its byte budget so dirty files fall into overflow_paths.
     caches.index.write().unwrap().approx_bytes = MAX_TRIGRAM_INDEX_BYTES;
 
-    let (items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
+    let (items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
     .unwrap();
 
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();

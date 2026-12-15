@@ -2861,11 +2861,11 @@ mod tests {
             conn: None,
             models: Vec::new(),
             model_highlight: 0,
-            url_error: Some("ui.url_required"),
+            url_error: Some("ui.base_url_required"),
             key_error: Some("ui.api_key_required"),
             model_error: Some("ui.model_required"),
             command_error: Some("ui.command_required"),
-            args_error: Some("ui.args_invalid"),
+            args_error: Some("ui.custom_args_unclosed_quote"),
             max_tokens_error: Some("ui.max_tokens_invalid"),
             initial: ProviderDraftSnapshot {
                 preset: "openai".to_string(),
@@ -2889,7 +2889,7 @@ mod tests {
             clear_provider_field_error(&mut draft, "prov_max_tokens"),
             None
         );
-        assert_eq!(draft.url_error, Some("ui.url_required"));
+        assert_eq!(draft.url_error, Some("ui.base_url_required"));
 
         // Valid submit clears every error on ProviderDraft, including max_tokens_error.
         draft.max_tokens_error = Some("ui.max_tokens_invalid");
