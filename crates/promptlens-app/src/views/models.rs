@@ -1164,10 +1164,7 @@ impl PromptLens {
         }
         self.st.update(cx, |s, cx| {
             if let Some(d) = &mut s.draft {
-                d.url_error = None;
-                d.key_error = None;
-                d.model_error = None;
-                d.command_error = None;
+                clear_draft_errors(d);
             }
             cx.notify();
         });
@@ -1202,6 +1199,32 @@ impl PromptLens {
         });
         self.refocus(window, cx);
     }
+}
+
+pub(crate) fn clear_draft_errors(draft: &mut ProviderDraft) {
+    draft.url_error = None;
+    draft.key_error = None;
+    draft.model_error = None;
+    draft.command_error = None;
+    draft.max_tokens_error = None;
+}
+
+pub(crate) fn clear_provider_field_error(
+    draft: &mut ProviderDraft,
+    field: &str,
+) -> Option<&'static str> {
+    match field {
+        "prov_url" => draft.url_error.take(),
+        "prov_key" => draft.key_error.take(),
+        "prov_model" => draft.model_error.take(),
+        "prov_cmd" => draft.command_error.take(),
+        "prov_max_tokens" => draft.max_tokens_error.take(),
+        _ => None,
+    }
+}
+
+pub(crate) fn should_notify_on_field_change(field: &str) -> bool {
+    matches!(field, "prov_max_tokens" | "prov_model")
 }
 
 pub fn provider_modal(
@@ -2045,5 +2068,60 @@ mod tests {
         assert_eq!(parse_max_tokens("999999"), Ok(MAX_MAX_TOKENS));
         assert_eq!(parse_max_tokens("abc"), Err("ui.max_tokens_invalid"));
         assert_eq!(parse_max_tokens("-500"), Err("ui.max_tokens_invalid"));
+    }
+
+    #[test]
+    fn provider_draft_error_clearing_and_live_notify_rules() {
+        let mut draft = ProviderDraft {
+            editing: None,
+            original_preset: None,
+            preset: "openai".to_string(),
+            effort: None,
+            conn: None,
+            models: Vec::new(),
+            url_error: Some("ui.url_required"),
+            key_error: Some("ui.api_key_required"),
+            model_error: Some("ui.model_required"),
+            command_error: Some("ui.command_required"),
+            max_tokens_error: Some("ui.max_tokens_invalid"),
+            initial: ProviderDraftSnapshot {
+                preset: "openai".to_string(),
+                label: "OpenAI".to_string(),
+                model: String::new(),
+                base_url: String::new(),
+                command: String::new(),
+                custom_args: String::new(),
+                max_tokens: DEFAULT_MAX_TOKENS.to_string(),
+                effort: None,
+            },
+        };
+
+        // Clearing a single field error clears only that field, including prov_max_tokens.
+        assert_eq!(
+            clear_provider_field_error(&mut draft, "prov_max_tokens"),
+            Some("ui.max_tokens_invalid")
+        );
+        assert_eq!(draft.max_tokens_error, None);
+        assert_eq!(
+            clear_provider_field_error(&mut draft, "prov_max_tokens"),
+            None
+        );
+        assert_eq!(draft.url_error, Some("ui.url_required"));
+
+        // Valid submit clears every error on ProviderDraft, including max_tokens_error.
+        draft.max_tokens_error = Some("ui.max_tokens_invalid");
+        clear_draft_errors(&mut draft);
+        assert_eq!(draft.url_error, None);
+        assert_eq!(draft.key_error, None);
+        assert_eq!(draft.model_error, None);
+        assert_eq!(draft.command_error, None);
+        assert_eq!(draft.max_tokens_error, None);
+
+        // Live-notify triggers for prov_model and prov_max_tokens so chips/presets refresh.
+        assert!(should_notify_on_field_change("prov_model"));
+        assert!(should_notify_on_field_change("prov_max_tokens"));
+        assert!(!should_notify_on_field_change("prov_url"));
+        assert!(!should_notify_on_field_change("prov_key"));
+        assert!(!should_notify_on_field_change("prov_cmd"));
     }
 }
