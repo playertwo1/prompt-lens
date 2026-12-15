@@ -2973,6 +2973,9 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         };
+        if !self.guard_provider_setup(cx) {
+            return;
+        }
         let Some((generation, original, prior_result, instruction, cancel)) =
             self.begin_refine_state(instruction)
         else {
@@ -3042,6 +3045,31 @@ impl AppState {
             .map(|(_, block)| block.clone())
     }
 
+    fn needs_provider_setup(&self) -> bool {
+        self.backend.is_some() && self.loaded && self.primary_model_line(self.lang).is_none()
+    }
+
+    fn guard_provider_setup(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.needs_provider_setup() {
+            let text = tx(self.lang, "ui.setup_required_notice").to_string();
+            self.notify_user(text, cx);
+            cx.emit(StateEvent::OpenProviderSetup);
+            return false;
+        }
+        true
+    }
+
+    fn prepare_enhance_context(
+        &self,
+        original_prompt: &str,
+        is_refinement: bool,
+    ) -> (Request, Option<ContextBlock>) {
+        let request = self.context_request(original_prompt);
+        let preview =
+            self.cached_preview_for(original_prompt, request.root.as_deref(), is_refinement);
+        (request, preview)
+    }
+
     fn enhance_inner(
         &mut self,
         prompt: String,
@@ -3058,20 +3086,11 @@ impl AppState {
             return;
         }
         let Some(backend) = self.backend.clone() else {
-            if self.loaded && self.primary_model_line(self.lang).is_none() {
-                let text = tx(self.lang, "ui.setup_required_notice").to_string();
-                self.notify_user(text, cx);
-                cx.emit(StateEvent::OpenProviderSetup);
-                return;
-            }
             let text = tx(self.lang, "ui.loading").to_string();
             self.notify_user(text, cx);
             return;
         };
-        if self.primary_model_line(self.lang).is_none() {
-            let text = tx(self.lang, "ui.setup_required_notice").to_string();
-            self.notify_user(text, cx);
-            cx.emit(StateEvent::OpenProviderSetup);
+        if !self.guard_provider_setup(cx) {
             return;
         }
         let original_prompt = undo_text.unwrap_or_else(|| prompt.clone());
@@ -3104,8 +3123,7 @@ impl AppState {
         } = run;
         let live_vars_gen = self.live_vars_gen;
         let is_refinement = prior_result.is_some() && refinement.is_some();
-        let request = self.context_request(&prompt);
-        let preview = self.cached_preview_for(&prompt, request.root.as_deref(), is_refinement);
+        let (request, preview) = self.prepare_enhance_context(&original_prompt, is_refinement);
         let excluded = self.excluded.clone();
         let quick = self.quick.clone();
         let structure = match &quick {
@@ -5422,7 +5440,18 @@ impl AppState {
         self.persist_profiles(profiles, cx);
     }
 
+    fn cleanup_removed_profile_state(&mut self, id: &str) {
+        if let Some((_, cancel)) = self.profile_test_cancels.remove(id) {
+            cancel.cancel();
+        }
+        self.conn.remove(id);
+        if self.active_profile_override.as_deref() == Some(id) {
+            self.active_profile_override = None;
+        }
+    }
+
     pub fn remove_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.cleanup_removed_profile_state(id);
         let profiles: Vec<Profile> = self
             .profiles
             .iter()
@@ -8595,6 +8624,154 @@ mod tests {
         assert!(state.paste_recovery.is_none());
         assert!(!state.paste_manual_retry_only);
         assert!(!state.clear_paste_recovery());
+    }
+    #[test]
+    fn remove_profile_cleans_up_active_probe_conn_and_override() {
+        let mut state = AppState::new();
+        let deleted_token = CancellationToken::new();
+        let other_token = CancellationToken::new();
+        state
+            .profile_test_cancels
+            .insert("p-del".into(), (1, deleted_token.clone()));
+        state
+            .profile_test_cancels
+            .insert("p-keep".into(), (2, other_token.clone()));
+        state.conn.insert("p-del".into(), Conn::Testing);
+        state.conn.insert("p-keep".into(), Conn::Ok(42));
+        state.active_profile_override = Some("p-del".into());
+
+        state.cleanup_removed_profile_state("p-del");
+
+        assert!(deleted_token.is_cancelled());
+        assert!(!state.profile_test_cancels.contains_key("p-del"));
+        assert!(!state.conn.contains_key("p-del"));
+        assert!(state.active_profile_override.is_none());
+
+        // Unrelated profile state remains untouched.
+        assert!(!other_token.is_cancelled());
+        assert!(state.profile_test_cancels.contains_key("p-keep"));
+        assert_eq!(state.conn.get("p-keep"), Some(&Conn::Ok(42)));
+
+        // Deleting a non-matching profile preserves active_profile_override.
+        state.active_profile_override = Some("p-keep".into());
+        state.cleanup_removed_profile_state("p-other");
+        assert_eq!(state.active_profile_override.as_deref(), Some("p-keep"));
+    }
+
+    #[test]
+    fn provider_setup_guard_fires_when_loaded_without_providers_and_skips_missing_backend() {
+        let (dir, storage) = make_test_storage("setup-guard");
+        let backend = Backend::new_for_test(storage);
+        let setup_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let setup_events_check = setup_events.clone();
+
+        run_headless_gpui_test(move |cx| async move {
+            let entity = cx.update(|cx| {
+                cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.loaded = true;
+                    state.backend = None;
+                    state.phase = Phase::Done;
+                    state.result = Some(Enhanced {
+                        text: "partial".into(),
+                        original: "fix parser".into(),
+                        model: "sonnet".into(),
+                        profile_id: Some("cc".into()),
+                        ms: 100,
+                        bypassed: false,
+                        truncated: true,
+                        quick: QuickSel::Auto,
+                        fell_back: None,
+                        secrets: 0,
+                        masked_labels: vec![],
+                        redactions: vec![],
+                        notes: vec![],
+                        redacted_files: vec![],
+                        dropped_attachments: vec![],
+                    });
+                    state
+                })
+            });
+
+            let events = setup_events.clone();
+            let _sub = cx.update(|cx| {
+                cx.subscribe(&entity, move |_, event: &StateEvent, _| {
+                    if matches!(event, StateEvent::OpenProviderSetup) {
+                        events.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                })
+            });
+
+            // Storage open failed (`backend == None`, `loaded == true`): must show loading notice,
+            // never open provider setup.
+            cx.update(|cx| {
+                entity.update(cx, |s, cx| {
+                    assert!(!s.needs_provider_setup());
+                    s.enhance("fix parser".into(), cx);
+                    assert_eq!(s.notice.as_deref(), Some(tx(s.lang, "ui.loading")));
+                    s.refine("make it shorter".into(), cx);
+                    assert_eq!(s.notice.as_deref(), Some(tx(s.lang, "ui.loading")));
+                });
+            });
+            assert_eq!(setup_events.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            // Loaded with a backend and no configured providers: every prompt action fires setup.
+            cx.update(|cx| {
+                entity.update(cx, |s, cx| {
+                    s.backend = Some(backend.clone());
+                    assert!(s.needs_provider_setup());
+                    s.enhance("fix parser".into(), cx);
+                    s.enhance_with_profile("fix parser".into(), "missing".into(), cx);
+                    s.continue_truncated(cx);
+                    s.refine("make it shorter".into(), cx);
+                    assert_eq!(
+                        s.notice.as_deref(),
+                        Some(tx(s.lang, "ui.setup_required_notice"))
+                    );
+                    assert_eq!(s.phase, Phase::Done);
+                });
+            });
+        });
+
+        assert_eq!(
+            setup_events_check.load(std::sync::atomic::Ordering::SeqCst),
+            4
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn continuation_reuses_cached_preview_for_original_prompt() {
+        let mut state = AppState::new();
+        state.level = Level::Deep;
+        let root = std::path::PathBuf::from("C:/Work/Demo");
+        state.project = Some(Project {
+            key: "c:/work/demo".into(),
+            name: "Demo".into(),
+            path: root.display().to_string(),
+            pinned: false,
+            last_used_ms: 0,
+        });
+        let cached = ContextBlock {
+            level: Some(Level::Deep),
+            root: Some(root.display().to_string()),
+            ..Default::default()
+        };
+        let original = "fix parser timeout";
+        state.preview = Some((original.into(), cached));
+
+        let continuation = build_continuation_prompt(Lang::En, original, "## Goal\nPartial");
+        assert_ne!(continuation, original);
+        // Using the composite continuation string misses the cache.
+        assert!(
+            state
+                .cached_preview_for(&continuation, Some(&root), false)
+                .is_none()
+        );
+        // `prepare_enhance_context` uses `original_prompt` so continuation hits the cache.
+        let (request, preview) = state.prepare_enhance_context(original, false);
+        assert_eq!(request.prompt, original);
+        assert!(preview.is_some());
     }
 
     #[test]
