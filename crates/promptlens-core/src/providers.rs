@@ -294,27 +294,85 @@ fn openai_delta_text(v: &Value) -> String {
     }
 }
 
-#[derive(Default)]
+/// Limite máximo de bytes por linha SSE antes de abortar a leitura.
+const MAX_SSE_LINE_BYTES: usize = 512 * 1024;
+
+/// Limite máximo de bytes para respostas JSON completas.
+const MAX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Limite máximo de bytes acumulados no texto final de uma resposta em streaming.
+const MAX_STREAM_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Orçamento máximo de bytes drenados após `[DONE]`/`message_stop` para reaproveitar keep-alive.
+const SSE_DRAIN_MAX_BYTES: usize = 16 * 1024;
+
+/// Orçamento máximo de tempo drenando o fim do corpo HTTP após `sse.done`.
+const SSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy)]
+struct StreamLimits {
+    max_line_bytes: usize,
+    max_json_bytes: usize,
+    max_text_bytes: usize,
+}
+
+impl StreamLimits {
+    const DEFAULT: Self = Self {
+        max_line_bytes: MAX_SSE_LINE_BYTES,
+        max_json_bytes: MAX_JSON_BODY_BYTES,
+        max_text_bytes: MAX_STREAM_TEXT_BYTES,
+    };
+}
+
+fn response_too_large(detail: impl Into<String>) -> LlmError {
+    LlmError::new(ErrorCode::Unavailable, "error.bad_response").with_detail(detail)
+}
+
 struct SseState {
     text: String,
     truncated: bool,
     done: bool,
     saw_data: bool,
     think: ThinkFilter,
+    max_text_bytes: usize,
+}
+
+impl Default for SseState {
+    fn default() -> Self {
+        Self::with_max_text_bytes(MAX_STREAM_TEXT_BYTES)
+    }
 }
 
 impl SseState {
-    fn emit_delta(&mut self, raw: &str, stream: Option<&StreamSender>) {
+    fn with_max_text_bytes(max_text_bytes: usize) -> Self {
+        Self {
+            text: String::new(),
+            truncated: false,
+            done: false,
+            saw_data: false,
+            think: ThinkFilter::default(),
+            max_text_bytes,
+        }
+    }
+
+    fn emit_delta(&mut self, raw: &str, stream: Option<&StreamSender>) -> Result<(), LlmError> {
         if raw.is_empty() {
-            return;
+            return Ok(());
         }
         let visible = self.think.push(raw);
         if !visible.is_empty() {
+            if self.text.len().saturating_add(visible.len()) > self.max_text_bytes {
+                return Err(response_too_large(format!(
+                    "streamed response exceeded {} bytes",
+                    self.max_text_bytes
+                )));
+            }
             self.text.push_str(&visible);
             if let Some(tx) = stream {
                 let _ = tx.send(StreamEvent::Delta(visible));
             }
         }
+        Ok(())
     }
 
     fn process_line(
@@ -346,7 +404,7 @@ impl SseState {
                         if v.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta")
                             && let Some(t) = v.pointer("/delta/text").and_then(Value::as_str)
                         {
-                            self.emit_delta(t, stream);
+                            self.emit_delta(t, stream)?;
                         }
                     }
                     "message_delta" => {
@@ -386,7 +444,7 @@ impl SseState {
                 }
                 let delta = openai_delta_text(&v);
                 if !delta.is_empty() {
-                    self.emit_delta(&delta, stream);
+                    self.emit_delta(&delta, stream)?;
                 }
                 if v.pointer("/choices/0/finish_reason")
                     .and_then(Value::as_str)
@@ -403,6 +461,12 @@ impl SseState {
     fn finish(mut self, stream: Option<&StreamSender>) -> Result<CompletionOutput, LlmError> {
         let tail = self.think.finish();
         if !tail.is_empty() {
+            if self.text.len().saturating_add(tail.len()) > self.max_text_bytes {
+                return Err(response_too_large(format!(
+                    "streamed response exceeded {} bytes",
+                    self.max_text_bytes
+                )));
+            }
             self.text.push_str(&tail);
             if let Some(tx) = stream {
                 let _ = tx.send(StreamEvent::Delta(tail));
@@ -515,6 +579,56 @@ async fn send(
     Ok((status.as_u16(), reason, retry_after, text))
 }
 
+fn process_sse_text(
+    text: &str,
+    line_buf: &mut String,
+    sse: &mut SseState,
+    provider: ProviderKind,
+    stream: Option<&StreamSender>,
+    max_line_bytes: usize,
+) -> Result<(), LlmError> {
+    for piece in text.split_inclusive('\n') {
+        if line_buf.len().saturating_add(piece.len()) > max_line_bytes {
+            return Err(response_too_large(format!(
+                "SSE line exceeded {max_line_bytes} bytes"
+            )));
+        }
+        line_buf.push_str(piece);
+        if line_buf.ends_with('\n') {
+            line_buf.pop();
+            sse.process_line(provider, line_buf, stream)?;
+            line_buf.clear();
+            if sse.done {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn drain_response_tail(
+    resp: &mut reqwest::Response,
+    cancel: &CancellationToken,
+    request_deadline: tokio::time::Instant,
+) {
+    let drain_deadline = (tokio::time::Instant::now() + SSE_DRAIN_TIMEOUT).min(request_deadline);
+    let mut drained: usize = 0;
+    while drained < SSE_DRAIN_MAX_BYTES {
+        let next = tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            () = tokio::time::sleep_until(drain_deadline) => break,
+            res = resp.chunk() => res,
+        };
+        match next {
+            Ok(Some(bytes)) => {
+                drained = drained.saturating_add(bytes.len());
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
 async fn send_streaming(
     client: &reqwest::Client,
     provider: ProviderKind,
@@ -522,6 +636,27 @@ async fn send_streaming(
     timeout: Duration,
     cancel: &CancellationToken,
     stream: Option<&StreamSender>,
+) -> Result<CompletionOutput, LlmError> {
+    send_streaming_with_limits(
+        client,
+        provider,
+        req,
+        timeout,
+        cancel,
+        stream,
+        StreamLimits::DEFAULT,
+    )
+    .await
+}
+
+async fn send_streaming_with_limits(
+    client: &reqwest::Client,
+    provider: ProviderKind,
+    req: &HttpRequest,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
+    limits: StreamLimits,
 ) -> Result<CompletionOutput, LlmError> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut rb = client.post(&req.url).timeout(timeout);
@@ -566,7 +701,7 @@ async fn send_streaming(
     let mut decoder = Utf8Decoder::new();
     let mut line_buf = String::new();
     let mut json_buf = String::new();
-    let mut sse = SseState::default();
+    let mut sse = SseState::with_max_text_bytes(limits.max_text_bytes);
 
     loop {
         let chunk = tokio::select! {
@@ -583,34 +718,67 @@ async fn send_streaming(
             continue;
         }
         if mode == BodyMode::Detect {
+            let max_detect = limits.max_line_bytes.max(limits.max_json_bytes);
+            if line_buf.len().saturating_add(text.len()) > max_detect {
+                return Err(response_too_large(format!(
+                    "response exceeded {max_detect} bytes"
+                )));
+            }
             line_buf.push_str(&text);
             let trimmed = line_buf.trim_start();
             if trimmed.is_empty() {
+                if line_buf.len() > limits.max_line_bytes {
+                    return Err(response_too_large(format!(
+                        "SSE line exceeded {} bytes",
+                        limits.max_line_bytes
+                    )));
+                }
                 continue;
             }
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                if line_buf.len() > limits.max_json_bytes {
+                    return Err(response_too_large(format!(
+                        "JSON response exceeded {} bytes",
+                        limits.max_json_bytes
+                    )));
+                }
                 mode = BodyMode::Json;
                 json_buf.push_str(&line_buf);
                 line_buf.clear();
                 continue;
             }
             mode = BodyMode::Sse;
+            let buffered = std::mem::take(&mut line_buf);
+            process_sse_text(
+                &buffered,
+                &mut line_buf,
+                &mut sse,
+                provider,
+                stream,
+                limits.max_line_bytes,
+            )?;
         } else if mode == BodyMode::Json {
+            if json_buf.len().saturating_add(text.len()) > limits.max_json_bytes {
+                return Err(response_too_large(format!(
+                    "JSON response exceeded {} bytes",
+                    limits.max_json_bytes
+                )));
+            }
             json_buf.push_str(&text);
             continue;
         } else {
-            line_buf.push_str(&text);
+            process_sse_text(
+                &text,
+                &mut line_buf,
+                &mut sse,
+                provider,
+                stream,
+                limits.max_line_bytes,
+            )?;
         }
 
-        while let Some(nl) = line_buf.find('\n') {
-            let line = line_buf[..nl].to_string();
-            line_buf.drain(..=nl);
-            sse.process_line(provider, &line, stream)?;
-            if sse.done {
-                break;
-            }
-        }
         if sse.done {
+            drain_response_tail(&mut resp, cancel, deadline).await;
             break;
         }
     }
@@ -621,18 +789,43 @@ async fn send_streaming(
 
     let trailing = decoder.finish();
     if mode == BodyMode::Detect {
+        let max_detect = limits.max_line_bytes.max(limits.max_json_bytes);
+        if line_buf.len().saturating_add(trailing.len()) > max_detect {
+            return Err(response_too_large(format!(
+                "response exceeded {max_detect} bytes"
+            )));
+        }
         line_buf.push_str(&trailing);
         let trimmed = line_buf.trim_start();
         if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            if line_buf.len() > limits.max_json_bytes {
+                return Err(response_too_large(format!(
+                    "JSON response exceeded {} bytes",
+                    limits.max_json_bytes
+                )));
+            }
             mode = BodyMode::Json;
             json_buf = std::mem::take(&mut line_buf);
         } else {
             mode = BodyMode::Sse;
         }
     } else if mode == BodyMode::Json {
+        if json_buf.len().saturating_add(trailing.len()) > limits.max_json_bytes {
+            return Err(response_too_large(format!(
+                "JSON response exceeded {} bytes",
+                limits.max_json_bytes
+            )));
+        }
         json_buf.push_str(&trailing);
-    } else {
-        line_buf.push_str(&trailing);
+    } else if !sse.done && !trailing.is_empty() {
+        process_sse_text(
+            &trailing,
+            &mut line_buf,
+            &mut sse,
+            provider,
+            stream,
+            limits.max_line_bytes,
+        )?;
     }
 
     if mode == BodyMode::Json {
@@ -650,6 +843,12 @@ async fn send_streaming(
 
     if !sse.done && !line_buf.is_empty() {
         for line in line_buf.split('\n') {
+            if line.len() > limits.max_line_bytes {
+                return Err(response_too_large(format!(
+                    "SSE line exceeded {} bytes",
+                    limits.max_line_bytes
+                )));
+            }
             sse.process_line(provider, line, stream)?;
             if sse.done {
                 break;
@@ -659,33 +858,11 @@ async fn send_streaming(
     sse.finish(stream)
 }
 
-/// Completa um prompt em um provedor de API.
-pub async fn complete(
-    client: &reqwest::Client,
-    cfg: &ApiConfig,
-    system: &str,
-    user: &str,
-    images: &[ImageData],
-    timeout: Duration,
-) -> Result<CompletionOutput, LlmError> {
-    complete_cancellable(
-        client,
-        cfg,
-        system,
-        user,
-        images,
-        timeout,
-        &CancellationToken::new(),
-        None,
-    )
-    .await
-}
-
-/// Igual a [`complete`], mas aborta imediatamente a requisição HTTP quando `cancel` é disparado
-/// e emite eventos incrementais em `stream`.
+/// Completa um prompt em um provedor de API, abortando imediatamente a requisição HTTP
+/// quando `cancel` é disparado e emitindo eventos incrementais em `stream`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Assinatura paralela a `complete` com cancelamento e canal de streaming opcionais."
+    reason = "Recebe cliente HTTP, configuração, prompt, anexos, timeout, cancelamento e canal de streaming."
 )]
 pub async fn complete_cancellable(
     client: &reqwest::Client,
@@ -1287,16 +1464,34 @@ mod tests {
             api_key: None,
             max_tokens: 64,
         };
-        let err_num = complete(&client, &cfg, "sys", "hi", &[], Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let err_num = complete_cancellable(
+            &client,
+            &cfg,
+            "sys",
+            "hi",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err_num.message, "error.http_rate_limited");
         assert_eq!(err_num.status, Some(429));
         assert_eq!(err_num.retry_after_secs, Some(15));
 
-        let err_date = complete(&client, &cfg, "sys", "hi", &[], Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let err_date = complete_cancellable(
+            &client,
+            &cfg,
+            "sys",
+            "hi",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err_date.message, "error.http_rate_limited");
         assert_eq!(err_date.status, Some(429));
         assert_eq!(err_date.retry_after_secs, None);
@@ -1381,9 +1576,18 @@ mod tests {
             max_tokens: 1024,
         };
         let client = build_client().unwrap();
-        let out = complete(&client, &c, "SYS", "USR", &[], Duration::from_secs(5))
-            .await
-            .unwrap();
+        let out = complete_cancellable(
+            &client,
+            &c,
+            "SYS",
+            "USR",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(out, CompletionOutput::complete("Improved."));
         let seen = server.requests.lock().unwrap().join("\n");
         assert!(seen.starts_with("POST /v1/chat/completions"), "{seen}");
@@ -1406,9 +1610,18 @@ mod tests {
             max_tokens: 100,
         };
         let client = build_client().unwrap();
-        let e = complete(&client, &c, "S", "U", &[], Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let e = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.code, ErrorCode::RateLimited);
 
         let slow = serve(vec![Canned::slow(Duration::from_secs(3))]);
@@ -1416,9 +1629,18 @@ mod tests {
             base_url: format!("{}/v1", slow.base),
             ..c
         };
-        let e = complete(&client, &c, "S", "U", &[], Duration::from_millis(200))
-            .await
-            .unwrap_err();
+        let e = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_millis(200),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             (e.code, e.message.as_str()),
             (ErrorCode::Timeout, "error.model_timeout")
@@ -1598,9 +1820,18 @@ mod tests {
             max_tokens: 100,
         };
         let client = build_client().unwrap();
-        let out = complete(&client, &c, "S", "U", &[], Duration::from_secs(5))
-            .await
-            .unwrap();
+        let out = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(out, CompletionOutput::complete("ação — 🚀"));
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1634,5 +1865,247 @@ mod tests {
             crate::presets::preset_or_custom("codex").provider,
             ProviderKind::Cli
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_enforces_sse_line_json_and_text_byte_caps() {
+        let client = build_client().unwrap();
+        let limits = StreamLimits {
+            max_line_bytes: 128,
+            max_json_bytes: 256,
+            max_text_bytes: 64,
+        };
+
+        // 1. Oversized SSE line fails cleanly at the line cap.
+        let huge_line = format!("data: {}\n\n", "a".repeat(200));
+        let line_server = serve(vec![Canned::sse(vec![&huge_line])]);
+        let line_cfg = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", line_server.base),
+            model: "m".into(),
+            api_key: None,
+            max_tokens: 100,
+        };
+        let line_req = build_request(&line_cfg, "S", "U", &[]).unwrap();
+        let err = send_streaming_with_limits(
+            &client,
+            ProviderKind::OpenAi,
+            &line_req,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+            limits,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert_eq!(err.message, "error.bad_response");
+        assert!(err.detail.as_deref().unwrap_or("").contains("SSE line"));
+
+        // 2. Oversized JSON payload fails cleanly at the JSON cap.
+        let huge_json = format!(
+            r#"{{"choices":[{{"message":{{"content":"{}"}},"finish_reason":"stop"}}]}}"#,
+            "b".repeat(300)
+        );
+        let json_server = serve(vec![Canned::ok(&huge_json)]);
+        let json_cfg = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", json_server.base),
+            model: "m".into(),
+            api_key: None,
+            max_tokens: 100,
+        };
+        let json_req = build_request(&json_cfg, "S", "U", &[]).unwrap();
+        let err = send_streaming_with_limits(
+            &client,
+            ProviderKind::OpenAi,
+            &json_req,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+            limits,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert_eq!(err.message, "error.bad_response");
+        assert!(err.detail.as_deref().unwrap_or("").contains("JSON"));
+
+        // 3. Oversized accumulated streamed text fails cleanly at the text cap.
+        let chunk_payload = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
+            "c".repeat(40)
+        );
+        let text_server = serve(vec![Canned::sse(vec![
+            &chunk_payload,
+            &chunk_payload,
+            "data: [DONE]\n\n",
+        ])]);
+        let text_cfg = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", text_server.base),
+            model: "m".into(),
+            api_key: None,
+            max_tokens: 100,
+        };
+        let text_req = build_request(&text_cfg, "S", "U", &[]).unwrap();
+        let err = send_streaming_with_limits(
+            &client,
+            ProviderKind::OpenAi,
+            &text_req,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+            limits,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert_eq!(err.message, "error.bad_response");
+        assert!(
+            err.detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("streamed response")
+        );
+    }
+
+    #[tokio::test]
+    async fn http11_keep_alive_reuses_connection_after_sse_done_and_message_stop() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn run_keep_alive_check(
+            provider: ProviderKind,
+            sse_chunks: Vec<&'static str>,
+            expected: &str,
+        ) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let accepts_srv = Arc::clone(&accepts);
+
+            let server = tokio::spawn(async move {
+                // Serve 2 consecutive HTTP/1.1 requests; if keep-alive works, both arrive on the
+                // single accepted TCP connection.
+                let mut served = 0usize;
+                while served < 2 {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    accepts_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    while served < 2 {
+                        // Read HTTP request headers + Content-Length body.
+                        let header_end = loop {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                            let n = sock.read(&mut tmp).await.unwrap();
+                            if n == 0 {
+                                break 0;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        };
+                        if header_end == 0 {
+                            break;
+                        }
+                        let headers = String::from_utf8_lossy(&buf[..header_end]);
+                        let content_len: usize = headers
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        let total_len = header_end + content_len;
+                        while buf.len() < total_len {
+                            let n = sock.read(&mut tmp).await.unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        buf.drain(..total_len.min(buf.len()));
+
+                        // Send HTTP/1.1 chunked SSE response with keep-alive, writing each chunk
+                        // separately so `[DONE]` / `message_stop` arrives before the final `0\r\n\r\n`.
+                        sock.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                        for piece in &sse_chunks {
+                            let frame = format!("{:x}\r\n{}\r\n", piece.len(), piece);
+                            sock.write_all(frame.as_bytes()).await.unwrap();
+                            sock.flush().await.unwrap();
+                        }
+                        // Send a tiny trailing newline chunk + terminating zero chunk after done.
+                        sock.write_all(b"1\r\n\n\r\n0\r\n\r\n").await.unwrap();
+                        sock.flush().await.unwrap();
+                        served += 1;
+                    }
+                }
+            });
+
+            let client = build_client().unwrap();
+            let base_url = match provider {
+                ProviderKind::OpenAi => format!("http://{addr}/v1"),
+                ProviderKind::Anthropic => format!("http://{addr}"),
+                ProviderKind::Cli => unreachable!(),
+            };
+            let cfg = ApiConfig {
+                provider,
+                base_url,
+                model: "m".into(),
+                api_key: Some("k".into()),
+                max_tokens: 100,
+            };
+
+            for _ in 0..2 {
+                let out = complete_cancellable(
+                    &client,
+                    &cfg,
+                    "S",
+                    "U",
+                    &[],
+                    Duration::from_secs(5),
+                    &CancellationToken::new(),
+                    None,
+                )
+                .await
+                .unwrap();
+                assert_eq!(out, CompletionOutput::complete(expected));
+            }
+            drop(client);
+            server.await.unwrap();
+            assert_eq!(
+                accepts.load(Ordering::SeqCst),
+                1,
+                "expected HTTP/1.1 keep-alive to reuse 1 TCP connection for {provider:?}"
+            );
+        }
+
+        run_keep_alive_check(
+            ProviderKind::OpenAi,
+            vec![
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ],
+            "Hello",
+        )
+        .await;
+
+        run_keep_alive_check(
+            ProviderKind::Anthropic,
+            vec![
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ],
+            "Hi",
+        )
+        .await;
     }
 }
