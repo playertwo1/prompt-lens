@@ -377,6 +377,25 @@ impl History {
     pub fn models(&self) -> Result<Vec<String>> {
         self.distinct("model")
     }
+
+    /// Busca entradas salvas com o mesmo texto `original` (mais recentes primeiro).
+    pub fn find_by_original(&self, original: &str, limit: usize) -> Result<Vec<Entry>> {
+        if original.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(if limit == 0 { 20 } else { limit }).unwrap_or(20);
+        let redacted = redact_secrets(original);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM history h \
+             WHERE h.original = ?1 OR h.original = ?2 \
+             ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3"
+        ))?;
+        let rows = stmt
+            .query_map(params![original, redacted, limit], row_to_entry)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
 }
 
 #[cfg(test)]
@@ -1393,5 +1412,43 @@ mod tests {
             "10k benchmark: zero-match {legacy_zero_ms:.2}ms -> {opt_zero_ms:.2}ms | deep-page {legacy_offset_ms:.2}ms ({legacy_bytes} B) -> {opt_keyset_ms:.2}ms ({opt_bytes} B)"
         );
         assert!(opt_bytes * 10 < legacy_bytes);
+    }
+
+    #[test]
+    fn find_by_original_returns_matching_entries_newest_first_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        {
+            let h = History::open(&db).unwrap();
+            h.add_at(
+                &entry(
+                    Some("proj"),
+                    "claude-sonnet-4",
+                    "fix src/app.rs",
+                    "First enhanced",
+                ),
+                100,
+            )
+            .unwrap();
+            h.add_at(
+                &entry(Some("proj"), "gpt-4.1", "other prompt", "Other enhanced"),
+                150,
+            )
+            .unwrap();
+            h.add_at(
+                &entry(Some("proj"), "gpt-4.1", "fix src/app.rs", "Second enhanced"),
+                200,
+            )
+            .unwrap();
+        }
+
+        let reopened = History::open(&db).unwrap();
+        let matches = reopened.find_by_original("fix src/app.rs", 10).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].enhanced, "Second enhanced");
+        assert_eq!(matches[0].model, "gpt-4.1");
+        assert_eq!(matches[1].enhanced, "First enhanced");
+        assert_eq!(matches[1].model, "claude-sonnet-4");
+        assert!(reopened.find_by_original("   ", 10).unwrap().is_empty());
     }
 }

@@ -7,7 +7,8 @@ use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
 use crate::prefs::MiniCorner;
 use crate::state::{
-    AppState, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab, UndoEntry,
+    AppState, CompareBase, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, StateEvent, Tab,
+    UndoEntry,
 };
 use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
@@ -515,6 +516,11 @@ pub enum Pop {
     HistoryModel,
     PinFile,
     Model,
+    AbModelA,
+    AbModelB,
+    CompareBase,
+    EvalStructureA,
+    EvalStructureB,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -977,8 +983,8 @@ pub struct PromptLens {
     pub style_query: String,
     pub quick_pop_scope: QuickScopeFilter,
     pub quick_form: Option<crate::views::quick::PendingForm>,
-    pub compare_previous: bool,
     pub comparing: bool,
+    pub ab_show_diff: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,
     pub pop_sel: usize,
@@ -1311,8 +1317,8 @@ impl PromptLens {
             style_query: String::new(),
             quick_pop_scope: QuickScopeFilter::All,
             quick_form: None,
-            compare_previous: false,
             comparing: false,
+            ab_show_diff: true,
             filters_open: false,
             context_strip_expanded: false,
             pop_sel: 0,
@@ -2270,7 +2276,9 @@ impl PromptLens {
             }
             EscapeAction::ExitCompare => {
                 self.comparing = false;
-                self.compare_previous = false;
+                self.st.update(cx, |s, _| {
+                    s.compare_base = CompareBase::Original;
+                });
                 self.refocus(window, cx);
                 cx.notify();
             }
@@ -2337,7 +2345,9 @@ impl PromptLens {
     pub fn return_to_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_draft(cx);
         self.comparing = false;
-        self.compare_previous = false;
+        self.st.update(cx, |s, _| {
+            s.compare_base = CompareBase::Original;
+        });
         if self.composer_text(cx).trim().is_empty()
             && let Some(original) = self
                 .st
@@ -2458,6 +2468,34 @@ impl PromptLens {
             s.mini_review_pending = false;
             s.continue_truncated(cx);
         });
+    }
+
+    /// Inicia uma comparação A/B paralela a partir do texto atual do composer.
+    pub fn start_ab_compare(&mut self, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        let text = self.composer_text(cx);
+        self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
+        self.draft_delivered = false;
+        self.st.update(cx, |s, cx| {
+            s.start_ab_compare(text, cx);
+        });
+        cx.notify();
+    }
+
+    /// Alterna o painel "Ver alterações" e dispara o carregamento assíncrono do histórico SQLite.
+    pub fn toggle_comparing(&mut self, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        self.comparing = !self.comparing;
+        let opening = self.comparing;
+        self.st.update(cx, |s, cx| {
+            s.compare_base = CompareBase::Original;
+            if opening && let Some(original) = s.result.as_ref().map(|r| r.original.clone()) {
+                s.load_compare_history(original, cx);
+            }
+        });
+        cx.notify();
     }
 
     /// Texto que será entregue: o rascunho em edição, o resultado visível ou, sem resultado, o composer.

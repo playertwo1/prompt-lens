@@ -16,7 +16,7 @@ use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_en
 use promptlens_core::presets::{
     EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
 };
-use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
+use promptlens_core::prompts::{EnhanceInput, EnhanceParams, Style, build_enhance_input};
 use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
@@ -897,6 +897,274 @@ pub async fn run_job(
             ),
         };
     finish_outcome(result, labels, prepared, updated_telemetry).await
+}
+
+/// Trabalho compartilhado para comparação A/B: coleta/mascara entradas uma única vez antes de
+/// disparar Modelo A e Modelo B em paralelo.
+pub struct AbRunJob {
+    pub backend: Arc<Backend>,
+    pub prompt: String,
+    pub context: ContextBlock,
+    pub style: Style,
+    pub structure: Option<Structure>,
+    pub agent: Option<String>,
+    pub output_language: String,
+    pub custom_instructions: String,
+    pub rules: Vec<String>,
+    pub attachments: Vec<SavedAttachment>,
+    pub mask_secrets: bool,
+    pub profiles: Vec<Profile>,
+    pub clis: Vec<DetectedCli>,
+    pub model_a: String,
+    pub model_b: String,
+    pub fallback_on: FallbackOn,
+    pub timeout_s: u64,
+    pub allow_env: bool,
+}
+
+/// Entradas preparadas uma única vez para os dois slots A/B.
+pub struct PreparedAbJob {
+    pub backend: Arc<Backend>,
+    pub input: EnhanceInput,
+    pub attached: Attachments,
+    pub chain_a: Vec<ChainProfile>,
+    pub chain_b: Vec<ChainProfile>,
+    pub labels: HashMap<String, String>,
+    pub prompt_secrets: usize,
+    pub sent_prompt: String,
+    pub redactions: Vec<RedactionGroup>,
+    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
+    pub timeout_s: u64,
+    pub fallback_on: FallbackOn,
+}
+
+/// Prepara contexto, mascaramento de segredos, anexos e credenciais uma única vez para A/B.
+pub async fn prepare_ab_job(
+    job: AbRunJob,
+    cancel: CancellationToken,
+) -> Result<PreparedAbJob, Box<RunOutcome>> {
+    let runtime = promptlens_core::runtime::shared();
+    let env = EnvKeyFallback::new(job.allow_env);
+    let mut profiles = job.profiles;
+    if profiles.is_empty() {
+        profiles = profiles_from_clis(&job.clis);
+    }
+    if profiles.is_empty() {
+        profiles = env_profiles(0, job.allow_env, |v| env.get(v));
+    }
+    let labels: HashMap<String, String> = profiles
+        .iter()
+        .map(|p| (p.id.clone(), p.label.clone()))
+        .collect();
+
+    let text_inputs = OwnedTextInputs {
+        prompt: job.prompt,
+        prior_result: None,
+        refinement: None,
+        rules: job.rules,
+        structure: job.structure,
+        custom_instructions: job.custom_instructions,
+    };
+    let attachments_for_inputs = job.attachments.clone();
+    let mask_secrets = job.mask_secrets;
+    let cancel_for_inputs = cancel.clone();
+    let prepared_task = runtime.spawn(async move {
+        prepare_job_inputs_async(
+            text_inputs,
+            &attachments_for_inputs,
+            mask_secrets,
+            &cancel_for_inputs,
+        )
+        .await
+    });
+
+    let model_a = job.model_a;
+    let model_b = job.model_b;
+    let backend_for_keys = job.backend.clone();
+    let allow_env = job.allow_env;
+    let cancel_for_keys = cancel.clone();
+    let keys_task = runtime.spawn_blocking(move || {
+        let env = EnvKeyFallback::new(allow_env);
+        let build_single = |target_id: &str| {
+            let selected = candidates(&profiles, Some(target_id), false);
+            let mut chain = Vec::with_capacity(selected.len());
+            for profile in selected {
+                if cancel_for_keys.is_cancelled() {
+                    break;
+                }
+                let key = resolve_key(
+                    &profile,
+                    |k| backend_for_keys.secrets.get(k).ok().flatten(),
+                    |v| env.get(v),
+                    allow_env,
+                )
+                .key;
+                chain.push(ChainProfile { profile, key });
+            }
+            chain
+        };
+        (build_single(&model_a), build_single(&model_b))
+    });
+
+    let (chain_a, chain_b) = keys_task.await.unwrap_or_default();
+    if cancel.is_cancelled() {
+        let prepared = match prepared_task.await {
+            Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
+            Err(_) => PreparedInputs::default(),
+        };
+        return Err(Box::new(cancelled_outcome(labels, prepared).await));
+    }
+
+    let wants_data = chain_a
+        .iter()
+        .chain(chain_b.iter())
+        .any(|c| image_support(&c.profile) == ImageSupport::Data);
+    let wants_files = chain_a
+        .iter()
+        .chain(chain_b.iter())
+        .any(|c| image_support(&c.profile) == ImageSupport::File);
+    let Some((attached, images, dropped_images)) =
+        prepare_images(&job.attachments, wants_data, wants_files, &cancel).await
+    else {
+        let prepared = match prepared_task.await {
+            Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
+            Err(_) => PreparedInputs::default(),
+        };
+        return Err(Box::new(cancelled_outcome(labels, prepared).await));
+    };
+
+    let mut prepared = match prepared_task.await {
+        Ok(PrepareOutcome::Ready(p)) => p,
+        Ok(PrepareOutcome::Cancelled(mut p)) => {
+            p.dropped_attachments.extend(dropped_images);
+            return Err(Box::new(cancelled_outcome(labels, p).await));
+        }
+        Err(_) => PreparedInputs::default(),
+    };
+    prepared.dropped_attachments.extend(dropped_images);
+
+    if cancel.is_cancelled() {
+        return Err(Box::new(cancelled_outcome(labels, prepared).await));
+    }
+
+    let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
+    params.style = job.style;
+    params.structure = prepared.structure.clone();
+    params.agent = job.agent.as_deref();
+    params.output_language = &job.output_language;
+    params.custom_instructions = &prepared.custom_instructions;
+    params.rules = prepared.rules.clone();
+    params.images = &images;
+    params.other_files = &prepared.other_files;
+    let input = build_enhance_input(&params);
+
+    let redacted_files = prepared
+        .redacted_files
+        .into_iter()
+        .filter_map(RedactedAttachment::into_guard)
+        .map(Arc::new)
+        .collect();
+
+    Ok(PreparedAbJob {
+        backend: job.backend,
+        input,
+        attached,
+        chain_a,
+        chain_b,
+        labels,
+        prompt_secrets: prepared.total_secrets,
+        sent_prompt: prepared.prompt,
+        redactions: prepared.redactions,
+        redacted_files,
+        dropped_attachments: prepared.dropped_attachments,
+        timeout_s: job.timeout_s,
+        fallback_on: job.fallback_on,
+    })
+}
+
+/// Executa um único slot (Modelo A ou Modelo B) usando o [`PreparedAbJob`] compartilhado.
+pub async fn run_ab_slot(
+    prepared: Arc<PreparedAbJob>,
+    use_slot_b: bool,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
+    let runtime = promptlens_core::runtime::shared();
+    let chain = if use_slot_b {
+        &prepared.chain_b
+    } else {
+        &prepared.chain_a
+    };
+    let (result, updated_telemetry) = if cancel.is_cancelled() {
+        (
+            Err(EnhanceError {
+                error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+                attempts: Vec::new(),
+            }),
+            None,
+        )
+    } else {
+        match prepared
+            .backend
+            .http_client()
+            .map(DefaultCompleter::with_client)
+        {
+            Ok(completer) => {
+                let telemetry = Mutex::new(Telemetry::default());
+                let opts = ChainOptions {
+                    timeout: Duration::from_secs(prepared.timeout_s.max(5)),
+                    total: None,
+                    fallback_on: prepared.fallback_on,
+                };
+                let result = run_enhance(
+                    &prepared.input,
+                    chain,
+                    &completer,
+                    &prepared.attached,
+                    &opts,
+                    &cancel,
+                    Some(&telemetry),
+                    stream.as_ref(),
+                )
+                .await;
+                let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
+                let backend_save = prepared.backend.clone();
+                let snapshot = match runtime
+                    .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
+                    .await
+                {
+                    Ok(Ok(merged)) => Some(merged),
+                    _ => None,
+                };
+                (result, snapshot)
+            }
+            Err(error) => (
+                Err(EnhanceError {
+                    error,
+                    attempts: Vec::new(),
+                }),
+                None,
+            ),
+        }
+    };
+
+    let redacted_files = if result.is_ok() {
+        prepared.redacted_files.clone()
+    } else {
+        Vec::new()
+    };
+
+    RunOutcome {
+        result,
+        labels: prepared.labels.clone(),
+        prompt_secrets: prepared.prompt_secrets,
+        sent_prompt: prepared.sent_prompt.clone(),
+        redactions: prepared.redactions.clone(),
+        redacted_files,
+        telemetry: updated_telemetry,
+        dropped_attachments: prepared.dropped_attachments.clone(),
+    }
 }
 
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
