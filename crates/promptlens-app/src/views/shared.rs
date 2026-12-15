@@ -2958,6 +2958,19 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
             }
             items
         }
+        Pop::HistoryStyle => {
+            let mut items = vec![(
+                ui.l.t("ui.all_styles").to_string(),
+                s.history_style.is_none(),
+            )];
+            for style in &s.history_styles {
+                items.push((
+                    style.clone(),
+                    s.history_style.as_deref() == Some(style.as_str()),
+                ));
+            }
+            items
+        }
         _ => Vec::new(),
     }
 }
@@ -3203,6 +3216,17 @@ pub fn pop_apply_with_shift(
             };
             this.st.update(cx, |s, cx| {
                 s.history_model = model;
+                s.search_history(cx);
+            });
+        }
+        Pop::HistoryStyle => {
+            let style = if index == 0 {
+                None
+            } else {
+                this.st.read(cx).history_styles.get(index - 1).cloned()
+            };
+            this.st.update(cx, |s, cx| {
+                s.history_style = style;
                 s.search_history(cx);
             });
         }
@@ -4638,7 +4662,7 @@ pub fn overlay(
             (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
             (Mode::Workbench, Pop::Cli) => (None, None, Some(24.), Some(70.)),
             // Ancorado no clique; aberto pelo teclado cai na posição fixa.
-            (Mode::Workbench, Pop::HistoryProject | Pop::HistoryModel)
+            (Mode::Workbench, Pop::HistoryProject | Pop::HistoryModel | Pop::HistoryStyle)
                 if this.pop_anchor.is_some() =>
             {
                 let anchor = this.pop_anchor.unwrap_or_default();
@@ -4651,6 +4675,7 @@ pub fn overlay(
             }
             (Mode::Workbench, Pop::HistoryProject) => (Some(560.), Some(120.), None, None),
             (Mode::Workbench, Pop::HistoryModel) => (Some(720.), Some(120.), None, None),
+            (Mode::Workbench, Pop::HistoryStyle) => (Some(860.), Some(120.), None, None),
             (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
             (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
             (Mode::Mini, Pop::QuickPrompts) => (Some(10.), Some(38.), None, None),
@@ -4981,6 +5006,7 @@ mod tests {
         ];
         s.history_projects = vec!["C:/dev/prompt-lens".into()];
         s.history_models = vec!["claude-sonnet".into()];
+        s.history_styles = vec!["balanced".into()];
 
         assert_eq!(
             popover_focus_items(Pop::Level, &ui, &s, PopoverFocusQueries::default()),
@@ -5081,6 +5107,13 @@ mod tests {
         );
         assert_eq!(
             popover_focus_items(Pop::HistoryModel, &ui, &s, PopoverFocusQueries::default()),
+            vec![
+                PopoverFocusItem::Key("pop-menu:0".into()),
+                PopoverFocusItem::Key("pop-menu:1".into()),
+            ]
+        );
+        assert_eq!(
+            popover_focus_items(Pop::HistoryStyle, &ui, &s, PopoverFocusQueries::default()),
             vec![
                 PopoverFocusItem::Key("pop-menu:0".into()),
                 PopoverFocusItem::Key("pop-menu:1".into()),

@@ -1005,6 +1005,23 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     // --- histórico ---
     ("ui.search_history", "Buscar no histórico", "Search history"),
     ("ui.all_models", "Todos os modelos", "All models"),
+    ("ui.all_styles", "Todos os estilos", "All styles"),
+    ("ui.history_pinned_filter", "Fixados", "Pinned"),
+    ("ui.history_pin", "Fixar", "Pin"),
+    ("ui.history_pinned", "Fixado", "Pinned"),
+    ("ui.history_cards", "Cartões", "Cards"),
+    ("ui.history_export", "Exportar", "Export"),
+    ("ui.history_export_item", "Exportar item", "Export item"),
+    (
+        "ui.history_exported",
+        "{n} itens exportados para {name}.",
+        "Exported {n} items to {name}.",
+    ),
+    (
+        "ui.history_exported_one",
+        "Item exportado para {name}.",
+        "Exported item to {name}.",
+    ),
     ("ui.no_project_short", "Sem projeto", "No project"),
     ("ui.reuse", "Reutilizar no Composer", "Reuse in Composer"),
     (
