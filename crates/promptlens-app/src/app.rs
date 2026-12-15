@@ -994,6 +994,8 @@ pub struct PromptLens {
     pub folder_edit: Option<FolderEdit>,
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
+    pub improve_scroll: ScrollHandle,
+    improve_scroll_tracker: crate::views::improve::StackedScrollTracker,
     /// Resultado da última tentativa de trocar o atalho global (`None` = mostra o que está ativo).
     pub hotkey_status: Option<HotkeyStatus>,
     /// Enquanto existe, o gravador de atalho consome as teclas (ver `views::settings`).
@@ -1328,6 +1330,8 @@ impl PromptLens {
             folder_edit: None,
             rules_scroll: ScrollHandle::new(),
             quick_scroll: ScrollHandle::new(),
+            improve_scroll: ScrollHandle::new(),
+            improve_scroll_tracker: crate::views::improve::StackedScrollTracker::default(),
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
@@ -2358,6 +2362,19 @@ impl PromptLens {
         cx.notify();
     }
 
+    pub fn scroll_improve_to_composer(&mut self, cx: &mut Context<Self>) {
+        let y = self.improve_scroll_tracker.mark_jump_to_composer();
+        self.improve_scroll.set_offset(point(px(0.), px(y)));
+        cx.notify();
+    }
+
+    pub fn scroll_improve_to_result(&mut self, cx: &mut Context<Self>) {
+        let max_y = f32::from(self.improve_scroll.max_offset().y);
+        let (y, _pending) = self.improve_scroll_tracker.mark_jump_to_result(max_y);
+        self.improve_scroll.set_offset(point(px(0.), px(y)));
+        cx.notify();
+    }
+
     pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx);
         let unconfigured = {
@@ -3081,7 +3098,16 @@ impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
         let ui = self.ui(window, cx);
-        let (mode, notice, target_floating_h, result_changed, stream_info) = {
+        let (
+            mode,
+            tab,
+            enhance_gen,
+            stacked_kind,
+            notice,
+            target_floating_h,
+            result_changed,
+            stream_info,
+        ) = {
             let s = self.st.read(cx);
             let current_result = s.result.as_ref().map(|r| r.text.as_str());
             let changed = if current_result != self.last_result_text.as_deref() {
@@ -3094,8 +3120,15 @@ impl Render for PromptLens {
             let stream_info = (s.phase == Phase::Calling)
                 .then(|| s.stream.as_ref().map(|st| (s.enhance_gen, st.text.len())))
                 .flatten();
+            let stacked_kind = crate::views::improve::StackedPhaseKind::from_state(
+                &s.phase,
+                s.has_visible_result(),
+            );
             (
                 s.mode,
+                s.tab,
+                s.enhance_gen,
+                stacked_kind,
                 s.notice.clone(),
                 (s.mode == Mode::Floating).then(|| floating_height(s, self.composer_lines(cx))),
                 changed,
@@ -3103,6 +3136,25 @@ impl Render for PromptLens {
             )
         };
         let mut schedule_next_frame = false;
+        let is_stacked_improve = mode == Mode::Workbench
+            && tab == Tab::Improve
+            && f32::from(window.viewport_size().width) < crate::views::improve::STACKED_BREAKPOINT;
+        let improve_offset_y = f32::from(self.improve_scroll.offset().y);
+        let improve_max_y = f32::from(self.improve_scroll.max_offset().y);
+        let (improve_target_y, improve_next_frame) = self.improve_scroll_tracker.reconcile(
+            is_stacked_improve,
+            enhance_gen,
+            stacked_kind,
+            result_changed,
+            improve_offset_y,
+            improve_max_y,
+        );
+        if let Some(y) = improve_target_y {
+            self.improve_scroll.set_offset(point(px(0.), px(y)));
+        }
+        if improve_next_frame {
+            schedule_next_frame = true;
+        }
         if let Some((stream_gen, stream_len)) = stream_info {
             if stream_gen != self.last_stream_gen || stream_len < self.last_stream_len {
                 self.last_stream_gen = stream_gen;
