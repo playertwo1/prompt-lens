@@ -30,6 +30,7 @@ pub struct RunJob {
     pub prompt: String,
     pub prior_result: Option<String>,
     pub refinement: Option<String>,
+    pub continuation: bool,
     pub context: ContextBlock,
     pub style: Style,
     pub structure: Option<Structure>,
@@ -855,6 +856,7 @@ pub async fn run_job(
     params.other_files = &prepared.other_files;
     params.prior_result = prepared.prior_result.as_deref();
     params.refinement = prepared.refinement.as_deref();
+    params.continuation = job.continuation;
     let input = build_enhance_input(&params);
 
     let (result, updated_telemetry) =
@@ -1476,6 +1478,7 @@ mod tests {
             prompt: format!("Improve {secret}"),
             prior_result: None,
             refinement: None,
+            continuation: false,
             context: ContextBlock::default(),
             style: Style::Balanced,
             structure: None,
@@ -1746,6 +1749,40 @@ mod tests {
             Some(format!("Auth with {refine_secret}").as_str())
         );
         assert_eq!(unmasked.total_secrets, 0);
+    }
+
+    #[test]
+    fn prepare_inputs_continuation_attributes_partial_draft_secrets_to_prior_result() {
+        let partial_secret = concat!("sk-proj-", "9999888877776666555544443333");
+        let prepared = prepare_inputs_with_refinement(
+            OwnedTextInputs {
+                prompt: "/tdd fix login timeout".into(),
+                prior_result: Some(format!("/tdd ## Goal\nUse key {partial_secret}")),
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &[],
+            true,
+        );
+        let prior = prepared.prior_result.as_deref().unwrap();
+        assert!(prior.contains("[REDACTED_"));
+        assert!(!prior.contains(partial_secret));
+        assert_eq!(prepared.prompt, "/tdd fix login timeout");
+        assert_eq!(prepared.total_secrets, 1);
+        assert!(
+            prepared
+                .redactions
+                .iter()
+                .any(|g| g.source == RedactionSource::PriorResult)
+        );
+        assert!(
+            !prepared
+                .redactions
+                .iter()
+                .any(|g| g.source == RedactionSource::Prompt)
+        );
     }
 
     #[test]

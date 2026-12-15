@@ -38,7 +38,7 @@ use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{
     KeySource, PRESETS, Profile, detect_present_env_vars, secret_key_name,
 };
-use promptlens_core::prompts::Style;
+use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
@@ -551,6 +551,7 @@ struct EnhanceRun {
     profile_override: Option<String>,
     prior_result: Option<String>,
     refinement: Option<String>,
+    continuation: bool,
 }
 
 /// Snapshot inicial dos campos do modal de provedor para detectar alterações não salvas.
@@ -674,6 +675,7 @@ pub struct AppState {
 
     pub phase: Phase,
     pub stream: Option<StreamingState>,
+    stream_continuation: Option<(String, String)>,
     pub result: Option<Enhanced>,
     pub undo: Vec<UndoEntry>,
     pub(crate) enhance_gen: u64,
@@ -923,6 +925,7 @@ impl AppState {
             ctx_cancel: None,
             phase: Phase::Idle,
             stream: None,
+            stream_continuation: None,
             result: None,
             undo: Vec::new(),
             enhance_gen: 0,
@@ -2615,6 +2618,7 @@ impl AppState {
             token.cancel();
         }
         self.stream = None;
+        self.stream_continuation = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -2629,6 +2633,7 @@ impl AppState {
         }
         self.cancel = None;
         self.stream = None;
+        self.stream_continuation = None;
         if self.phase.busy() {
             self.phase = Phase::Cancelled;
             if let Some(entry) = self.undo.pop() {
@@ -2657,10 +2662,16 @@ impl AppState {
             match ev {
                 StreamEvent::Started { profile_id, model } => {
                     let display = self.streaming_model_label(profile_id, model);
+                    let text = if let Some((prefix, suffix)) = &mut self.stream_continuation {
+                        suffix.clear();
+                        prefix.clone()
+                    } else {
+                        String::new()
+                    };
                     self.stream = Some(StreamingState {
                         profile_id: profile_id.clone(),
                         model: display,
-                        text: String::new(),
+                        text,
                         started_at: std::time::Instant::now(),
                         truncated: false,
                     });
@@ -2674,23 +2685,38 @@ impl AppState {
                                 .first()
                                 .cloned()
                                 .unwrap_or_else(|| "…".into());
+                            let text = self
+                                .stream_continuation
+                                .as_ref()
+                                .map(|(prefix, _)| prefix.clone())
+                                .unwrap_or_default();
                             self.stream = Some(StreamingState {
                                 profile_id: String::new(),
                                 model,
-                                text: String::new(),
+                                text,
                                 started_at: std::time::Instant::now(),
                                 truncated: false,
                             });
                         }
                         if let Some(st) = &mut self.stream {
-                            st.text.push_str(chunk);
+                            if let Some((prefix, suffix)) = &mut self.stream_continuation {
+                                suffix.push_str(chunk);
+                                st.text = stitch_continuation(prefix, suffix);
+                            } else {
+                                st.text.push_str(chunk);
+                            }
                         }
                         changed = true;
                     }
                 }
                 StreamEvent::Reset => {
                     if let Some(st) = &mut self.stream {
-                        st.text.clear();
+                        if let Some((prefix, suffix)) = &mut self.stream_continuation {
+                            suffix.clear();
+                            st.text = prefix.clone();
+                        } else {
+                            st.text.clear();
+                        }
                         st.truncated = false;
                         changed = true;
                     }
@@ -2730,6 +2756,7 @@ impl AppState {
         }
         self.cancel = None;
         self.stream = None;
+        self.stream_continuation = None;
         self.phase = Phase::failed(error);
         self.mini_review_pending = true;
         if let Some(entry) = self.undo.pop() {
@@ -2739,7 +2766,7 @@ impl AppState {
     }
 
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
-        self.enhance_inner(prompt, None, None, cx);
+        self.enhance_inner(prompt, None, cx);
     }
 
     pub fn enhance_with_profile(
@@ -2748,19 +2775,37 @@ impl AppState {
         profile_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.enhance_inner(prompt, Some(profile_id), None, cx);
+        self.enhance_inner(prompt, Some(profile_id), cx);
     }
 
     /// Continua uma resposta truncada preservando o rascunho atual na pilha de desfazer.
     pub fn continue_truncated(&mut self, cx: &mut Context<Self>) {
-        let Some(result) = self.visible_result() else {
+        if self.phase.busy() || self.visible_result().is_none() {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            let text = tx(self.lang, "ui.loading").to_string();
+            self.notify_user(text, cx);
             return;
         };
-        let original = result.original.clone();
-        let partial = result.text.clone();
-        let profile_id = result.profile_id.clone();
-        let prompt = build_continuation_prompt(self.lang, &original, &partial);
-        self.enhance_inner(prompt, profile_id, Some(original), cx);
+        let Some((generation, original, partial, profile_id, cancel)) = self.begin_continue_state()
+        else {
+            return;
+        };
+        self.spawn_enhance_job(
+            EnhanceRun {
+                backend,
+                generation,
+                cancel,
+                original_prompt: original.clone(),
+                prompt: original,
+                profile_override: profile_id,
+                prior_result: Some(partial),
+                refinement: None,
+                continuation: true,
+            },
+            cx,
+        );
     }
 
     pub fn refine(&mut self, instruction: String, cx: &mut Context<Self>) {
@@ -2787,6 +2832,7 @@ impl AppState {
                 profile_override: None,
                 prior_result: Some(prior_result),
                 refinement: Some(instruction),
+                continuation: false,
             },
             cx,
         );
@@ -2802,11 +2848,45 @@ impl AppState {
             result: self.result.take(),
         });
         self.stream = None;
+        self.stream_continuation = None;
         self.paste_recovery = None;
         self.paste_manual_retry_only = false;
         self.mini_review_pending = false;
         self.phase = Phase::Gathering;
         (generation, cancel)
+    }
+
+    fn begin_continue_state(
+        &mut self,
+    ) -> Option<(u64, String, String, Option<String>, CancellationToken)> {
+        if self.phase.busy() {
+            return None;
+        }
+        let current = self.visible_result()?;
+        let original = current.original.clone();
+        let partial = current.text.clone();
+        if partial.trim().is_empty() {
+            return None;
+        }
+        let profile_id = current.profile_id.clone();
+        let model = if current.model.trim().is_empty() {
+            self.chain_labels()
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "…".into())
+        } else {
+            current.model.clone()
+        };
+        let (generation, cancel) = self.begin_enhance_state(original.clone());
+        self.stream_continuation = Some((partial.clone(), String::new()));
+        self.stream = Some(StreamingState {
+            profile_id: profile_id.clone().unwrap_or_default(),
+            model,
+            text: partial.clone(),
+            started_at: std::time::Instant::now(),
+            truncated: false,
+        });
+        Some((generation, original, partial, profile_id, cancel))
     }
 
     fn begin_refine_state(
@@ -2844,7 +2924,6 @@ impl AppState {
         &mut self,
         prompt: String,
         profile_override: Option<String>,
-        undo_text: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.phase.busy() {
@@ -2866,7 +2945,7 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         };
-        let original_prompt = undo_text.unwrap_or_else(|| prompt.clone());
+        let original_prompt = prompt.clone();
         let (generation, cancel) = self.begin_enhance_state(original_prompt.clone());
         self.spawn_enhance_job(
             EnhanceRun {
@@ -2878,6 +2957,7 @@ impl AppState {
                 profile_override,
                 prior_result: None,
                 refinement: None,
+                continuation: false,
             },
             cx,
         );
@@ -2893,9 +2973,14 @@ impl AppState {
             profile_override,
             prior_result,
             refinement,
+            continuation,
         } = run;
         let live_vars_gen = self.live_vars_gen;
-        let is_refinement = prior_result.is_some() && refinement.is_some();
+        let is_refinement = should_reuse_cached_preview(
+            prior_result.as_deref(),
+            refinement.as_deref(),
+            continuation,
+        );
         let request = self.context_request(&prompt);
         let preview = self.cached_preview_for(&prompt, request.root.as_deref(), is_refinement);
         let excluded = self.excluded.clone();
@@ -3002,6 +3087,7 @@ impl AppState {
                 prompt: expand(&prompt, &vars),
                 prior_result,
                 refinement: expanded_refinement,
+                continuation,
                 context: block.clone(),
                 style,
                 structure,
@@ -3091,6 +3177,7 @@ impl AppState {
         }
         self.cancel = None;
         self.stream = None;
+        self.stream_continuation = None;
         match &outcome.result {
             Ok(out) => {
                 if let Some(pid) = &out.profile_id {
@@ -7016,6 +7103,27 @@ mod tests {
                 .cached_preview_for("original prompt", Some(&other_root), true)
                 .is_none()
         );
+        // Continuation with prior_result (and no refinement instruction) reuses the cache.
+        assert!(should_reuse_cached_preview(
+            Some("partial draft"),
+            None,
+            true
+        ));
+        assert!(!should_reuse_cached_preview(None, None, false));
+        assert!(!should_reuse_cached_preview(
+            Some("partial draft"),
+            None,
+            false
+        ));
+        assert!(
+            state
+                .cached_preview_for(
+                    "original prompt",
+                    Some(&root),
+                    should_reuse_cached_preview(Some("partial draft"), None, true),
+                )
+                .is_some()
+        );
     }
 
     #[test]
@@ -7230,18 +7338,70 @@ mod tests {
     }
 
     #[test]
-    fn timeout_clamping_and_continuation_prompt_preserve_inputs() {
+    fn timeout_clamping_and_continuation_state_preserve_inputs_and_stream_seed() {
         assert_eq!(clamp_timeout_seconds(0), MIN_TIMEOUT_SECONDS);
         assert_eq!(clamp_timeout_seconds(60), 60);
         assert_eq!(clamp_timeout_seconds(9999), MAX_TIMEOUT_SECONDS);
 
-        let pt = build_continuation_prompt(Lang::PtBr, "corrigir parser", "## Objetivo\nParcial");
-        assert!(pt.contains("corrigir parser"));
-        assert!(pt.contains("## Objetivo\nParcial"));
+        let mut state = AppState::new();
+        let mut partial = sample_enhanced("## Goal\nFix login timeout", "/tdd fix login timeout");
+        partial.truncated = true;
+        partial.profile_id = Some("p1".into());
+        partial.model = "Claude".into();
+        state.result = Some(partial.clone());
+        state.phase = Phase::Done;
 
-        let en = build_continuation_prompt(Lang::En, "fix parser", "## Goal\nPartial");
-        assert!(en.contains("fix parser"));
-        assert!(en.contains("## Goal\nPartial"));
+        let (generation, original, prior, profile_id, _cancel) =
+            state.begin_continue_state().expect("continuation starts");
+        assert_eq!(original, "/tdd fix login timeout");
+        assert_eq!(prior, "## Goal\nFix login timeout");
+        assert_eq!(profile_id.as_deref(), Some("p1"));
+        assert_eq!(state.undo.len(), 1);
+        assert_eq!(state.undo[0].result.as_ref(), Some(&partial));
+        assert_eq!(
+            state.stream.as_ref().unwrap().text,
+            "## Goal\nFix login timeout"
+        );
+
+        // Transition to Calling and receive Started + Delta without flashing blank.
+        state.phase = Phase::Calling;
+        assert!(state.apply_stream_events(
+            generation,
+            &[
+                StreamEvent::Started {
+                    profile_id: "p1".into(),
+                    model: "sonnet".into(),
+                },
+                StreamEvent::Delta("timeout when token expires.".into()),
+            ]
+        ));
+        assert_eq!(
+            state.stream.as_ref().unwrap().text,
+            "## Goal\nFix login timeout when token expires."
+        );
+
+        // Fallback Reset preserves the partial draft instead of clearing to blank.
+        assert!(state.apply_stream_events(
+            generation,
+            &[
+                StreamEvent::Reset,
+                StreamEvent::Started {
+                    profile_id: "p2".into(),
+                    model: "gpt-4.1".into(),
+                },
+                StreamEvent::Delta(" and add unit tests.".into()),
+            ]
+        ));
+        assert_eq!(
+            state.stream.as_ref().unwrap().text,
+            "## Goal\nFix login timeout and add unit tests."
+        );
+
+        // Cancelling restores the partial draft from undo and clears stream state.
+        state.begin_cancel_enhance();
+        assert!(state.stream.is_none());
+        assert!(state.stream_continuation.is_none());
+        assert_eq!(state.result, Some(partial));
     }
 
     #[test]
@@ -7363,16 +7523,12 @@ pub fn clamp_timeout_seconds(seconds: u64) -> u64 {
     seconds.clamp(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
 }
 
-/// Monta o prompt de continuação preservando o pedido original e o rascunho parcial gerado.
-pub fn build_continuation_prompt(lang: Lang, original: &str, partial: &str) -> String {
-    match lang {
-        Lang::PtBr => format!(
-            "Continue e conclua o prompt estruturado abaixo a partir de onde ele foi interrompido pelo limite de tokens, preservando todo o conteúdo já produzido e mantendo a mesma estrutura.\n\nPedido original:\n{original}\n\nRascunho parcial preservado:\n{partial}"
-        ),
-        Lang::En => format!(
-            "Continue and finish the structured prompt below from where it stopped at the token limit, preserving all content already produced and keeping the same structure.\n\nOriginal request:\n{original}\n\nPreserved partial draft:\n{partial}"
-        ),
-    }
+fn should_reuse_cached_preview(
+    prior_result: Option<&str>,
+    refinement: Option<&str>,
+    continuation: bool,
+) -> bool {
+    prior_result.is_some() && (refinement.is_some() || continuation)
 }
 
 fn ingest_attachment_paths(

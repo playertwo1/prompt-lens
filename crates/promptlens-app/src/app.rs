@@ -2442,6 +2442,7 @@ impl PromptLens {
         self.commit_draft(cx);
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.refine(instruction, cx);
@@ -2454,6 +2455,7 @@ impl PromptLens {
         self.editing_draft = false;
         self.pop = None;
         self.comparing = false;
+        self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.continue_truncated(cx);
@@ -5124,6 +5126,30 @@ mod tests {
         assert_eq!(
             reconcile_stream_follow(true, 100.0, -100.0, -280.0),
             (true, None)
+        );
+    }
+
+    #[test]
+    fn refine_and_continue_truncated_reset_draft_delivered_for_exit_persistence() {
+        let src = include_str!("app.rs");
+        let refine_start = src
+            .find("    pub fn refine(&mut self, cx: &mut Context<Self>) {")
+            .expect("missing refine method");
+        let continue_start = src
+            .find("    pub fn continue_truncated(&mut self, cx: &mut Context<Self>) {")
+            .expect("missing continue_truncated method");
+        let delivery_start = src
+            .find("    pub fn delivery_text(&self, cx: &App) -> String {")
+            .expect("missing delivery_text method");
+        let refine_fn = &src[refine_start..continue_start];
+        let continue_fn = &src[continue_start..delivery_start];
+        assert!(
+            refine_fn.contains("self.draft_delivered = false;"),
+            "refine must reset draft_delivered so exit persistence saves updated drafts"
+        );
+        assert!(
+            continue_fn.contains("self.draft_delivered = false;"),
+            "continue_truncated must reset draft_delivered so exit persistence saves updated drafts"
         );
     }
 }
