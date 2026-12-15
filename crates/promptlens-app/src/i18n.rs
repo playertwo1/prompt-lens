@@ -1034,6 +1034,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Unsaved draft edits. Press Esc again to discard.",
     ),
     (
+        "ui.draft_saved_on_navigation",
+        "Alterações do rascunho salvas.",
+        "Draft edits saved.",
+    ),
+    (
         "ui.confirm_discard_provider",
         "Alterações não salvas no provedor. Clique ou pressione Esc de novo para descartar.",
         "Unsaved provider edits. Click or press Esc again to discard.",
