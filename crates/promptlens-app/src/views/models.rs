@@ -11,7 +11,9 @@ use gpui::{
     ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::Input;
-use promptlens_core::cli_runner::{CliKind, DetectedCli, parse_custom_args_for_command};
+use promptlens_core::cli_runner::{
+    CliKind, CustomArgsError, DetectedCli, parse_custom_args_for_command,
+};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
     KeySource, Profile, ProviderKind, effective_base_url, effective_model, preset_or_custom,
@@ -841,6 +843,15 @@ fn draft_uses_saved_secret(draft: &ProviderDraft, source: Option<KeySource>) -> 
     draft.keeps_original_preset() && source == Some(KeySource::Secret)
 }
 
+/// Mapeia erro de parsing de argumentos extras para a chave i18n da UI.
+fn custom_args_error_key(err: &CustomArgsError) -> &'static str {
+    match err {
+        CustomArgsError::UnclosedQuote => "ui.custom_args_unclosed_quote",
+        CustomArgsError::ControlChar => "ui.custom_args_control_char",
+        CustomArgsError::UnsafeCmdShimArg(_) => "ui.custom_args_unsafe_cmd_shim",
+    }
+}
+
 /// Erros de validação por campo do modal de provedor como chaves i18n:
 /// `(URL base, chave de API, modelo, comando, argumentos extras)`.
 type ProviderFieldErrors = (
@@ -885,7 +896,7 @@ fn validate_provider_fields(
         .then(|| {
             parse_custom_args_for_command(cmd, custom_args)
                 .err()
-                .map(|e| e.i18n_key())
+                .map(|e| custom_args_error_key(&e))
         })
         .flatten();
     (
@@ -1416,7 +1427,7 @@ pub fn provider_modal(
             let cmd_raw = this.inp.prov_cmd.read(cx).value().to_string();
             let args_raw = this.inp.prov_args.read(cx).value().to_string();
             let parsed_args = parse_custom_args_for_command(&cmd_raw, &args_raw);
-            let live_args_error = parsed_args.as_ref().err().map(|e| e.i18n_key());
+            let live_args_error = parsed_args.as_ref().err().map(custom_args_error_key);
             let active_args_error = draft.args_error.or(live_args_error);
             let preview_cmd = cmd_raw.trim().to_string();
             let preview_box = div()
@@ -1477,7 +1488,7 @@ pub fn provider_modal(
                         )
                 }
                 Err(err) => preview_box.child(
-                    ui.mono(ui.l.t(err.i18n_key()), TEXT_MICRO)
+                    ui.mono(ui.l.t(custom_args_error_key(&err)), TEXT_MICRO)
                         .text_color(p.danger()),
                 ),
             };
@@ -1866,6 +1877,20 @@ mod tests {
                 None,
                 Some("ui.custom_args_unclosed_quote")
             )
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.exe",
+                "--flag\n--next"
+            ),
+            (None, None, None, None, Some("ui.custom_args_control_char"))
         );
         assert_eq!(
             validate_provider_fields(
