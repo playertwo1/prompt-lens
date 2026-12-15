@@ -659,33 +659,11 @@ async fn send_streaming(
     sse.finish(stream)
 }
 
-/// Completa um prompt em um provedor de API.
-pub async fn complete(
-    client: &reqwest::Client,
-    cfg: &ApiConfig,
-    system: &str,
-    user: &str,
-    images: &[ImageData],
-    timeout: Duration,
-) -> Result<CompletionOutput, LlmError> {
-    complete_cancellable(
-        client,
-        cfg,
-        system,
-        user,
-        images,
-        timeout,
-        &CancellationToken::new(),
-        None,
-    )
-    .await
-}
-
-/// Igual a [`complete`], mas aborta imediatamente a requisição HTTP quando `cancel` é disparado
-/// e emite eventos incrementais em `stream`.
+/// Completa um prompt em um provedor de API, abortando imediatamente a requisição HTTP
+/// quando `cancel` é disparado e emitindo eventos incrementais em `stream`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Assinatura paralela a `complete` com cancelamento e canal de streaming opcionais."
+    reason = "Recebe cliente HTTP, configuração, prompt, anexos, timeout, cancelamento e canal de streaming."
 )]
 pub async fn complete_cancellable(
     client: &reqwest::Client,
@@ -1287,16 +1265,34 @@ mod tests {
             api_key: None,
             max_tokens: 64,
         };
-        let err_num = complete(&client, &cfg, "sys", "hi", &[], Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let err_num = complete_cancellable(
+            &client,
+            &cfg,
+            "sys",
+            "hi",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err_num.message, "error.http_rate_limited");
         assert_eq!(err_num.status, Some(429));
         assert_eq!(err_num.retry_after_secs, Some(15));
 
-        let err_date = complete(&client, &cfg, "sys", "hi", &[], Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let err_date = complete_cancellable(
+            &client,
+            &cfg,
+            "sys",
+            "hi",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err_date.message, "error.http_rate_limited");
         assert_eq!(err_date.status, Some(429));
         assert_eq!(err_date.retry_after_secs, None);
@@ -1381,9 +1377,18 @@ mod tests {
             max_tokens: 1024,
         };
         let client = build_client().unwrap();
-        let out = complete(&client, &c, "SYS", "USR", &[], Duration::from_secs(5))
-            .await
-            .unwrap();
+        let out = complete_cancellable(
+            &client,
+            &c,
+            "SYS",
+            "USR",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(out, CompletionOutput::complete("Improved."));
         let seen = server.requests.lock().unwrap().join("\n");
         assert!(seen.starts_with("POST /v1/chat/completions"), "{seen}");
@@ -1406,9 +1411,18 @@ mod tests {
             max_tokens: 100,
         };
         let client = build_client().unwrap();
-        let e = complete(&client, &c, "S", "U", &[], Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let e = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.code, ErrorCode::RateLimited);
 
         let slow = serve(vec![Canned::slow(Duration::from_secs(3))]);
@@ -1416,9 +1430,18 @@ mod tests {
             base_url: format!("{}/v1", slow.base),
             ..c
         };
-        let e = complete(&client, &c, "S", "U", &[], Duration::from_millis(200))
-            .await
-            .unwrap_err();
+        let e = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_millis(200),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             (e.code, e.message.as_str()),
             (ErrorCode::Timeout, "error.model_timeout")
@@ -1598,9 +1621,18 @@ mod tests {
             max_tokens: 100,
         };
         let client = build_client().unwrap();
-        let out = complete(&client, &c, "S", "U", &[], Duration::from_secs(5))
-            .await
-            .unwrap();
+        let out = complete_cancellable(
+            &client,
+            &c,
+            "S",
+            "U",
+            &[],
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(out, CompletionOutput::complete("ação — 🚀"));
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
