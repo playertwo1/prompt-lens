@@ -1060,11 +1060,24 @@ impl ContextEngine {
                     )?;
 
                     if let Some(status) = status {
-                        changed.extend(status.changed.iter().cloned());
                         if let Some(fp) = git::GitStateFingerprint::capture(root) {
-                            let mut dirty_paths = status.changed;
-                            dirty_paths.extend(status.tracked_changed);
+                            let mut dirty_paths = HashSet::new();
+                            for path in &status.changed {
+                                if let Some(rel) = fp.normalize_status_path(path) {
+                                    if !rel.is_empty() {
+                                        changed.insert(rel.clone());
+                                    }
+                                    dirty_paths.insert(rel);
+                                }
+                            }
+                            for path in &status.tracked_changed {
+                                if let Some(rel) = fp.normalize_status_path(path) {
+                                    dirty_paths.insert(rel);
+                                }
+                            }
                             git_sync_base = Some((fp, dirty_paths));
+                        } else {
+                            changed.extend(status.changed.iter().cloned());
                         }
                         let (text, m, entries) = if opts.mask_secrets {
                             let r = redact_secrets_with_entries(&status.text);
@@ -1110,7 +1123,7 @@ impl ContextEngine {
                 let git_sync = git_sync_base.map(|(fingerprint, dirty_paths)| {
                     let untracked_dir_prefixes = dirty_paths
                         .iter()
-                        .filter(|p| p.ends_with('/'))
+                        .filter(|p| p.is_empty() || p.ends_with('/'))
                         .cloned()
                         .collect();
                     GitSyncHint {
@@ -1429,7 +1442,7 @@ fn relevant_files(
                     };
                     let prev_prefixes: Vec<String> = prev_dirty
                         .iter()
-                        .filter(|p| p.ends_with('/'))
+                        .filter(|p| p.is_empty() || p.ends_with('/'))
                         .cloned()
                         .collect();
                     (

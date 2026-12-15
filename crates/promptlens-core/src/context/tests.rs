@@ -4478,6 +4478,297 @@ fn concurrent_warm_git_refreshes_do_not_block_on_trigram_read_lock() {
     assert_eq!(b2_ids, cold_ids);
 }
 
+fn init_monorepo_with_subdir_files(tag: &str, subdir: &str, count: usize) -> (TempDir, PathBuf) {
+    let d = TempDir::new(tag);
+    git(&d.0, &["init", "-b", "main"]);
+    d.write(
+        "packages/sibling/src/lib.rs",
+        "pub fn sibling_fn() { let _ = \"sibling_baseline\"; }\n",
+    );
+    for i in 0..count {
+        let marker = if i == 0 {
+            "alpha_target_symbol"
+        } else {
+            "background_filler"
+        };
+        d.write(
+            &format!("{subdir}/src/mod_{i:03}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"{marker}\"; }}\n"),
+        );
+    }
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-m", "initial"]);
+    let workspace = d.0.join(subdir);
+    (d, workspace)
+}
+
+#[test]
+fn warm_git_subdir_clean_and_sibling_edit_do_zero_stats() {
+    if !git_available() {
+        return;
+    }
+    let (d, workspace) =
+        init_monorepo_with_subdir_files("warm_git_subdir_clean_sibling", "packages/app", 40);
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "fix alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(cold.items.iter().any(|i| i.id == "file:src/mod_000.rs"));
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 40,
+        "cold subdirectory gather must stat the full workspace pool"
+    );
+
+    // Clean warm gather inside subdirectory workspace does 0 stats and 0 disk reads.
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "clean warm subdirectory gather must perform zero stat calls"
+    );
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "clean warm subdirectory gather must serve candidates from ContentCache"
+    );
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    let warm_ids: Vec<&str> = warm.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(warm_ids, cold_ids);
+
+    // Editing a sibling package outside the workspace must not trigger stats in `packages/app`.
+    d.write(
+        "packages/sibling/src/lib.rs",
+        "pub fn sibling_fn() { let _ = \"alpha_target_symbol\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_sibling = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "sibling-directory edit must not trigger stats inside subdirectory workspace"
+    );
+    assert!(
+        after_sibling
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_000.rs")
+    );
+    assert!(!after_sibling.items.iter().any(|i| i.id.contains("sibling")));
+}
+
+#[test]
+fn warm_git_subdir_tracks_unstaged_edit_and_revert_to_head() {
+    if !git_available() {
+        return;
+    }
+    let (d, workspace) =
+        init_monorepo_with_subdir_files("warm_git_subdir_edit_revert", "packages/app", 40);
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "investigate subdir_edited_token", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:src/mod_021.rs"));
+
+    // Unstaged edit inside subdirectory workspace: warm gather must stat only that 1 file.
+    d.write(
+        "packages/app/src/mod_021.rs",
+        "pub fn f_21() { let _ = \"subdir_edited_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "warm subdirectory gather should stat only the single edited file"
+    );
+    let edited_item = after_edit
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/mod_021.rs")
+        .expect("edited file in subdirectory workspace must be discovered");
+    assert_eq!(edited_item.note.as_deref(), Some("changed file"));
+    let status_item = after_edit
+        .items
+        .iter()
+        .find(|i| i.id == "git:status")
+        .expect("git:status item should be present");
+    assert!(
+        status_item.content.contains("packages/app/src/mod_021.rs"),
+        "git:status display must keep repository-root paths"
+    );
+
+    // Revert in-place back to HEAD content with bumped mtime: last_dirty_paths stats it once.
+    d.write(
+        "packages/app/src/mod_021.rs",
+        "pub fn f_21() { let _ = \"background_filler\"; }\n",
+    );
+    let reverted_path = d.0.join("packages/app/src/mod_021.rs");
+    let bumped_mtime = std::time::SystemTime::now() + Duration::from_secs(2);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&reverted_path)
+        .unwrap()
+        .set_modified(bumped_mtime)
+        .unwrap();
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_revert = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "reverted subdirectory file must be statted once via last_dirty_paths"
+    );
+    assert!(
+        !after_revert
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_021.rs"),
+        "reverted file must no longer match removed token"
+    );
+
+    // Subsequent clean gather must drop back to zero stats.
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let _clean = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "subsequent clean subdirectory gather after revert must do zero stats"
+    );
+}
+
+#[test]
+fn warm_git_subdir_handles_untracked_child_directory() {
+    if !git_available() {
+        return;
+    }
+    let (d, workspace) =
+        init_monorepo_with_subdir_files("warm_git_subdir_untracked_child", "packages/app", 40);
+    // Untracked child directory inside the subdirectory workspace:
+    // `git status --untracked-files=normal` reports `?? packages/app/scratch/`.
+    d.write(
+        "packages/app/scratch/a.rs",
+        "pub fn a() { let _ = \"zebra_initial_content\"; }\n",
+    );
+    d.write(
+        "packages/app/scratch/b.rs",
+        "pub fn b() { let _ = \"other_sibling_content\"; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "find quasar_updated_token", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:scratch/a.rs"));
+
+    // Edit inside untracked child dir: only the 2 files under `scratch/` are statted.
+    d.write(
+        "packages/app/scratch/a.rs",
+        "pub fn a() { let _ = \"quasar_updated_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        2,
+        "only files under collapsed untracked child directory `scratch/` should be statted"
+    );
+    assert!(
+        after_edit.items.iter().any(|i| i.id == "file:scratch/a.rs"),
+        "edit inside untracked child directory must be indexed"
+    );
+
+    // Delete the untracked child directory: `prev_dirty_prefixes` stats the 2 paths once and evicts them.
+    fs::remove_dir_all(d.0.join("packages/app/scratch")).unwrap();
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_delete = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        2,
+        "deleted untracked child directory paths must be statted once via prev_dirty_prefixes"
+    );
+    assert!(
+        !after_delete
+            .items
+            .iter()
+            .any(|i| i.id == "file:scratch/a.rs")
+    );
+}
+
+#[test]
+fn warm_git_subdir_handles_untracked_parent_directory() {
+    if !git_available() {
+        return;
+    }
+    let d = TempDir::new("warm_git_subdir_untracked_parent");
+    git(&d.0, &["init", "-b", "main"]);
+    d.write("README.md", "# monorepo\n");
+    git(&d.0, &["add", "README.md"]);
+    git(&d.0, &["commit", "-m", "initial"]);
+
+    // Create an untracked ancestor directory `untracked_pkg/app/` so `git status`
+    // collapses the entire subtree to `?? untracked_pkg/`.
+    let workspace = d.0.join("untracked_pkg/app");
+    for i in 0..10 {
+        d.write(
+            &format!("untracked_pkg/app/src/mod_{i:02}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"nebula_baseline_body\"; }}\n"),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "find pulsar_updated_token", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:src/mod_03.rs"));
+
+    // Edit inside untracked ancestor directory: normalized prefix `""` forces statting workspace files.
+    d.write(
+        "untracked_pkg/app/src/mod_03.rs",
+        "pub fn f_3() { let _ = \"pulsar_updated_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 10,
+        "collapsed untracked parent directory must stat all workspace files"
+    );
+    assert!(
+        after_edit
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_03.rs"),
+        "edit inside untracked parent directory must be discovered"
+    );
+
+    // Revert the edit in-place while still untracked: must detect removal of token.
+    d.write(
+        "untracked_pkg/app/src/mod_03.rs",
+        "pub fn f_3() { let _ = \"nebula_baseline_body\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_revert = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 10,
+        "collapsed untracked parent directory must keep statting workspace files"
+    );
+    assert!(
+        !after_revert
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_03.rs"),
+        "reverted file inside untracked parent directory must no longer match removed token"
+    );
+}
+
 #[test]
 #[ignore = "synthetic 10k-file benchmark; run with --release --ignored --nocapture"]
 fn bench_warm_git_gather_10k_files() {
