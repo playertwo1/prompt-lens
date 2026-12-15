@@ -865,6 +865,16 @@ impl Storage {
         self.save_json("telemetry.json", t, None)
     }
 
+    pub fn merge_telemetry(&self, delta: &Telemetry) -> Result<Telemetry> {
+        let _guard = self.lock_json();
+        let mut current: Telemetry = self.load_json("telemetry.json")?;
+        if delta.profiles.values().any(|s| s.runs > 0) {
+            current.merge(delta);
+            self.save_json("telemetry.json", &current, None)?;
+        }
+        Ok(current)
+    }
+
     pub fn catalog(&self, profile_id: &str) -> Result<Option<CatalogEntry>> {
         Ok(self
             .load_json::<CatalogFile>("catalog.json")?
@@ -1505,6 +1515,7 @@ mod tests {
                     storage
                         .touch_project_at(&proj_dir, 1_000 + t as i64)
                         .unwrap();
+                    storage.set_project_pinned(&proj_dir, true).unwrap();
                     storage
                         .save_project_filters_by_key(
                             &format!("key-{t}"),
@@ -1523,6 +1534,14 @@ mod tests {
                             }],
                         )
                         .unwrap();
+                    let mut delta = Telemetry::default();
+                    delta.record("shared", 10 + t as u64, None);
+                    delta.record(
+                        &format!("prof-{t}"),
+                        25,
+                        Some(crate::fallback::ErrorClass::Timeout),
+                    );
+                    storage.merge_telemetry(&delta).unwrap();
                 })
             })
             .collect();
@@ -1535,10 +1554,24 @@ mod tests {
         let remaining_quick = storage.quick_prompts().unwrap();
         assert_eq!(remaining_quick.len(), 1);
         assert_eq!(remaining_quick[0].id, "qp-keep");
-        assert_eq!(storage.projects().unwrap().len(), threads);
+        let projects = storage.projects().unwrap();
+        assert_eq!(projects.len(), threads);
+        assert!(projects.iter().all(|p| p.pinned));
         assert_eq!(storage.all_project_filters().unwrap().len(), threads);
         for t in 0..threads {
             assert!(storage.catalog(&format!("prof-{t}")).unwrap().is_some());
+        }
+        let telemetry = storage.telemetry().unwrap();
+        let shared = telemetry.stats("shared").unwrap();
+        assert_eq!(shared.runs, threads as u64);
+        assert_eq!(shared.failures, 0);
+        let expected_shared_ms: u64 = (0..threads).map(|t| 10 + t as u64).sum();
+        assert_eq!(shared.total_ms, expected_shared_ms);
+        for t in 0..threads {
+            let stats = telemetry.stats(&format!("prof-{t}")).unwrap();
+            assert_eq!(stats.runs, 1);
+            assert_eq!(stats.failures, 1);
+            assert_eq!(stats.total_ms, 25);
         }
 
         let leftovers: Vec<String> = std::fs::read_dir(storage.dir())
@@ -1547,5 +1580,35 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn merge_telemetry_combines_with_disk_and_skips_empty_delta() {
+        let (_d, s) = store();
+        let empty = s.merge_telemetry(&Telemetry::default()).unwrap();
+        assert!(empty.profiles.is_empty());
+        assert!(!s.dir().join("telemetry.json").exists());
+
+        let mut d1 = Telemetry::default();
+        d1.record("openai", 120, None);
+        let merged1 = s.merge_telemetry(&d1).unwrap();
+        assert_eq!(merged1.stats("openai").unwrap().runs, 1);
+        assert_eq!(merged1.stats("openai").unwrap().total_ms, 120);
+
+        let mut d2 = Telemetry::default();
+        d2.record("openai", 80, Some(crate::fallback::ErrorClass::ServerError));
+        d2.record("groq", 45, None);
+        let merged2 = s.merge_telemetry(&d2).unwrap();
+        let openai = merged2.stats("openai").unwrap();
+        assert_eq!(openai.runs, 2);
+        assert_eq!(openai.failures, 1);
+        assert_eq!(openai.total_ms, 200);
+        assert_eq!(openai.last_ms, 80);
+        assert_eq!(
+            openai.last_error,
+            Some(crate::fallback::ErrorClass::ServerError)
+        );
+        assert_eq!(merged2.stats("groq").unwrap().runs, 1);
+        assert_eq!(s.telemetry().unwrap(), merged2);
     }
 }
