@@ -1,6 +1,6 @@
 //! Aba **Configurações & Privacidade** (T7).
 
-use crate::app::{HotkeyRebindError, HotkeyStatus, PromptLens, framed_input};
+use crate::app::{HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
@@ -318,6 +318,26 @@ pub(crate) fn parse_timeout_seconds(raw: &str) -> Result<u64, &'static str> {
         .map_err(|_| "ui.timeout_invalid")
 }
 
+pub(crate) fn apply_timeout_value(
+    raw: &str,
+    timeout_error: &mut Option<&'static str>,
+) -> Result<u64, &'static str> {
+    match parse_timeout_seconds(raw) {
+        Ok(secs) => {
+            *timeout_error = None;
+            Ok(secs)
+        }
+        Err(key) => {
+            *timeout_error = Some(key);
+            Err(key)
+        }
+    }
+}
+
+pub(crate) fn clear_timeout_error(timeout_error: &mut Option<&'static str>) -> bool {
+    timeout_error.take().is_some()
+}
+
 fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let current = s.settings.timeout_seconds;
@@ -337,6 +357,7 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                     this.focus.get(format!("timeout-preset:{i}"), cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
+                    let cleared = clear_timeout_error(&mut this.timeout_error);
                     this.inp
                         .timeout_secs
                         .update(cx, |i, cx| i.set_value(secs.to_string(), window, cx));
@@ -345,6 +366,9 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                         let msg = s.l().f("ui.timeout_saved", &[("secs", &secs.to_string())]);
                         s.notify_user(msg, cx);
                     });
+                    if cleared {
+                        cx.notify();
+                    }
                 })
             }),
         ))
@@ -353,11 +377,11 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .flex_1()
-                        .child(framed_input(ui, &this.inp.timeout_secs)),
-                )
+                .child(div().flex_1().child(framed_input_state(
+                    ui,
+                    &this.inp.timeout_secs,
+                    this.timeout_error.is_some(),
+                )))
                 .child(
                     ui.btn_secondary(
                         "apply-timeout",
@@ -365,27 +389,13 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                         this.focus.get("apply-timeout", cx),
                     )
                     .on_activate(cx, |this, window, cx| {
-                        let raw = this.inp.timeout_secs.read(cx).value().to_string();
-                        match parse_timeout_seconds(&raw) {
-                            Ok(secs) => {
-                                this.inp
-                                    .timeout_secs
-                                    .update(cx, |i, cx| i.set_value(secs.to_string(), window, cx));
-                                this.st.update(cx, |s, cx| {
-                                    s.set_timeout_seconds(secs, cx);
-                                    let msg =
-                                        s.l().f("ui.timeout_saved", &[("secs", &secs.to_string())]);
-                                    s.notify_user(msg, cx);
-                                });
-                            }
-                            Err(key) => {
-                                let msg = this.st.read(cx).l().t(key).to_string();
-                                this.st.update(cx, |s, cx| s.notify_user(msg, cx));
-                            }
-                        }
+                        this.apply_timeout_input(window, cx);
                     }),
                 ),
         )
+        .when_some(this.timeout_error, |d, key| {
+            d.child(ui.field_error(ui.l.t(key)))
+        })
         .child(ui.micro(ui.l.t("ui.timeout_hint")).text_color(p.muted()))
         .into_any_element()
 }
@@ -807,6 +817,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     div()
         .id("settings-scroll")
+        .track_scroll(&this.settings_scroll)
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -845,7 +856,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
 #[cfg(test)]
 mod tests {
-    use super::parse_timeout_seconds;
+    use super::{apply_timeout_value, clear_timeout_error, parse_timeout_seconds};
     use crate::state::{MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
 
     #[test]
@@ -857,5 +868,45 @@ mod tests {
         assert_eq!(parse_timeout_seconds(""), Err("ui.timeout_invalid"));
         assert_eq!(parse_timeout_seconds("abc"), Err("ui.timeout_invalid"));
         assert_eq!(parse_timeout_seconds("-10"), Err("ui.timeout_invalid"));
+    }
+
+    #[test]
+    fn timeout_error_transitions_across_submit_preset_and_edit() {
+        let mut timeout_error = None;
+
+        // Invalid submit sets inline error.
+        assert_eq!(
+            apply_timeout_value("abc", &mut timeout_error),
+            Err("ui.timeout_invalid")
+        );
+        assert_eq!(timeout_error, Some("ui.timeout_invalid"));
+
+        // Valid submit clears inline error.
+        assert_eq!(apply_timeout_value("90", &mut timeout_error), Ok(90));
+        assert_eq!(timeout_error, None);
+
+        // Out-of-range numeric submit clamps and clears any prior error.
+        timeout_error = Some("ui.timeout_invalid");
+        assert_eq!(
+            apply_timeout_value("0", &mut timeout_error),
+            Ok(MIN_TIMEOUT_SECONDS)
+        );
+        assert_eq!(timeout_error, None);
+
+        timeout_error = Some("ui.timeout_invalid");
+        assert_eq!(
+            apply_timeout_value("9999", &mut timeout_error),
+            Ok(MAX_TIMEOUT_SECONDS)
+        );
+        assert_eq!(timeout_error, None);
+
+        // Editing or clicking a preset clears the inline error and reports whether it changed.
+        assert_eq!(
+            apply_timeout_value("", &mut timeout_error),
+            Err("ui.timeout_invalid")
+        );
+        assert!(clear_timeout_error(&mut timeout_error));
+        assert_eq!(timeout_error, None);
+        assert!(!clear_timeout_error(&mut timeout_error));
     }
 }

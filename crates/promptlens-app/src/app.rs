@@ -995,6 +995,9 @@ pub struct PromptLens {
     pub folder_edit: Option<FolderEdit>,
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
+    pub settings_scroll: ScrollHandle,
+    /// Chave i18n do erro inline do campo de timeout nas Configurações (`None` = válido).
+    pub timeout_error: Option<&'static str>,
     /// Resultado da última tentativa de trocar o atalho global (`None` = mostra o que está ativo).
     pub hotkey_status: Option<HotkeyStatus>,
     /// Enquanto existe, o gravador de atalho consome as teclas (ver `views::settings`).
@@ -1272,6 +1275,7 @@ impl PromptLens {
             ("prov_model", &inp.prov_model),
             ("prov_cmd", &inp.prov_cmd),
             ("prov_args", &inp.prov_args),
+            ("prov_max_tokens", &inp.prov_max_tokens),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -1287,13 +1291,19 @@ impl PromptLens {
             ));
         }
         subs.push(cx.subscribe_in(
-            &inp.prov_max_tokens,
+            &inp.timeout_secs,
             window,
-            |this, _, event: &InputEvent, _window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.clear_field_error("prov_max_tokens", cx);
-                    cx.notify();
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if crate::views::settings::clear_timeout_error(&mut this.timeout_error) {
+                        cx.notify();
+                    }
                 }
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => this.apply_timeout_input(window, cx),
+                _ => {}
             },
         ));
         for (field, entity) in [
@@ -1341,6 +1351,8 @@ impl PromptLens {
             folder_edit: None,
             rules_scroll: ScrollHandle::new(),
             quick_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
+            timeout_error: None,
             hotkey_status: None,
             hotkey_rec: None,
             armed: None,
@@ -1605,22 +1617,10 @@ impl PromptLens {
             "quick_folder" => self.folder_edit.as_mut().and_then(|e| e.error.take()),
             provider => self.st.update(cx, |s, _| {
                 let draft = s.draft.as_mut()?;
-                match provider {
-                    "prov_url" => draft.url_error.take(),
-                    "prov_key" => draft.key_error.take(),
-                    "prov_model" => draft.model_error.take(),
-                    "prov_cmd" => {
-                        let cmd_err = draft.command_error.take();
-                        let args_err = draft.args_error.take();
-                        cmd_err.or(args_err)
-                    }
-                    "prov_args" => draft.args_error.take(),
-                    "prov_max_tokens" => draft.max_tokens_error.take(),
-                    _ => None,
-                }
+                crate::views::models::clear_provider_field_error(draft, provider)
             }),
         };
-        if cleared.is_some() {
+        if cleared.is_some() || crate::views::models::should_notify_on_field_change(field) {
             cx.notify();
         }
     }
@@ -1861,9 +1861,34 @@ impl PromptLens {
     /// Abre o Workbench na aba Configurações e foca o campo de timeout.
     pub fn open_timeout_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_workbench_at(Tab::Settings, window, cx);
+        self.settings_scroll.set_offset(Point::default());
         self.inp
             .timeout_secs
             .update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Valida e salva o valor digitado no campo de timeout das Configurações.
+    pub fn apply_timeout_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.inp.timeout_secs.read(cx).value().to_string();
+        match crate::views::settings::apply_timeout_value(&raw, &mut self.timeout_error) {
+            Ok(secs) => {
+                self.inp
+                    .timeout_secs
+                    .update(cx, |i, cx| i.set_value(secs.to_string(), window, cx));
+                self.st.update(cx, |s, cx| {
+                    s.set_timeout_seconds(secs, cx);
+                    let msg = s.l().f("ui.timeout_saved", &[("secs", &secs.to_string())]);
+                    s.notify_user(msg, cx);
+                });
+                cx.notify();
+            }
+            Err(key) => {
+                let msg = self.st.read(cx).l().t(key).to_string();
+                self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+                cx.notify();
+            }
+        }
     }
 
     /// Abre o Workbench na aba Modelos e imediatamente exibe o modal "Adicionar Provedor de IA".
@@ -2547,6 +2572,9 @@ impl PromptLens {
             (&self.inp.timeout_secs, timeout),
         ] {
             input.update(cx, |i, cx| i.set_value(value, window, cx));
+        }
+        if crate::views::settings::clear_timeout_error(&mut self.timeout_error) {
+            cx.notify();
         }
     }
 
