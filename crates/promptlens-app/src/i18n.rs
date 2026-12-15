@@ -235,6 +235,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
+    ("ui.refine", "Refinar", "Refine"),
+    (
+        "ui.refine_placeholder",
+        "Ajustar resultado (ex.: deixe mais curto, adicione testes)…",
+        "Refine result (e.g., make it shorter, add tests)…",
+    ),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
     ("ui.done_editing", "Concluir edição", "Done editing"),
     ("ui.fire_cli", "Disparar CLI", "Launch CLI"),
@@ -504,6 +510,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.fallback_compact", "Fallback → {to}", "Fallback → {to}"),
     ("ui.redact_src_prompt", "Prompt", "Prompt"),
+    (
+        "ui.redact_src_prior_result",
+        "Resultado anterior",
+        "Previous result",
+    ),
+    ("ui.redact_src_refinement", "Refinamento", "Refinement"),
     ("ui.redact_src_rules", "Regras", "Rules"),
     ("ui.redact_src_structure", "Estrutura", "Structure"),
     (

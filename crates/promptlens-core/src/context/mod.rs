@@ -27,7 +27,8 @@ pub use cancel::{CancellationToken, Cancelled};
 pub use ecosystem::{CapKind, Capability};
 pub use files::IgnoreFilesInfo;
 pub use format::{
-    AttachedImage, as_material, build_user_message, escape_attr, fit_budget, format_project_context,
+    AttachedImage, as_material, build_user_message, build_user_message_with_refinement,
+    escape_attr, fit_budget, format_project_context,
 };
 pub use secrets::{RedactionEntry, RedactionReport};
 
