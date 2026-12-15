@@ -5469,14 +5469,14 @@ mod tests {
         assert!(state.pending_history_clear.is_none());
         assert_eq!(h.count().unwrap(), 1);
         assert!(
-            h.search(&Query {
+            h.search_summaries(&Query {
                 text: Some("app".into()),
                 ..Default::default()
             })
             .unwrap()
             .is_empty()
         );
-        let remaining = h.search(&Query::default()).unwrap();
+        let remaining = h.search_summaries(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
     }
