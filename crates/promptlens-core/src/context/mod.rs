@@ -687,6 +687,7 @@ fn ignore_file_stamps(root: &Path) -> IgnoreStamps {
 type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>)>;
 type ContentCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<ContentCache>>)>;
 type ReaderCacheMap = HashMap<(PathBuf, Option<PathBuf>), (Instant, Arc<files::Reader>)>;
+type GitLogCacheMap = HashMap<PathBuf, (Instant, git::GitHeadKey, String)>;
 
 #[cfg(test)]
 #[derive(Default)]
@@ -694,6 +695,8 @@ struct RelevantStats {
     disk_reads: AtomicUsize,
     redactions: AtomicUsize,
     stat_calls: AtomicUsize,
+    git_log_calls: AtomicUsize,
+    diff_calls: AtomicUsize,
 }
 
 struct GitSyncHint {
@@ -718,6 +721,7 @@ pub struct ContextEngine {
     trigrams: Mutex<TrigramCache>,
     contents: Mutex<ContentCacheMap>,
     readers: Mutex<ReaderCacheMap>,
+    git_logs: Mutex<GitLogCacheMap>,
     #[cfg(test)]
     stats: Arc<RelevantStats>,
 }
@@ -739,6 +743,10 @@ impl ContextEngine {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.git_logs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -776,6 +784,12 @@ impl ContextEngine {
             let mut map = self.readers.lock().unwrap_or_else(|e| e.into_inner());
             let before = map.len();
             map.retain(|_, (at, _)| at.elapsed() < max_age);
+            removed += before - map.len();
+        }
+        {
+            let mut map = self.git_logs.lock().unwrap_or_else(|e| e.into_inner());
+            let before = map.len();
+            map.retain(|_, (at, _, _)| at.elapsed() < max_age);
             removed += before - map.len();
         }
         removed
@@ -871,6 +885,41 @@ impl ContextEngine {
         Arc::clone(&entry.1)
     }
 
+    fn get_cached_git_log(&self, root: &Path, head_key: &git::GitHeadKey) -> Option<String> {
+        let mut map = self.git_logs.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _, _)| at.elapsed() < STATIC_KEEP);
+        map.get(root)
+            .filter(|(at, key, _)| at.elapsed() < STATIC_TTL && key == head_key)
+            .map(|(_, _, log)| log.clone())
+    }
+
+    fn insert_cached_git_log(&self, root: &Path, head_key: git::GitHeadKey, log: String) {
+        let mut map = self.git_logs.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _, _)| at.elapsed() < STATIC_KEEP);
+        map.insert(root.to_path_buf(), (Instant::now(), head_key, log));
+    }
+
+    fn run_git_log(
+        &self,
+        root: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, Cancelled> {
+        #[cfg(test)]
+        self.stats.git_log_calls.fetch_add(1, Ordering::Relaxed);
+        git::git_log(root, cancel)
+    }
+
+    fn run_combined_diff(
+        &self,
+        root: &Path,
+        extra_excludes: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<git::GitOutput, Cancelled> {
+        #[cfg(test)]
+        self.stats.diff_calls.fetch_add(1, Ordering::Relaxed);
+        git::run_combined_diff(root, extra_excludes, cancel)
+    }
+
     fn gather_inner(
         &self,
         req: &Request,
@@ -928,42 +977,59 @@ impl ContextEngine {
                         let (real_root, ignore_files, excludes) =
                             prepare_static_excludes(root, opts);
                         let may_be_git = opts.allow_git && git::has_git_marker(root);
-                        let (inferred_git, git_listed) =
-                            if may_be_git && level.at_least(Level::GIT_CHANGES) {
-                                // Onda única a frio (Deep/Max): ls-files, status, log e diff combinado em paralelo.
-                                let (files_res, status_res, log_res, diff_res) =
-                                    std::thread::scope(|s| {
-                                        let h_files = s.spawn(|| git::git_files(root, cancel));
-                                        let h_status =
-                                            s.spawn(|| git::git_status(root, &excludes, cancel));
-                                        let h_log = s.spawn(|| git::git_log(root, cancel));
-                                        let h_diff =
-                                            s.spawn(|| git::run_combined_diff(root, &[], cancel));
-                                        (
-                                            h_files.join().unwrap_or(Err(Cancelled)),
-                                            h_status.join().unwrap_or(Err(Cancelled)),
-                                            h_log.join().unwrap_or(Err(Cancelled)),
-                                            h_diff.join().unwrap_or(Err(Cancelled)),
-                                        )
-                                    });
-                                let git_listed = files_res?;
-                                let status = status_res?;
-                                let log = log_res?;
-                                let raw_diff = diff_res?;
-                                let inferred = git_listed.is_some() || status.is_some();
-                                prefetched_git = Some(PrefetchedGit {
-                                    status,
-                                    log,
-                                    raw_diff,
+                        let (inferred_git, git_listed) = if may_be_git
+                            && level.at_least(Level::GIT_CHANGES)
+                        {
+                            // Onda única a frio (Deep/Max): ls-files, status, log e diff combinado em paralelo.
+                            let pre_log_head =
+                                git::GitStateFingerprint::capture(root).map(|fp| fp.head_key());
+                            let cached_log = pre_log_head
+                                .as_ref()
+                                .and_then(|k| self.get_cached_git_log(root, k));
+                            let log_was_cached = cached_log.is_some();
+                            let (files_res, status_res, log_res, diff_res) =
+                                std::thread::scope(|s| {
+                                    let h_files = s.spawn(|| git::git_files(root, cancel));
+                                    let h_status =
+                                        s.spawn(|| git::git_status(root, &excludes, cancel));
+                                    let h_log = cached_log
+                                        .is_none()
+                                        .then(|| s.spawn(|| self.run_git_log(root, cancel)));
+                                    let h_diff =
+                                        s.spawn(|| self.run_combined_diff(root, &[], cancel));
+                                    (
+                                        h_files.join().unwrap_or(Err(Cancelled)),
+                                        h_status.join().unwrap_or(Err(Cancelled)),
+                                        match h_log {
+                                            Some(h) => h.join().unwrap_or(Err(Cancelled)),
+                                            None => Ok(cached_log),
+                                        },
+                                        h_diff.join().unwrap_or(Err(Cancelled)),
+                                    )
                                 });
-                                (inferred, git_listed)
-                            } else if may_be_git {
-                                let git_listed = git::git_files(root, cancel)?;
-                                let inferred = git_listed.is_some();
-                                (inferred, git_listed)
-                            } else {
-                                (false, None)
-                            };
+                            let git_listed = files_res?;
+                            let status = status_res?;
+                            let log = log_res?;
+                            if !log_was_cached
+                                && let (Some(head_key), Some(text)) = (pre_log_head, log.as_ref())
+                            {
+                                self.insert_cached_git_log(root, head_key, text.clone());
+                            }
+                            let raw_diff = diff_res?;
+                            let inferred = git_listed.is_some() || status.is_some();
+                            prefetched_git = Some(PrefetchedGit {
+                                status,
+                                log,
+                                raw_diff,
+                            });
+                            (inferred, git_listed)
+                        } else if may_be_git {
+                            let git_listed = git::git_files(root, cancel)?;
+                            let inferred = git_listed.is_some();
+                            (inferred, git_listed)
+                        } else {
+                            (false, None)
+                        };
                         let built = Arc::new(finish_build_static(
                             root,
                             opts,
@@ -1045,32 +1111,70 @@ impl ContextEngine {
                 let mut changed: HashSet<String> = HashSet::new();
                 let mut git_sync_base: Option<(git::GitStateFingerprint, HashSet<String>)> = None;
                 if is_git && opts.allow_git {
-                    let (status, log, raw_diff) = match prefetched_git.take() {
-                        Some(pg) => (pg.status, pg.log, pg.raw_diff),
+                    let (status, log, diff) = match prefetched_git.take() {
+                        Some(pg) => {
+                            let diff = git::finalize_combined_diff(
+                                root,
+                                pg.raw_diff,
+                                pg.status.as_ref(),
+                                level.diff_chars(),
+                                excludes,
+                                opts.mask_secrets,
+                                cancel,
+                            )?;
+                            (pg.status, pg.log, diff)
+                        }
                         None => {
-                            // Onda única a quente (cache de Static): status, log e diff combinado em paralelo.
-                            let (status_res, log_res, diff_res) = std::thread::scope(|s| {
-                                let h_status = s.spawn(|| git::git_status(root, excludes, cancel));
-                                let h_log = s.spawn(|| git::git_log(root, cancel));
-                                let h_diff = s.spawn(|| git::run_combined_diff(root, &[], cancel));
-                                (
-                                    h_status.join().unwrap_or(Err(Cancelled)),
-                                    h_log.join().unwrap_or(Err(Cancelled)),
-                                    h_diff.join().unwrap_or(Err(Cancelled)),
-                                )
+                            // Caminho a quente (cache de Static): reaproveita git_log por HEAD e
+                            // só roda run_combined_diff se houver alterações rastreadas elegíveis.
+                            let pre_log_head =
+                                git::GitStateFingerprint::capture(root).map(|fp| fp.head_key());
+                            let cached_log = pre_log_head
+                                .as_ref()
+                                .and_then(|k| self.get_cached_git_log(root, k));
+                            let (status, log) = if let Some(log) = cached_log {
+                                (git::git_status(root, excludes, cancel)?, Some(log))
+                            } else {
+                                let (status_res, log_res) = std::thread::scope(|s| {
+                                    let h_log = s.spawn(|| self.run_git_log(root, cancel));
+                                    let status_res = git::git_status(root, excludes, cancel);
+                                    (status_res, h_log.join().unwrap_or(Err(Cancelled)))
+                                });
+                                let status = status_res?;
+                                let log = log_res?;
+                                if let (Some(head_key), Some(text)) = (pre_log_head, log.as_ref()) {
+                                    self.insert_cached_git_log(root, head_key, text.clone());
+                                }
+                                (status, log)
+                            };
+                            let skip_diff = status.as_ref().is_some_and(|st| {
+                                !st.has_tracked_changes
+                                    || st.kept_tracked_entries == 0
+                                    || st.refused_tracked.len() > git::MAX_DIFF_EXCLUSIONS
                             });
-                            (status_res?, log_res?, diff_res?)
+                            let diff = if skip_diff {
+                                None
+                            } else {
+                                let extra_excludes: Vec<String> = status
+                                    .as_ref()
+                                    .map(|st| st.refused_tracked.iter().cloned().collect())
+                                    .unwrap_or_default();
+                                match self.run_combined_diff(root, &extra_excludes, cancel)? {
+                                    raw @ git::GitOutput::Ok(_) => git::finalize_combined_diff(
+                                        root,
+                                        raw,
+                                        status.as_ref(),
+                                        level.diff_chars(),
+                                        excludes,
+                                        opts.mask_secrets,
+                                        cancel,
+                                    )?,
+                                    git::GitOutput::TooLarge | git::GitOutput::Failed => None,
+                                }
+                            };
+                            (status, log, diff)
                         }
                     };
-                    let diff = git::finalize_combined_diff(
-                        root,
-                        raw_diff,
-                        status.as_ref(),
-                        level.diff_chars(),
-                        excludes,
-                        opts.mask_secrets,
-                        cancel,
-                    )?;
 
                     if let Some(status) = status {
                         if let Some(fp) = git::GitStateFingerprint::capture(root) {

@@ -4430,6 +4430,259 @@ fn warm_git_subdir_handles_untracked_parent_directory() {
 }
 
 #[test]
+fn warm_clean_deep_and_max_gathers_skip_git_log_and_diff() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_clean_skip_log_diff", 20);
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+
+    let mut deep_req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    deep_req.options.mask_secrets = false;
+
+    let cold = engine.gather(&deep_req, &cancel).unwrap();
+    let cold_log = cold
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .expect("cold gather must include git:log")
+        .content
+        .clone();
+    assert!(cold.items.iter().any(|i| i.id == "git:status"));
+    assert!(!cold.items.iter().any(|i| i.id == "git:diff"));
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 1);
+
+    // Warm clean Level::Deep gather must reuse cached git_log and skip run_combined_diff.
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_deep = engine.gather(&deep_req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        warm_deep
+            .items
+            .iter()
+            .find(|i| i.id == "git:log")
+            .map(|i| i.content.as_str()),
+        Some(cold_log.as_str())
+    );
+    assert!(warm_deep.items.iter().any(|i| i.id == "git:status"));
+    assert!(!warm_deep.items.iter().any(|i| i.id == "git:diff"));
+
+    // Warm clean Level::Max gather must also reuse cached git_log and skip run_combined_diff.
+    let mut max_req = request(&d.0, "inspect alpha_target_symbol", Level::Max);
+    max_req.options.mask_secrets = false;
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_max = engine.gather(&max_req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        warm_max
+            .items
+            .iter()
+            .find(|i| i.id == "git:log")
+            .map(|i| i.content.as_str()),
+        Some(cold_log.as_str())
+    );
+
+    // Untracked-only changes have no tracked changes, so run_combined_diff stays skipped.
+    d.write("untracked_only.rs", "pub fn tmp() {}\n");
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_untracked = engine.gather(&deep_req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert!(!warm_untracked.items.iter().any(|i| i.id == "git:diff"));
+}
+
+#[test]
+fn git_log_cache_invalidates_on_commit_and_branch_switch() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("git_log_cache_invalidation", 20);
+    git(&d.0, &["checkout", "-b", "feature"]);
+    d.write("src/mod_001.rs", "pub fn f_1() { let _ = \"feature\"; }\n");
+    git(&d.0, &["add", "src/mod_001.rs"]);
+    git(&d.0, &["commit", "-m", "feature branch commit"]);
+    git(&d.0, &["checkout", "main"]);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    let cancel = CancellationToken::new();
+
+    let on_main = engine.gather(&req, &cancel).unwrap();
+    let main_log = on_main
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .unwrap()
+        .content
+        .clone();
+    assert!(!main_log.contains("feature branch commit"));
+
+    // New commit on main invalidates HEAD key -> git_log runs once, diff stays skipped on clean tree.
+    d.write("src/mod_002.rs", "pub fn f_2() { let _ = \"main_v2\"; }\n");
+    git(&d.0, &["add", "src/mod_002.rs"]);
+    git(&d.0, &["commit", "-m", "second commit on main"]);
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let after_commit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    let after_commit_log = after_commit
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .unwrap()
+        .content
+        .clone();
+    assert!(after_commit_log.contains("second commit on main"));
+
+    // Subsequent clean gather hits the refreshed cache.
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let _warm_again = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+
+    // Branch switch invalidates HEAD key -> git_log runs once, diff stays skipped on clean tree.
+    git(&d.0, &["checkout", "feature"]);
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let on_feature = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    let feature_log = on_feature
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .unwrap()
+        .content
+        .clone();
+    assert!(feature_log.contains("feature branch commit"));
+}
+
+#[test]
+fn git_log_cache_survives_git_add_and_dirty_diff_matches_fresh_engine() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("git_log_cache_git_add", 20);
+    d.write(".mcp.json", r#"{"mcpServers":{"demo":{"command":"old"}}}"#);
+    git(&d.0, &["add", ".mcp.json"]);
+    git(&d.0, &["commit", "-m", "add mcp config"]);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    let cancel = CancellationToken::new();
+
+    let _cold = engine.gather(&req, &cancel).unwrap();
+    let fp_before = git::GitStateFingerprint::capture(&d.0).expect("fingerprint before git add");
+
+    // Modifying only a refused tracked file (agent config) keeps kept_tracked_entries == 0 -> diff skipped.
+    d.write(
+        ".mcp.json",
+        r#"{"mcpServers":{"demo":{"command":"updated_mcp_cmd"}}}"#,
+    );
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let only_refused = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert!(!only_refused.items.iter().any(|i| i.id == "git:diff"));
+
+    // Modify and stage an eligible tracked file: index changes, but HEAD key does not.
+    d.write(
+        "src/mod_000.rs",
+        "pub fn f_0() { let _ = \"alpha_target_symbol_staged_edit\"; }\n",
+    );
+    git(&d.0, &["add", "src/mod_000.rs"]);
+
+    let fp_after = git::GitStateFingerprint::capture(&d.0).expect("fingerprint after git add");
+    assert_ne!(
+        fp_before, fp_after,
+        "git add must change full fingerprint (index_stamp)"
+    );
+    assert_eq!(
+        fp_before.head_key(),
+        fp_after.head_key(),
+        "git add must not change GitHeadKey"
+    );
+
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_dirty = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.git_log_calls.load(Ordering::Relaxed),
+        0,
+        "git add must preserve cached git_log"
+    );
+    assert_eq!(
+        engine.stats.diff_calls.load(Ordering::Relaxed),
+        1,
+        "eligible tracked change must run combined diff once"
+    );
+
+    let warm_diff = warm_dirty
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .expect("dirty tree must include git:diff")
+        .content
+        .clone();
+    assert!(warm_diff.contains("alpha_target_symbol_staged_edit"));
+    assert!(!warm_diff.contains("updated_mcp_cmd"));
+
+    // Output must match a cold uncached ContextEngine on the same dirty tree.
+    let fresh_engine = ContextEngine::new();
+    let fresh_dirty = fresh_engine.gather(&req, &cancel).unwrap();
+    let fresh_diff = fresh_dirty
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .expect("fresh engine must include git:diff")
+        .content
+        .clone();
+    assert_eq!(warm_diff, fresh_diff);
+}
+
+#[test]
+fn git_log_cache_cleared_and_pruned() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("git_log_cache_prune", 10);
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    let cancel = CancellationToken::new();
+
+    let _cold = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.git_logs.lock().unwrap().len(), 1);
+    assert_eq!(engine.prune_expired(), 0);
+    assert_eq!(engine.git_logs.lock().unwrap().len(), 1);
+
+    let removed = engine.prune_older_than(Duration::ZERO);
+    assert!(removed >= 3);
+    assert!(engine.git_logs.lock().unwrap().is_empty());
+
+    // Repopulate and verify clear_cache empties git_logs too.
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    let _refetched = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.git_logs.lock().unwrap().len(), 1);
+
+    engine.clear_cache();
+    assert!(engine.git_logs.lock().unwrap().is_empty());
+}
+
+#[test]
 #[ignore = "synthetic 10k-file benchmark; run with --release --ignored --nocapture"]
 fn bench_warm_git_gather_10k_files() {
     if !git_available() {
