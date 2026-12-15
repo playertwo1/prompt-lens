@@ -6,8 +6,9 @@ use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
-    level_summary, paste_recovery_banner, progress_view, quick_pills, result_badge, result_card,
-    secrets_banner, setup_card, streaming_badge, structure_label, style_key, truncation_banner,
+    format_ctx_budget_chars, level_summary, paste_recovery_banner, progress_view, quick_pills,
+    result_badge, result_card, secrets_banner, setup_card, streaming_badge, structure_label,
+    style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -351,21 +352,12 @@ fn context_checklist(
                                     p.hover()
                                 })
                                 .child(
-                                    ui.micro(ui.l.f(
-                                        "ui.ctx_budget_chars",
-                                        &[
-                                            ("used", &used.to_string()),
-                                            ("budget", &s.level.budget().to_string()),
-                                            ("tokens", &used.div_ceil(4).to_string()),
-                                        ],
-                                    ))
-                                    .text_color(
-                                        if used > 0 && used >= s.level.budget() {
+                                    ui.micro(format_ctx_budget_chars(ui.l, used, s.level.budget()))
+                                        .text_color(if used > 0 && used >= s.level.budget() {
                                             p.warning()
                                         } else {
                                             p.text2()
-                                        },
-                                    ),
+                                        }),
                                 ),
                         ),
                 ),
@@ -499,7 +491,9 @@ fn context_checklist(
                     )
                     .on_activate(cx, move |this, _window, cx| {
                         let id = id.clone();
-                        this.st.update(cx, |s, cx| s.toggle_context(&id, cx));
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
                     })
                 })),
         )
@@ -542,26 +536,18 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child(if busy {
-                    ui.btn_secondary(
-                        "improve-cancel",
-                        ui.l.t("improve.cancel"),
-                        this.focus.get("improve-cancel", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-                    })
-                    .into_any_element()
-                } else {
-                    ui.btn_primary(
+                .child(
+                    ui.btn_primary_state(
                         "improve",
                         ui.l.t("ui.improve"),
                         Some("Enter"),
+                        !busy,
                         this.focus.get("improve", cx),
                     )
-                    .on_activate(cx, |this, _window, cx| this.enhance(cx))
-                    .into_any_element()
-                }),
+                    .when(!busy, |b| {
+                        b.on_activate(cx, |this, _window, cx| this.enhance(cx))
+                    }),
+                ),
         )
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))

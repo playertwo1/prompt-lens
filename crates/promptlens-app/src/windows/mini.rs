@@ -7,12 +7,15 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, dropped_attachments_banner, fallback_log_compact, level_label_key, level_summary,
-    model_indicator, paste_recovery_banner, quick_prompts_trigger, secrets_banner_compact,
-    setup_card_compact, truncation_banner, window_close,
+    drag_region, dropped_attachments_banner, fallback_log_compact, jump_to_latest_button,
+    level_label_key, level_summary, model_indicator, paste_recovery_banner, quick_prompts_trigger,
+    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, prelude::*,
+    px,
+};
 use gpui_component::input::Textarea;
 use promptlens_core::fallback::ErrorClass;
 
@@ -217,15 +220,39 @@ fn body(
         if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
             Some(
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
                     .rounded(px(RADIUS_MD))
                     .border_1()
-                    .border_color(p.border())
+                    .border_color(if st.truncated {
+                        p.warning()
+                    } else {
+                        p.border()
+                    })
                     .bg(p.card())
                     .px(px(10.))
                     .py(px(8.))
-                    .text_size(px(TEXT_SMALL))
-                    .text_color(p.text())
-                    .child(st.text.clone())
+                    .when(st.truncated, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().size(px(6.)).rounded(px(9999.)).bg(p.warning()))
+                                .child(
+                                    ui.micro(ui.l.t("ui.truncated_title"))
+                                        .text_color(p.warning())
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(p.text())
+                            .child(st.text.clone()),
+                    )
                     .into_any_element(),
             )
         } else {
@@ -405,12 +432,31 @@ fn body(
                 .child(model_indicator(this, ui, s, cx)),
         )
         .children(status.map(|el| {
+            let show_jump = busy && !this.stream_auto_follow && this.stream_has_scroll_more();
             div()
-                .id("mini-status")
+                .flex()
+                .flex_col()
                 .when(!has_result, |d| d.flex_1().min_h(px(MINI_STATUS_MIN_H)))
                 .when(has_result, |d| d.min_h_0())
-                .overflow_y_scroll()
-                .child(el)
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id("mini-status")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&this.stream_scroll)
+                        .child(el),
+                )
+                .when(show_jump, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .justify_center()
+                            .child(jump_to_latest_button(this, ui, "mini-jump-to-latest", cx)),
+                    )
+                })
         }))
         .when(!has_result, |d| {
             d.children(paste_recovery_banner(this, ui, s, cx))
