@@ -114,6 +114,7 @@ struct HistorySearchPage {
 pub struct PendingHistoryClear {
     pub id: u64,
     pub query: Query,
+    pub max_id: Option<i64>,
     pub scoped: bool,
     pub affected_count: i64,
     pub prev_history: Vec<EntrySummary>,
@@ -2800,6 +2801,7 @@ impl AppState {
         if !self.prefs.save_history || out.bypassed {
             return;
         }
+        self.flush_pending_history_clear_and_sync(cx);
         let entry = NewEntry {
             project: self.project_key(),
             model: out.model.clone().unwrap_or_default(),
@@ -3241,6 +3243,7 @@ impl AppState {
         delay: Option<Duration>,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_history_clear_and_sync(cx);
         // "Carregar mais" fica indisponível até a página 1 da nova busca chegar.
         self.history_has_more = false;
         self.history_loading_more = false;
@@ -3401,6 +3404,12 @@ impl AppState {
         if affected_count <= 0 {
             return None;
         }
+        let max_id = self
+            .backend
+            .as_ref()
+            .and_then(|b| b.storage.history().ok())
+            .and_then(|h| h.max_id().ok().flatten())
+            .or_else(|| self.history.iter().map(|e| e.id).max());
         self.history_clear_gen = self.history_clear_gen.wrapping_add(1);
         let clear_id = self.history_clear_gen;
         self.history_gen = self.history_gen.wrapping_add(1);
@@ -3422,6 +3431,7 @@ impl AppState {
         self.pending_history_clear = Some(PendingHistoryClear {
             id: clear_id,
             query,
+            max_id,
             scoped,
             affected_count,
             prev_history,
@@ -3507,11 +3517,12 @@ impl AppState {
             return;
         };
         let query = pending.query.clone();
+        let max_id = pending.max_id;
         self.run_bg(
             cx,
             move |b| {
                 let h = b.storage.history()?;
-                let deleted = h.clear_matching(&query)?;
+                let deleted = h.clear_matching_up_to(&query, max_id)?;
                 let total = h.count()?;
                 Ok::<_, StorageError>((deleted, total))
             },
@@ -3525,6 +3536,11 @@ impl AppState {
                         state.history_filters_dirty = true;
                         state.history_filters_gen += 1;
                         state.sync_process_cache(cx);
+                        if state.pending_history_clear.is_none()
+                            && (state.tab == Tab::History || !state.history.is_empty())
+                        {
+                            state.search_history(cx);
+                        }
                     }
                     Err(error) => {
                         if state.pending_history_clear.is_none() {
@@ -3551,6 +3567,22 @@ impl AppState {
         cx.notify();
     }
 
+    fn flush_pending_history_clear_and_sync(&mut self, cx: &mut Context<Self>) {
+        if self.pending_history_clear.is_none() {
+            return;
+        }
+        match self.flush_pending_history_clear() {
+            Ok(_) => {
+                self.sync_process_cache(cx);
+                cx.notify();
+            }
+            Err(error) => {
+                self.sync_process_cache(cx);
+                self.report_save(Err(error.into()), cx);
+            }
+        }
+    }
+
     /// Confirma no SQLite qualquer limpeza adiada ainda pendente (idempotente).
     pub fn flush_pending_history_clear(&mut self) -> Result<usize, StorageError> {
         if self.pending_history_clear.is_none() {
@@ -3571,7 +3603,7 @@ impl AppState {
         let Some(pending) = self.pending_history_clear.take() else {
             return Ok(0);
         };
-        match history.clear_matching(&pending.query) {
+        match history.clear_matching_up_to(&pending.query, pending.max_id) {
             Ok(deleted) => {
                 if let Ok(total) = history.count() {
                     self.history_count = total;
@@ -5479,6 +5511,130 @@ mod tests {
         let remaining = h.search(&Query::default()).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].project.as_deref(), Some("c:/work/api"));
+    }
+
+    #[test]
+    fn deferred_history_clear_preserves_entries_saved_after_staging_and_concurrent_commit() {
+        let h = History::open_in_memory().unwrap();
+        let old_id = h
+            .add_at(
+                &NewEntry {
+                    project: Some("c:/work/app".into()),
+                    model: "gpt-4.1-mini".into(),
+                    profile_id: "p1".into(),
+                    style: "balanced".into(),
+                    original: "old prompt".into(),
+                    enhanced: "Old prompt.".into(),
+                    duration_ms: 10,
+                },
+                100,
+            )
+            .unwrap();
+
+        let mut state = AppState::new();
+        let initial = h.search_summaries(&Query::default()).unwrap();
+        state.history = initial;
+        state.history_count = h.count().unwrap();
+        state.history_match_count = state.history_count;
+
+        // Stage unfiltered clear; cutoff captures old_id.
+        assert!(state.stage_history_clear().is_some());
+        assert_eq!(
+            state.pending_history_clear.as_ref().and_then(|p| p.max_id),
+            Some(old_id)
+        );
+
+        // Simulate a concurrent save_history_entry writing to SQLite before the staged
+        // commit executes (e.g. background commit racing with an insert).
+        let new_id = h
+            .add_at(
+                &NewEntry {
+                    project: Some("c:/work/app".into()),
+                    model: "gpt-4.1-mini".into(),
+                    profile_id: "p1".into(),
+                    style: "balanced".into(),
+                    original: "new prompt during undo window".into(),
+                    enhanced: "New prompt during undo window.".into(),
+                    duration_ms: 10,
+                },
+                200,
+            )
+            .unwrap();
+        assert!(new_id > old_id);
+
+        // Committing the staged clear deletes only old_id and preserves new_id.
+        assert_eq!(state.flush_pending_history_clear_with(&h).unwrap(), 1);
+        assert!(state.pending_history_clear.is_none());
+        assert_eq!(state.history_count, 1);
+        assert_eq!(state.history_match_count, 1);
+        assert!(state.history_filters_dirty);
+        let remaining = h.search(&Query::default()).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, new_id);
+        assert_eq!(remaining[0].original, "new prompt during undo window");
+    }
+
+    #[test]
+    fn deferred_history_clear_flush_before_filter_reset_prevents_ghost_resurrection() {
+        let h = History::open_in_memory().unwrap();
+        let app_id = h
+            .add_at(
+                &NewEntry {
+                    project: Some("c:/work/app".into()),
+                    model: "gpt-4.1-mini".into(),
+                    profile_id: "p1".into(),
+                    style: "balanced".into(),
+                    original: "app prompt".into(),
+                    enhanced: "App prompt.".into(),
+                    duration_ms: 10,
+                },
+                100,
+            )
+            .unwrap();
+        let api_id = h
+            .add_at(
+                &NewEntry {
+                    project: Some("c:/work/api".into()),
+                    model: "claude-haiku-4-5".into(),
+                    profile_id: "p1".into(),
+                    style: "balanced".into(),
+                    original: "api prompt".into(),
+                    enhanced: "Api prompt.".into(),
+                    duration_ms: 10,
+                },
+                200,
+            )
+            .unwrap();
+
+        let mut state = AppState::new();
+        state.history_project = Some("c:/work/app".into());
+        let scoped_q = state.current_history_query();
+        state.history = h.search_summaries(&scoped_q).unwrap();
+        state.history_count = h.count().unwrap();
+        state.history_match_count = h.count_matching(&scoped_q).unwrap();
+        state.history_filters_dirty = false;
+
+        // Stage scoped clear for project "c:/work/app".
+        assert!(state.stage_history_clear().is_some());
+        assert_eq!(
+            state.pending_history_clear.as_ref().and_then(|p| p.max_id),
+            Some(app_id)
+        );
+
+        // User clears filters / resets search during the undo window:
+        // flush commits the staged delete before querying SQLite.
+        state.history_query.clear();
+        state.history_project = None;
+        state.history_model = None;
+        assert_eq!(state.flush_pending_history_clear_with(&h).unwrap(), 1);
+        assert!(state.pending_history_clear.is_none());
+        assert!(state.history_filters_dirty);
+
+        // Querying SQLite after the flush returns only api_id — app_id is not resurrected.
+        let after_reset = h.search_summaries(&state.current_history_query()).unwrap();
+        assert_eq!(after_reset.len(), 1);
+        assert_eq!(after_reset[0].id, api_id);
+        assert_eq!(h.projects().unwrap(), vec!["c:/work/api".to_string()]);
     }
 
     #[test]
