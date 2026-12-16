@@ -2588,7 +2588,9 @@ mod tests {
 
         let prepared = rt
             .block_on(prepare_ab_job(job, CancellationToken::new()))
-            .expect("prepare_ab_job should succeed");
+            .unwrap_or_else(|outcome| {
+                panic!("prepare_ab_job should succeed: {:?}", outcome.result)
+            });
 
         // Same single model profile resolved for both slots.
         assert_eq!(prepared.chain_a.len(), 1);
