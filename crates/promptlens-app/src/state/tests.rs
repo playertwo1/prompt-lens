@@ -509,6 +509,7 @@ fn history_pagination_truncates_and_sets_has_more() {
         created_ms: id,
         project: None,
         model: "m".into(),
+        style: "balanced".into(),
         original_preview: "o".into(),
         pinned: false,
     };
@@ -534,6 +535,7 @@ fn history_list_state_and_row_metadata_stay_synchronized() {
         created_ms: id,
         project: project.map(String::from),
         model: format!("model-{id}"),
+        style: "balanced".into(),
         original_preview: original_preview.into(),
         pinned: false,
     };
@@ -609,6 +611,7 @@ fn next_history_page_query_uses_keyset_for_chronological_and_offset_for_fts() {
             created_ms: 2000,
             project: Some("c:/work/app".into()),
             model: "gpt-4.1-mini".into(),
+            style: "balanced".into(),
             original_preview: "first".into(),
             pinned: false,
         },
@@ -617,6 +620,7 @@ fn next_history_page_query_uses_keyset_for_chronological_and_offset_for_fts() {
             created_ms: 1500,
             project: Some("c:/work/app".into()),
             model: "gpt-4.1-mini".into(),
+            style: "balanced".into(),
             original_preview: "second".into(),
             pinned: false,
         },
@@ -1151,6 +1155,7 @@ fn history_search_and_pagination_errors_are_stored_and_cleared_on_success() {
         created_ms: 100,
         project: Some("c:/work/app".into()),
         model: "gpt-4.1-mini".into(),
+        style: "balanced".into(),
         original_preview: "fix login".into(),
         pinned: false,
     };
@@ -1698,6 +1703,7 @@ fn async_commit_reconciles_in_memory_history_rows_and_selection() {
         created_ms: 100,
         project: Some("c:/work/app".into()),
         model: "gpt-4o".into(),
+        style: "balanced".into(),
         original_preview: "app prompt".into(),
         pinned: false,
     };
@@ -1706,6 +1712,7 @@ fn async_commit_reconciles_in_memory_history_rows_and_selection() {
         created_ms: 200,
         project: Some("c:/work/api".into()),
         model: "claude-sonnet-4".into(),
+        style: "balanced".into(),
         original_preview: "api prompt".into(),
         pinned: false,
     };
@@ -1748,6 +1755,169 @@ fn async_commit_reconciles_in_memory_history_rows_and_selection() {
 }
 
 #[test]
+fn async_commit_retains_pinned_rows_and_selection() {
+    let mut state = AppState::new();
+    let pinned_row = EntrySummary {
+        id: 1,
+        created_ms: 100,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        style: "balanced".into(),
+        original_preview: "pinned prompt".into(),
+        pinned: true,
+    };
+    let unpinned_row = EntrySummary {
+        id: 2,
+        created_ms: 200,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        style: "balanced".into(),
+        original_preview: "unpinned prompt".into(),
+        pinned: false,
+    };
+    state.replace_history_page(vec![pinned_row.clone(), unpinned_row.clone()], false);
+    state.history_selected = Some(1);
+    state.history_detail = Some(Entry {
+        id: 1,
+        created_ms: 100,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        profile_id: "p1".into(),
+        style: "balanced".into(),
+        original: "pinned prompt".into(),
+        enhanced: "Pinned prompt.".into(),
+        duration_ms: 10,
+        pinned: true,
+    });
+    state.history_count = 2;
+    state.history_match_count = 2;
+
+    assert!(state.stage_history_clear().is_some());
+    let pending = state.pending_history_clear.take().unwrap();
+    // prev_history includes pinned_row, so prev_ids also contains its ID.
+    assert!(pending.prev_history.iter().any(|e| e.id == 1 && e.pinned));
+
+    // Simulate UI list still showing both rows when async commit finishes.
+    state.replace_history_page(vec![pinned_row, unpinned_row], false);
+    state.history_selected = Some(1);
+
+    let effects = state.apply_committed_history_clear(&pending, 1, 1);
+    assert!(!effects.needs_refresh);
+    assert_eq!(effects.needs_detail, None);
+    assert_eq!(state.history.len(), 1);
+    assert_eq!(state.history[0].id, 1);
+    assert!(state.history[0].pinned);
+    assert_eq!(state.history_selected, Some(1));
+    assert_eq!(state.history_detail.as_ref().map(|d| d.id), Some(1));
+    assert_eq!(state.history_count, 1);
+    assert_eq!(state.history_match_count, 1);
+}
+
+#[test]
+fn async_commit_reconciles_style_scoped_clear() {
+    let mut state = AppState::new();
+    let concise_row = EntrySummary {
+        id: 1,
+        created_ms: 100,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        style: "concise".into(),
+        original_preview: "concise prompt".into(),
+        pinned: false,
+    };
+    let detailed_row = EntrySummary {
+        id: 2,
+        created_ms: 200,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        style: "detailed".into(),
+        original_preview: "detailed prompt".into(),
+        pinned: false,
+    };
+    let concise_other_row = EntrySummary {
+        id: 3,
+        created_ms: 300,
+        project: Some("c:/work/api".into()),
+        model: "claude-sonnet-4".into(),
+        style: "concise".into(),
+        original_preview: "concise api prompt".into(),
+        pinned: false,
+    };
+    state.history_style = Some("concise".into());
+    state.replace_history_page(vec![concise_row.clone()], false);
+    state.history_selected = Some(1);
+    state.history_count = 3;
+    state.history_match_count = 2;
+
+    assert!(state.stage_history_clear().is_some());
+    let mut pending = state.pending_history_clear.take().unwrap();
+    // Simulate DB max_id covering all 3 seeded rows at stage time.
+    pending.max_id = Some(3);
+
+    // User switches filter to unfiltered before async commit returns.
+    state.history_style = None;
+    state.replace_history_page(
+        vec![concise_row, detailed_row.clone(), concise_other_row],
+        false,
+    );
+    state.history_selected = Some(1);
+
+    let effects = state.apply_committed_history_clear(&pending, 2, 1);
+    assert!(!effects.needs_refresh);
+    assert_eq!(effects.needs_detail, Some(2));
+    assert_eq!(state.history.len(), 1);
+    assert_eq!(state.history[0].id, 2);
+    assert_eq!(state.history[0].style, "detailed");
+    assert_eq!(state.history_selected, Some(2));
+    assert_eq!(state.history_count, 1);
+    assert_eq!(state.history_match_count, 1);
+}
+
+#[test]
+fn async_commit_retains_entries_newer_than_max_id() {
+    let mut state = AppState::new();
+    let old_row = EntrySummary {
+        id: 10,
+        created_ms: 100,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        style: "balanced".into(),
+        original_preview: "old prompt".into(),
+        pinned: false,
+    };
+    let newer_row = EntrySummary {
+        id: 11,
+        created_ms: 200,
+        project: Some("c:/work/app".into()),
+        model: "gpt-4o".into(),
+        style: "balanced".into(),
+        original_preview: "newer prompt".into(),
+        pinned: false,
+    };
+    state.replace_history_page(vec![old_row.clone()], false);
+    state.history_selected = Some(10);
+    state.history_count = 1;
+    state.history_match_count = 1;
+
+    assert!(state.stage_history_clear().is_some());
+    let pending = state.pending_history_clear.take().unwrap();
+    assert_eq!(pending.max_id, Some(10));
+
+    // Both old_row and newer_row are in memory when the unscoped commit finishes.
+    state.replace_history_page(vec![newer_row, old_row], false);
+    state.history_selected = Some(11);
+
+    let effects = state.apply_committed_history_clear(&pending, 1, 1);
+    assert!(!effects.needs_refresh);
+    assert_eq!(effects.needs_detail, None);
+    assert_eq!(state.history.len(), 1);
+    assert_eq!(state.history[0].id, 11);
+    assert_eq!(state.history_selected, Some(11));
+    assert_eq!(state.history_count, 1);
+    assert_eq!(state.history_match_count, 1);
+}
+
+#[test]
 fn detail_not_found_evicts_missing_row_and_advances_selection() {
     let mut state = AppState::new();
     let rows = vec![
@@ -1756,6 +1926,7 @@ fn detail_not_found_evicts_missing_row_and_advances_selection() {
             created_ms: 300,
             project: Some("c:/work/a".into()),
             model: "gpt-4o".into(),
+            style: "balanced".into(),
             original_preview: "first".into(),
             pinned: false,
         },
@@ -1764,6 +1935,7 @@ fn detail_not_found_evicts_missing_row_and_advances_selection() {
             created_ms: 200,
             project: Some("c:/work/b".into()),
             model: "gpt-4o".into(),
+            style: "balanced".into(),
             original_preview: "second".into(),
             pinned: false,
         },
@@ -1845,6 +2017,7 @@ fn detail_result_generation_guard_ignores_stale_ok_not_found_and_storage_errors(
             created_ms: 100,
             project: None,
             model: "gpt-4o".into(),
+            style: "balanced".into(),
             original_preview: "keep me".into(),
             pinned: false,
         }],
@@ -2162,6 +2335,156 @@ fn delete_history_serializes_pending_clear_before_delete() {
             assert_eq!(s.history_count, 1);
             assert_eq!(s.history_match_count, 1);
         });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn delete_history_preserves_post_stage_inserts_and_sets_barrier() {
+    let (dir, storage) = make_test_storage("delete-max-id");
+    let h = storage.history().unwrap();
+    let id_a = seed_history_entry(&h, Some("c:/work/app"), "old app prompt", 100);
+    let id_b = seed_history_entry(&h, Some("c:/work/api"), "api prompt 1", 200);
+    drop(h);
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let h = backend.storage.history().unwrap();
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.history_project = Some("c:/work/app".into());
+                let q_app = state.current_history_query();
+                state.history = h.search_summaries(&q_app).unwrap();
+                state.history_count = h.count().unwrap();
+                state.history_match_count = h.count_matching(&q_app).unwrap();
+                assert!(state.stage_history_clear().is_some());
+                assert_eq!(
+                    state.pending_history_clear.as_ref().and_then(|p| p.max_id),
+                    Some(id_b)
+                );
+
+                // Switch visible list to api entries while app clear is pending.
+                state.history_project = Some("c:/work/api".into());
+                let q_api = state.current_history_query();
+                state.history = h.search_summaries(&q_api).unwrap();
+                state.history_match_count = state.history.len() as i64;
+                state
+            })
+        });
+
+        // Insert a newer matching app prompt AFTER staging the clear.
+        let id_new_app = {
+            let h = backend_check.storage.history().unwrap();
+            seed_history_entry(&h, Some("c:/work/app"), "post-stage app prompt", 300)
+        };
+        assert!(id_new_app > id_b);
+        assert!(id_a < id_new_app);
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| s.delete_history(id_b, cx));
+            let s = entity.read(cx);
+            assert!(s.pending_history_clear.is_none());
+            assert!(
+                s.inflight_history_clear.is_some(),
+                "delete_history must register HistoryClearBarrier during pending clear flush"
+            );
+        });
+
+        crate::cache::await_history_clear_flushes(&mut cx).await;
+
+        let h = backend_check.storage.history().unwrap();
+        let remaining = h.search_summaries(&Query::default()).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(
+            remaining[0].id, id_new_app,
+            "post-stage insert must survive delete_history pending clear flush"
+        );
+        cx.update(|cx| {
+            assert!(entity.read(cx).inflight_history_clear.is_none());
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_history_entry_flushes_pending_clear_off_ui_thread_and_orders_add() {
+    let (dir, storage) = make_test_storage("save-off-ui");
+    let h = storage.history().unwrap();
+    let old_id = seed_history_entry(&h, Some("c:/work/app"), "old app prompt", 100);
+    drop(h);
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let h = backend.storage.history().unwrap();
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.prefs.save_history = true;
+                state.settings.style = "concise".into();
+                state.history = h.search_summaries(&Query::default()).unwrap();
+                state.history_count = h.count().unwrap();
+                state.history_match_count = state.history_count;
+                assert!(state.stage_history_clear().is_some());
+                state
+            })
+        });
+
+        let out = EnhanceOutput {
+            text: "Enhanced post-clear prompt".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("gpt-4o".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 42,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.save_history_entry(&out, "new saved prompt", cx);
+            });
+            let s = entity.read(cx);
+            assert!(s.pending_history_clear.is_none());
+            assert!(
+                s.inflight_history_clear.is_some(),
+                "save_history_entry must flush pending clear asynchronously via barrier"
+            );
+        });
+
+        // Synchronous SQLite execution on the UI thread would already have deleted old_id.
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            1,
+            "save_history_entry must not flush pending clear synchronously on UI thread"
+        );
+        assert!(backend_check.storage.history().unwrap().get(old_id).is_ok());
+
+        crate::cache::await_history_clear_flushes(&mut cx).await;
+
+        let mut remaining = Vec::new();
+        for _ in 0..200 {
+            let h = backend_check.storage.history().unwrap();
+            remaining = h.search_summaries(&Query::default()).unwrap();
+            if remaining.len() == 1 && remaining[0].id != old_id {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(remaining.len(), 1);
+        assert_ne!(remaining[0].id, old_id);
+        assert_eq!(remaining[0].original_preview, "new saved prompt");
+        assert_eq!(remaining[0].style, "concise");
     });
 
     let _ = std::fs::remove_dir_all(&dir);

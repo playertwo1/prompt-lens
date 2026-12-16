@@ -9,7 +9,10 @@ use serde::Serialize;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
+
+const NO_MAX_ID: i64 = i64::MIN;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS history (
@@ -89,6 +92,7 @@ pub struct EntrySummary {
     pub created_ms: i64,
     pub project: Option<String>,
     pub model: String,
+    pub style: String,
     pub original_preview: String,
     pub pinned: bool,
 }
@@ -121,6 +125,7 @@ impl Query {
 
 pub struct History {
     conn: Mutex<Connection>,
+    max_id: AtomicI64,
 }
 
 fn row_to_entry(r: &Row<'_>) -> rusqlite::Result<Entry> {
@@ -144,14 +149,15 @@ fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         created_ms: r.get(1)?,
         project: r.get(2)?,
         model: r.get(3)?,
-        original_preview: r.get(4)?,
-        pinned: r.get::<_, i64>(5)? != 0,
+        style: r.get(4)?,
+        original_preview: r.get(5)?,
+        pinned: r.get::<_, i64>(6)? != 0,
     })
 }
 
 const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms, h.pinned";
 const SUMMARY_COLUMNS: &str =
-    "h.id, h.created_ms, h.project, h.model, substr(h.original, 1, 240), h.pinned";
+    "h.id, h.created_ms, h.project, h.model, h.style, substr(h.original, 1, 240), h.pinned";
 
 fn append_project_model_filters(
     clauses: &mut Vec<&'static str>,
@@ -349,9 +355,20 @@ impl History {
         }
         conn.execute_batch(SCHEMA)?;
         Self::migrate(&conn)?;
+        let initial_max_id: Option<i64> =
+            conn.query_row("SELECT MAX(id) FROM history", [], |r| r.get(0))?;
         Ok(Self {
             conn: Mutex::new(conn),
+            max_id: AtomicI64::new(initial_max_id.unwrap_or(NO_MAX_ID)),
         })
+    }
+
+    fn refresh_max_id(&self, conn: &Connection) -> Result<()> {
+        let current: Option<i64> =
+            conn.query_row("SELECT MAX(id) FROM history", [], |r| r.get(0))?;
+        self.max_id
+            .store(current.unwrap_or(NO_MAX_ID), Ordering::Release);
+        Ok(())
     }
 
     fn migrate(conn: &Connection) -> Result<()> {
@@ -398,7 +415,9 @@ impl History {
                 entry.duration_ms
             ],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        self.max_id.fetch_max(id, Ordering::AcqRel);
+        Ok(id)
     }
 
     pub fn get(&self, id: i64) -> Result<Entry> {
@@ -439,7 +458,11 @@ impl History {
     /// Exclui um item (e a entrada correspondente no índice). `false` se não existia.
     pub fn delete(&self, id: i64) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("DELETE FROM history WHERE id = ?1", [id])? > 0)
+        let deleted = conn.execute("DELETE FROM history WHERE id = ?1", [id])? > 0;
+        if deleted {
+            self.refresh_max_id(&conn)?;
+        }
+        Ok(deleted)
     }
 
     /// Conta itens que casam com os filtros de `q` (ignora `limit` e `offset`).
@@ -468,6 +491,9 @@ impl History {
                         "DELETE FROM history WHERE pinned = 0 AND id <= ?1",
                         [max_id],
                     )?;
+                    if n > 0 {
+                        self.refresh_max_id(&conn)?;
+                    }
                     Ok(n)
                 }
                 None => self.clear(),
@@ -495,6 +521,9 @@ impl History {
                 }
             }
             tx.commit()?;
+            if deleted > 0 {
+                self.refresh_max_id(&conn)?;
+            }
             Ok(deleted)
         } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
             Ok(0)
@@ -502,7 +531,18 @@ impl History {
             let (sql, values) = build_clear_delete_sql(q, max_id);
             let conn = self.conn.lock().unwrap();
             let n = conn.execute(&sql, params_from_iter(values))?;
+            if n > 0 {
+                self.refresh_max_id(&conn)?;
+            }
             Ok(n)
+        }
+    }
+
+    /// Maior `id` conhecido em memória (sem adquirir o lock do SQLite).
+    pub fn max_id_watermark(&self) -> Option<i64> {
+        match self.max_id.load(Ordering::Acquire) {
+            NO_MAX_ID => None,
+            id => Some(id),
         }
     }
 
@@ -520,6 +560,9 @@ impl History {
             "INSERT INTO history_fts(history_fts) VALUES ('rebuild')",
             [],
         )?;
+        if n > 0 {
+            self.refresh_max_id(&conn)?;
+        }
         Ok(n)
     }
 
@@ -2179,5 +2222,44 @@ mod tests {
         assert_eq!(matches[1].enhanced, "First enhanced");
         assert_eq!(matches[1].model, "claude-sonnet-4");
         assert!(reopened.find_by_original("   ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_summaries_includes_style_and_tracks_max_id_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+
+        let h = History::open(&db).unwrap();
+        assert_eq!(h.max_id_watermark(), None);
+
+        let mut e1 = entry(Some("proj"), "gpt-4.1", "first", "First");
+        e1.style = "concise".into();
+        let id1 = h.add_at(&e1, 100).unwrap();
+        assert_eq!(h.max_id_watermark(), Some(id1));
+
+        let mut e2 = entry(Some("proj"), "gpt-4.1", "second", "Second");
+        e2.style = "detailed".into();
+        let id2 = h.add_at(&e2, 200).unwrap();
+        assert_eq!(h.max_id_watermark(), Some(id2));
+
+        let summaries = h.search_summaries(&Query::default()).unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].id, id2);
+        assert_eq!(summaries[0].style, "detailed");
+        assert_eq!(summaries[1].id, id1);
+        assert_eq!(summaries[1].style, "concise");
+
+        // Reopening initializes watermark from SQLite.
+        drop(h);
+        let reopened = History::open(&db).unwrap();
+        assert_eq!(reopened.max_id_watermark(), Some(id2));
+
+        // Deleting highest row updates watermark so subsequent clears don't overestimate.
+        assert!(reopened.delete(id2).unwrap());
+        assert_eq!(reopened.max_id_watermark(), Some(id1));
+
+        // Clearing remaining unpinned rows resets watermark to None.
+        assert_eq!(reopened.clear().unwrap(), 1);
+        assert_eq!(reopened.max_id_watermark(), None);
     }
 }
