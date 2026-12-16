@@ -1580,7 +1580,7 @@ mod tests {
             expanded_h,
             STACKED_LEFT_HEIGHT + STACKED_AB_BAR_EXTRA_HEIGHT
         );
-        assert!(STACKED_CONTEXT_CHECKLIST_MIN_H >= 140.0);
+        const { assert!(STACKED_CONTEXT_CHECKLIST_MIN_H >= 140.0) };
 
         let mut tracker = StackedScrollTracker::default();
         let max_y = 620.0;
