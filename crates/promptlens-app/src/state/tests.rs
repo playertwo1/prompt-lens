@@ -2407,6 +2407,69 @@ fn apply_block_retains_excluded_entries_for_reenabling() {
 }
 
 #[test]
+fn apply_block_stores_omitted_context_and_clears_when_no_project_or_level_off() {
+    use promptlens_core::context::{OmissionReason, OmittedItem};
+
+    let omitted = vec![
+        OmittedItem {
+            id: "file:docs/arch.md".into(),
+            kind: "file".into(),
+            label: "docs/arch.md".into(),
+            chars: 4_200,
+            reason: OmissionReason::BudgetExhausted,
+        },
+        OmittedItem {
+            id: "tree".into(),
+            kind: "tree".into(),
+            label: "Project tree".into(),
+            chars: 1_800,
+            reason: OmissionReason::InsufficientRemainingRoom,
+        },
+    ];
+    let block = ContextBlock {
+        omitted: omitted.clone(),
+        level: Some(Level::Standard),
+        ..Default::default()
+    };
+
+    let mut state = AppState::new();
+    // Without an active project, omitted_context stays empty.
+    state.apply_block(&block);
+    assert!(state.omitted_context.is_empty());
+    assert_eq!(state.omitted_context_chars(), 0);
+
+    // With an active project and active level, omitted_context is populated.
+    state.project = Some(Project {
+        key: "prompt-lens".into(),
+        path: "C:\\dev\\prompt-lens".into(),
+        name: "prompt-lens".into(),
+        pinned: false,
+        last_used_ms: 0,
+    });
+    state.level = Level::Standard;
+    state.apply_block(&block);
+    assert_eq!(state.omitted_context, omitted);
+    assert_eq!(state.omitted_context_chars(), 6_000);
+
+    // Switching level to Off clears omitted_context on apply_block.
+    state.level = Level::Off;
+    state.apply_block(&block);
+    assert!(state.omitted_context.is_empty());
+
+    // Restoring level and receiving a Level::Off block also clears omitted_context.
+    state.level = Level::Standard;
+    state.apply_block(&block);
+    assert_eq!(state.omitted_context.len(), 2);
+    let off_block = ContextBlock {
+        omitted,
+        level: Some(Level::Off),
+        ..Default::default()
+    };
+    state.apply_block(&off_block);
+    assert!(state.omitted_context.is_empty());
+}
+
+#[test]
 fn apply_block_retains_redacted_content_and_packed_preview_matches_sent_xml() {
     use promptlens_core::context::secrets::RedactionEntry;
     use promptlens_core::context::{Item, format_project_context};

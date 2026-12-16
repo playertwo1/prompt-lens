@@ -52,7 +52,8 @@ use promptlens_core::attachments::{
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
-    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, Request,
+    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level,
+    OmittedItem, Request,
 };
 use promptlens_core::eval_structure::{StructureEvalReport, compare_structures};
 use promptlens_core::fallback::{
@@ -293,6 +294,7 @@ pub struct AppState {
     pub quick: QuickSel,
     pub attachments: Vec<SavedAttachment>,
     pub context: Vec<CtxEntry>,
+    pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
@@ -574,6 +576,7 @@ impl AppState {
             quick: QuickSel::Auto,
             attachments: Vec::new(),
             context: Vec::new(),
+            omitted_context: Vec::new(),
             excluded: HashSet::new(),
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
