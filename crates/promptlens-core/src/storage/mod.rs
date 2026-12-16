@@ -611,6 +611,12 @@ impl Storage {
         self.dir.join("history.sqlite")
     }
 
+    /// Retorna o histórico já aberto em cache, sem abrir o SQLite na thread chamadora.
+    pub fn cached_history(&self) -> Option<Arc<history::History>> {
+        let slot = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().map(Arc::clone)
+    }
+
     /// Abre (ou reutiliza) o histórico em SQLite (cria o esquema na primeira vez).
     pub fn history(&self) -> Result<Arc<history::History>> {
         let mut slot = self.history.lock().unwrap_or_else(|e| e.into_inner());
@@ -1397,17 +1403,21 @@ mod tests {
     #[test]
     fn storage_history_caches_handle_and_retries_after_error() {
         let (_d, s) = store();
+        assert!(s.cached_history().is_none());
         // Blocking history.sqlite with a directory causes open() to fail; cache must remain None
         std::fs::create_dir_all(s.history_path()).unwrap();
         assert!(s.history().is_err());
+        assert!(s.cached_history().is_none());
         std::fs::remove_dir(s.history_path()).unwrap();
 
         let h1 = s.history().unwrap();
         let h2 = s.history().unwrap();
+        let cached = s.cached_history().expect("cached history after open");
         assert!(
             Arc::ptr_eq(&h1, &h2),
             "Storage::history deve reutilizar a mesma conexão"
         );
+        assert!(Arc::ptr_eq(&h1, &cached));
     }
 
     #[test]

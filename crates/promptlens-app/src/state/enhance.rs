@@ -795,7 +795,9 @@ impl AppState {
         if !self.prefs.save_history || out.bypassed {
             return;
         }
-        self.flush_pending_history_clear_and_sync(cx);
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
+        }
         let entry = NewEntry {
             project: self.project_key(),
             model: out.model.clone().unwrap_or_default(),
@@ -808,10 +810,16 @@ impl AppState {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        let wait_clear = self.inflight_history_clear.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { backend.storage.history().and_then(|h| h.add(&entry)) })
+                .spawn(async move {
+                    if let Some(barrier) = wait_clear {
+                        let _ = barrier.wait();
+                    }
+                    backend.storage.history().and_then(|h| h.add(&entry))
+                })
                 .await;
             let added = result.is_ok();
             let updated = this.update(cx, |state, cx| match result {
