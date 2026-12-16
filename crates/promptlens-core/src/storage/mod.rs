@@ -195,17 +195,16 @@ fn create_unique_tmp_file(path: &Path) -> std::io::Result<(PathBuf, std::fs::Fil
     }
 }
 
-/// Grava JSON de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
+/// Grava texto de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
 /// diretórios pai quando necessário e serializando gravações concorrentes no mesmo caminho.
 /// Quando `secret_guard` é `Some(target)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
-pub fn write_json_atomic<T: Serialize>(
+pub fn write_text_atomic(
     path: &Path,
-    value: &T,
+    text: &str,
     secret_guard: Option<SecretGuardTarget>,
 ) -> Result<()> {
-    let text = serde_json::to_string_pretty(value)?;
     if let Some(target) = secret_guard
-        && contains_secret(&text)
+        && contains_secret(text)
     {
         return Err(StorageError::SecretDetected(target));
     }
@@ -231,6 +230,18 @@ pub fn write_json_atomic<T: Serialize>(
         return Err(err.into());
     }
     Ok(())
+}
+
+/// Grava JSON de forma atômica (arquivo temporário único + `sync_all` + `rename`), criando
+/// diretórios pai quando necessário e serializando gravações concorrentes no mesmo caminho.
+/// Quando `secret_guard` é `Some(target)`, recusa gravar conteúdo com cara de segredo antes de tocar o disco.
+pub fn write_json_atomic<T: Serialize>(
+    path: &Path,
+    value: &T,
+    secret_guard: Option<SecretGuardTarget>,
+) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    write_text_atomic(path, &text, secret_guard)
 }
 
 /// Copia um arquivo corrompido para `<arquivo>.<timestamp>.corrupt.bak` antes de cair nos padrões.
@@ -551,7 +562,6 @@ pub fn clear_session_draft(dir: &Path) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-
 // ---------------------------------------------------------------------------
 // Storage
 // ---------------------------------------------------------------------------
@@ -824,12 +834,41 @@ impl Storage {
 
     // --- filtros de contexto por projeto ---------------------------------------------------
 
-    pub fn all_project_filters(&self) -> Result<BTreeMap<String, ProjectFilters>> {
+    fn project_filters_unlocked(&self) -> Result<BTreeMap<String, ProjectFilters>> {
         Ok(self
             .load_json::<ProjectFiltersFile>("project_filters.json")?
             .filters)
     }
 
+    fn save_project_filters_unlocked(
+        &self,
+        filters: BTreeMap<String, ProjectFilters>,
+    ) -> Result<()> {
+        let mut clean_map = BTreeMap::new();
+        for (key, value) in filters {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let clean = sanitize_project_filters(value);
+            if !clean.is_default() {
+                clean_map.insert(trimmed.to_string(), clean);
+            }
+        }
+        self.save_json(
+            "project_filters.json",
+            &ProjectFiltersFile { filters: clean_map },
+            None,
+        )
+    }
+
+    pub fn all_project_filters(&self) -> Result<BTreeMap<String, ProjectFilters>> {
+        self.project_filters_unlocked()
+    }
+
+    pub fn project_filters_by_key(&self, key: &str) -> Result<ProjectFilters> {
+        Ok(self.all_project_filters()?.remove(key).unwrap_or_default())
+    }
     pub fn save_project_filters_by_key(&self, key: &str, filters: ProjectFilters) -> Result<()> {
         let _guard = self.lock_json();
         let clean = sanitize_project_filters(filters);
@@ -852,7 +891,6 @@ impl Storage {
         let _guard = self.lock_json();
         self.save_json("telemetry.json", t, None)
     }
-
     pub fn merge_telemetry(&self, delta: &Telemetry) -> Result<Telemetry> {
         let _guard = self.lock_json();
         let mut current: Telemetry = self.load_json("telemetry.json")?;
@@ -1563,6 +1601,36 @@ mod tests {
     }
 
     #[test]
+    fn merge_telemetry_combines_with_disk_and_skips_empty_delta() {
+        let (_d, s) = store();
+        let empty = s.merge_telemetry(&Telemetry::default()).unwrap();
+        assert!(empty.profiles.is_empty());
+        assert!(!s.dir().join("telemetry.json").exists());
+
+        let mut d1 = Telemetry::default();
+        d1.record("openai", 120, None);
+        let merged1 = s.merge_telemetry(&d1).unwrap();
+        assert_eq!(merged1.stats("openai").unwrap().runs, 1);
+        assert_eq!(merged1.stats("openai").unwrap().total_ms, 120);
+
+        let mut d2 = Telemetry::default();
+        d2.record("openai", 80, Some(crate::fallback::ErrorClass::ServerError));
+        d2.record("groq", 45, None);
+        let merged2 = s.merge_telemetry(&d2).unwrap();
+        let openai = merged2.stats("openai").unwrap();
+        assert_eq!(openai.runs, 2);
+        assert_eq!(openai.failures, 1);
+        assert_eq!(openai.total_ms, 200);
+        assert_eq!(openai.last_ms, 80);
+        assert_eq!(
+            openai.last_error,
+            Some(crate::fallback::ErrorClass::ServerError)
+        );
+        assert_eq!(merged2.stats("groq").unwrap().runs, 1);
+        assert_eq!(s.telemetry().unwrap(), merged2);
+    }
+
+    #[test]
     fn session_draft_round_trips_clears_and_blocks_secrets() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load_session_draft(dir.path()).unwrap(), None);
@@ -1603,35 +1671,5 @@ mod tests {
 
         // Explicit clear on missing file is a no-op.
         clear_session_draft(dir.path()).unwrap();
-    }
-
-    #[test]
-    fn merge_telemetry_combines_with_disk_and_skips_empty_delta() {
-        let (_d, s) = store();
-        let empty = s.merge_telemetry(&Telemetry::default()).unwrap();
-        assert!(empty.profiles.is_empty());
-        assert!(!s.dir().join("telemetry.json").exists());
-
-        let mut d1 = Telemetry::default();
-        d1.record("openai", 120, None);
-        let merged1 = s.merge_telemetry(&d1).unwrap();
-        assert_eq!(merged1.stats("openai").unwrap().runs, 1);
-        assert_eq!(merged1.stats("openai").unwrap().total_ms, 120);
-
-        let mut d2 = Telemetry::default();
-        d2.record("openai", 80, Some(crate::fallback::ErrorClass::ServerError));
-        d2.record("groq", 45, None);
-        let merged2 = s.merge_telemetry(&d2).unwrap();
-        let openai = merged2.stats("openai").unwrap();
-        assert_eq!(openai.runs, 2);
-        assert_eq!(openai.failures, 1);
-        assert_eq!(openai.total_ms, 200);
-        assert_eq!(openai.last_ms, 80);
-        assert_eq!(
-            openai.last_error,
-            Some(crate::fallback::ErrorClass::ServerError)
-        );
-        assert_eq!(merged2.stats("groq").unwrap().runs, 1);
-        assert_eq!(s.telemetry().unwrap(), merged2);
     }
 }

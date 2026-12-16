@@ -30,7 +30,7 @@ pub enum FloatingFooterState {
 pub fn resolve_footer_state(phase: &Phase, has_visible_result: bool) -> FloatingFooterState {
     if phase.busy() {
         FloatingFooterState::Busy
-    } else if matches!(phase, Phase::Failed(_)) {
+    } else if matches!(phase, Phase::Failed { .. }) {
         FloatingFooterState::Failed
     } else if has_visible_result {
         FloatingFooterState::Result
@@ -187,7 +187,18 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 })
                 .children(slots)
                 .child(match &s.phase {
-                    Phase::Failed(message) => failure_view(this, ui, message, cx),
+                    Phase::Failed {
+                        message,
+                        primary_class,
+                        failed_profile_id,
+                    } => failure_view(
+                        this,
+                        ui,
+                        message,
+                        *primary_class,
+                        failed_profile_id.as_deref(),
+                        cx,
+                    ),
                     _ if unconfigured => setup_card(this, ui, s, "floating", cx),
                     _ => context_strip(this, ui, s, cx, 8).into_any_element(),
                 }),
@@ -208,7 +219,7 @@ fn result_body(
         truncation_banner(this, ui, s, cx),
         dropped_attachments_banner(this, ui, s, cx),
         secrets_banner(this, ui, s, cx),
-        fallback_log(ui, s),
+        fallback_log(this, ui, s, cx),
     ]
     .into_iter()
     .flatten()
@@ -301,6 +312,12 @@ fn footer_input(
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let enter_label = if unconfigured {
+        ui.l.t("ui.setup_configure")
+    } else {
+        ui.l.t("ui.improve")
+    };
     div()
         .flex()
         .flex_none()
@@ -318,8 +335,10 @@ fn footer_input(
                 .items_center()
                 .gap(px(16.))
                 .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
-                .child(shortcut_hint(ui, "Enter", ui.l.t("ui.improve")))
-                .child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back"))),
+                .child(shortcut_hint(ui, "Enter", enter_label))
+                .when(!unconfigured, |d| {
+                    d.child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back")))
+                }),
         )
 }
 
@@ -452,11 +471,11 @@ mod tests {
             FloatingFooterState::Result
         );
         assert_eq!(
-            resolve_footer_state(&Phase::Failed("HTTP 429".into()), false),
+            resolve_footer_state(&Phase::failed("HTTP 429"), false),
             FloatingFooterState::Failed
         );
         assert_eq!(
-            resolve_footer_state(&Phase::Failed("HTTP 429".into()), true),
+            resolve_footer_state(&Phase::failed("HTTP 429"), true),
             FloatingFooterState::Failed
         );
     }

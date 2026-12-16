@@ -215,6 +215,7 @@ mod tests {
             "error.cli_failed",
             "error.cli_not_found",
             "error.cli_unsafe_arg",
+            "error.cli_unclosed_quote",
             "note.command_only",
             "note.project_files_off",
             "note.no_project",

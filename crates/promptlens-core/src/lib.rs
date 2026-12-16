@@ -15,6 +15,7 @@ pub mod attachments;
 pub mod cli_runner;
 pub mod context;
 pub mod error;
+pub mod eval_structure;
 pub mod fallback;
 pub mod i18n;
 pub mod pipeline;

@@ -14,10 +14,11 @@ use promptlens_core::fallback::{
 };
 use promptlens_core::pipeline::{Attachments, EnhanceError, EnhanceOutput, run_enhance};
 use promptlens_core::presets::{
-    EnvKeyFallback, Profile, ProviderKind, candidates, effective_model, env_profiles, resolve_key,
+    EnvKeyFallback, Profile, ProviderKind, candidates, effective_base_url, effective_model,
+    env_profiles, resolve_key,
 };
-use promptlens_core::prompts::{EnhanceParams, Style, build_enhance_input};
-use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models};
+use promptlens_core::prompts::{EnhanceInput, EnhanceParams, Style, build_enhance_input};
+use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models, is_local_url};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
@@ -30,6 +31,7 @@ pub struct RunJob {
     pub prompt: String,
     pub prior_result: Option<String>,
     pub refinement: Option<String>,
+    pub continuation: bool,
     pub context: ContextBlock,
     pub style: Style,
     pub structure: Option<Structure>,
@@ -233,6 +235,33 @@ struct PreparedInputs {
     total_secrets: usize,
 }
 
+impl PreparedInputs {
+    fn record_redacted_attachment(
+        &mut self,
+        attachment: &SavedAttachment,
+        result: Result<RedactedAttachment, AttachmentError>,
+    ) {
+        match result {
+            Ok(item) => {
+                if item.report.count > 0 {
+                    self.total_secrets += item.report.count;
+                    self.redactions.push(RedactionGroup {
+                        source: RedactionSource::Attachment(attachment.name.clone()),
+                        entries: item.report.entries.clone(),
+                    });
+                }
+                self.other_files
+                    .push(item.path.to_string_lossy().into_owned());
+                self.redacted_files.push(item);
+            }
+            Err(err) => {
+                self.dropped_attachments
+                    .push(DroppedAttachment::from_attachment(attachment, &err));
+            }
+        }
+    }
+}
+
 struct OwnedTextInputs {
     prompt: String,
     prior_result: Option<String>,
@@ -390,6 +419,19 @@ async fn cleanup_redacted_files(redacted_files: Vec<RedactedAttachment>) {
     }
 }
 
+async fn cancel_prepared_inputs(
+    mut prepared: PreparedInputs,
+    in_flight: Option<RedactedAttachment>,
+) -> PrepareOutcome {
+    if let Some(guard) = in_flight.and_then(RedactedAttachment::into_guard) {
+        guard.remove_async().await;
+    }
+    let created = std::mem::take(&mut prepared.redacted_files);
+    prepared.other_files.clear();
+    cleanup_redacted_files(created).await;
+    PrepareOutcome::Cancelled(prepared)
+}
+
 #[cfg(test)]
 fn prepare_inputs_with_refinement(
     inputs: OwnedTextInputs,
@@ -403,26 +445,7 @@ fn prepare_inputs_with_refinement(
     let mut prepared = prepare_text_inputs(&inputs);
     for a in attachments.iter().filter(|a| !a.is_image()) {
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
-        match RedactedAttachment::prepare(a) {
-            Ok(item) => {
-                if item.report.count > 0 {
-                    prepared.total_secrets += item.report.count;
-                    prepared.redactions.push(RedactionGroup {
-                        source: RedactionSource::Attachment(a.name.clone()),
-                        entries: item.report.entries.clone(),
-                    });
-                }
-                prepared
-                    .other_files
-                    .push(item.path.to_string_lossy().into_owned());
-                prepared.redacted_files.push(item);
-            }
-            Err(err) => {
-                prepared
-                    .dropped_attachments
-                    .push(DroppedAttachment::from_attachment(a, &err));
-            }
-        }
+        prepared.record_redacted_attachment(a, RedactedAttachment::prepare(a));
     }
     prepared
 }
@@ -504,48 +527,19 @@ async fn prepare_job_inputs_async(
 
     for a in attachments.iter().filter(|a| !a.is_image()) {
         if cancel.is_cancelled() {
-            let created = std::mem::take(&mut prepared.redacted_files);
-            prepared.other_files.clear();
-            cleanup_redacted_files(created).await;
-            return PrepareOutcome::Cancelled(prepared);
+            return cancel_prepared_inputs(prepared, None).await;
         }
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
         match RedactedAttachment::prepare_async(a).await {
-            Ok(item) => {
-                if cancel.is_cancelled() {
-                    if let Some(guard) = item.into_guard() {
-                        guard.remove_async().await;
-                    }
-                    let created = std::mem::take(&mut prepared.redacted_files);
-                    prepared.other_files.clear();
-                    cleanup_redacted_files(created).await;
-                    return PrepareOutcome::Cancelled(prepared);
-                }
-                if item.report.count > 0 {
-                    prepared.total_secrets += item.report.count;
-                    prepared.redactions.push(RedactionGroup {
-                        source: RedactionSource::Attachment(a.name.clone()),
-                        entries: item.report.entries.clone(),
-                    });
-                }
-                prepared
-                    .other_files
-                    .push(item.path.to_string_lossy().into_owned());
-                prepared.redacted_files.push(item);
+            Ok(item) if cancel.is_cancelled() => {
+                return cancel_prepared_inputs(prepared, Some(item)).await;
             }
-            Err(err) => {
-                prepared
-                    .dropped_attachments
-                    .push(DroppedAttachment::from_attachment(a, &err));
-            }
+            result => prepared.record_redacted_attachment(a, result),
         }
     }
 
     if cancel.is_cancelled() {
-        let created = std::mem::take(&mut prepared.redacted_files);
-        prepared.other_files.clear();
-        cleanup_redacted_files(created).await;
-        return PrepareOutcome::Cancelled(prepared);
+        return cancel_prepared_inputs(prepared, None).await;
     }
 
     PrepareOutcome::Ready(prepared)
@@ -855,6 +849,7 @@ pub async fn run_job(
     params.other_files = &prepared.other_files;
     params.prior_result = prepared.prior_result.as_deref();
     params.refinement = prepared.refinement.as_deref();
+    params.continuation = job.continuation;
     let input = build_enhance_input(&params);
 
     let (result, updated_telemetry) =
@@ -899,23 +894,308 @@ pub async fn run_job(
     finish_outcome(result, labels, prepared, updated_telemetry).await
 }
 
+/// Resultado de `test_connection`: latência, catálogo de modelos e flag quando o catálogo online
+/// foi ignorado por `prefs.online_models == false` em um provedor remoto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestResult {
+    pub ms: u64,
+    pub models: Vec<ModelInfo>,
+    pub online_models_skipped: bool,
+}
+
+/// Trabalho compartilhado para comparação A/B: coleta/mascara entradas uma única vez antes de
+/// disparar Modelo A e Modelo B em paralelo.
+pub struct AbRunJob {
+    pub backend: Arc<Backend>,
+    pub prompt: String,
+    pub context: ContextBlock,
+    pub style: Style,
+    pub structure: Option<Structure>,
+    pub agent: Option<String>,
+    pub output_language: String,
+    pub custom_instructions: String,
+    pub rules: Vec<String>,
+    pub attachments: Vec<SavedAttachment>,
+    pub mask_secrets: bool,
+    pub profiles: Vec<Profile>,
+    pub clis: Vec<DetectedCli>,
+    pub model_a: String,
+    pub model_b: String,
+    pub fallback_on: FallbackOn,
+    pub timeout_s: u64,
+    pub allow_env: bool,
+}
+
+/// Entradas preparadas uma única vez para os dois slots A/B.
+pub struct PreparedAbJob {
+    pub backend: Arc<Backend>,
+    pub input: EnhanceInput,
+    pub attached: Attachments,
+    pub chain_a: Vec<ChainProfile>,
+    pub chain_b: Vec<ChainProfile>,
+    pub labels: HashMap<String, String>,
+    pub prompt_secrets: usize,
+    pub sent_prompt: String,
+    pub redactions: Vec<RedactionGroup>,
+    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
+    pub timeout_s: u64,
+    pub fallback_on: FallbackOn,
+}
+
+/// Prepara contexto, mascaramento de segredos, anexos e credenciais uma única vez para A/B.
+pub async fn prepare_ab_job(
+    job: AbRunJob,
+    cancel: CancellationToken,
+) -> Result<PreparedAbJob, Box<RunOutcome>> {
+    let runtime = promptlens_core::runtime::shared();
+    let env = EnvKeyFallback::new(job.allow_env);
+    let mut profiles = job.profiles;
+    if profiles.is_empty() {
+        profiles = profiles_from_clis(&job.clis);
+    }
+    if profiles.is_empty() {
+        profiles = env_profiles(0, job.allow_env, |v| env.get(v));
+    }
+    let labels: HashMap<String, String> = profiles
+        .iter()
+        .map(|p| (p.id.clone(), p.label.clone()))
+        .collect();
+
+    let text_inputs = OwnedTextInputs {
+        prompt: job.prompt,
+        prior_result: None,
+        refinement: None,
+        rules: job.rules,
+        structure: job.structure,
+        custom_instructions: job.custom_instructions,
+    };
+    let attachments_for_inputs = job.attachments.clone();
+    let mask_secrets = job.mask_secrets;
+    let cancel_for_inputs = cancel.clone();
+    let prepared_task = runtime.spawn(async move {
+        prepare_job_inputs_async(
+            text_inputs,
+            &attachments_for_inputs,
+            mask_secrets,
+            &cancel_for_inputs,
+        )
+        .await
+    });
+
+    let model_a = job.model_a;
+    let model_b = job.model_b;
+    let backend_for_keys = job.backend.clone();
+    let allow_env = job.allow_env;
+    let cancel_for_keys = cancel.clone();
+    let keys_task = runtime.spawn_blocking(move || {
+        let env = EnvKeyFallback::new(allow_env);
+        let build_single = |target_id: &str| {
+            let selected = candidates(&profiles, Some(target_id), false);
+            let mut chain = Vec::with_capacity(selected.len());
+            for profile in selected {
+                if cancel_for_keys.is_cancelled() {
+                    break;
+                }
+                let key = resolve_key(
+                    &profile,
+                    |k| backend_for_keys.secrets.get(k).ok().flatten(),
+                    |v| env.get(v),
+                    allow_env,
+                )
+                .key;
+                chain.push(ChainProfile { profile, key });
+            }
+            chain
+        };
+        (build_single(&model_a), build_single(&model_b))
+    });
+
+    let (chain_a, chain_b) = keys_task.await.unwrap_or_default();
+    if cancel.is_cancelled() {
+        let prepared = match prepared_task.await {
+            Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
+            Err(_) => PreparedInputs::default(),
+        };
+        return Err(Box::new(cancelled_outcome(labels, prepared).await));
+    }
+
+    let wants_data = chain_a
+        .iter()
+        .chain(chain_b.iter())
+        .any(|c| image_support(&c.profile) == ImageSupport::Data);
+    let wants_files = chain_a
+        .iter()
+        .chain(chain_b.iter())
+        .any(|c| image_support(&c.profile) == ImageSupport::File);
+    let Some((attached, images, dropped_images)) =
+        prepare_images(&job.attachments, wants_data, wants_files, &cancel).await
+    else {
+        let prepared = match prepared_task.await {
+            Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
+            Err(_) => PreparedInputs::default(),
+        };
+        return Err(Box::new(cancelled_outcome(labels, prepared).await));
+    };
+
+    let mut prepared = match prepared_task.await {
+        Ok(PrepareOutcome::Ready(p)) => p,
+        Ok(PrepareOutcome::Cancelled(mut p)) => {
+            p.dropped_attachments.extend(dropped_images);
+            return Err(Box::new(cancelled_outcome(labels, p).await));
+        }
+        Err(_) => PreparedInputs::default(),
+    };
+    prepared.dropped_attachments.extend(dropped_images);
+
+    if cancel.is_cancelled() {
+        return Err(Box::new(cancelled_outcome(labels, prepared).await));
+    }
+
+    let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
+    params.style = job.style;
+    params.structure = prepared.structure.clone();
+    params.agent = job.agent.as_deref();
+    params.output_language = &job.output_language;
+    params.custom_instructions = &prepared.custom_instructions;
+    params.rules = prepared.rules.clone();
+    params.images = &images;
+    params.other_files = &prepared.other_files;
+    let input = build_enhance_input(&params);
+
+    let redacted_files = prepared
+        .redacted_files
+        .into_iter()
+        .filter_map(RedactedAttachment::into_guard)
+        .map(Arc::new)
+        .collect();
+
+    Ok(PreparedAbJob {
+        backend: job.backend,
+        input,
+        attached,
+        chain_a,
+        chain_b,
+        labels,
+        prompt_secrets: prepared.total_secrets,
+        sent_prompt: prepared.prompt,
+        redactions: prepared.redactions,
+        redacted_files,
+        dropped_attachments: prepared.dropped_attachments,
+        timeout_s: job.timeout_s,
+        fallback_on: job.fallback_on,
+    })
+}
+
+/// Executa um único slot (Modelo A ou Modelo B) usando o [`PreparedAbJob`] compartilhado.
+pub async fn run_ab_slot(
+    prepared: Arc<PreparedAbJob>,
+    use_slot_b: bool,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
+    let runtime = promptlens_core::runtime::shared();
+    let chain = if use_slot_b {
+        &prepared.chain_b
+    } else {
+        &prepared.chain_a
+    };
+    let (result, updated_telemetry) = if cancel.is_cancelled() {
+        (
+            Err(EnhanceError {
+                error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+                attempts: Vec::new(),
+            }),
+            None,
+        )
+    } else {
+        match prepared
+            .backend
+            .http_client()
+            .map(DefaultCompleter::with_client)
+        {
+            Ok(completer) => {
+                let telemetry = Mutex::new(Telemetry::default());
+                let opts = ChainOptions {
+                    timeout: Duration::from_secs(prepared.timeout_s.max(5)),
+                    total: None,
+                    fallback_on: prepared.fallback_on,
+                };
+                let result = run_enhance(
+                    &prepared.input,
+                    chain,
+                    &completer,
+                    &prepared.attached,
+                    &opts,
+                    &cancel,
+                    Some(&telemetry),
+                    stream.as_ref(),
+                )
+                .await;
+                let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
+                let backend_save = prepared.backend.clone();
+                let snapshot = match runtime
+                    .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
+                    .await
+                {
+                    Ok(Ok(merged)) => Some(merged),
+                    _ => None,
+                };
+                (result, snapshot)
+            }
+            Err(error) => (
+                Err(EnhanceError {
+                    error,
+                    attempts: Vec::new(),
+                }),
+                None,
+            ),
+        }
+    };
+
+    let redacted_files = if result.is_ok() {
+        prepared.redacted_files.clone()
+    } else {
+        Vec::new()
+    };
+
+    RunOutcome {
+        result,
+        labels: prepared.labels.clone(),
+        prompt_secrets: prepared.prompt_secrets,
+        sent_prompt: prepared.sent_prompt.clone(),
+        redactions: prepared.redactions.clone(),
+        redacted_files,
+        telemetry: updated_telemetry,
+        dropped_attachments: prepared.dropped_attachments.clone(),
+    }
+}
+
 /// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
-/// os modelos do provedor.
+/// os modelos do provedor quando `online_models` está ativo ou a URL é local (`is_local_url`).
 pub async fn test_connection(
     backend: Arc<Backend>,
     profile: Profile,
     key_override: Option<String>,
     allow_env: bool,
     allow_saved_secret: bool,
-) -> Result<(u64, Vec<ModelInfo>), LlmError> {
+    online_models: bool,
+    cancel: CancellationToken,
+) -> Result<ConnectionTestResult, LlmError> {
+    if cancel.is_cancelled() {
+        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+    }
     let started = Instant::now();
     if profile.provider == ProviderKind::Cli {
         let kind = CliKind::from_preset(&profile.preset)
             .ok_or_else(|| LlmError::new(ErrorCode::InvalidParams, "error.not_cli_profile"))?;
-        let executable = resolve_executable_async(kind, profile.command.clone())
-            .await
-            .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found"))?;
-        let cancel = CancellationToken::new();
+        let executable = promptlens_core::runtime::race_cancel(
+            &cancel,
+            resolve_executable_async(kind, profile.command.clone()),
+        )
+        .await
+        .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))?
+        .ok_or_else(|| LlmError::new(ErrorCode::ActionFailed, "error.cli_not_found"))?;
         probe_cli_auth(
             kind,
             executable,
@@ -924,31 +1204,44 @@ pub async fn test_connection(
             &cancel,
         )
         .await?;
-        return Ok((started.elapsed().as_millis() as u64, Vec::new()));
+        return Ok(ConnectionTestResult {
+            ms: started.elapsed().as_millis() as u64,
+            models: Vec::new(),
+            online_models_skipped: false,
+        });
+    }
+    let base_url = effective_base_url(&profile);
+    if !online_models && !is_local_url(&base_url) {
+        return Ok(ConnectionTestResult {
+            ms: started.elapsed().as_millis() as u64,
+            models: Vec::new(),
+            online_models_skipped: true,
+        });
     }
     let key = match key_override.filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k),
         None => {
             let backend_for_key = Arc::clone(&backend);
             let profile_for_key = profile.clone();
-            promptlens_core::runtime::shared()
-                .spawn_blocking(move || {
-                    let env = EnvKeyFallback::new(allow_env);
-                    resolve_key(
-                        &profile_for_key,
-                        |k| {
-                            if allow_saved_secret {
-                                backend_for_key.secrets.get(k).ok().flatten()
-                            } else {
-                                None
-                            }
-                        },
-                        |v| env.get(v),
-                        allow_env,
-                    )
-                    .key
-                })
+            let key_task = promptlens_core::runtime::shared().spawn_blocking(move || {
+                let env = EnvKeyFallback::new(allow_env);
+                resolve_key(
+                    &profile_for_key,
+                    |k| {
+                        if allow_saved_secret {
+                            backend_for_key.secrets.get(k).ok().flatten()
+                        } else {
+                            None
+                        }
+                    },
+                    |v| env.get(v),
+                    allow_env,
+                )
+                .key
+            });
+            promptlens_core::runtime::race_cancel(&cancel, key_task)
                 .await
+                .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))?
                 .map_err(|e| {
                     LlmError::new(ErrorCode::ActionFailed, "error.network")
                         .with_detail(e.to_string())
@@ -957,8 +1250,17 @@ pub async fn test_connection(
     };
     let cfg = ApiConfig::from_profile(&profile, key);
     let client = backend.http_client()?;
-    let models = fetch_models(&client, &cfg, Duration::from_secs(15)).await?;
-    Ok((started.elapsed().as_millis() as u64, models))
+    let models = promptlens_core::runtime::race_cancel(
+        &cancel,
+        fetch_models(&client, &cfg, Duration::from_secs(15)),
+    )
+    .await
+    .ok_or_else(|| LlmError::new(ErrorCode::Cancelled, "error.cancelled"))??;
+    Ok(ConnectionTestResult {
+        ms: started.elapsed().as_millis() as u64,
+        models,
+        online_models_skipped: false,
+    })
 }
 
 #[cfg(test)]
@@ -1463,6 +1765,7 @@ mod tests {
             prompt: format!("Improve {secret}"),
             prior_result: None,
             refinement: None,
+            continuation: false,
             context: ContextBlock::default(),
             style: Style::Balanced,
             structure: None,
@@ -1677,6 +1980,214 @@ mod tests {
     }
 
     #[test]
+    fn cancel_prepared_inputs_removes_created_and_in_flight_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-cancel-helper-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let created_src = dir.join("created.txt");
+        let in_flight_src = dir.join("in-flight.txt");
+        let created_body = format!(
+            "GITHUB_TOKEN={}\n",
+            concat!("ghp_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8")
+        );
+        let in_flight_body = format!(
+            "OPENAI_API_KEY={}\n",
+            concat!("sk-proj-", "1111222233334444555566667777")
+        );
+        std::fs::write(&created_src, &created_body).unwrap();
+        std::fs::write(&in_flight_src, &in_flight_body).unwrap();
+
+        let created_att = SavedAttachment {
+            path: created_src.clone(),
+            name: "created.txt".into(),
+            bytes: created_body.len() as u64,
+            kind: AttachmentKind::Text,
+        };
+        let in_flight_att = SavedAttachment {
+            path: in_flight_src.clone(),
+            name: "in-flight.txt".into(),
+            bytes: in_flight_body.len() as u64,
+            kind: AttachmentKind::Text,
+        };
+
+        let created_redacted = RedactedAttachment::prepare(&created_att).unwrap();
+        let created_temp = created_redacted.path.clone();
+        assert_ne!(created_temp, created_src);
+        assert!(created_temp.exists());
+
+        let in_flight_redacted = RedactedAttachment::prepare(&in_flight_att).unwrap();
+        let in_flight_temp = in_flight_redacted.path.clone();
+        assert_ne!(in_flight_temp, in_flight_src);
+        assert!(in_flight_temp.exists());
+
+        let mut prepared = PreparedInputs::default();
+        prepared.record_redacted_attachment(&created_att, Ok(created_redacted));
+        assert_eq!(prepared.other_files.len(), 1);
+        assert_eq!(prepared.redacted_files.len(), 1);
+
+        let rt = promptlens_core::runtime::shared();
+        match rt.block_on(cancel_prepared_inputs(prepared, Some(in_flight_redacted))) {
+            PrepareOutcome::Cancelled(cancelled) => {
+                assert!(cancelled.other_files.is_empty());
+                assert!(cancelled.redacted_files.is_empty());
+                assert_eq!(cancelled.total_secrets, 1);
+                assert_eq!(cancelled.redactions.len(), 1);
+            }
+            PrepareOutcome::Ready(_) => panic!("expected cancelled outcome"),
+        }
+        assert!(!created_temp.exists());
+        assert!(!in_flight_temp.exists());
+        assert!(created_src.exists());
+        assert!(in_flight_src.exists());
+
+        // Also verify cancelling with no in-flight attachment cleans up already-created files.
+        let created_only = RedactedAttachment::prepare(&created_att).unwrap();
+        let created_only_temp = created_only.path.clone();
+        assert!(created_only_temp.exists());
+
+        let mut prepared_only = PreparedInputs::default();
+        prepared_only.record_redacted_attachment(&created_att, Ok(created_only));
+        match rt.block_on(cancel_prepared_inputs(prepared_only, None)) {
+            PrepareOutcome::Cancelled(cancelled) => {
+                assert!(cancelled.other_files.is_empty());
+                assert!(cancelled.redacted_files.is_empty());
+            }
+            PrepareOutcome::Ready(_) => panic!("expected cancelled outcome"),
+        }
+        assert!(!created_only_temp.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_redacted_attachment_matches_between_sync_and_async_callers() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-record-helper-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret_token = concat!("ghp_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
+        let secret_path = dir.join("secret.txt");
+        let plain_path = dir.join("plain.txt");
+        let missing_path = dir.join("missing.txt");
+        let secret_body = format!("Auth with {secret_token}\n");
+        let plain_body = "no secrets here\n";
+        std::fs::write(&secret_path, &secret_body).unwrap();
+        std::fs::write(&plain_path, plain_body).unwrap();
+
+        let attachments = vec![
+            SavedAttachment {
+                path: secret_path.clone(),
+                name: "secret.txt".into(),
+                bytes: secret_body.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: plain_path.clone(),
+                name: "plain.txt".into(),
+                bytes: plain_body.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: missing_path,
+                name: "missing.txt".into(),
+                bytes: 0,
+                kind: AttachmentKind::Text,
+            },
+        ];
+
+        let sync_prepared = prepare_inputs_with_refinement(
+            OwnedTextInputs {
+                prompt: "Inspect attachments".into(),
+                prior_result: None,
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &attachments,
+            true,
+        );
+
+        let rt = promptlens_core::runtime::shared();
+        let cancel = CancellationToken::new();
+        let async_prepared = match rt.block_on(prepare_job_inputs_async(
+            OwnedTextInputs {
+                prompt: "Inspect attachments".into(),
+                prior_result: None,
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &attachments,
+            true,
+            &cancel,
+        )) {
+            PrepareOutcome::Ready(prepared) => prepared,
+            PrepareOutcome::Cancelled(_) => panic!("unexpected cancellation"),
+        };
+
+        assert_eq!(sync_prepared.total_secrets, 1);
+        assert_eq!(sync_prepared.total_secrets, async_prepared.total_secrets);
+        assert_eq!(sync_prepared.redactions, async_prepared.redactions);
+        assert_eq!(sync_prepared.redactions.len(), 1);
+        assert_eq!(
+            sync_prepared.redactions[0].source,
+            RedactionSource::Attachment("secret.txt".into())
+        );
+        assert_eq!(
+            sync_prepared.dropped_attachments,
+            async_prepared.dropped_attachments
+        );
+        assert_eq!(sync_prepared.dropped_attachments.len(), 1);
+        assert_eq!(sync_prepared.dropped_attachments[0].name, "missing.txt");
+        assert_eq!(
+            sync_prepared.dropped_attachments[0].reason,
+            DroppedAttachmentReason::NotFound
+        );
+
+        assert_eq!(sync_prepared.other_files.len(), 2);
+        assert_eq!(async_prepared.other_files.len(), 2);
+        assert_eq!(sync_prepared.redacted_files.len(), 2);
+        assert_eq!(async_prepared.redacted_files.len(), 2);
+
+        // First attachment was redacted to a distinct temp file; second kept its original path.
+        assert_ne!(
+            std::path::PathBuf::from(&sync_prepared.other_files[0]),
+            secret_path
+        );
+        assert_ne!(
+            std::path::PathBuf::from(&async_prepared.other_files[0]),
+            secret_path
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&sync_prepared.other_files[1]),
+            plain_path
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&async_prepared.other_files[1]),
+            plain_path
+        );
+
+        let sync_masked = std::fs::read_to_string(&sync_prepared.other_files[0]).unwrap();
+        let async_masked = std::fs::read_to_string(&async_prepared.other_files[0]).unwrap();
+        assert_eq!(sync_masked, async_masked);
+        assert!(sync_masked.contains("[REDACTED_GITHUB_TOKEN"));
+        assert!(!sync_masked.contains(secret_token));
+
+        rt.block_on(cleanup_redacted_files(sync_prepared.redacted_files));
+        rt.block_on(cleanup_redacted_files(async_prepared.redacted_files));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn prepare_inputs_masks_prior_result_and_refinement_secrets() {
         let prior_secret = concat!("sk-proj-", "1111222233334444555566667777");
         let refine_secret = concat!("ghp_", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
@@ -1733,5 +2244,214 @@ mod tests {
             Some(format!("Auth with {refine_secret}").as_str())
         );
         assert_eq!(unmasked.total_secrets, 0);
+    }
+
+    #[test]
+    fn prepare_inputs_continuation_attributes_partial_draft_secrets_to_prior_result() {
+        let partial_secret = concat!("sk-proj-", "9999888877776666555544443333");
+        let prepared = prepare_inputs_with_refinement(
+            OwnedTextInputs {
+                prompt: "/tdd fix login timeout".into(),
+                prior_result: Some(format!("/tdd ## Goal\nUse key {partial_secret}")),
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &[],
+            true,
+        );
+        let prior = prepared.prior_result.as_deref().unwrap();
+        assert!(prior.contains("[REDACTED_"));
+        assert!(!prior.contains(partial_secret));
+        assert_eq!(prepared.prompt, "/tdd fix login timeout");
+        assert_eq!(prepared.total_secrets, 1);
+        assert!(
+            prepared
+                .redactions
+                .iter()
+                .any(|g| g.source == RedactionSource::PriorResult)
+        );
+        assert!(
+            !prepared
+                .redactions
+                .iter()
+                .any(|g| g.source == RedactionSource::Prompt)
+        );
+    }
+
+    #[test]
+    fn test_connection_aborts_when_cancelled_before_or_during_fetch_models() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-test-cancel-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        // 1. Pre-cancelled token immediately returns ErrorCode::Cancelled for both API and CLI profiles.
+        let pre_cancel = CancellationToken::new();
+        pre_cancel.cancel();
+        let api_profile = Profile::from_preset("p-api", "anthropic");
+        let err = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                api_profile,
+                Some("test-key".into()),
+                false,
+                false,
+                true,
+                pre_cancel.clone(),
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert_eq!(err.message, "error.cancelled");
+
+        let cli_profile = Profile::from_preset("p-cli", "claude-code");
+        let cli_err = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                cli_profile,
+                None,
+                false,
+                false,
+                true,
+                pre_cancel,
+            ))
+            .unwrap_err();
+        assert_eq!(cli_err.code, ErrorCode::Cancelled);
+
+        // 2. Cancelling while fetch_models is stalled on a slow server aborts promptly.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let mut slow_profile = Profile::from_preset("p-slow", "custom");
+        slow_profile.base_url = format!("http://{addr}/v1");
+        slow_profile.model = "local-model".into();
+
+        let live_cancel = CancellationToken::new();
+        let cancel_trigger = live_cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            cancel_trigger.cancel();
+        });
+        let started = Instant::now();
+        let err = rt
+            .block_on(test_connection(
+                backend,
+                slow_profile,
+                None,
+                false,
+                false,
+                true,
+                live_cancel,
+            ))
+            .unwrap_err();
+        canceller.join().unwrap();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "test_connection took too long to abort on cancel: {:?}",
+            started.elapsed()
+        );
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_connection_skips_remote_fetch_when_online_models_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-online-gate-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        // Remote OpenAI profile with online_models = false skips fetch_models without network I/O.
+        let remote_profile = Profile::from_preset("p-remote", "openai");
+        let res = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                remote_profile,
+                Some("test-key".into()),
+                false,
+                false,
+                false,
+                CancellationToken::new(),
+            ))
+            .unwrap();
+        assert!(res.online_models_skipped);
+        assert!(res.models.is_empty());
+
+        // Custom remote HTTPS profile also skips fetch_models when online_models = false.
+        let mut custom_remote = Profile::from_preset("p-custom-remote", "custom");
+        custom_remote.base_url = "https://nonexistent.invalid/v1".into();
+        custom_remote.model = "custom-model".into();
+        let res = rt
+            .block_on(test_connection(
+                Arc::clone(&backend),
+                custom_remote,
+                Some("test-key".into()),
+                false,
+                false,
+                false,
+                CancellationToken::new(),
+            ))
+            .unwrap();
+        assert!(res.online_models_skipped);
+        assert!(res.models.is_empty());
+
+        // Local loopback URL still fetches models even when online_models = false, returning >8 models.
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let items: Vec<String> = (1..=12)
+                    .map(|i| format!(r#"{{"id":"model-{i:02}"}}"#))
+                    .collect();
+                let body = format!(r#"{{"data":[{}]}}"#, items.join(","));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let mut local_profile = Profile::from_preset("p-local", "custom");
+        local_profile.base_url = format!("http://{addr}/v1");
+        local_profile.model = "model-01".into();
+        let local_res = rt
+            .block_on(test_connection(
+                backend,
+                local_profile,
+                None,
+                false,
+                false,
+                false,
+                CancellationToken::new(),
+            ))
+            .unwrap();
+        server.join().unwrap();
+        assert!(!local_res.online_models_skipped);
+        assert_eq!(local_res.models.len(), 12);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

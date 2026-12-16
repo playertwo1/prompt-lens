@@ -1,0 +1,518 @@
+use super::*;
+use crate::i18n::{L, Lang};
+use crate::theme::{DARK, Fonts};
+use promptlens_core::cli_runner::{CliKind, DetectedCli};
+
+fn test_ui() -> Ui {
+    Ui {
+        p: &DARK,
+        fonts: Fonts {
+            ui: "Inter".into(),
+            mono: "JetBrains Mono".into(),
+        },
+        l: L(Lang::PtBr),
+    }
+}
+
+fn make_project(key: &str, name: &str, pinned: bool) -> Project {
+    Project {
+        key: key.into(),
+        path: format!("C:\\dev\\{name}"),
+        name: name.into(),
+        pinned,
+        last_used_ms: 0,
+    }
+}
+
+#[test]
+fn available_styles_hides_custom_until_instructions_exist() {
+    let mut s = AppState::new();
+    assert!(!available_styles(&s).contains(&Style::Custom));
+    s.settings.custom_instructions = "   \n  ".into();
+    assert!(!available_styles(&s).contains(&Style::Custom));
+    s.settings.custom_instructions = "Always reply in bullet points.".into();
+    assert!(available_styles(&s).contains(&Style::Custom));
+}
+
+#[test]
+fn projects_popover_focus_order_includes_filter_pinned_recent_pins_and_fallbacks() {
+    let ui = test_ui();
+    let mut s = AppState::new();
+    s.projects = vec![
+        make_project("rec-1", "thermobook", false),
+        make_project("pin-1", "prompt-lens", true),
+    ];
+
+    assert_eq!(
+        popover_focus_items(Pop::Projects, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::ProjectFilter,
+            PopoverFocusItem::Key("pop-proj:pin-1".into()),
+            PopoverFocusItem::Key("pop-pin:pin-1".into()),
+            PopoverFocusItem::Key("pop-proj:rec-1".into()),
+            PopoverFocusItem::Key("pop-pin:rec-1".into()),
+            PopoverFocusItem::Key("pop-proj-none".into()),
+            PopoverFocusItem::Key("pop-proj-add".into()),
+        ]
+    );
+
+    assert_eq!(
+        popover_focus_items(
+            Pop::Projects,
+            &ui,
+            &s,
+            PopoverFocusQueries {
+                project_filter: "no-such-project",
+                ..Default::default()
+            },
+        ),
+        vec![
+            PopoverFocusItem::ProjectFilter,
+            PopoverFocusItem::Key("pop-proj-none".into()),
+            PopoverFocusItem::Key("pop-proj-add".into()),
+        ]
+    );
+}
+
+#[test]
+fn pin_file_popover_focus_order_includes_search_unpin_chips_and_rows() {
+    let ui = test_ui();
+    let mut s = AppState::new();
+
+    assert_eq!(
+        popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+        vec![PopoverFocusItem::PinFileQuery]
+    );
+
+    s.project = Some(make_project("proj-1", "prompt-lens", false));
+    s.project_filters.insert(
+        "proj-1".into(),
+        promptlens_core::storage::ProjectFilters {
+            always_include: vec!["Cargo.toml".into(), "src/*.rs".into()],
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::PinFileQuery,
+            PopoverFocusItem::Key("pop-unpin:0".into()),
+            PopoverFocusItem::Key("pop-unpin:1".into()),
+        ]
+    );
+
+    s.project_files = vec!["Cargo.toml".into(), "src/main.rs".into()];
+
+    assert_eq!(
+        popover_focus_items(Pop::PinFile, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::PinFileQuery,
+            PopoverFocusItem::Key("pop-unpin:0".into()),
+            PopoverFocusItem::Key("pop-unpin:1".into()),
+            PopoverFocusItem::Key("pop-pin-file:0".into()),
+            PopoverFocusItem::Key("pop-pin-file:1".into()),
+        ]
+    );
+
+    assert_eq!(
+        popover_focus_items(
+            Pop::PinFile,
+            &ui,
+            &s,
+            PopoverFocusQueries {
+                pin_file_query: "custom/*.md",
+                ..Default::default()
+            },
+        ),
+        vec![
+            PopoverFocusItem::PinFileQuery,
+            PopoverFocusItem::Key("pop-unpin:0".into()),
+            PopoverFocusItem::Key("pop-unpin:1".into()),
+            PopoverFocusItem::Key("pop-pin-file:0".into()),
+        ]
+    );
+}
+
+#[test]
+fn other_popovers_focus_order_matches_visible_controls() {
+    let ui = test_ui();
+    let mut s = AppState::new();
+    s.clis = vec![
+        DetectedCli {
+            kind: CliKind::ClaudeCode,
+            binary: "claude".into(),
+            path: std::path::PathBuf::from("claude"),
+        },
+        DetectedCli {
+            kind: CliKind::Codex,
+            binary: "codex".into(),
+            path: std::path::PathBuf::from("codex"),
+        },
+    ];
+    s.history_projects = vec!["C:/dev/prompt-lens".into()];
+    s.history_models = vec!["claude-sonnet".into()];
+    s.history_styles = vec!["balanced".into()];
+
+    assert_eq!(
+        popover_focus_items(Pop::Level, &ui, &s, PopoverFocusQueries::default()),
+        (0..5)
+            .map(|i| PopoverFocusItem::Key(format!("pop-level:{i}")))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        popover_focus_items(Pop::Skills, &ui, &s, PopoverFocusQueries::default()),
+        (0..skill_entries(&ui, &s).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-skill:{i}")))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        popover_focus_items(Pop::Cli, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-cli:0".into()),
+            PopoverFocusItem::Key("pop-cli:1".into()),
+            PopoverFocusItem::Key("pop-cli-wt".into()),
+        ]
+    );
+    assert_eq!(
+        popover_focus_items(Pop::Model, &ui, &s, PopoverFocusQueries::default()),
+        s.profiles
+            .iter()
+            .map(|profile| PopoverFocusItem::Key(format!("pop-model:{}", profile.id)))
+            .chain(std::iter::once(PopoverFocusItem::Key(
+                "pop-model-configure".into(),
+            )))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        popover_focus_items(Pop::QuickPrompts, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::QuickSearch,
+            PopoverFocusItem::Key("qp-scope-all".into()),
+            PopoverFocusItem::Key("qp-scope-project".into()),
+            PopoverFocusItem::Key("qp-scope-global".into()),
+        ]
+    );
+    let quick_prompt = promptlens_core::quick::QuickPrompt::new("qp-1", "Review", "Check diff", 1);
+    let quick_match = [QuickPromptMatch {
+        prompt: &quick_prompt,
+        folder_name: None,
+        score: 120,
+    }];
+    assert_eq!(
+        popover_focus_items(
+            Pop::QuickPrompts,
+            &ui,
+            &s,
+            PopoverFocusQueries {
+                quick_matches: &quick_match,
+                ..Default::default()
+            },
+        ),
+        vec![
+            PopoverFocusItem::QuickSearch,
+            PopoverFocusItem::Key("qp-scope-all".into()),
+            PopoverFocusItem::Key("qp-scope-project".into()),
+            PopoverFocusItem::Key("qp-scope-global".into()),
+            PopoverFocusItem::Key("pop-quick:qp-1".into()),
+        ]
+    );
+    assert_eq!(
+        popover_focus_items(
+            Pop::Style,
+            &ui,
+            &s,
+            PopoverFocusQueries {
+                style_query: "zzz-no-match",
+                ..Default::default()
+            },
+        ),
+        Vec::<PopoverFocusItem>::new()
+    );
+    assert_eq!(
+        popover_focus_items(Pop::Output, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-menu:0".into()),
+            PopoverFocusItem::Key("pop-menu:1".into()),
+            PopoverFocusItem::Key("pop-menu:2".into()),
+        ]
+    );
+    assert_eq!(
+        popover_focus_items(Pop::Structure, &ui, &s, PopoverFocusQueries::default()),
+        (0..menu_items(&ui, &s, Pop::Structure).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        popover_focus_items(Pop::HistoryProject, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-menu:0".into()),
+            PopoverFocusItem::Key("pop-menu:1".into()),
+        ]
+    );
+    assert_eq!(
+        popover_focus_items(Pop::HistoryModel, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-menu:0".into()),
+            PopoverFocusItem::Key("pop-menu:1".into()),
+        ]
+    );
+    assert_eq!(
+        popover_focus_items(Pop::HistoryStyle, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-menu:0".into()),
+            PopoverFocusItem::Key("pop-menu:1".into()),
+        ]
+    );
+    for pop in [
+        Pop::AbModelA,
+        Pop::AbModelB,
+        Pop::CompareBase,
+        Pop::EvalStructureA,
+        Pop::EvalStructureB,
+    ] {
+        assert_eq!(
+            popover_focus_items(pop, &ui, &s, PopoverFocusQueries::default()),
+            (0..menu_items(&ui, &s, pop).len())
+                .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn projects_empty_search_state_only_triggers_for_non_empty_query_with_zero_matches() {
+    assert!(!show_projects_empty("", true));
+    assert!(!show_projects_empty("   ", true));
+    assert!(!show_projects_empty("prompt", false));
+    assert!(show_projects_empty("prompt", true));
+    assert!(show_projects_empty("  prompt  ", true));
+}
+
+#[test]
+fn dropped_banner_action_switches_or_configures_for_model_unsupported_image() {
+    use crate::engine::{DroppedAttachment, DroppedAttachmentReason};
+    use promptlens_core::presets::Profile;
+
+    let model_drop = vec![DroppedAttachment {
+        name: "screenshot.png".into(),
+        path: "C:/tmp/screenshot.png".into(),
+        reason: DroppedAttachmentReason::ModelUnsupportedImage,
+    }];
+    let ollama = Profile::from_preset("ollama-1", "ollama");
+    let openai = Profile::from_preset("openai-1", "openai");
+    let codex = Profile::from_preset("codex-1", "codex");
+
+    assert_eq!(
+        dropped_banner_action(&model_drop, std::slice::from_ref(&ollama)),
+        DroppedBannerAction::ConfigureModels
+    );
+    assert_eq!(
+        dropped_banner_action(&model_drop, &[ollama.clone(), openai]),
+        DroppedBannerAction::SwitchModel
+    );
+    assert_eq!(
+        dropped_banner_action(&model_drop, &[ollama, codex]),
+        DroppedBannerAction::SwitchModel
+    );
+
+    for reason in [
+        DroppedAttachmentReason::NotFound,
+        DroppedAttachmentReason::PermissionDenied,
+        DroppedAttachmentReason::Io("disk error".into()),
+        DroppedAttachmentReason::TooManyImages,
+    ] {
+        let dropped = vec![DroppedAttachment {
+            name: "file.txt".into(),
+            path: "C:/tmp/file.txt".into(),
+            reason,
+        }];
+        assert_eq!(
+            dropped_banner_action(&dropped, &[]),
+            DroppedBannerAction::Regenerate
+        );
+    }
+}
+
+#[test]
+fn model_popover_vision_badge_requires_active_image_attachment_and_vision_profile() {
+    use promptlens_core::attachments::{AttachmentKind, ImageType, SavedAttachment};
+    use promptlens_core::presets::Profile;
+    use std::path::PathBuf;
+
+    let openai = Profile::from_preset("openai-1", "openai");
+    let codex = Profile::from_preset("codex-1", "codex");
+    let ollama = Profile::from_preset("ollama-1", "ollama");
+
+    let mut s = AppState::new();
+    assert!(!profile_shows_vision_badge(&s, &openai));
+    assert!(!profile_shows_vision_badge(&s, &codex));
+    assert!(!profile_shows_vision_badge(&s, &ollama));
+
+    s.attachments.push(SavedAttachment {
+        path: PathBuf::from("notes.txt"),
+        name: "notes.txt".into(),
+        bytes: 12,
+        kind: AttachmentKind::Text,
+    });
+    assert!(!profile_shows_vision_badge(&s, &openai));
+
+    s.attachments.push(SavedAttachment {
+        path: PathBuf::from("screenshot.png"),
+        name: "screenshot.png".into(),
+        bytes: 128,
+        kind: AttachmentKind::Image(ImageType::Png),
+    });
+    assert!(profile_shows_vision_badge(&s, &openai));
+    assert!(profile_shows_vision_badge(&s, &codex));
+    assert!(!profile_shows_vision_badge(&s, &ollama));
+}
+
+#[test]
+fn pre_send_secrets_banner_data_omits_excluded_items_and_formats_placeholders() {
+    use crate::state::CtxEntry;
+    use promptlens_core::context::secrets::RedactionEntry;
+
+    let mut s = AppState::new();
+    assert_eq!(secrets_banner_data(&s), None);
+
+    s.context = vec![
+        CtxEntry {
+            id: "file:src/auth/config.rs".into(),
+            kind: "file".into(),
+            label: "src/auth/config.rs".into(),
+            note: None,
+            content: "pub const KEY: &str = \"[REDACTED_OPENAI_API_KEY]\";".into(),
+            chars: 50,
+            pinned: false,
+            masked: true,
+            secrets_masked: 2,
+            masked_secrets: vec![
+                RedactionEntry {
+                    label: "OPENAI_API_KEY".into(),
+                    placeholder: "[REDACTED_OPENAI_API_KEY]".into(),
+                    count: 1,
+                },
+                RedactionEntry {
+                    label: "GITHUB_TOKEN".into(),
+                    placeholder: "[REDACTED_GITHUB_TOKEN]".into(),
+                    count: 1,
+                },
+            ],
+        },
+        CtxEntry {
+            id: "file:.env.local".into(),
+            kind: "file".into(),
+            label: ".env.local".into(),
+            note: None,
+            content: "STRIPE_KEY=[REDACTED_STRIPE_KEY]".into(),
+            chars: 32,
+            pinned: false,
+            masked: true,
+            secrets_masked: 1,
+            masked_secrets: vec![RedactionEntry {
+                label: "STRIPE_KEY".into(),
+                placeholder: "[REDACTED_STRIPE_KEY]".into(),
+                count: 1,
+            }],
+        },
+    ];
+
+    // Excluir `.env.local` deve manter apenas `src/auth/config.rs` no pré-envio.
+    s.excluded.insert("file:.env.local".into());
+    let data = secrets_banner_data(&s).expect("pre-send secrets banner data");
+    assert!(data.pre_send);
+    assert_eq!(data.count, 2);
+    assert_eq!(data.redactions.len(), 1);
+
+    let formatted = format_redaction_groups(&data.redactions, Lang::PtBr);
+    assert_eq!(
+        formatted,
+        vec![(
+            "src/auth/config.rs".into(),
+            "OPENAI_API_KEY → [REDACTED_OPENAI_API_KEY] · GITHUB_TOKEN → [REDACTED_GITHUB_TOKEN]"
+                .into()
+        )]
+    );
+    assert!(!formatted[0].1.contains("STRIPE_KEY"));
+
+    // Excluir todos os itens com segredos desativa o banner pré-envio.
+    s.excluded.insert("file:src/auth/config.rs".into());
+    assert_eq!(secrets_banner_data(&s), None);
+}
+
+#[test]
+fn split_redaction_markers_highlights_typed_and_generic_placeholders() {
+    let line = r#"pub key = "[REDACTED_OPENAI_API_KEY]"; // fallback [redacted]"#;
+    let parts = split_redaction_markers(line);
+    assert_eq!(
+        parts,
+        vec![
+            (r#"pub key = ""#, false),
+            ("[REDACTED_OPENAI_API_KEY]", true),
+            (r#""; // fallback "#, false),
+            ("[redacted]", true),
+        ]
+    );
+    assert_eq!(
+        split_redaction_markers("let plain = [1, 2, 3];"),
+        vec![("let plain = [1, 2, 3];", false)]
+    );
+}
+
+#[test]
+fn recovery_actions_map_error_classes_consistently() {
+    let auth = recovery_actions_for_error(Some(ErrorClass::Auth), Some("prof-1"));
+    assert_eq!(
+        auth.iter()
+            .map(|a| (&a.kind, a.primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                &RecoveryActionKind::EditCredentials {
+                    failed_profile_id: Some("prof-1".to_string()),
+                },
+                true,
+            ),
+            (&RecoveryActionKind::Retry, false),
+            (&RecoveryActionKind::SwitchModel, false),
+        ]
+    );
+
+    let timeout = recovery_actions_for_error(Some(ErrorClass::Timeout), None);
+    assert_eq!(
+        timeout
+            .iter()
+            .map(|a| (&a.kind, a.primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (&RecoveryActionKind::IncreaseTimeout, true),
+            (&RecoveryActionKind::Retry, false),
+            (&RecoveryActionKind::SwitchModel, false),
+        ]
+    );
+
+    let limited = recovery_actions_for_error(Some(ErrorClass::RateLimited), None);
+    assert_eq!(
+        limited
+            .iter()
+            .map(|a| (&a.kind, a.primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (&RecoveryActionKind::SwitchModel, true),
+            (&RecoveryActionKind::Retry, false),
+        ]
+    );
+
+    let other = recovery_actions_for_error(None, None);
+    assert_eq!(
+        other
+            .iter()
+            .map(|a| (&a.kind, a.primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (&RecoveryActionKind::Retry, true),
+            (&RecoveryActionKind::SwitchModel, false),
+        ]
+    );
+}

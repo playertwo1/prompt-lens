@@ -10,9 +10,9 @@ use crate::app::{
     framed_input_state,
 };
 use crate::i18n::L;
-use crate::state::{AppState, Mode, Phase, Tab};
+use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::quick_preview_line;
+use crate::views::shared::{editor_action_buttons, quick_preview_line};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
@@ -22,10 +22,12 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
-    append_to_draft, run_quick, visible_folders, visible_prompts,
+    append_to_draft, replace_trigger_token, run_quick, sanitize_trigger, visible_folders,
+    visible_prompts,
 };
 use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
+use std::ops::Range;
 
 #[path = "quick_form.rs"]
 mod quick_form;
@@ -131,6 +133,7 @@ pub struct PendingForm {
     preview_vars: Variables,
     delivery_mode: DeliveryMode,
     append: bool,
+    trigger_replace: Option<Range<usize>>,
     fields: Vec<PendingField>,
     values: FormValues,
     missing_inputs: std::collections::BTreeSet<String>,
@@ -655,15 +658,26 @@ impl PromptLens {
             cx.notify();
             return;
         }
-        if let Some(form) = self.quick_form.take() {
-            self.run_quick_with_form_delivery(
-                &form.id,
+        let Some((id, append, values, trigger_replace)) = self.quick_form.as_ref().map(|form| {
+            (
+                form.id.clone(),
                 form.append,
-                &form.values,
-                force_composer,
-                window,
-                cx,
-            );
+                form.values.clone(),
+                form.trigger_replace.clone(),
+            )
+        }) else {
+            return;
+        };
+        if self.run_quick_with_form_delivery(
+            &id,
+            append,
+            &values,
+            force_composer,
+            trigger_replace,
+            window,
+            cx,
+        ) {
+            self.quick_form = None;
             self.reconcile_mini_collapse(window, cx);
             cx.notify();
         }
@@ -682,6 +696,29 @@ impl PromptLens {
         self.run_quick_with_form(id, append, &FormValues::new(), window, cx);
     }
 
+    /// Dispara um Quick Prompt a partir do autocomplete inline de gatilhos no composer,
+    /// substituindo apenas `replace_range` e mantendo o restante do rascunho intacto.
+    pub fn run_quick_inline_trigger(
+        &mut self,
+        id: &str,
+        replace_range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_form.is_some() {
+            return;
+        }
+        self.run_quick_with_form_delivery(
+            id,
+            false,
+            &FormValues::new(),
+            false,
+            Some(replace_range),
+            window,
+            cx,
+        );
+    }
+
     /// Continuação do fluxo de formulário: chamar apenas após o usuário confirmar os campos.
     /// Cancelar o formulário não chama este método e, portanto, não toca no rascunho.
     pub fn run_quick_with_form(
@@ -692,20 +729,25 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_quick_with_form_delivery(id, append, values, false, window, cx);
+        let _ = self.run_quick_with_form_delivery(id, append, values, false, None, window, cx);
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared quick prompt execution entry point for direct, form, and inline trigger delivery"
+    )]
     fn run_quick_with_form_delivery(
         &mut self,
         id: &str,
         append: bool,
         values: &FormValues,
         force_composer: bool,
+        trigger_replace: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(prompt) = self.st.read(cx).find_quick(id) else {
-            return;
+            return true;
         };
         // Trava de 2 cliques (D13): o 1º arma em vermelho, o 2º dispara.
         if values.is_empty()
@@ -714,7 +756,7 @@ impl PromptLens {
         {
             let msg = self.st.read(cx).l().t("ui.quick_confirm_hint").to_string();
             self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-            return;
+            return false;
         }
         if values.is_empty() {
             let fields = form_fields(&prompt.text);
@@ -740,6 +782,7 @@ impl PromptLens {
                     preview_vars,
                     delivery_mode: prompt.delivery_mode,
                     append: effective_append,
+                    trigger_replace,
                     fields: vec![],
                     values: FormValues::new(),
                     missing_inputs: std::collections::BTreeSet::new(),
@@ -845,6 +888,7 @@ impl PromptLens {
                     }
                 }
                 self.pop = None;
+                self.clear_inline_triggers();
                 match form.fields.first() {
                     Some(PendingField::Input { input, .. }) => {
                         input.update(cx, |input, cx| input.focus(window, cx));
@@ -859,7 +903,7 @@ impl PromptLens {
                 }
                 self.quick_form = Some(form);
                 cx.notify();
-                return;
+                return false;
             }
         }
         let (vars, append_mode) = {
@@ -879,29 +923,67 @@ impl PromptLens {
         if !values.is_empty() {
             run.text = resolve_form(&run.text, values);
         }
-        let (text, cursor_offset) = match plan_delivery(&self.composer_text(cx), run, append) {
-            Delivery::Paste(text) => {
-                let (clean, _) = extract_cursor(&text);
-                self.paste_text(clean, window, cx);
-                return;
+        let is_inline_replace = trigger_replace.is_some();
+        let (text, cursor_offset) = if let Some(range) = trigger_replace {
+            match run.mode {
+                DeliveryMode::Send => {
+                    let (stripped, _) = replace_trigger_token(&self.composer_text(cx), range, "");
+                    self.set_composer(&stripped, window, cx);
+                    self.inline_triggers.dismissed_draft = Some(stripped);
+                    self.clear_inline_triggers();
+                    let (clean, _) = extract_cursor(&run.text);
+                    self.paste_text(clean, window, cx);
+                    return true;
+                }
+                DeliveryMode::Insert => {
+                    replace_trigger_token(&self.composer_text(cx), range, &run.text)
+                }
             }
-            Delivery::Composer(text) => extract_cursor(&text),
+        } else {
+            match plan_delivery(&self.composer_text(cx), run, append) {
+                Delivery::Paste(text) => {
+                    let (clean, _) = extract_cursor(&text);
+                    self.paste_text(clean, window, cx);
+                    return true;
+                }
+                Delivery::Composer(text) => extract_cursor(&text),
+            }
         };
+        let has_visible_result = self.st.read(cx).has_visible_result();
+        if has_visible_result
+            && !self.confirm_discard_if_dirty(
+                self.is_draft_dirty(cx),
+                &format!("quick-discard-draft:{id}"),
+                "ui.confirm_discard_edit",
+                cx,
+            )
+        {
+            return false;
+        }
+        if has_visible_result {
+            self.editing_draft = false;
+            self.comparing = false;
+        }
         self.st.update(cx, |s, cx| {
             // O composer só aparece fora da tela de resultado.
             if s.has_visible_result() {
                 s.result = None;
                 s.phase = Phase::Idle;
+                s.compare_base = crate::state::CompareBase::Original;
             }
             cx.notify();
         });
         self.set_composer(&text, window, cx);
+        if is_inline_replace {
+            self.inline_triggers.dismissed_draft = Some(text);
+            self.clear_inline_triggers();
+        }
         if let Some(offset) = cursor_offset {
             self.inp.composer.update(cx, |input, cx| {
                 input.set_selections(vec![(offset..offset, false)], cx);
             });
         }
-        if append {
+        if append && !is_inline_replace {
             let msg = self.st.read(cx).l().t("ui.quick_appended").to_string();
             self.st.update(cx, |s, cx| s.notify_user(msg, cx));
         }
@@ -914,6 +996,7 @@ impl PromptLens {
         } else {
             self.focus_composer(window, cx);
         }
+        true
     }
 
     /// `Ctrl+1..8`: dispara o snippet do slot `n` (1–8). Slot vazio não faz nada.
@@ -942,32 +1025,30 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        let (title, text, edit) = match prompt {
+        let (title, trigger, text, edit) = match prompt {
             Some(p) => {
                 let project_only = !p.scope.is_global();
                 let send = p.delivery_mode == DeliveryMode::Send;
+                let trigger = p.trigger.clone().unwrap_or_default();
                 let initial = QuickEditSnapshot {
                     title: p.title.clone(),
+                    trigger: trigger.clone(),
                     text: p.text.clone(),
                     folder_id: p.folder_id.clone(),
                     slot: p.pin_slot,
@@ -979,6 +1060,7 @@ impl PromptLens {
                 };
                 (
                     p.title.clone(),
+                    trigger,
                     p.text.clone(),
                     QuickEdit {
                         id: Some(p.id.clone()),
@@ -990,6 +1072,7 @@ impl PromptLens {
                         confirm_2_clicks: p.confirm_2_clicks,
                         send,
                         error: None,
+                        trigger_error: None,
                         initial,
                     },
                 )
@@ -997,6 +1080,7 @@ impl PromptLens {
             None => {
                 let initial = QuickEditSnapshot {
                     title: String::new(),
+                    trigger: String::new(),
                     text: String::new(),
                     folder_id: folder_id.clone(),
                     slot: None,
@@ -1009,6 +1093,7 @@ impl PromptLens {
                 (
                     String::new(),
                     String::new(),
+                    String::new(),
                     QuickEdit {
                         id: None,
                         folder_id,
@@ -1019,6 +1104,7 @@ impl PromptLens {
                         confirm_2_clicks: false,
                         send: false,
                         error: None,
+                        trigger_error: None,
                         initial,
                     },
                 )
@@ -1030,6 +1116,9 @@ impl PromptLens {
             .quick_title
             .update(cx, |i, cx| i.set_value(title, window, cx));
         self.inp
+            .quick_trigger
+            .update(cx, |i, cx| i.set_value(trigger, window, cx));
+        self.inp
             .quick_text
             .update(cx, |i, cx| i.set_value(text, window, cx));
         self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));
@@ -1038,19 +1127,14 @@ impl PromptLens {
     }
 
     pub fn cancel_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-            return;
-        }
-        self.quick_edit = None;
-        self.refocus(window, cx);
-        cx.notify();
+        let dirty = self.is_quick_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
+            "discard-quick-edit",
+            |this| this.quick_edit = None,
+            window,
+            cx,
+        );
     }
 
     pub fn save_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1058,6 +1142,7 @@ impl PromptLens {
             return;
         }
         let title = self.inp.quick_title.read(cx).value().trim().to_string();
+        let raw_trigger = self.inp.quick_trigger.read(cx).value().trim().to_string();
         let text = self.inp.quick_text.read(cx).value().to_string();
         if text.trim().is_empty() {
             if let Some(edit) = &mut self.quick_edit {
@@ -1067,6 +1152,46 @@ impl PromptLens {
             cx.notify();
             return;
         }
+        let trigger = if raw_trigger.is_empty() {
+            None
+        } else {
+            let Some(clean_trigger) = sanitize_trigger(&raw_trigger) else {
+                if let Some(edit) = &mut self.quick_edit {
+                    edit.trigger_error = Some("ui.err_quick_trigger_whitespace");
+                }
+                self.inp
+                    .quick_trigger
+                    .update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            };
+            let (edit_id, scope) = {
+                let edit = self.quick_edit.as_ref().unwrap();
+                (
+                    edit.id.clone(),
+                    self.st.read(cx).quick_scope(edit.project_only),
+                )
+            };
+            let clean_lower = clean_trigger.to_lowercase();
+            let duplicate = self.st.read(cx).quick_lib.prompts.iter().any(|p| {
+                edit_id.as_deref() != Some(p.id.as_str())
+                    && p.scope == scope
+                    && p.trigger
+                        .as_deref()
+                        .is_some_and(|t| t.to_lowercase() == clean_lower)
+            });
+            if duplicate {
+                if let Some(edit) = &mut self.quick_edit {
+                    edit.trigger_error = Some("ui.err_quick_trigger_duplicate");
+                }
+                self.inp
+                    .quick_trigger
+                    .update(cx, |i, cx| i.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            Some(clean_trigger)
+        };
         let Some(edit) = self.quick_edit.take() else {
             return;
         };
@@ -1074,6 +1199,7 @@ impl PromptLens {
         let mut prompt = QuickPrompt::new(edit.id.unwrap_or_default(), title, text, 0);
         prompt.folder_id = edit.folder_id;
         prompt.pin_slot = edit.slot;
+        prompt.trigger = trigger;
         prompt.icon = edit.icon;
         prompt.color = edit.color;
         prompt.scope = scope;
@@ -1094,24 +1220,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_quick_edit_dirty(cx) && !self.confirm_click("discard-quick-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_quick_edit_dirty(cx),
+            "discard-quick-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        if !self.confirm_discard_if_dirty(
+            self.is_folder_edit_dirty(cx),
+            "discard-folder-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
             return;
         }
         let (name, edit) = match folder {
@@ -1168,19 +1290,14 @@ impl PromptLens {
     }
 
     pub fn cancel_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_folder_edit_dirty(cx) && !self.confirm_click("discard-folder-edit", cx) {
-            let msg = self
-                .st
-                .read(cx)
-                .l()
-                .t("ui.confirm_discard_edit")
-                .to_string();
-            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
-            return;
-        }
-        self.folder_edit = None;
-        self.refocus(window, cx);
-        cx.notify();
+        let dirty = self.is_folder_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
+            "discard-folder-edit",
+            |this| this.folder_edit = None,
+            window,
+            cx,
+        );
     }
 
     pub fn save_folder_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1224,6 +1341,27 @@ impl PromptLens {
 
     pub fn import_quick_snippets(&mut self, cx: &mut Context<Self>) {
         self.pick_single_file(cx, |s, path, cx| s.import_quick_snippets(path, cx));
+    }
+
+    pub fn export_quick_snippets(&mut self, format: QuickExportFormat, cx: &mut Context<Self>) {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let default_name = match format {
+            QuickExportFormat::Json => "promptlens-snippets.json",
+            QuickExportFormat::Yaml => "promptlens-snippets.yaml",
+        };
+        let rx = cx.prompt_for_new_path(&home, Some(default_name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.export_quick_snippets(path, format, cx));
+                });
+            }
+        })
+        .detach();
     }
 }
 
@@ -1382,7 +1520,8 @@ fn item_card(
         this.run_quick(&run_id, shift, window, cx)
     });
 
-    let has_badges = q.pin_slot.is_some()
+    let has_badges = q.trigger.is_some()
+        || q.pin_slot.is_some()
         || q.confirm_2_clicks
         || q.delivery_mode == DeliveryMode::Send
         || !q.scope.is_global();
@@ -1420,6 +1559,22 @@ fn item_card(
                     .flex_wrap()
                     .items_center()
                     .gap(px(4.))
+                    .when_some(q.trigger.as_ref(), |d, trig| {
+                        d.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.surface())
+                                .font_family(ui.fonts.mono.clone())
+                                .text_size(px(TEXT_MICRO))
+                                .line_height(px(15.))
+                                .text_color(p.primary())
+                                .child(trig.clone()),
+                        )
+                    })
                     .when_some(q.pin_slot, |d, slot| {
                         d.child(badge(
                             ui,
@@ -1689,6 +1844,19 @@ fn quick_editor(
         .bg(p.card())
         .child(ui.field_label(ui.l.t("ui.quick_title_label")))
         .child(framed_input(ui, &this.inp.quick_title))
+        .child(ui.field_label(ui.l.t("ui.quick_trigger_label")))
+        .child(
+            div()
+                .font_family(ui.fonts.mono.clone())
+                .child(framed_input_state(
+                    ui,
+                    &this.inp.quick_trigger,
+                    edit.trigger_error.is_some(),
+                )),
+        )
+        .when_some(edit.trigger_error, |d, key| {
+            d.child(ui.field_error(ui.l.t(key)))
+        })
         .child(pick_row(
             ui,
             "ui.quick_insert_placeholder",
@@ -1764,36 +1932,20 @@ fn quick_editor(
                 }),
         )
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    if this.is_armed("discard-quick-edit") {
-                        ui.btn_confirm(
-                            "qe-cancel",
-                            ui.l.t("ui.cancel"),
-                            true,
-                            this.focus.get("qe-cancel", cx),
-                        )
-                    } else {
-                        ui.btn_secondary(
-                            "qe-cancel",
-                            ui.l.t("ui.cancel"),
-                            this.focus.get("qe-cancel", cx),
-                        )
-                    }
-                    .on_activate(cx, |this, window, cx| this.cancel_quick_edit(window, cx)),
-                )
-                .child(
-                    ui.btn_primary(
-                        "qe-save",
-                        ui.l.t("ui.save"),
-                        None,
-                        this.focus.get("qe-save", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| this.save_quick_edit(window, cx)),
-                ),
+            editor_action_buttons(
+                this,
+                ui,
+                "discard-quick-edit",
+                "qe-cancel",
+                "qe-save",
+                ui.l.t("ui.save"),
+                this.focus.get("qe-cancel", cx),
+                this.focus.get("qe-save", cx),
+                |this, window, cx| this.cancel_quick_edit(window, cx),
+                |this, window, cx| this.save_quick_edit(window, cx),
+                cx,
+            )
+            .justify_end(),
         )
         .into_any_element()
 }
@@ -1861,36 +2013,20 @@ fn folder_editor(
             ),
         )
         .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    if this.is_armed("discard-folder-edit") {
-                        ui.btn_confirm(
-                            "fe-cancel",
-                            ui.l.t("ui.cancel"),
-                            true,
-                            this.focus.get("fe-cancel", cx),
-                        )
-                    } else {
-                        ui.btn_secondary(
-                            "fe-cancel",
-                            ui.l.t("ui.cancel"),
-                            this.focus.get("fe-cancel", cx),
-                        )
-                    }
-                    .on_activate(cx, |this, window, cx| this.cancel_folder_edit(window, cx)),
-                )
-                .child(
-                    ui.btn_primary(
-                        "fe-save",
-                        ui.l.t("ui.save"),
-                        None,
-                        this.focus.get("fe-save", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| this.save_folder_edit(window, cx)),
-                ),
+            editor_action_buttons(
+                this,
+                ui,
+                "discard-folder-edit",
+                "fe-cancel",
+                "fe-save",
+                ui.l.t("ui.save"),
+                this.focus.get("fe-cancel", cx),
+                this.focus.get("fe-save", cx),
+                |this, window, cx| this.cancel_folder_edit(window, cx),
+                |this, window, cx| this.save_folder_edit(window, cx),
+                cx,
+            )
+            .justify_end(),
         )
         .into_any_element()
 }
@@ -1993,6 +2129,26 @@ pub fn render(
                                 this.focus.get("q-import", cx),
                             )
                             .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "q-export-json",
+                                ui.l.t("ui.quick_export_json"),
+                                this.focus.get("q-export-json", cx),
+                            )
+                            .on_activate(cx, |this, _w, cx| {
+                                this.export_quick_snippets(QuickExportFormat::Json, cx)
+                            }),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "q-export-yaml",
+                                ui.l.t("ui.quick_export_yaml"),
+                                this.focus.get("q-export-yaml", cx),
+                            )
+                            .on_activate(cx, |this, _w, cx| {
+                                this.export_quick_snippets(QuickExportFormat::Yaml, cx)
+                            }),
                         )
                         .child(
                             ui.btn_secondary(

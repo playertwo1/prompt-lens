@@ -261,20 +261,13 @@ impl GitMetaStamp {
     }
 }
 
-/// Resolve o diretório `.git` real a partir de `root` (suporta worktrees/submódulos via `gitdir:`).
-fn resolve_git_dir(root: &Path) -> Option<std::path::PathBuf> {
-    let start: std::borrow::Cow<'_, Path> = if root.is_absolute() {
-        std::borrow::Cow::Borrowed(root)
-    } else {
-        std::fs::canonicalize(root)
-            .map(std::borrow::Cow::Owned)
-            .unwrap_or(std::borrow::Cow::Borrowed(root))
-    };
-    let dot_git = start
-        .ancestors()
-        .map(|a| a.join(".git"))
-        .find(|g| g.exists())?;
-    if dot_git.is_file() {
+/// Resolve o diretório `.git` real e a raiz da worktree a partir de `root`
+/// (suporta worktrees/submódulos via `gitdir:`).
+fn resolve_git_dir(root: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let start = std::fs::canonicalize(root).ok()?;
+    let worktree_root = start.ancestors().find(|a| a.join(".git").exists())?;
+    let dot_git = worktree_root.join(".git");
+    let git_dir = if dot_git.is_file() {
         let text = std::fs::read_to_string(&dot_git).ok()?;
         let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
         if target.is_empty() {
@@ -282,13 +275,53 @@ fn resolve_git_dir(root: &Path) -> Option<std::path::PathBuf> {
         }
         let target = Path::new(target);
         if target.is_absolute() {
-            Some(target.to_path_buf())
+            target.to_path_buf()
         } else {
-            Some(dot_git.parent()?.join(target))
+            worktree_root.join(target)
         }
     } else {
-        Some(dot_git)
+        dot_git
+    };
+    Some((git_dir, worktree_root.to_path_buf()))
+}
+
+/// Deriva o prefixo do workspace relativo à raiz da worktree, usando `/` e barra final
+/// para subdiretórios ou string vazia quando `start == worktree_root`.
+fn workspace_prefix_for(start: &Path, worktree_root: &Path) -> Option<String> {
+    let rel = start.strip_prefix(worktree_root).ok()?;
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(seg) => parts.push(seg.to_str()?),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
     }
+    if parts.is_empty() {
+        Some(String::new())
+    } else {
+        Some(format!("{}/", parts.join("/")))
+    }
+}
+
+/// Normaliza um caminho retornado por `git status --porcelain=v1` (sempre relativo à raiz
+/// do repositório) para um caminho relativo ao workspace.
+///
+/// - Retorna o caminho original quando `workspace_prefix` é vazio (workspace na raiz).
+/// - Remove `workspace_prefix` para caminhos dentro do workspace.
+/// - Retorna `Some("")` quando um diretório não rastreado é igual ou contém `workspace_prefix`.
+/// - Retorna `None` para caminhos irmãos fora do workspace.
+pub(super) fn normalize_repo_status_path(path: &str, workspace_prefix: &str) -> Option<String> {
+    if workspace_prefix.is_empty() {
+        return Some(path.to_string());
+    }
+    if let Some(rel) = path.strip_prefix(workspace_prefix) {
+        return Some(rel.to_string());
+    }
+    if path.ends_with('/') && workspace_prefix.starts_with(path) {
+        return Some(String::new());
+    }
+    None
 }
 
 /// Resolve o diretório comum do Git (em worktrees ligadas, apontado por `commondir`).
@@ -308,11 +341,22 @@ fn resolve_common_dir(git_dir: &Path) -> std::path::PathBuf {
     }
 }
 
+/// Subconjunto de `GitStateFingerprint` que identifica exclusivamente o estado de `HEAD`
+/// (sem `index_stamp`), para cachear `git log` sem invalidar em `git add`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GitHeadKey {
+    git_dir: std::path::PathBuf,
+    head: String,
+    resolved_ref: Option<(Option<String>, Option<GitMetaStamp>)>,
+    packed_refs_stamp: Option<GitMetaStamp>,
+}
+
 /// Impressão digital leve (O(1) syscalls) do estado do repositório Git:
 /// `HEAD`, referência resolvida (conteúdo + metadados), `packed-refs` e `index`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct GitStateFingerprint {
     git_dir: std::path::PathBuf,
+    workspace_prefix: String,
     head: String,
     resolved_ref: Option<(Option<String>, Option<GitMetaStamp>)>,
     packed_refs_stamp: Option<GitMetaStamp>,
@@ -320,11 +364,22 @@ pub(super) struct GitStateFingerprint {
 }
 
 impl GitStateFingerprint {
+    pub(super) fn head_key(&self) -> GitHeadKey {
+        GitHeadKey {
+            git_dir: self.git_dir.clone(),
+            head: self.head.clone(),
+            resolved_ref: self.resolved_ref.clone(),
+            packed_refs_stamp: self.packed_refs_stamp.clone(),
+        }
+    }
+
     pub(super) fn capture(root: &Path) -> Option<Self> {
         if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some() {
             return None;
         }
-        let git_dir = resolve_git_dir(root)?;
+        let start = std::fs::canonicalize(root).ok()?;
+        let (git_dir, worktree_root) = resolve_git_dir(&start)?;
+        let workspace_prefix = workspace_prefix_for(&start, &worktree_root)?;
         let common_dir = resolve_common_dir(&git_dir);
         let head = std::fs::read_to_string(git_dir.join("HEAD"))
             .ok()?
@@ -353,11 +408,16 @@ impl GitStateFingerprint {
         let index_stamp = GitMetaStamp::of(&git_dir.join("index"));
         Some(Self {
             git_dir,
+            workspace_prefix,
             head,
             resolved_ref,
             packed_refs_stamp,
             index_stamp,
         })
+    }
+
+    pub(super) fn normalize_status_path(&self, repo_path: &str) -> Option<String> {
+        normalize_repo_status_path(repo_path, &self.workspace_prefix)
     }
 }
 
@@ -1412,6 +1472,123 @@ mod tests {
         assert_eq!(
             fp_before, fp_after,
             "read-only git commands must not rewrite .git/index when a tracked file's mtime changes back to HEAD content"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn normalize_repo_status_path_maps_root_subdirectories_ancestors_and_siblings() {
+        // Repository root (empty prefix) keeps paths as-is.
+        assert_eq!(
+            normalize_repo_status_path("src/main.rs", "").as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(
+            normalize_repo_status_path("scratch/", "").as_deref(),
+            Some("scratch/")
+        );
+
+        // Subdirectory workspace: strips prefix for files and child directories.
+        let prefix = "packages/app/";
+        assert_eq!(
+            normalize_repo_status_path("packages/app/src/index.ts", prefix).as_deref(),
+            Some("src/index.ts")
+        );
+        assert_eq!(
+            normalize_repo_status_path("packages/app/scratch/", prefix).as_deref(),
+            Some("scratch/")
+        );
+
+        // Untracked directory equal to or containing the workspace prefix maps to "".
+        assert_eq!(
+            normalize_repo_status_path("packages/app/", prefix).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            normalize_repo_status_path("packages/", prefix).as_deref(),
+            Some("")
+        );
+
+        // Sibling paths and partial-name collisions outside the workspace return None.
+        assert_eq!(
+            normalize_repo_status_path("packages/other/src/lib.rs", prefix),
+            None
+        );
+        assert_eq!(normalize_repo_status_path("packages/other/", prefix), None);
+        assert_eq!(
+            normalize_repo_status_path("packages/app2/src/index.ts", prefix),
+            None
+        );
+        assert_eq!(normalize_repo_status_path("packages-other/", prefix), None);
+        assert_eq!(normalize_repo_status_path("README.md", prefix), None);
+    }
+
+    #[test]
+    fn git_state_fingerprint_derives_workspace_prefix_in_subdir_and_worktree() {
+        let base =
+            std::env::temp_dir().join(format!("promptlens-git-fp-subdir-{}", std::process::id()));
+        let main_dir = base.join("main");
+        let wt_dir = base.join("wt");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(main_dir.join("packages/app/src")).unwrap();
+
+        let run = |dir: &Path, args: &[&str]| {
+            let st = Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            st.is_ok_and(|s| s.success())
+        };
+        if !run(&main_dir, &["init", "-b", "main"]) {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        std::fs::write(main_dir.join("packages/app/src/lib.rs"), "pub fn a() {}\n").unwrap();
+        assert!(run(&main_dir, &["add", "."]));
+        assert!(run(&main_dir, &["commit", "-m", "init"]));
+        assert!(run(
+            &main_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "wt-subdir",
+                wt_dir.to_str().unwrap()
+            ]
+        ));
+
+        let root_fp = GitStateFingerprint::capture(&main_dir).expect("repo root fp");
+        assert_eq!(root_fp.workspace_prefix, "");
+
+        let subdir_fp =
+            GitStateFingerprint::capture(&main_dir.join("packages/app")).expect("subdir fp");
+        assert_eq!(subdir_fp.workspace_prefix, "packages/app/");
+        assert_eq!(
+            subdir_fp
+                .normalize_status_path("packages/app/src/lib.rs")
+                .as_deref(),
+            Some("src/lib.rs")
+        );
+
+        let wt_subdir_fp =
+            GitStateFingerprint::capture(&wt_dir.join("packages/app")).expect("wt subdir fp");
+        assert_eq!(wt_subdir_fp.workspace_prefix, "packages/app/");
+        assert_eq!(
+            wt_subdir_fp
+                .normalize_status_path("packages/app/src/lib.rs")
+                .as_deref(),
+            Some("src/lib.rs")
         );
 
         let _ = std::fs::remove_dir_all(&base);
