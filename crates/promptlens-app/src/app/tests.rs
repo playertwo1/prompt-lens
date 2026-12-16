@@ -2207,3 +2207,40 @@ fn cached_diff_retains_alternating_ab_pairs_and_bounds_capacity_to_four() {
     assert!(Rc::ptr_eq(&e1, &cached_diff_in(&cache, base, "Variant E")));
     assert!(!Rc::ptr_eq(&c1, &cached_diff_in(&cache, base, "Variant C")));
 }
+
+#[test]
+fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
+    // Collapsed Mini Mode never allows invisible inline trigger matching or confirmation.
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, true));
+
+    // Expanded Mini Mode renders the inline trigger popover (#151), so triggers are allowed
+    // only while no popover (e.g. Pop::Attachments) or dynamic form is open.
+    assert!(inline_triggers_allowed(Mode::Mini, false, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, false, true));
+
+    // Floating and Workbench allow inline triggers only when no popover or form is open.
+    assert!(inline_triggers_allowed(Mode::Floating, false, false, false));
+    assert!(inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        false
+    ));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, false, true));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        true,
+        false
+    ));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        true
+    ));
+}

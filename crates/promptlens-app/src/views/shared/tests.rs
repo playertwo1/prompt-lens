@@ -560,3 +560,39 @@ fn recovery_actions_map_error_classes_consistently() {
         ]
     );
 }
+
+#[test]
+fn attachments_popover_focus_order_lists_each_remove_button_then_attach_more() {
+    use promptlens_core::attachments::{AttachmentKind, ImageType, SavedAttachment};
+    use std::path::PathBuf;
+
+    let ui = test_ui();
+    let mut s = AppState::new();
+
+    assert_eq!(
+        popover_focus_items(Pop::Attachments, &ui, &s, PopoverFocusQueries::default()),
+        vec![PopoverFocusItem::Key("pop-attach-more".into())]
+    );
+
+    s.attachments.push(SavedAttachment {
+        path: PathBuf::from("prompt.rs"),
+        name: "prompt.rs".into(),
+        bytes: 42,
+        kind: AttachmentKind::Text,
+    });
+    s.attachments.push(SavedAttachment {
+        path: PathBuf::from("error_log.png"),
+        name: "error_log.png".into(),
+        bytes: 256,
+        kind: AttachmentKind::Image(ImageType::Png),
+    });
+
+    assert_eq!(
+        popover_focus_items(Pop::Attachments, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-rm-attachment:0".into()),
+            PopoverFocusItem::Key("pop-rm-attachment:1".into()),
+            PopoverFocusItem::Key("pop-attach-more".into()),
+        ]
+    );
+}

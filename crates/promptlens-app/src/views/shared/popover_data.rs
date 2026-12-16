@@ -312,6 +312,7 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Skills => skill_entries(&ui, s).len(),
         Pop::Cli => s.clis.len() + 1,
         Pop::Model => s.profiles.len() + 1,
+        Pop::Attachments => s.attachments.len() + 1,
         Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
@@ -599,6 +600,15 @@ pub fn pop_apply_with_shift(
                 this.st
                     .update(cx, |s, cx| s.pin_context_pattern(pat, prompt, cx));
             }
+        }
+        Pop::Attachments => {
+            let count = this.st.read(cx).attachments.len();
+            if index < count {
+                this.remove_attachment_from_pop(index, window, cx);
+            } else {
+                this.pick_attachments(cx);
+            }
+            return;
         }
     }
     this.close_pop(window, cx);

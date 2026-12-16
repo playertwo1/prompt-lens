@@ -75,6 +75,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Anexos: {count} (clique para anexar arquivos)",
         "Attachments: {count} (click to attach files)",
     ),
+    (
+        "ui.mini_attach_manage_tip",
+        "Anexos: {count} (clique para ver ou remover)",
+        "Attachments: {count} (click to view or remove)",
+    ),
+    (
+        "ui.attachments_title",
+        "Anexos ({count})",
+        "Attachments ({count})",
+    ),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
     (

@@ -279,7 +279,16 @@ impl PromptLens {
             self.inline_triggers.range.clone(),
             self.inline_triggers.selected,
         );
-        if self.pop.is_some() || self.quick_form.is_some() {
+        let (mode, mini_collapsed) = {
+            let s = self.st.read(cx);
+            (s.mode, s.mini_collapsed)
+        };
+        if !inline_triggers_allowed(
+            mode,
+            mini_collapsed,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             self.clear_inline_triggers();
             if prev != (None, None, 0) {
                 cx.notify();
@@ -339,7 +348,16 @@ impl PromptLens {
     }
 
     pub fn inline_trigger_count(&self, cx: &App) -> usize {
-        if self.pop.is_some() || self.quick_form.is_some() || self.inline_triggers.token.is_none() {
+        if self.inline_triggers.token.is_none() {
+            return 0;
+        }
+        let s = self.st.read(cx);
+        if !inline_triggers_allowed(
+            s.mode,
+            s.mini_collapsed,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             return 0;
         }
         let Some(cursor) = self.composer_caret_offset(cx) else {
@@ -349,7 +367,6 @@ impl PromptLens {
         if self.inline_triggers.is_dismissed(&text, cursor) {
             return 0;
         }
-        let s = self.st.read(cx);
         match_inline_triggers_at(
             &s.quick_lib.prompts,
             s.project_key().as_deref(),
@@ -394,6 +411,20 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (mode, mini_collapsed) = {
+            let s = self.st.read(cx);
+            (s.mode, s.mini_collapsed)
+        };
+        if !inline_triggers_allowed(
+            mode,
+            mini_collapsed,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
+            self.clear_inline_triggers();
+            cx.notify();
+            return;
+        }
         let Some(cursor) = self.composer_caret_offset(cx) else {
             self.clear_inline_triggers();
             cx.notify();
@@ -430,4 +461,15 @@ impl PromptLens {
         self.refocus(window, cx);
         self.reconcile_mini_collapse(window, cx);
     }
+}
+
+/// `true` quando o autocomplete inline de gatilhos pode operar (desabilitado enquanto o Modo Mini
+/// estiver recolhido ou enquanto um popover/formulário dinâmico estiver aberto).
+pub(super) fn inline_triggers_allowed(
+    mode: Mode,
+    mini_collapsed: bool,
+    pop_open: bool,
+    quick_form_open: bool,
+) -> bool {
+    !(mode == Mode::Mini && mini_collapsed) && !pop_open && !quick_form_open
 }

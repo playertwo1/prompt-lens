@@ -21,6 +21,7 @@ pub enum Pop {
     CompareBase,
     EvalStructureA,
     EvalStructureB,
+    Attachments,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
