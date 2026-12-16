@@ -2154,3 +2154,19 @@ fn followup_change_notifies_only_when_non_empty_state_toggles() {
     assert!(!should_notify_followup_change(&mut has_text, false));
     assert!(!has_text);
 }
+
+#[test]
+fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
+    // Mini Mode never allows invisible inline trigger matching or confirmation.
+    assert!(!inline_triggers_allowed(Mode::Mini, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, true));
+
+    // Floating and Workbench allow inline triggers only when no popover or form is open.
+    assert!(inline_triggers_allowed(Mode::Floating, false, false));
+    assert!(inline_triggers_allowed(Mode::Workbench, false, false));
+    assert!(!inline_triggers_allowed(Mode::Floating, true, false));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, true));
+    assert!(!inline_triggers_allowed(Mode::Workbench, true, false));
+    assert!(!inline_triggers_allowed(Mode::Workbench, false, true));
+}

@@ -2,7 +2,7 @@
 //! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
 //! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
 
-use crate::app::{Pop, PromptLens};
+use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
@@ -14,8 +14,8 @@ use crate::views::shared::{
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, prelude::*,
-    px,
+    AnyElement, Context, ExternalPaths, FontWeight, IntoElement, ParentElement, Styled, Window,
+    div, prelude::*, px,
 };
 use gpui_component::input::Textarea;
 
@@ -244,9 +244,18 @@ fn body(
 ) -> impl IntoElement {
     let p = ui.p;
     let failed = matches!(s.phase, Phase::Failed { .. });
+    let st = this.st.clone();
     let composer = Textarea::new(&this.inp.composer)
         .appearance(false)
-        .bordered(false);
+        .bordered(false)
+        .on_paste(move |item, _window, cx| {
+            if let Some((name, bytes)) = clipboard_image(item) {
+                st.update(cx, |s, cx| s.add_attachment_bytes(name, bytes, cx));
+                true
+            } else {
+                false
+            }
+        });
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
     let status: Option<AnyElement> = if busy {
         if let Some(st) = s.stream.as_ref().filter(|st| !st.text.is_empty()) {
@@ -403,6 +412,10 @@ fn body(
                     MINI_COMPOSER_IDLE_MAX_H
                 }))
                 .overflow_y_scroll()
+                .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(p.primary_tint()))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                    this.on_drop_paths(paths, cx)
+                }))
                 .child(composer),
         )
         .child(
@@ -499,8 +512,13 @@ fn context_summary_bar(
 
     let attach_count = s.attachments.len();
     let attach_count_str = attach_count.to_string();
-    let attach_tip =
-        ui.l.f("ui.mini_attach_tip", &[("count", &attach_count_str)]);
+    let attach_open = this.pop == Some(Pop::Attachments);
+    let attach_active = attach_count > 0 || attach_open;
+    let attach_tip = if attach_count > 0 {
+        ui.l.f("ui.mini_attach_manage_tip", &[("count", &attach_count_str)])
+    } else {
+        ui.l.f("ui.mini_attach_tip", &[("count", &attach_count_str)])
+    };
 
     div()
         .id("mini-context-bar")
@@ -622,10 +640,10 @@ fn context_summary_bar(
                 .rounded(px(RADIUS_SM))
                 .border_1()
                 .cursor_pointer()
-                .when(attach_count > 0, |d| {
+                .when(attach_active, |d| {
                     d.border_color(p.primary()).bg(p.primary_tint())
                 })
-                .when(attach_count == 0, |d| {
+                .when(!attach_active, |d| {
                     d.border_color(p.border())
                         .bg(p.card())
                         .hover(|h| h.bg(p.hover()))
@@ -638,7 +656,7 @@ fn context_summary_bar(
                     div()
                         .flex_none()
                         .text_size(px(TEXT_MICRO))
-                        .text_color(if attach_count > 0 {
+                        .text_color(if attach_active {
                             p.primary()
                         } else {
                             p.text2()
@@ -648,13 +666,19 @@ fn context_summary_bar(
                 .child(
                     ui.mono(attach_count_str, TEXT_MICRO)
                         .line_height(px(14.))
-                        .text_color(if attach_count > 0 {
+                        .text_color(if attach_active {
                             p.primary()
                         } else {
                             p.text2()
                         }),
                 )
-                .on_activate(cx, |this, _window, cx| this.pick_attachments(cx)),
+                .on_activate(cx, |this, window, cx| {
+                    if this.st.read(cx).attachments.is_empty() {
+                        this.pick_attachments(cx);
+                    } else {
+                        this.open_pop(Pop::Attachments, window, cx);
+                    }
+                }),
         )
 }
 

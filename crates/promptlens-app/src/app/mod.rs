@@ -13,6 +13,8 @@ mod popover_keys;
 mod types;
 mod window;
 
+#[cfg(test)]
+use composer::inline_triggers_allowed;
 pub use platform::*;
 #[cfg(test)]
 use popover_keys::sync_result_list_state;

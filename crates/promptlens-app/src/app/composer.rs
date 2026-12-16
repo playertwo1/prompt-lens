@@ -267,7 +267,8 @@ impl PromptLens {
     // Trava de 2 cliques (D13): o 1º clique arma (destaque vermelho), o 2º executa
 
     pub fn sync_inline_triggers(&mut self, cx: &mut Context<Self>) {
-        if self.pop.is_some() || self.quick_form.is_some() {
+        let mode = self.st.read(cx).mode;
+        if !inline_triggers_allowed(mode, self.pop.is_some(), self.quick_form.is_some()) {
             self.clear_inline_triggers();
             return;
         }
@@ -304,14 +305,17 @@ impl PromptLens {
     }
 
     pub fn inline_trigger_count(&self, cx: &App) -> usize {
-        if self.pop.is_some() || self.quick_form.is_some() || self.inline_triggers.token.is_none() {
+        if self.inline_triggers.token.is_none() {
+            return 0;
+        }
+        let s = self.st.read(cx);
+        if !inline_triggers_allowed(s.mode, self.pop.is_some(), self.quick_form.is_some()) {
             return 0;
         }
         let text = self.composer_text(cx);
         if self.inline_triggers.dismissed_draft.as_deref() == Some(text.as_str()) {
             return 0;
         }
-        let s = self.st.read(cx);
         match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text)
             .map_or(0, |lookup| lookup.matches.len())
     }
@@ -350,6 +354,12 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mode = self.st.read(cx).mode;
+        if !inline_triggers_allowed(mode, self.pop.is_some(), self.quick_form.is_some()) {
+            self.clear_inline_triggers();
+            cx.notify();
+            return;
+        }
         let text = self.composer_text(cx);
         let picked = {
             let s = self.st.read(cx);
@@ -377,4 +387,10 @@ impl PromptLens {
         self.refocus(window, cx);
         self.reconcile_mini_collapse(window, cx);
     }
+}
+
+/// `true` quando o autocomplete inline de gatilhos pode operar (desabilitado no Modo Mini e
+/// enquanto um popover ou formulário dinâmico estiver aberto).
+pub(super) fn inline_triggers_allowed(mode: Mode, pop_open: bool, quick_form_open: bool) -> bool {
+    mode != Mode::Mini && !pop_open && !quick_form_open
 }

@@ -4,6 +4,8 @@ impl PromptLens {
     pub(super) fn enter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mini_hovered = false;
         self.mini_collapse_task = None;
+        self.clear_inline_triggers();
+        self.inline_triggers.dismissed_draft = None;
         self.apply_mode_geometry(Mode::Mini, window, cx);
         // Antes de `Loaded` as preferências ainda são as padrão; o evento reavalia depois.
         if self.st.read(cx).loaded {
@@ -348,6 +350,28 @@ impl PromptLens {
             self.inspect = false;
             self.refocus(window, cx);
             self.reconcile_mini_collapse(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Remove um anexo a partir do popover `Pop::Attachments`. Ao remover o último, fecha o
+    /// popover limpamente e devolve o foco ao composer.
+    pub fn remove_attachment_from_pop(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let remaining = self.st.update(cx, |s, cx| {
+            s.remove_attachment(index, cx);
+            s.attachments.len()
+        });
+        if remaining == 0 {
+            self.close_pop(window, cx);
+        } else {
+            if self.pop_sel >= remaining {
+                self.pop_sel = remaining.saturating_sub(1);
+            }
             cx.notify();
         }
     }
