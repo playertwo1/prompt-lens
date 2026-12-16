@@ -232,6 +232,33 @@ fn fit_budget_drops_items_when_little_room_is_left() {
 }
 
 #[test]
+fn selectable_items_can_be_toggled_off() {
+    let d = sample_project();
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
+    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(
+        before.items.iter().any(|i| i.id == "tree")
+            && before
+                .items
+                .iter()
+                .any(|i| i.id == "file:src/auth/session.ts")
+    );
+    req.options.exclude_ids.insert("tree".into());
+    req.options
+        .exclude_ids
+        .insert("file:src/auth/session.ts".into());
+    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(
+        !after
+            .items
+            .iter()
+            .any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts")
+    );
+    assert!(after.items.iter().any(|i| i.id == "workspace"));
+}
+
+#[test]
 fn xml_fixture_blocks_prompt_injection_in_content() {
     let fx = fixture("ctx-budget-and-xml-injection");
     let case = &fx["xmlInjectionCase"];
@@ -365,6 +392,238 @@ fn score_files_fixture_ranking() {
         (by("docs/session-notes.md") - 8.0).abs() < 1e-9,
         "stem 4 + changed 4"
     );
+}
+
+#[test]
+fn score_files_equivalence_mixed_case_unicode_and_directory_rules() {
+    fn ref_path_score(path: &str, kw: &relevance::Weighted) -> f64 {
+        let lower = path.to_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
+        let stem = match name.rfind('.') {
+            Some(i) if i > 0 => name[..i].to_string(),
+            _ => name.clone(),
+        };
+        let k = relevance::keyword_factor(kw.weight);
+        let word = kw.word.as_str();
+        if word.contains('/') && lower.ends_with(word) {
+            12.0
+        } else if name == word {
+            10.0 * k
+        } else if stem == word {
+            8.0 * k
+        } else if stem.contains(word) {
+            4.0 * k
+        } else if lower.contains(&format!("/{word}/")) || lower.starts_with(&format!("{word}/")) {
+            3.0 * k
+        } else if lower.contains(word) {
+            k
+        } else {
+            0.0
+        }
+    }
+
+    let files: Vec<String> = [
+        "src/Auth/Session.rs",
+        "auth/middleware/handler.ts",
+        "pkg/auth/guard.rs",
+        "src/my_session_helper.rs",
+        "src/café/Módulo_Übersicht.rs",
+        "src/café/resumo.rs",
+        ".env",
+        "src/sub/.session",
+        "src/a/z_token.rs",
+        "src/b/z_token.rs",
+        "crates/api/src/auth/token.rs",
+        "src/unrelated.rs",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+
+    let keywords = vec![
+        relevance::Weighted::new("auth/token.rs", 5),
+        relevance::Weighted::new("session", 5),
+        relevance::Weighted::new("auth", 4),
+        relevance::Weighted::new("café", 3),
+        relevance::Weighted::new("módulo_übersicht", 2),
+        relevance::Weighted::new(".env", 1),
+        relevance::Weighted::new("z_token", 4),
+    ];
+    let mut content = HashMap::new();
+    content.insert("src/unrelated.rs".to_string(), 3.25);
+    content.insert("src/Auth/Session.rs".to_string(), 30.0); // capped at 24.0
+    let changed: HashSet<String> = ["src/café/resumo.rs".to_string()].into_iter().collect();
+
+    let got = relevance::score_files(&files, &keywords, &content, &changed, false);
+
+    let mut expected: Vec<relevance::Scored> = files
+        .iter()
+        .filter_map(|path| {
+            let mut score: f64 = keywords.iter().map(|kw| ref_path_score(path, kw)).sum();
+            score += content.get(path).copied().unwrap_or(0.0).min(24.0);
+            if changed.contains(path) {
+                score += if score > 0.0 { 4.0 } else { 1.5 };
+            }
+            (score > 0.0).then(|| relevance::Scored {
+                path: path.clone(),
+                score,
+            })
+        })
+        .collect();
+    expected.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.path.len().cmp(&b.path.len()))
+            .then(a.path.cmp(&b.path))
+    });
+
+    assert_eq!(got.len(), expected.len());
+    for (g, e) in got.iter().zip(&expected) {
+        assert_eq!(g.path, e.path);
+        assert!(
+            (g.score - e.score).abs() < 1e-12,
+            "path={}: got={}, expected={}",
+            g.path,
+            g.score,
+            e.score
+        );
+    }
+}
+
+#[test]
+fn count_matching_lines_matches_line_by_line_scan() {
+    let texts = [
+        "",
+        "single line without newline",
+        "Token token TOKEN on one line",
+        "first line\nsecond Token line\nthird TOKEN and token line\nfourth line\n",
+        "crlf one\r\nToken in crlf\r\nTOKEN twice token\r\nlast line no eol",
+        "prefix _private_id and _PRIVATE_ID\n0x42_val\nother\n0X42_VAL\n",
+        "unicode café line\nCAFÉ and Café on same line\nno match\nMódulo ÜBERSICHT\n",
+        "\n\nfoo\n\nfoo\r\n\r\n",
+    ];
+    let needles = [
+        "token",
+        "Token",
+        "_private_id",
+        "0x42_val",
+        "café",
+        "übersicht",
+        "foo",
+        "missing_needle",
+        "",
+    ];
+
+    for text in texts {
+        for word in needles {
+            let matcher = LineMatcher::new(word);
+            let expected = text.lines().filter(|l| matcher.matches(l)).count();
+            let got = matcher.count_matching_lines(text);
+            assert_eq!(
+                got, expected,
+                "word={word:?} text={text:?}: got={got}, expected={expected}"
+            );
+        }
+    }
+
+    // Needles containing line breaks must return 0 to match str::lines() semantics.
+    let multiline_text = "alpha\nbeta\r\ngamma\n";
+    assert_eq!(
+        LineMatcher::new("alpha\nbeta").count_matching_lines(multiline_text),
+        0
+    );
+    assert_eq!(
+        LineMatcher::new("beta\r\ngamma").count_matching_lines(multiline_text),
+        0
+    );
+    assert_eq!(
+        LineMatcher::new("café\nbeta").count_matching_lines("café\nbeta\n"),
+        0
+    );
+    assert_eq!(
+        LineMatcher::new("beta\r").count_matching_lines(multiline_text),
+        0
+    );
+}
+
+#[test]
+fn snippet_from_text_matches_reference_regex_across_cases() {
+    let reference_snippet =
+        |text: &str, keywords: &[relevance::Weighted], max_chars: usize| -> String {
+            let patterns: Vec<String> = keywords
+                .iter()
+                .filter(|k| !k.word.contains('/'))
+                .map(|k| regex::escape(&k.word))
+                .collect();
+            let hit_regex = if patterns.is_empty() {
+                None
+            } else {
+                RegexBuilder::new(&patterns.join("|"))
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            };
+            let hits: Vec<usize> = hit_regex.map_or_else(Vec::new, |re| {
+                text.lines()
+                    .enumerate()
+                    .filter(|(_, l)| re.is_match(l))
+                    .map(|(i, _)| i + 1)
+                    .take(6)
+                    .collect()
+            });
+            files::snippet(text, &hits, max_chars)
+        };
+
+    let text_lf = [
+        "line 1: intro",
+        "line 2: AuthToken and authtoken",
+        "line 3: spacer",
+        "line 4: CAFÉ handler",
+        "line 5: _internal_flag set",
+        "line 6: spacer",
+        "line 7: authToken again",
+        "line 8: spacer",
+        "line 9: café second hit",
+        "line 10: _INTERNAL_FLAG third",
+        "line 11: authToken seventh overall line",
+        "line 12: tail",
+    ]
+    .join("\n");
+    let text_crlf = text_lf.replace('\n', "\r\n");
+
+    let cases: Vec<(&str, Vec<relevance::Weighted>)> = vec![
+        (
+            "ascii_and_unicode_with_path_filter",
+            vec![
+                relevance::Weighted::new("src/auth/token.rs", 5),
+                relevance::Weighted::new("authtoken", 5),
+                relevance::Weighted::new("café", 4),
+                relevance::Weighted::new("_internal_flag", 3),
+            ],
+        ),
+        (
+            "only_path_keywords_yields_empty_matcher",
+            vec![relevance::Weighted::new("src/auth/token.rs", 5)],
+        ),
+        ("no_keywords", vec![]),
+    ];
+
+    for (label, keywords) in cases {
+        let targets = relevance::grep_targets(&keywords);
+        let reused_matchers: Vec<LineMatcher> =
+            targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+        let matcher_reused = SnippetMatcher::new(&keywords, &targets, reused_matchers);
+        let matcher_fresh = SnippetMatcher::new(&keywords, &targets, Vec::new());
+
+        for (eol, text) in [("lf", text_lf.as_str()), ("crlf", text_crlf.as_str())] {
+            let expected = reference_snippet(text, &keywords, 800);
+            let got_reused = snippet_from_text(text, &matcher_reused, 800);
+            let got_fresh = snippet_from_text(text, &matcher_fresh, 800);
+            assert_eq!(got_reused, expected, "case={label} eol={eol} (reused)");
+            assert_eq!(got_fresh, expected, "case={label} eol={eol} (fresh)");
+        }
+    }
 }
 
 #[test]
@@ -1082,18 +1341,23 @@ fn prune_expired_keeps_fresh_and_prune_older_than_evicts_stale() {
     let d = sample_project();
     let engine = ContextEngine::new();
     let req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
+
     let _ = engine.gather(&req, &CancellationToken::new()).unwrap();
 
     // Fresh entries survive prune_expired (within STATIC_KEEP).
     assert_eq!(engine.prune_expired(), 0);
     assert_eq!(engine.cache.lock().unwrap().len(), 1);
     assert_eq!(engine.trigrams.lock().unwrap().len(), 1);
+    assert_eq!(engine.contents.lock().unwrap().len(), 1);
+    assert_eq!(engine.readers.lock().unwrap().len(), 1);
 
-    // Pruning with zero max_age evicts both static cache and trigram index entries.
+    // Pruning with zero max_age evicts entries from all four context caches.
     let removed = engine.prune_older_than(Duration::ZERO);
-    assert_eq!(removed, 2);
+    assert_eq!(removed, 4);
     assert!(engine.cache.lock().unwrap().is_empty());
     assert!(engine.trigrams.lock().unwrap().is_empty());
+    assert!(engine.contents.lock().unwrap().is_empty());
+    assert!(engine.readers.lock().unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -3632,388 +3896,43 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
-        relevant_files(
-            &d.0,
-            &st,
-            &caches,
-            &req,
-            Level::Deep,
-            &HashSet::new(),
-            None,
-            &cancelled
-        )
+        relevant_files(RelevanceInputs {
+            root: &d.0,
+            st: &st,
+            caches: &caches,
+            req: &req,
+            level: Level::Deep,
+            changed: &HashSet::new(),
+            git_sync: None,
+            cancel: &cancelled,
+        })
         .is_err()
     );
 
     // Warm up, then verify cancelled token stops warm metadata scan.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &ok_cancel,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &ok_cancel,
+    })
     .unwrap();
     assert!(
-        relevant_files(
-            &d.0,
-            &st,
-            &caches,
-            &req,
-            Level::Deep,
-            &HashSet::new(),
-            None,
-            &cancelled
-        )
+        relevant_files(RelevanceInputs {
+            root: &d.0,
+            st: &st,
+            caches: &caches,
+            req: &req,
+            level: Level::Deep,
+            changed: &HashSet::new(),
+            git_sync: None,
+            cancel: &cancelled,
+        })
         .is_err()
-    );
-}
-
-#[test]
-fn as_material_neutralizes_structural_tags_and_preserves_other_angles() {
-    assert_eq!(
-        format::as_material("<item>a</item>"),
-        "&lt;item>a&lt;/item>"
-    );
-    assert_eq!(
-        format::as_material("<Item kind=\"x\">mixed</ITEM> <PROJECT_CONTEXT></ReQuEsT>"),
-        "&lt;Item kind=\"x\">mixed&lt;/ITEM> &lt;PROJECT_CONTEXT>&lt;/ReQuEsT>"
-    );
-    assert_eq!(format::as_material("<item<item>"), "&lt;item&lt;item>");
-    assert_eq!(
-        format::as_material("<item_extra> <request2> <project_context_v2>"),
-        "<item_extra> <request2> <project_context_v2>"
-    );
-    assert_eq!(
-        format::as_material("fn f<T>(x: Vec<T>) -> <div>"),
-        "fn f<T>(x: Vec<T>) -> <div>"
-    );
-}
-
-#[test]
-fn detect_stack_makefile_targets_handle_assignments_double_colon_dots_crlf_and_eof() {
-    let d = TempDir::new("stack_make_targets");
-    d.write(
-        "Makefile",
-        concat!(
-            "CC:=gcc\r\n",
-            "CFLAGS := -O2\r\n",
-            ".PHONY: all build test\r\n",
-            ".DEFAULT_GOAL: build\r\n",
-            "all:: build test\r\n",
-            "build:\r\n",
-            "\tcargo build\r\n",
-            "test:\n",
-            "fmt:\n",
-            "lint:",
-        ),
-    );
-
-    let known = vec!["Makefile".to_string()];
-    let stack = stack::detect_stack_with_mask(&d.0, &known, &[], false);
-    assert_eq!(
-        stack.text.as_deref(),
-        Some("Makefile targets: all, build, test, fmt, lint")
-    );
-}
-
-#[test]
-fn max_content_df_matches_content_scores_cutoff() {
-    assert_eq!(relevance::max_content_df(0), 20);
-    assert_eq!(relevance::max_content_df(100), 20);
-    assert_eq!(relevance::max_content_df(400), 20);
-    assert_eq!(relevance::max_content_df(401), 20);
-    assert_eq!(relevance::max_content_df(419), 20);
-    assert_eq!(relevance::max_content_df(420), 21);
-    assert_eq!(relevance::max_content_df(2000), 100);
-}
-
-#[test]
-fn high_df_target_is_pruned_with_bounded_disk_reads() {
-    let d = TempDir::new("high_df_pruning_reads");
-    for i in 0..120 {
-        d.write(
-            &format!("src/mod_{i:03}.rs"),
-            &format!("pub fn worker_{i}() {{ let _ = \"common_state_token\"; }}\n"),
-        );
-    }
-    d.write(
-        "src/rare_a.rs",
-        "pub fn rare_needle_alpha() { let _ = 1; }\n",
-    );
-    d.write(
-        "src/rare_b.rs",
-        "pub fn rare_needle_alpha_helper() { let _ = 2; }\n",
-    );
-
-    let engine = ContextEngine::new();
-    let cancel = CancellationToken::new();
-    let mut req = request(
-        &d.0,
-        "fix common_state_token and rare_needle_alpha",
-        Level::Deep,
-    );
-    req.options.allow_git = false;
-    req.options.mask_secrets = false;
-
-    let st = build_static_for_test(&d.0, &req.options, &cancel);
-    let caches = RelevantCaches {
-        index: engine.trigram_index(&d.0),
-        contents: engine.content_cache(&d.0),
-        reader: engine.reader_for(&d.0, &st.real_root),
-        stats: Arc::clone(&engine.stats),
-    };
-
-    // Cold pass warms TrigramIndex.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-
-    // Evict ContentCache to simulate a large repo where hot cache doesn't hold all files.
-    caches.contents.lock().unwrap().entries.clear();
-    caches.contents.lock().unwrap().order.clear();
-    caches.contents.lock().unwrap().approx_bytes = 0;
-    engine.stats.disk_reads.store(0, Ordering::Relaxed);
-
-    let (items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-
-    let reads = engine.stats.disk_reads.load(Ordering::Relaxed);
-    let max_df = relevance::max_content_df(st.files.len());
-    // At most (max_df + 1) probe reads for the high-DF target + 2 reads for the rare target.
-    assert!(
-        reads <= max_df + 1 + 2,
-        "expected bounded disk_reads <= {}, got {reads}",
-        max_df + 1 + 2
-    );
-    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    assert!(ids.contains(&"file:src/rare_a.rs"), "got: {ids:?}");
-    assert!(ids.contains(&"file:src/rare_b.rs"), "got: {ids:?}");
-}
-
-#[test]
-fn high_df_probing_preserves_hot_content_cache_entries() {
-    let d = TempDir::new("high_df_cache_preserve");
-    let filler = "x".repeat(1024);
-    for i in 0..50 {
-        d.write(
-            &format!("src/noise_{i:02}.rs"),
-            &format!("pub fn noise_{i}() {{ let _ = \"common_evict_probe\"; /* {filler} */ }}\n"),
-        );
-    }
-    d.write("src/hot_keep.rs", "pub fn unrelated_hot_file() {}\n");
-
-    let engine = ContextEngine::new();
-    let cancel = CancellationToken::new();
-    let mut req = request(&d.0, "inspect common_evict_probe", Level::Deep);
-    req.options.allow_git = false;
-    req.options.mask_secrets = false;
-
-    let st = build_static_for_test(&d.0, &req.options, &cancel);
-    let small_cache = Arc::new(Mutex::new(ContentCache::with_max_bytes(4096)));
-    let caches = RelevantCaches {
-        index: engine.trigram_index(&d.0),
-        contents: Arc::clone(&small_cache),
-        reader: engine.reader_for(&d.0, &st.real_root),
-        stats: Arc::clone(&engine.stats),
-    };
-
-    // Cold pass indexes all files into TrigramIndex.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-
-    // Seed small ContentCache with only the hot file.
-    {
-        let mut cc = small_cache.lock().unwrap();
-        cc.entries.clear();
-        cc.order.clear();
-        cc.approx_bytes = 0;
-        let hot_stamp = file_stamp(&d.0.join("src/hot_keep.rs")).unwrap();
-        assert!(cc.insert_raw(
-            "src/hot_keep.rs".to_string(),
-            hot_stamp,
-            Arc::from("pub fn unrelated_hot_file() {}\n"),
-        ));
-    }
-
-    // Warm pass probes common_evict_probe (> max_df) from disk and must not evict hot_keep.rs.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-
-    let cc = small_cache.lock().unwrap();
-    assert!(
-        cc.entries.contains_key("src/hot_keep.rs"),
-        "hot ContentCache entry was evicted by high-DF probing"
-    );
-    assert_eq!(
-        cc.entries.len(),
-        1,
-        "probe reads for pruned high-DF target must not insert into ContentCache"
-    );
-}
-
-#[test]
-fn trigram_false_positives_do_not_drop_rare_keyword() {
-    let d = TempDir::new("trigram_fp_survival");
-    // Contains all trigrams of `zxqk_rare_pair` without containing the substring itself.
-    for i in 0..40 {
-        d.write(
-            &format!("src/fp_{i:02}.rs"),
-            &format!("pub fn fp_{i}() {{ let _ = \"zxqk_r k_rare_p e_pair\"; }}\n"),
-        );
-    }
-    d.write(
-        "src/true_hit_a.rs",
-        "pub fn zxqk_rare_pair() { let _ = 1; }\n",
-    );
-    d.write(
-        "src/true_hit_b.rs",
-        "pub fn call_zxqk_rare_pair() { zxqk_rare_pair(); }\n",
-    );
-
-    let engine = ContextEngine::new();
-    let cancel = CancellationToken::new();
-    let mut req = request(&d.0, "fix zxqk_rare_pair", Level::Deep);
-    req.options.allow_git = false;
-    req.options.mask_secrets = false;
-
-    let st = build_static_for_test(&d.0, &req.options, &cancel);
-    let caches = RelevantCaches {
-        index: engine.trigram_index(&d.0),
-        contents: engine.content_cache(&d.0),
-        reader: engine.reader_for(&d.0, &st.real_root),
-        stats: Arc::clone(&engine.stats),
-    };
-
-    // Cold pass warms TrigramIndex.
-    let (cold_items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-    // Confirm TrigramIndex indeed returned > max_df candidates (including false positives).
-    let trigram_cands = caches
-        .index
-        .read()
-        .unwrap()
-        .query_candidates("zxqk_rare_pair");
-    assert!(
-        trigram_cands.len() > relevance::max_content_df(st.files.len()),
-        "expected > max_df trigram candidates, got {}",
-        trigram_cands.len()
-    );
-
-    let cold_ids: Vec<&str> = cold_items.iter().map(|i| i.id.as_str()).collect();
-    assert!(cold_ids.contains(&"file:src/true_hit_a.rs"), "{cold_ids:?}");
-    assert!(cold_ids.contains(&"file:src/true_hit_b.rs"), "{cold_ids:?}");
-
-    // Warm pass with evicted ContentCache must still keep the true matches after probing.
-    caches.contents.lock().unwrap().entries.clear();
-    caches.contents.lock().unwrap().order.clear();
-    caches.contents.lock().unwrap().approx_bytes = 0;
-
-    let (warm_items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-    let warm_ids: Vec<&str> = warm_items.iter().map(|i| i.id.as_str()).collect();
-    assert!(warm_ids.contains(&"file:src/true_hit_a.rs"), "{warm_ids:?}");
-    assert!(warm_ids.contains(&"file:src/true_hit_b.rs"), "{warm_ids:?}");
-}
-
-#[test]
-fn overflow_paths_remain_searchable_per_target() {
-    let d = TempDir::new("trigram_overflow_per_target");
-    d.write("src/other.rs", "pub fn unrelated_fn() {}\n");
-    d.write(
-        "src/overflow_rare.rs",
-        "pub fn overflow_unique_marker() { let _ = 42; }\n",
-    );
-
-    let engine = ContextEngine::new();
-    let cancel = CancellationToken::new();
-    let mut req = request(&d.0, "fix overflow_unique_marker", Level::Deep);
-    req.options.allow_git = false;
-    req.options.mask_secrets = false;
-
-    let st = build_static_for_test(&d.0, &req.options, &cancel);
-    let caches = RelevantCaches {
-        index: engine.trigram_index(&d.0),
-        contents: engine.content_cache(&d.0),
-        reader: engine.reader_for(&d.0, &st.real_root),
-        stats: Arc::clone(&engine.stats),
-    };
-
-    // Simulate a TrigramIndex already at its byte budget so dirty files fall into overflow_paths.
-    caches.index.write().unwrap().approx_bytes = MAX_TRIGRAM_INDEX_BYTES;
-
-    let (items, _) = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &cancel,
-    )
-    .unwrap();
-
-    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    assert!(
-        ids.contains(&"file:src/overflow_rare.rs"),
-        "overflow_paths entry must remain in per-target candidates; got: {ids:?}"
     );
 }
 
@@ -4042,16 +3961,16 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     };
 
     // Warm TrigramIndex, then evict ContentCache.
-    let _ = relevant_files(
-        &d.0,
-        &st,
-        &caches,
-        &req,
-        Level::Deep,
-        &HashSet::new(),
-        None,
-        &ok,
-    )
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &ok,
+    })
     .unwrap();
     caches.contents.lock().unwrap().entries.clear();
     caches.contents.lock().unwrap().order.clear();
@@ -4061,46 +3980,19 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
-        relevant_files(
-            &d.0,
-            &st,
-            &caches,
-            &req,
-            Level::Deep,
-            &HashSet::new(),
-            None,
-            &cancelled
-        )
+        relevant_files(RelevanceInputs {
+            root: &d.0,
+            st: &st,
+            caches: &caches,
+            req: &req,
+            level: Level::Deep,
+            changed: &HashSet::new(),
+            git_sync: None,
+            cancel: &cancelled,
+        })
         .is_err()
     );
     assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
-}
-
-#[test]
-fn selectable_items_can_be_toggled_off() {
-    let d = sample_project();
-    let engine = ContextEngine::new();
-    let mut req = request(&d.0, "fix validateSession in session.ts", Level::Deep);
-    let before = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(
-        before.items.iter().any(|i| i.id == "tree")
-            && before
-                .items
-                .iter()
-                .any(|i| i.id == "file:src/auth/session.ts")
-    );
-    req.options.exclude_ids.insert("tree".into());
-    req.options
-        .exclude_ids
-        .insert("file:src/auth/session.ts".into());
-    let after = engine.gather(&req, &CancellationToken::new()).unwrap();
-    assert!(
-        !after
-            .items
-            .iter()
-            .any(|i| i.id == "tree" || i.id == "file:src/auth/session.ts")
-    );
-    assert!(after.items.iter().any(|i| i.id == "workspace"));
 }
 
 fn init_git_repo_with_files(tag: &str, count: usize) -> TempDir {
@@ -4478,6 +4370,550 @@ fn concurrent_warm_git_refreshes_do_not_block_on_trigram_read_lock() {
     assert_eq!(b2_ids, cold_ids);
 }
 
+fn init_monorepo_with_subdir_files(tag: &str, subdir: &str, count: usize) -> (TempDir, PathBuf) {
+    let d = TempDir::new(tag);
+    git(&d.0, &["init", "-b", "main"]);
+    d.write(
+        "packages/sibling/src/lib.rs",
+        "pub fn sibling_fn() { let _ = \"sibling_baseline\"; }\n",
+    );
+    for i in 0..count {
+        let marker = if i == 0 {
+            "alpha_target_symbol"
+        } else {
+            "background_filler"
+        };
+        d.write(
+            &format!("{subdir}/src/mod_{i:03}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"{marker}\"; }}\n"),
+        );
+    }
+    git(&d.0, &["add", "."]);
+    git(&d.0, &["commit", "-m", "initial"]);
+    let workspace = d.0.join(subdir);
+    (d, workspace)
+}
+
+#[test]
+fn warm_git_subdir_clean_and_sibling_edit_do_zero_stats() {
+    if !git_available() {
+        return;
+    }
+    let (d, workspace) =
+        init_monorepo_with_subdir_files("warm_git_subdir_clean_sibling", "packages/app", 40);
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "fix alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(cold.items.iter().any(|i| i.id == "file:src/mod_000.rs"));
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 40,
+        "cold subdirectory gather must stat the full workspace pool"
+    );
+
+    // Clean warm gather inside subdirectory workspace does 0 stats and 0 disk reads.
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "clean warm subdirectory gather must perform zero stat calls"
+    );
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "clean warm subdirectory gather must serve candidates from ContentCache"
+    );
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    let warm_ids: Vec<&str> = warm.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(warm_ids, cold_ids);
+
+    // Editing a sibling package outside the workspace must not trigger stats in `packages/app`.
+    d.write(
+        "packages/sibling/src/lib.rs",
+        "pub fn sibling_fn() { let _ = \"alpha_target_symbol\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_sibling = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "sibling-directory edit must not trigger stats inside subdirectory workspace"
+    );
+    assert!(
+        after_sibling
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_000.rs")
+    );
+    assert!(!after_sibling.items.iter().any(|i| i.id.contains("sibling")));
+}
+
+#[test]
+fn warm_git_subdir_tracks_unstaged_edit_and_revert_to_head() {
+    if !git_available() {
+        return;
+    }
+    let (d, workspace) =
+        init_monorepo_with_subdir_files("warm_git_subdir_edit_revert", "packages/app", 40);
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "investigate subdir_edited_token", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:src/mod_021.rs"));
+
+    // Unstaged edit inside subdirectory workspace: warm gather must stat only that 1 file.
+    d.write(
+        "packages/app/src/mod_021.rs",
+        "pub fn f_21() { let _ = \"subdir_edited_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "warm subdirectory gather should stat only the single edited file"
+    );
+    let edited_item = after_edit
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/mod_021.rs")
+        .expect("edited file in subdirectory workspace must be discovered");
+    assert_eq!(edited_item.note.as_deref(), Some("changed file"));
+    let status_item = after_edit
+        .items
+        .iter()
+        .find(|i| i.id == "git:status")
+        .expect("git:status item should be present");
+    assert!(
+        status_item.content.contains("packages/app/src/mod_021.rs"),
+        "git:status display must keep repository-root paths"
+    );
+
+    // Revert in-place back to HEAD content with bumped mtime: last_dirty_paths stats it once.
+    d.write(
+        "packages/app/src/mod_021.rs",
+        "pub fn f_21() { let _ = \"background_filler\"; }\n",
+    );
+    let reverted_path = d.0.join("packages/app/src/mod_021.rs");
+    let bumped_mtime = std::time::SystemTime::now() + Duration::from_secs(2);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&reverted_path)
+        .unwrap()
+        .set_modified(bumped_mtime)
+        .unwrap();
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_revert = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        1,
+        "reverted subdirectory file must be statted once via last_dirty_paths"
+    );
+    assert!(
+        !after_revert
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_021.rs"),
+        "reverted file must no longer match removed token"
+    );
+
+    // Subsequent clean gather must drop back to zero stats.
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let _clean = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "subsequent clean subdirectory gather after revert must do zero stats"
+    );
+}
+
+#[test]
+fn warm_git_subdir_handles_untracked_child_directory() {
+    if !git_available() {
+        return;
+    }
+    let (d, workspace) =
+        init_monorepo_with_subdir_files("warm_git_subdir_untracked_child", "packages/app", 40);
+    // Untracked child directory inside the subdirectory workspace:
+    // `git status --untracked-files=normal` reports `?? packages/app/scratch/`.
+    d.write(
+        "packages/app/scratch/a.rs",
+        "pub fn a() { let _ = \"zebra_initial_content\"; }\n",
+    );
+    d.write(
+        "packages/app/scratch/b.rs",
+        "pub fn b() { let _ = \"other_sibling_content\"; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "find quasar_updated_token", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:scratch/a.rs"));
+
+    // Edit inside untracked child dir: only the 2 files under `scratch/` are statted.
+    d.write(
+        "packages/app/scratch/a.rs",
+        "pub fn a() { let _ = \"quasar_updated_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        2,
+        "only files under collapsed untracked child directory `scratch/` should be statted"
+    );
+    assert!(
+        after_edit.items.iter().any(|i| i.id == "file:scratch/a.rs"),
+        "edit inside untracked child directory must be indexed"
+    );
+
+    // Delete the untracked child directory: `prev_dirty_prefixes` stats the 2 paths once and evicts them.
+    fs::remove_dir_all(d.0.join("packages/app/scratch")).unwrap();
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_delete = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        2,
+        "deleted untracked child directory paths must be statted once via prev_dirty_prefixes"
+    );
+    assert!(
+        !after_delete
+            .items
+            .iter()
+            .any(|i| i.id == "file:scratch/a.rs")
+    );
+}
+
+#[test]
+fn warm_git_subdir_handles_untracked_parent_directory() {
+    if !git_available() {
+        return;
+    }
+    let d = TempDir::new("warm_git_subdir_untracked_parent");
+    git(&d.0, &["init", "-b", "main"]);
+    d.write("README.md", "# monorepo\n");
+    git(&d.0, &["add", "README.md"]);
+    git(&d.0, &["commit", "-m", "initial"]);
+
+    // Create an untracked ancestor directory `untracked_pkg/app/` so `git status`
+    // collapses the entire subtree to `?? untracked_pkg/`.
+    let workspace = d.0.join("untracked_pkg/app");
+    for i in 0..10 {
+        d.write(
+            &format!("untracked_pkg/app/src/mod_{i:02}.rs"),
+            &format!("pub fn f_{i}() {{ let _ = \"nebula_baseline_body\"; }}\n"),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let mut req = request(&workspace, "find pulsar_updated_token", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let cancel = CancellationToken::new();
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(!cold.items.iter().any(|i| i.id == "file:src/mod_03.rs"));
+
+    // Edit inside untracked ancestor directory: normalized prefix `""` forces statting workspace files.
+    d.write(
+        "untracked_pkg/app/src/mod_03.rs",
+        "pub fn f_3() { let _ = \"pulsar_updated_token\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_edit = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 10,
+        "collapsed untracked parent directory must stat all workspace files"
+    );
+    assert!(
+        after_edit
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_03.rs"),
+        "edit inside untracked parent directory must be discovered"
+    );
+
+    // Revert the edit in-place while still untracked: must detect removal of token.
+    d.write(
+        "untracked_pkg/app/src/mod_03.rs",
+        "pub fn f_3() { let _ = \"nebula_baseline_body\"; }\n",
+    );
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    let after_revert = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        engine.stats.stat_calls.load(Ordering::Relaxed) >= 10,
+        "collapsed untracked parent directory must keep statting workspace files"
+    );
+    assert!(
+        !after_revert
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/mod_03.rs"),
+        "reverted file inside untracked parent directory must no longer match removed token"
+    );
+}
+
+#[test]
+fn warm_clean_deep_and_max_gathers_skip_git_log_and_diff() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_clean_skip_log_diff", 20);
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+
+    let mut deep_req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    deep_req.options.mask_secrets = false;
+
+    let cold = engine.gather(&deep_req, &cancel).unwrap();
+    let cold_log = cold
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .expect("cold gather must include git:log")
+        .content
+        .clone();
+    assert!(cold.items.iter().any(|i| i.id == "git:status"));
+    assert!(!cold.items.iter().any(|i| i.id == "git:diff"));
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 1);
+
+    // Warm clean Level::Deep gather must reuse cached git_log and skip run_combined_diff.
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_deep = engine.gather(&deep_req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        warm_deep
+            .items
+            .iter()
+            .find(|i| i.id == "git:log")
+            .map(|i| i.content.as_str()),
+        Some(cold_log.as_str())
+    );
+    assert!(warm_deep.items.iter().any(|i| i.id == "git:status"));
+    assert!(!warm_deep.items.iter().any(|i| i.id == "git:diff"));
+
+    // Warm clean Level::Max gather must also reuse cached git_log and skip run_combined_diff.
+    let mut max_req = request(&d.0, "inspect alpha_target_symbol", Level::Max);
+    max_req.options.mask_secrets = false;
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_max = engine.gather(&max_req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        warm_max
+            .items
+            .iter()
+            .find(|i| i.id == "git:log")
+            .map(|i| i.content.as_str()),
+        Some(cold_log.as_str())
+    );
+
+    // Untracked-only changes have no tracked changes, so run_combined_diff stays skipped.
+    d.write("untracked_only.rs", "pub fn tmp() {}\n");
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_untracked = engine.gather(&deep_req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert!(!warm_untracked.items.iter().any(|i| i.id == "git:diff"));
+}
+
+#[test]
+fn git_log_cache_invalidates_on_commit_and_branch_switch() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("git_log_cache_invalidation", 20);
+    git(&d.0, &["checkout", "-b", "feature"]);
+    d.write("src/mod_001.rs", "pub fn f_1() { let _ = \"feature\"; }\n");
+    git(&d.0, &["add", "src/mod_001.rs"]);
+    git(&d.0, &["commit", "-m", "feature branch commit"]);
+    git(&d.0, &["checkout", "main"]);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    let cancel = CancellationToken::new();
+
+    let on_main = engine.gather(&req, &cancel).unwrap();
+    let main_log = on_main
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .unwrap()
+        .content
+        .clone();
+    assert!(!main_log.contains("feature branch commit"));
+
+    // New commit on main invalidates HEAD key -> git_log runs once, diff stays skipped on clean tree.
+    d.write("src/mod_002.rs", "pub fn f_2() { let _ = \"main_v2\"; }\n");
+    git(&d.0, &["add", "src/mod_002.rs"]);
+    git(&d.0, &["commit", "-m", "second commit on main"]);
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let after_commit = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    let after_commit_log = after_commit
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .unwrap()
+        .content
+        .clone();
+    assert!(after_commit_log.contains("second commit on main"));
+
+    // Subsequent clean gather hits the refreshed cache.
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let _warm_again = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+
+    // Branch switch invalidates HEAD key -> git_log runs once, diff stays skipped on clean tree.
+    git(&d.0, &["checkout", "feature"]);
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let on_feature = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    let feature_log = on_feature
+        .items
+        .iter()
+        .find(|i| i.id == "git:log")
+        .unwrap()
+        .content
+        .clone();
+    assert!(feature_log.contains("feature branch commit"));
+}
+
+#[test]
+fn git_log_cache_survives_git_add_and_dirty_diff_matches_fresh_engine() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("git_log_cache_git_add", 20);
+    d.write(".mcp.json", r#"{"mcpServers":{"demo":{"command":"old"}}}"#);
+    git(&d.0, &["add", ".mcp.json"]);
+    git(&d.0, &["commit", "-m", "add mcp config"]);
+
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    let cancel = CancellationToken::new();
+
+    let _cold = engine.gather(&req, &cancel).unwrap();
+    let fp_before = git::GitStateFingerprint::capture(&d.0).expect("fingerprint before git add");
+
+    // Modifying only a refused tracked file (agent config) keeps kept_tracked_entries == 0 -> diff skipped.
+    d.write(
+        ".mcp.json",
+        r#"{"mcpServers":{"demo":{"command":"updated_mcp_cmd"}}}"#,
+    );
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let only_refused = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.diff_calls.load(Ordering::Relaxed), 0);
+    assert!(!only_refused.items.iter().any(|i| i.id == "git:diff"));
+
+    // Modify and stage an eligible tracked file: index changes, but HEAD key does not.
+    d.write(
+        "src/mod_000.rs",
+        "pub fn f_0() { let _ = \"alpha_target_symbol_staged_edit\"; }\n",
+    );
+    git(&d.0, &["add", "src/mod_000.rs"]);
+
+    let fp_after = git::GitStateFingerprint::capture(&d.0).expect("fingerprint after git add");
+    assert_ne!(
+        fp_before, fp_after,
+        "git add must change full fingerprint (index_stamp)"
+    );
+    assert_eq!(
+        fp_before.head_key(),
+        fp_after.head_key(),
+        "git add must not change GitHeadKey"
+    );
+
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    engine.stats.diff_calls.store(0, Ordering::Relaxed);
+    let warm_dirty = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.git_log_calls.load(Ordering::Relaxed),
+        0,
+        "git add must preserve cached git_log"
+    );
+    assert_eq!(
+        engine.stats.diff_calls.load(Ordering::Relaxed),
+        1,
+        "eligible tracked change must run combined diff once"
+    );
+
+    let warm_diff = warm_dirty
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .expect("dirty tree must include git:diff")
+        .content
+        .clone();
+    assert!(warm_diff.contains("alpha_target_symbol_staged_edit"));
+    assert!(!warm_diff.contains("updated_mcp_cmd"));
+
+    // Output must match a cold uncached ContextEngine on the same dirty tree.
+    let fresh_engine = ContextEngine::new();
+    let fresh_dirty = fresh_engine.gather(&req, &cancel).unwrap();
+    let fresh_diff = fresh_dirty
+        .items
+        .iter()
+        .find(|i| i.id == "git:diff")
+        .expect("fresh engine must include git:diff")
+        .content
+        .clone();
+    assert_eq!(warm_diff, fresh_diff);
+}
+
+#[test]
+fn git_log_cache_cleared_and_pruned() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("git_log_cache_prune", 10);
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "inspect alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+    let cancel = CancellationToken::new();
+
+    let _cold = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.git_logs.lock().unwrap().len(), 1);
+    assert_eq!(engine.prune_expired(), 0);
+    assert_eq!(engine.git_logs.lock().unwrap().len(), 1);
+
+    let removed = engine.prune_older_than(Duration::ZERO);
+    assert!(removed >= 3);
+    assert!(engine.git_logs.lock().unwrap().is_empty());
+
+    // Repopulate and verify clear_cache empties git_logs too.
+    engine.stats.git_log_calls.store(0, Ordering::Relaxed);
+    let _refetched = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.git_log_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.git_logs.lock().unwrap().len(), 1);
+
+    engine.clear_cache();
+    assert!(engine.git_logs.lock().unwrap().is_empty());
+}
+
 #[test]
 #[ignore = "synthetic 10k-file benchmark; run with --release --ignored --nocapture"]
 fn bench_warm_git_gather_10k_files() {
@@ -4548,4 +4984,452 @@ fn bench_warm_git_gather_10k_files() {
     // One warm-up gather after editing so dirty files are indexed and we measure steady-state warm gathers.
     let _ = engine.gather(&req, &cancel).unwrap();
     measure("5_dirty");
+}
+
+#[test]
+fn as_material_neutralizes_structural_tags_and_preserves_other_angles() {
+    assert_eq!(
+        format::as_material("<item>a</item>"),
+        "&lt;item>a&lt;/item>"
+    );
+    assert_eq!(
+        format::as_material("<Item kind=\"x\">mixed</ITEM> <PROJECT_CONTEXT></ReQuEsT>"),
+        "&lt;Item kind=\"x\">mixed&lt;/ITEM> &lt;PROJECT_CONTEXT>&lt;/ReQuEsT>"
+    );
+    assert_eq!(format::as_material("<item<item>"), "&lt;item&lt;item>");
+    assert_eq!(
+        format::as_material("<item_extra> <request2> <project_context_v2>"),
+        "<item_extra> <request2> <project_context_v2>"
+    );
+    assert_eq!(
+        format::as_material("fn f<T>(x: Vec<T>) -> <div>"),
+        "fn f<T>(x: Vec<T>) -> <div>"
+    );
+}
+
+#[test]
+fn detect_stack_makefile_targets_handle_assignments_double_colon_dots_crlf_and_eof() {
+    let d = TempDir::new("stack_make_targets");
+    d.write(
+        "Makefile",
+        concat!(
+            "CC:=gcc\r\n",
+            "CFLAGS := -O2\r\n",
+            ".PHONY: all build test\r\n",
+            ".DEFAULT_GOAL: build\r\n",
+            "all:: build test\r\n",
+            "build:\r\n",
+            "\tcargo build\r\n",
+            "test:\n",
+            "fmt:\n",
+            "lint:",
+        ),
+    );
+
+    let known = vec!["Makefile".to_string()];
+    let stack = stack::detect_stack_with_mask(&d.0, &known, &[], false);
+    assert_eq!(
+        stack.text.as_deref(),
+        Some("Makefile targets: all, build, test, fmt, lint")
+    );
+}
+
+#[test]
+fn max_content_df_matches_content_scores_cutoff() {
+    assert_eq!(relevance::max_content_df(0), 20);
+    assert_eq!(relevance::max_content_df(100), 20);
+    assert_eq!(relevance::max_content_df(400), 20);
+    assert_eq!(relevance::max_content_df(401), 20);
+    assert_eq!(relevance::max_content_df(419), 20);
+    assert_eq!(relevance::max_content_df(420), 21);
+    assert_eq!(relevance::max_content_df(2000), 100);
+}
+
+#[test]
+fn high_df_target_is_pruned_with_bounded_disk_reads() {
+    let d = TempDir::new("high_df_pruning_reads");
+    for i in 0..120 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn worker_{i}() {{ let _ = \"common_state_token\"; }}\n"),
+        );
+    }
+    d.write(
+        "src/rare_a.rs",
+        "pub fn rare_needle_alpha() { let _ = 1; }\n",
+    );
+    d.write(
+        "src/rare_b.rs",
+        "pub fn rare_needle_alpha_helper() { let _ = 2; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix common_state_token and rare_needle_alpha",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Cold pass warms TrigramIndex.
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+
+    // Evict ContentCache to simulate a large repo where hot cache doesn't hold all files.
+    caches.contents.lock().unwrap().entries.clear();
+    caches.contents.lock().unwrap().order.clear();
+    caches.contents.lock().unwrap().approx_bytes = 0;
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+
+    let (items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+
+    let reads = engine.stats.disk_reads.load(Ordering::Relaxed);
+    let max_df = relevance::max_content_df(st.files.len());
+    // At most (max_df + 1) probe reads for the high-DF target + 2 reads for the rare target.
+    assert!(
+        reads <= max_df + 1 + 2,
+        "expected bounded disk_reads <= {}, got {reads}",
+        max_df + 1 + 2
+    );
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert!(ids.contains(&"file:src/rare_a.rs"), "got: {ids:?}");
+    assert!(ids.contains(&"file:src/rare_b.rs"), "got: {ids:?}");
+}
+
+#[test]
+fn high_df_probing_preserves_hot_content_cache_entries() {
+    let d = TempDir::new("high_df_cache_preserve");
+    let filler = "x".repeat(1024);
+    for i in 0..50 {
+        d.write(
+            &format!("src/noise_{i:02}.rs"),
+            &format!("pub fn noise_{i}() {{ let _ = \"common_evict_probe\"; /* {filler} */ }}\n"),
+        );
+    }
+    d.write("src/hot_keep.rs", "pub fn unrelated_hot_file() {}\n");
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "inspect common_evict_probe", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let small_cache = Arc::new(Mutex::new(ContentCache::with_max_bytes(4096)));
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: Arc::clone(&small_cache),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Cold pass indexes all files into TrigramIndex.
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+
+    // Seed small ContentCache with only the hot file.
+    {
+        let mut cc = small_cache.lock().unwrap();
+        cc.entries.clear();
+        cc.order.clear();
+        cc.approx_bytes = 0;
+        let hot_stamp = file_stamp(&d.0.join("src/hot_keep.rs")).unwrap();
+        assert!(cc.insert_raw(
+            "src/hot_keep.rs".to_string(),
+            hot_stamp,
+            Arc::from("pub fn unrelated_hot_file() {}\n"),
+        ));
+    }
+
+    // Warm pass probes common_evict_probe (> max_df) from disk and must not evict hot_keep.rs.
+    let _ = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+
+    let cc = small_cache.lock().unwrap();
+    assert!(
+        cc.entries.contains_key("src/hot_keep.rs"),
+        "hot ContentCache entry was evicted by high-DF probing"
+    );
+    assert_eq!(
+        cc.entries.len(),
+        1,
+        "probe reads for pruned high-DF target must not insert into ContentCache"
+    );
+}
+
+#[test]
+fn trigram_false_positives_do_not_drop_rare_keyword() {
+    let d = TempDir::new("trigram_fp_survival");
+    // Contains all trigrams of `zxqk_rare_pair` without containing the substring itself.
+    for i in 0..40 {
+        d.write(
+            &format!("src/fp_{i:02}.rs"),
+            &format!("pub fn fp_{i}() {{ let _ = \"zxqk_r k_rare_p e_pair\"; }}\n"),
+        );
+    }
+    d.write(
+        "src/true_hit_a.rs",
+        "pub fn zxqk_rare_pair() { let _ = 1; }\n",
+    );
+    d.write(
+        "src/true_hit_b.rs",
+        "pub fn call_zxqk_rare_pair() { zxqk_rare_pair(); }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix zxqk_rare_pair", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Cold pass warms TrigramIndex.
+    let (cold_items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+    // Confirm TrigramIndex indeed returned > max_df candidates (including false positives).
+    let trigram_cands = caches
+        .index
+        .read()
+        .unwrap()
+        .query_candidates("zxqk_rare_pair");
+    assert!(
+        trigram_cands.len() > relevance::max_content_df(st.files.len()),
+        "expected > max_df trigram candidates, got {}",
+        trigram_cands.len()
+    );
+
+    let cold_ids: Vec<&str> = cold_items.iter().map(|i| i.id.as_str()).collect();
+    assert!(cold_ids.contains(&"file:src/true_hit_a.rs"), "{cold_ids:?}");
+    assert!(cold_ids.contains(&"file:src/true_hit_b.rs"), "{cold_ids:?}");
+
+    // Warm pass with evicted ContentCache must still keep the true matches after probing.
+    caches.contents.lock().unwrap().entries.clear();
+    caches.contents.lock().unwrap().order.clear();
+    caches.contents.lock().unwrap().approx_bytes = 0;
+
+    let (warm_items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+    let warm_ids: Vec<&str> = warm_items.iter().map(|i| i.id.as_str()).collect();
+    assert!(warm_ids.contains(&"file:src/true_hit_a.rs"), "{warm_ids:?}");
+    assert!(warm_ids.contains(&"file:src/true_hit_b.rs"), "{warm_ids:?}");
+}
+
+#[test]
+fn overflow_paths_remain_searchable_per_target() {
+    let d = TempDir::new("trigram_overflow_per_target");
+    d.write("src/other.rs", "pub fn unrelated_fn() {}\n");
+    d.write(
+        "src/overflow_rare.rs",
+        "pub fn overflow_unique_marker() { let _ = 42; }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix overflow_unique_marker", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let st = build_static_for_test(&d.0, &req.options, &cancel);
+    let caches = RelevantCaches {
+        index: engine.trigram_index(&d.0),
+        contents: engine.content_cache(&d.0),
+        reader: engine.reader_for(&d.0, &st.real_root),
+        stats: Arc::clone(&engine.stats),
+    };
+
+    // Simulate a TrigramIndex already at its byte budget so dirty files fall into overflow_paths.
+    caches.index.write().unwrap().approx_bytes = MAX_TRIGRAM_INDEX_BYTES;
+
+    let (items, _) = relevant_files(RelevanceInputs {
+        root: &d.0,
+        st: &st,
+        caches: &caches,
+        req: &req,
+        level: Level::Deep,
+        changed: &HashSet::new(),
+        git_sync: None,
+        cancel: &cancel,
+    })
+    .unwrap();
+
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert!(
+        ids.contains(&"file:src/overflow_rare.rs"),
+        "overflow_paths entry must remain in per-target candidates; got: {ids:?}"
+    );
+}
+
+#[test]
+#[ignore = "microbenchmark manual: cargo test -p promptlens-core --release bench_relevance_scoring_and_scanning -- --ignored --nocapture"]
+fn bench_relevance_scoring_and_scanning() {
+    const NUM_PATHS: usize = 5_000;
+    const SCORE_ITERS: usize = 50;
+    const SCAN_ITERS: usize = 100;
+
+    let files: Vec<String> = (0..NUM_PATHS)
+        .map(|i| match i % 5 {
+            0 => format!(
+                "crates/service_{:02}/src/handlers/auth_token_{i:04}.rs",
+                i % 20
+            ),
+            1 => format!("Packages/WebApp/Components/SessionModal_{i:04}.tsx"),
+            2 => format!("src/auth/middleware/rate_limit_{i:04}.ts"),
+            3 => format!("tests/integration/billing_invoice_{i:04}.test.ts"),
+            _ => format!("docs/specs/observability_trace_{i:04}.md"),
+        })
+        .collect();
+
+    let keywords: Vec<relevance::Weighted> = [
+        ("auth", 5),
+        ("session", 5),
+        ("src/auth/middleware", 4),
+        ("token", 4),
+        ("invoice", 3),
+        ("handler", 3),
+        ("modal", 2),
+        ("rate_limit", 2),
+        ("observability", 2),
+        ("billing", 1),
+        ("trace", 1),
+        ("refresh", 1),
+    ]
+    .into_iter()
+    .map(|(w, wt)| relevance::Weighted::new(w, wt))
+    .collect();
+
+    let content: HashMap<String, f64> = files
+        .iter()
+        .step_by(25)
+        .enumerate()
+        .map(|(i, p)| (p.clone(), 1.5 + (i % 10) as f64))
+        .collect();
+    let changed: HashSet<String> = files.iter().step_by(500).cloned().collect();
+
+    // Warm up
+    let warm = relevance::score_files(&files, &keywords, &content, &changed, false);
+    assert!(!warm.is_empty());
+
+    let mut score_samples = Vec::with_capacity(SCORE_ITERS);
+    let mut score_checksum = 0usize;
+    for _ in 0..SCORE_ITERS {
+        let t0 = Instant::now();
+        let scored = relevance::score_files(&files, &keywords, &content, &changed, false);
+        score_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        score_checksum += scored.len();
+    }
+    score_samples.sort_by(f64::total_cmp);
+    let score_p50 = score_samples[score_samples.len() / 2];
+    let score_p95 = score_samples[(score_samples.len() * 95) / 100];
+
+    // Build a ~200 KB buffer with occasional hits and mixed-case lines.
+    let mut buf = String::with_capacity(205_000);
+    let mut line_idx = 0usize;
+    while buf.len() < 200_000 {
+        if line_idx.is_multiple_of(47) {
+            buf.push_str(
+                "    let result = validate_SessionToken(ctx, req_id); // SessionToken hit\n",
+            );
+        } else {
+            buf.push_str(
+                "    let value = compute_metrics_payload(state, timestamp, counter, flags);\n",
+            );
+        }
+        line_idx += 1;
+    }
+    let matcher = LineMatcher::new("sessiontoken");
+
+    // Warm up
+    let expected_hits = buf.lines().filter(|l| matcher.matches(l)).count();
+    assert_eq!(matcher.count_matching_lines(&buf), expected_hits);
+
+    let mut scan_samples = Vec::with_capacity(SCAN_ITERS);
+    let mut scan_checksum = 0usize;
+    for _ in 0..SCAN_ITERS {
+        let t0 = Instant::now();
+        let count = matcher.count_matching_lines(&buf);
+        scan_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+        scan_checksum += count;
+    }
+    scan_samples.sort_by(f64::total_cmp);
+    let scan_p50 = scan_samples[scan_samples.len() / 2];
+    let scan_p95 = scan_samples[(scan_samples.len() * 95) / 100];
+
+    eprintln!(
+        "[bench_relevance] score_files (5000 paths, 12 kw): p50={score_p50:.3}ms p95={score_p95:.3}ms checksum={score_checksum}"
+    );
+    eprintln!(
+        "[bench_relevance] line_scan (200KB buffer): p50={scan_p50:.3}ms p95={scan_p95:.3}ms checksum={scan_checksum}"
+    );
 }

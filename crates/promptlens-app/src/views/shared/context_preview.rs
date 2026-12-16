@@ -1,0 +1,568 @@
+use super::*;
+
+/// Resumo da cadeia (`Claude Code (Assinatura) · Fallback: Gemini`).
+pub fn chain_summary(ui: &Ui, s: &AppState) -> String {
+    let labels = s.chain_labels();
+    match labels.as_slice() {
+        [] if s.loaded => ui.l.t("ui.chain_empty").to_string(),
+        [] => ui.l.t("ui.chain_auto").to_string(),
+        [first] => ui.l.f("ui.chain_single", &[("first", first)]),
+        [first, rest @ ..] => {
+            ui.l.f("ui.chain_summary", &[("first", first), ("next", &rest[0])])
+        }
+    }
+}
+
+pub fn context_strip(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+    limit: usize,
+) -> impl IntoElement {
+    let p = ui.p;
+    let used = s.context_chars();
+    let budget = s.level.budget();
+    let at_budget = used > 0 && used >= budget;
+    let secrets = s.secrets_total();
+    let has_payload = !s.context.is_empty() && !s.context_busy;
+    let expanded = this.context_strip_expanded;
+    let pinned_count = s.context.iter().filter(|c| c.pinned).count();
+    let visible_cap = if expanded {
+        s.context.len()
+    } else {
+        limit.max(pinned_count)
+    };
+    let hidden_count = s.context.len().saturating_sub(visible_cap);
+    let shown = s.context.iter().take(visible_cap);
+    let secrets_chip: AnyElement = if secrets > 0 {
+        let label = format!(
+            "⚠ {} ({})",
+            ui.l.f("ui.secrets_n", &[("count", &secrets.to_string())]),
+            ui.l.t("ui.inspect")
+        );
+        div()
+            .id("ctx-strip-secrets-btn")
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .cursor_pointer()
+            .focusable_ring(this.focus.get("ctx-strip-secrets-btn", cx), p)
+            .child(ui.mono(label, TEXT_MICRO).text_color(p.warning()))
+            .on_activate(cx, |this, _window, cx| {
+                this.inspect_pre_send_secrets = !this.inspect_pre_send_secrets;
+                cx.notify();
+            })
+            .into_any_element()
+    } else {
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.card())
+            .child(
+                ui.mono(
+                    ui.l.f("ui.secrets_n", &[("count", &secrets.to_string())]),
+                    TEXT_MICRO,
+                )
+                .text_color(p.text2()),
+            )
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .children(shown.enumerate().map(|(i, c)| {
+                    let id = c.id.clone();
+                    let checked = !s.excluded.contains(&c.id);
+                    let pinned = c.pinned;
+                    ui.check_chip(
+                        ("ctx", i),
+                        c.label.clone(),
+                        checked,
+                        this.focus.get(format!("ctx:{}", c.id), cx),
+                    )
+                    .when(pinned && checked, |d| d.border_color(p.primary()))
+                    .on_activate(cx, move |this, _window, cx| {
+                        let id = id.clone();
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
+                    })
+                }))
+                .when(s.context.is_empty(), |d| {
+                    let text = if s.context_busy {
+                        ui.l.t("ui.ctx_gathering")
+                    } else {
+                        ui.l.t("ui.ctx_empty")
+                    };
+                    d.child(ui.micro(text).text_color(p.muted()))
+                })
+                .when(
+                    hidden_count > 0 || (expanded && s.context.len() > limit.max(pinned_count)),
+                    |d| {
+                        let label = if expanded {
+                            ui.l.t("ui.show_less").to_string()
+                        } else {
+                            ui.l.f("ui.n_items", &[("count", &hidden_count.to_string())])
+                        };
+                        d.child(
+                            div()
+                                .id("ctx-strip-toggle")
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border_control())
+                                .bg(p.card())
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.hover()))
+                                .focusable_ring(this.focus.get("ctx-strip-toggle", cx), p)
+                                .child(ui.micro(label).text_color(p.primary()))
+                                .on_activate(cx, |this, _window, cx| {
+                                    this.context_strip_expanded = !this.context_strip_expanded;
+                                    cx.notify();
+                                }),
+                        )
+                    },
+                )
+                .when(has_payload, |d| {
+                    let active = this.preview_context_payload;
+                    let label = if active {
+                        ui.l.t("ui.hide_payload")
+                    } else {
+                        ui.l.t("ui.view_payload")
+                    };
+                    d.child(
+                        div()
+                            .id("ctx-strip-payload-btn")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .cursor_pointer()
+                            .when(active, |d| {
+                                d.border_color(p.primary())
+                                    .bg(p.primary_tint())
+                                    .text_color(p.primary())
+                            })
+                            .when(!active, |d| {
+                                d.border_color(p.border_control())
+                                    .bg(p.card())
+                                    .text_color(p.text2())
+                                    .hover(move |s| s.bg(p.hover()))
+                            })
+                            .focusable_ring(this.focus.get("ctx-strip-payload-btn", cx), p)
+                            .child(ui.micro(label).text_color(if active {
+                                p.primary()
+                            } else {
+                                p.text2()
+                            }))
+                            .on_activate(cx, |this, _window, cx| {
+                                this.preview_context_payload = !this.preview_context_payload;
+                                cx.notify();
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(if at_budget { p.warning() } else { p.border() })
+                        .bg(if at_budget {
+                            p.warning_tint()
+                        } else {
+                            p.card()
+                        })
+                        .child(
+                            ui.mono(format_ctx_budget(ui.l, used, budget), TEXT_MICRO)
+                                .text_color(if at_budget { p.warning() } else { p.text2() }),
+                        ),
+                )
+                .child(secrets_chip),
+        )
+        .when(this.inspect_pre_send_secrets && secrets > 0, |d| {
+            d.child(pre_send_redactions_panel(
+                ui,
+                s,
+                "floating-presend-secrets",
+                96.0,
+            ))
+        })
+        .when(this.preview_context_payload && has_payload, |d| {
+            d.child(packed_context_preview_panel(
+                ui,
+                s,
+                "floating-payload-preview",
+                140.0,
+            ))
+        })
+}
+
+/// Indicador do rodapé (`● Claude Code · haiku · Auto`).
+/// No Flutuante/Mini abre `Pop::Model` inline; no Workbench abre a aba Modelos.
+pub fn model_indicator(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    let line = s.primary_model_line(ui.l.lang());
+    let configured = line.is_some();
+    let inline_popover = matches!(s.mode, Mode::Floating | Mode::Mini);
+    let model_open = this.pop == Some(Pop::Model);
+    let tip = [
+        line.clone().unwrap_or_default(),
+        s.chain_labels().join(" → "),
+    ]
+    .join("\n");
+    let text = match line {
+        Some(line) if s.mode == Mode::Mini => line,
+        Some(line) => match s.chain_labels().as_slice() {
+            [_, next, ..] => format!("{line} · Fallback: {next}"),
+            _ => line,
+        },
+        None => chain_summary(ui, s),
+    };
+    let dot = if configured || !s.loaded {
+        p.success()
+    } else {
+        p.danger()
+    };
+    let trailing = if inline_popover {
+        if model_open { "▾" } else { "▴" }
+    } else {
+        "⚙"
+    };
+    div()
+        .id("model-indicator")
+        .flex_1()
+        .min_w_0()
+        .max_w_full()
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(|d| d.bg(p.hover()))
+        .focusable_ring(this.focus.get("model-indicator", cx), p)
+        .child(div().size(px(6.)).flex_none().rounded(px(9999.)).bg(dot))
+        .child(ui.micro(text).min_w_0().truncate())
+        .child(ui.micro(trailing).flex_none().text_color(p.muted()))
+        .on_activate(cx, |this, window, cx| {
+            let mode = this.st.read(cx).mode;
+            if matches!(mode, Mode::Floating | Mode::Mini) {
+                this.open_pop(Pop::Model, window, cx);
+            } else {
+                this.open_workbench_at(Tab::Models, window, cx);
+            }
+        })
+}
+
+pub fn shortcut_hint(ui: &Ui, key: &str, label: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(ui.kbd(key.to_string()))
+        .child(ui.micro(label))
+}
+
+/// Linha de ações de editor/modal: Cancelar (com confirmação de 2 cliques quando armado) + Salvar.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared editor footer helper takes explicit IDs, focus handles, and callbacks"
+)]
+pub fn editor_action_buttons(
+    this: &PromptLens,
+    ui: &Ui,
+    armed_key: &str,
+    cancel_id: impl Into<ElementId>,
+    save_id: impl Into<ElementId>,
+    save_label: impl Into<SharedString>,
+    cancel_focus: FocusHandle,
+    save_focus: FocusHandle,
+    on_cancel: impl Fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>) + 'static,
+    on_save: impl Fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>) + 'static,
+    cx: &Context<PromptLens>,
+) -> Div {
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(
+            if this.is_armed(armed_key) {
+                ui.btn_confirm(cancel_id, ui.l.t("ui.cancel"), true, cancel_focus)
+            } else {
+                ui.btn_secondary(cancel_id, ui.l.t("ui.cancel"), cancel_focus)
+            }
+            .on_activate(cx, on_cancel),
+        )
+        .child(
+            ui.btn_primary(save_id, save_label, None, save_focus)
+                .on_activate(cx, on_save),
+        )
+}
+
+// ------------------------------------------------------------------------------------------
+// Resultado, banners e entrega
+// ------------------------------------------------------------------------------------------
+
+pub(super) fn summarize_secret_labels(redactions: &[crate::engine::RedactionGroup]) -> String {
+    let mut labels: Vec<&str> = Vec::new();
+    for group in redactions {
+        for entry in &group.entries {
+            let label = entry.label.as_str();
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    labels.join(", ")
+}
+
+pub(super) fn format_redaction_entry(
+    entry: &promptlens_core::context::secrets::RedactionEntry,
+) -> String {
+    if entry.count > 1 {
+        format!("{} ×{} → {}", entry.label, entry.count, entry.placeholder)
+    } else {
+        format!("{} → {}", entry.label, entry.placeholder)
+    }
+}
+
+pub(super) fn format_redaction_groups(
+    groups: &[crate::engine::RedactionGroup],
+    lang: crate::i18n::Lang,
+) -> Vec<(String, String)> {
+    groups
+        .iter()
+        .map(|group| {
+            let source = group.source.label(lang);
+            let items: Vec<String> = group.entries.iter().map(format_redaction_entry).collect();
+            (source, items.join(" · "))
+        })
+        .collect()
+}
+
+/// Divide uma linha em segmentos `(trecho, eh_placeholder_redigido)` para destaque visual.
+pub(super) fn split_redaction_markers(line: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut pos = 0usize;
+    let mut plain_start = 0usize;
+    while pos < bytes.len() {
+        if bytes[pos] == b'[' {
+            let rest = &line[pos..];
+            if rest.starts_with(promptlens_core::context::secrets::REDACTED) {
+                if plain_start < pos {
+                    out.push((&line[plain_start..pos], false));
+                }
+                let end = pos + promptlens_core::context::secrets::REDACTED.len();
+                out.push((&line[pos..end], true));
+                pos = end;
+                plain_start = pos;
+                continue;
+            }
+            if let Some(after_prefix) = rest.strip_prefix("[REDACTED_")
+                && let Some(close_rel) = after_prefix.find(']')
+            {
+                let kind = &after_prefix[..close_rel];
+                if !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    if plain_start < pos {
+                        out.push((&line[plain_start..pos], false));
+                    }
+                    let end = pos + "[REDACTED_".len() + close_rel + 1;
+                    out.push((&line[pos..end], true));
+                    pos = end;
+                    plain_start = pos;
+                    continue;
+                }
+            }
+        }
+        let ch_len = line[pos..].chars().next().map_or(1, char::len_utf8);
+        pos += ch_len;
+    }
+    if plain_start < line.len() {
+        out.push((&line[plain_start..], false));
+    }
+    if out.is_empty() {
+        out.push(("", false));
+    }
+    out
+}
+
+pub(super) const PREVIEW_MAX_LINES: usize = 250;
+
+/// Painel âmbar pré-envio com os placeholders de segredos mascarados por item de contexto ativo.
+pub fn pre_send_redactions_panel(
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    max_h: f32,
+) -> AnyElement {
+    let p = ui.p;
+    let groups = s.active_context_redactions();
+    let formatted = format_redaction_groups(&groups, ui.l.lang());
+    let mut panel = div()
+        .id(id)
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.warning())
+        .bg(p.warning_tint())
+        .flex()
+        .flex_col()
+        .gap(px(6.));
+    if !formatted.is_empty() {
+        for (idx, (source, entries)) in formatted.into_iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                ui.mono(source, TEXT_MICRO)
+                                    .text_color(p.warning())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .when(idx == 0, |d| {
+                                d.child(
+                                    ui.micro(ui.l.t("ui.auto_masking_active"))
+                                        .text_color(p.warning()),
+                                )
+                            }),
+                    )
+                    .child(ui.mono(entries, TEXT_MICRO).text_color(p.text2())),
+            );
+        }
+    } else {
+        let labels = s.active_context_masked_labels();
+        let fallback = if labels.is_empty() {
+            ui.l.t("ui.inspect_none").to_string()
+        } else {
+            labels.join(", ")
+        };
+        panel = panel.child(ui.mono(fallback, TEXT_MICRO).text_color(p.text2()));
+    }
+    panel.into_any_element()
+}
+
+/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
+pub fn redacted_code_preview(
+    ui: &Ui,
+    id: impl Into<gpui::ElementId>,
+    content: &str,
+    max_h: f32,
+) -> AnyElement {
+    let p = ui.p;
+    let all_lines: Vec<&str> = content.lines().collect();
+    let total_lines = all_lines.len();
+    let shown = total_lines.min(PREVIEW_MAX_LINES);
+    let mut box_div = div()
+        .id(id)
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .flex()
+        .flex_col()
+        .gap(px(2.));
+    for (idx, line) in all_lines.into_iter().take(shown).enumerate() {
+        let segments = split_redaction_markers(line);
+        let mut line_row = div().flex().flex_wrap().items_baseline().gap(px(2.)).child(
+            ui.mono(format!("{:>3}", idx + 1), TEXT_MICRO)
+                .text_color(p.muted())
+                .pr(px(8.))
+                .flex_none(),
+        );
+        for (seg, is_redacted) in segments {
+            if is_redacted {
+                line_row = line_row.child(
+                    div()
+                        .px(px(4.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(p.warning())
+                        .bg(p.warning_tint())
+                        .child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.warning())),
+                );
+            } else {
+                line_row =
+                    line_row.child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.text()));
+            }
+        }
+        box_div = box_div.child(line_row);
+    }
+    if total_lines > PREVIEW_MAX_LINES {
+        let remaining = (total_lines - PREVIEW_MAX_LINES).to_string();
+        box_div = box_div.child(
+            ui.mono(
+                ui.l.f("ui.preview_lines_more", &[("count", &remaining)]),
+                TEXT_MICRO,
+            )
+            .text_color(p.muted()),
+        );
+    }
+    box_div.into_any_element()
+}
+
+/// Pré-visualização do payload XML `<project_context>` empacotado com os itens ativos.
+pub fn packed_context_preview_panel(
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    max_h: f32,
+) -> AnyElement {
+    let p = ui.p;
+    let xml = s.packed_context_preview();
+    if xml.is_empty() {
+        return div()
+            .id(id)
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .child(
+                ui.body_sm(ui.l.t("ui.payload_empty_active"))
+                    .text_color(p.muted()),
+            )
+            .into_any_element();
+    }
+    redacted_code_preview(ui, id, &xml, max_h)
+}

@@ -7,10 +7,12 @@ pub mod assemble;
 pub mod command;
 pub mod language;
 
-pub use assemble::{EnhanceInput, EnhanceParams, build_enhance_input, finish_output};
+pub use assemble::{
+    EnhanceInput, EnhanceParams, build_enhance_input, finish_continuation_output, finish_output,
+};
 pub use command::{
-    LeadCommand, clean_output, is_bare_command, restore_lead_command, split_lead_command,
-    strip_think,
+    LeadCommand, clean_continuation_suffix, clean_output, is_bare_command, restore_lead_command,
+    split_lead_command, stitch_continuation, strip_think,
 };
 pub use language::{detect_language, language_name, plainly_not_english, prose_words};
 

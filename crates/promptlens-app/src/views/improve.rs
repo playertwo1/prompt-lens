@@ -6,15 +6,143 @@ use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
-    format_ctx_budget_chars, level_summary, paste_recovery_banner, progress_view, quick_pills,
-    result_badge, result_card, secrets_banner, setup_card, streaming_badge, structure_label,
-    style_key, truncation_banner,
+    format_ctx_budget_chars, level_summary, packed_context_preview_panel, paste_recovery_banner,
+    pre_send_redactions_panel, progress_view, quick_pills, redacted_code_preview, result_badge,
+    result_card, secrets_banner, secrets_banner_for_ab, setup_card, streaming_badge,
+    structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use gpui_component::input::Input;
 use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
+
+pub(crate) const STACKED_BREAKPOINT: f32 = 960.0;
+pub(crate) const STACKED_LEFT_HEIGHT: f32 = 440.0;
+pub(crate) const IMPROVE_BANNERS_MAX_H: f32 = 120.0;
+pub(crate) const RESULT_WRAPPER_MIN_H: f32 = 240.0;
+const RIGHT_COLUMN_PY: f32 = 14.0;
+const RIGHT_COLUMN_GAP: f32 = 10.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum StackedPhaseKind {
+    #[default]
+    Idle,
+    Busy,
+    Result,
+    Failed,
+}
+
+impl StackedPhaseKind {
+    pub(crate) fn from_state(phase: &Phase, has_visible_result: bool) -> Self {
+        if phase.busy() {
+            Self::Busy
+        } else if matches!(phase, Phase::Failed { .. }) {
+            Self::Failed
+        } else if has_visible_result {
+            Self::Result
+        } else {
+            Self::Idle
+        }
+    }
+}
+
+/// Controla o auto-scroll do modo empilhado (`viewport_w < 960px`) para revelar o painel de
+/// resultado sem sobrescrever a rolagem manual do usuário de volta ao composer.
+#[derive(Debug, Default)]
+pub(crate) struct StackedScrollTracker {
+    last_gen: u64,
+    last_kind: StackedPhaseKind,
+    last_scroll_y: f32,
+    manual_override: bool,
+    pending_reveal: bool,
+}
+
+impl StackedScrollTracker {
+    fn reveal_target_y(max_offset_y: f32) -> f32 {
+        if max_offset_y > 0.0 {
+            -(STACKED_LEFT_HEIGHT.min(max_offset_y))
+        } else {
+            -STACKED_LEFT_HEIGHT
+        }
+    }
+
+    /// Reconcilia o estado de auto-scroll a cada frame.
+    ///
+    /// Retorna `(novo_offset_y_opcional, agendar_proximo_frame)`.
+    pub(crate) fn reconcile(
+        &mut self,
+        stacked: bool,
+        enhance_gen: u64,
+        kind: StackedPhaseKind,
+        result_changed: bool,
+        offset_y: f32,
+        max_offset_y: f32,
+    ) -> (Option<f32>, bool) {
+        let gen_changed = enhance_gen != self.last_gen;
+        let became_busy =
+            kind == StackedPhaseKind::Busy && self.last_kind != StackedPhaseKind::Busy;
+        let became_failed =
+            kind == StackedPhaseKind::Failed && self.last_kind != StackedPhaseKind::Failed;
+        let became_result =
+            kind == StackedPhaseKind::Result && self.last_kind != StackedPhaseKind::Result;
+
+        self.last_gen = enhance_gen;
+        self.last_kind = kind;
+
+        if !stacked {
+            self.pending_reveal = false;
+            self.last_scroll_y = offset_y;
+            return (None, false);
+        }
+
+        let target_y = Self::reveal_target_y(max_offset_y);
+        if offset_y > self.last_scroll_y + 1.0 && offset_y > target_y + 1.0 {
+            self.manual_override = true;
+            self.pending_reveal = false;
+        }
+
+        let reset_and_reveal =
+            (gen_changed && kind != StackedPhaseKind::Idle) || became_busy || became_failed;
+        let reveal_for_result =
+            (result_changed && kind == StackedPhaseKind::Result) || became_result;
+
+        if reset_and_reveal {
+            self.manual_override = false;
+            self.pending_reveal = true;
+        } else if reveal_for_result && !self.manual_override {
+            self.pending_reveal = true;
+        }
+
+        if self.pending_reveal {
+            if max_offset_y <= 0.0 {
+                self.last_scroll_y = offset_y;
+                return (None, true);
+            }
+            self.pending_reveal = false;
+            self.last_scroll_y = target_y;
+            return (Some(target_y), false);
+        }
+
+        self.last_scroll_y = offset_y;
+        (None, false)
+    }
+
+    pub(crate) fn mark_jump_to_composer(&mut self) -> f32 {
+        self.manual_override = true;
+        self.pending_reveal = false;
+        self.last_scroll_y = 0.0;
+        0.0
+    }
+
+    pub(crate) fn mark_jump_to_result(&mut self, max_offset_y: f32) -> (f32, bool) {
+        self.manual_override = false;
+        let target_y = Self::reveal_target_y(max_offset_y);
+        self.pending_reveal = max_offset_y <= 0.0;
+        self.last_scroll_y = target_y;
+        (target_y, self.pending_reveal)
+    }
+}
 
 fn select_button(
     this: &PromptLens,
@@ -247,6 +375,7 @@ fn context_checklist(
     let used = s.context_chars();
     let secrets = s.active_context_secrets();
     let has_project = s.project.is_some();
+    let has_payload = !s.context.is_empty() && !s.context_busy;
     div()
         .flex()
         .flex_col()
@@ -330,15 +459,74 @@ fn context_checklist(
                                     }),
                             )
                         })
-                        .when(secrets > 0, |d| {
+                        .when(has_payload, |d| {
+                            let active = this.preview_context_payload;
+                            let label = if active {
+                                ui.l.t("ui.hide_payload")
+                            } else {
+                                ui.l.t("ui.view_payload")
+                            };
                             d.child(
-                                ui.micro(
-                                    ui.l.f(
-                                        "ui.secrets_masked_n",
-                                        &[("count", &secrets.to_string())],
-                                    ),
-                                )
-                                .text_color(p.warning()),
+                                div()
+                                    .id("toggle-payload-preview-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .when(active, |d| {
+                                        d.border_color(p.primary())
+                                            .bg(p.primary_tint())
+                                            .text_color(p.primary())
+                                    })
+                                    .when(!active, |d| {
+                                        d.border_color(p.border_control())
+                                            .bg(p.surface())
+                                            .text_color(p.text())
+                                            .hover(move |s| s.bg(p.hover()))
+                                    })
+                                    .focusable_ring(
+                                        this.focus.get("toggle-payload-preview-btn", cx),
+                                        p,
+                                    )
+                                    .child(ui.micro(label).text_color(if active {
+                                        p.primary()
+                                    } else {
+                                        p.text()
+                                    }))
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.preview_context_payload =
+                                            !this.preview_context_payload;
+                                        cx.notify();
+                                    }),
+                            )
+                        })
+                        .when(secrets > 0, |d| {
+                            let label = format!(
+                                "⚠ {} ({})",
+                                ui.l.f("ui.secrets_masked_n", &[("count", &secrets.to_string())],),
+                                ui.l.t("ui.inspect")
+                            );
+                            d.child(
+                                div()
+                                    .id("toggle-presend-secrets-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.warning())
+                                    .bg(p.warning_tint())
+                                    .cursor_pointer()
+                                    .focusable_ring(
+                                        this.focus.get("toggle-presend-secrets-btn", cx),
+                                        p,
+                                    )
+                                    .child(ui.micro(label).text_color(p.warning()))
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.inspect_pre_send_secrets =
+                                            !this.inspect_pre_send_secrets;
+                                        cx.notify();
+                                    }),
                             )
                         })
                         .child(
@@ -365,6 +553,36 @@ fn context_checklist(
         .when(this.filters_open && has_project, |d| {
             d.child(filter_drawer(this, ui, s, cx))
         })
+        .when(this.inspect_pre_send_secrets && secrets > 0, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(pre_send_redactions_panel(
+                        ui,
+                        s,
+                        "workbench-presend-secrets",
+                        120.0,
+                    )),
+            )
+        })
+        .when(this.preview_context_payload && has_payload, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(packed_context_preview_panel(
+                        ui,
+                        s,
+                        "workbench-payload-preview",
+                        200.0,
+                    )),
+            )
+        })
         .child(
             div()
                 .id("context-scroll")
@@ -385,6 +603,8 @@ fn context_checklist(
                 .children(s.context.iter().enumerate().map(|(i, c)| {
                     let checked = !s.excluded.contains(&c.id);
                     let id = c.id.clone();
+                    let preview_id = c.id.clone();
+                    let is_previewed = this.preview_context_id.as_deref() == Some(c.id.as_str());
                     let pinned = c.pinned;
                     let openable =
                         matches!(c.kind.as_str(), "file" | "spec" | "rules") && s.project.is_some();
@@ -408,92 +628,151 @@ fn context_checklist(
                     } else {
                         format!("{base}  {suffix}")
                     };
-                    ui.menu_row(
-                        ("ctx-row", i),
-                        false,
-                        this.focus.get(format!("ctx-row:{}", c.id), cx),
-                    )
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .min_w_0()
-                            .child(ui.checkbox_mark(checked))
-                            .when(pinned, |d| {
-                                d.child(
-                                    ui.micro(ui.l.t("ui.pinned_badge"))
-                                        .text_color(p.primary())
-                                        .flex_none(),
-                                )
-                            })
-                            .child(
-                                ui.mono(c.label.clone(), TEXT_SMALL)
-                                    .text_color(if checked { p.text() } else { p.muted() })
-                                    .truncate(),
-                            )
-                            .when(c.masked, |d| d.child(ui.micro("●").text_color(p.warning()))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
-                                p.warning()
-                            } else {
-                                p.muted()
-                            }))
-                            .when(openable, |d| {
-                                d.child(
-                                    ui.icon_btn(
-                                        ("ctx-open", i),
-                                        "↗",
-                                        ui.l.t("ui.open_file"),
-                                        true,
-                                        this.focus.get(format!("ctx-open:{}", c.id), cx),
+                    let row = ui
+                        .menu_row(
+                            ("ctx-row", i),
+                            is_previewed,
+                            this.focus.get(format!("ctx-row:{}", c.id), cx),
+                        )
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .child(ui.checkbox_mark(checked))
+                                .when(pinned, |d| {
+                                    d.child(
+                                        ui.micro(ui.l.t("ui.pinned_badge"))
+                                            .text_color(p.primary())
+                                            .flex_none(),
                                     )
+                                })
+                                .child(
+                                    ui.mono(c.label.clone(), TEXT_SMALL)
+                                        .text_color(if checked { p.text() } else { p.muted() })
+                                        .truncate(),
+                                )
+                                .when(c.secrets_masked > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(RADIUS_SM))
+                                            .border_1()
+                                            .border_color(p.warning())
+                                            .bg(p.warning_tint())
+                                            .flex_none()
+                                            .child(
+                                                ui.mono(
+                                                    format!("⚠ {}", c.secrets_masked),
+                                                    TEXT_MICRO,
+                                                )
+                                                .text_color(p.warning()),
+                                            ),
+                                    )
+                                })
+                                .when(c.masked && c.secrets_masked == 0, |d| {
+                                    d.child(ui.micro("●").text_color(p.warning()))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(ui.mono(note, TEXT_MICRO).text_color(if trimmed {
+                                    p.warning()
+                                } else {
+                                    p.muted()
+                                }))
+                                .child(
+                                    ui.icon_btn(
+                                        ("ctx-preview", i),
+                                        if is_previewed { "◉" } else { "◎" },
+                                        ui.l.t("ui.preview_context"),
+                                        true,
+                                        this.focus.get(format!("ctx-preview:{}", c.id), cx),
+                                    )
+                                    .when(is_previewed, |d| {
+                                        d.bg(p.primary_tint()).text_color(p.primary())
+                                    })
                                     .on_activate(
                                         cx,
                                         move |this, _w, cx| {
                                             cx.stop_propagation();
-                                            let label = open_label.clone();
-                                            this.st
-                                                .update(cx, |s, cx| s.open_context_file(label, cx));
+                                            if this.preview_context_id.as_deref()
+                                                == Some(preview_id.as_str())
+                                            {
+                                                this.preview_context_id = None;
+                                            } else {
+                                                this.preview_context_id = Some(preview_id.clone());
+                                            }
+                                            cx.notify();
                                         },
                                     ),
                                 )
-                            })
-                            .when(pinned, |d| {
-                                d.child(
-                                    ui.icon_btn(
-                                        ("ctx-unpin", i),
-                                        "×",
-                                        ui.l.t("ui.unpin_file"),
-                                        true,
-                                        this.focus.get(format!("ctx-unpin:{}", c.id), cx),
+                                .when(openable, |d| {
+                                    d.child(
+                                        ui.icon_btn(
+                                            ("ctx-open", i),
+                                            "↗",
+                                            ui.l.t("ui.open_file"),
+                                            true,
+                                            this.focus.get(format!("ctx-open:{}", c.id), cx),
+                                        )
+                                        .on_activate(
+                                            cx,
+                                            move |this, _w, cx| {
+                                                cx.stop_propagation();
+                                                let label = open_label.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.open_context_file(label, cx)
+                                                });
+                                            },
+                                        ),
                                     )
-                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
-                                    .on_activate(
-                                        cx,
-                                        move |this, _w, cx| {
-                                            cx.stop_propagation();
-                                            let prompt = this.composer_text(cx);
-                                            let label = unpin_label.clone();
-                                            this.st.update(cx, |s, cx| {
-                                                s.unpin_context_item(&label, prompt, cx)
-                                            });
-                                        },
-                                    ),
-                                )
-                            }),
-                    )
-                    .on_activate(cx, move |this, _window, cx| {
-                        let id = id.clone();
-                        let prompt = this.composer_text(cx);
-                        this.st
-                            .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
+                                })
+                                .when(pinned, |d| {
+                                    d.child(
+                                        ui.icon_btn(
+                                            ("ctx-unpin", i),
+                                            "×",
+                                            ui.l.t("ui.unpin_file"),
+                                            true,
+                                            this.focus.get(format!("ctx-unpin:{}", c.id), cx),
+                                        )
+                                        .hover(move |d| {
+                                            d.bg(p.danger_tint()).text_color(p.danger())
+                                        })
+                                        .on_activate(
+                                            cx,
+                                            move |this, _w, cx| {
+                                                cx.stop_propagation();
+                                                let prompt = this.composer_text(cx);
+                                                let label = unpin_label.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.unpin_context_item(&label, prompt, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
+                        .on_activate(cx, move |this, _window, cx| {
+                            let id = id.clone();
+                            let prompt = this.composer_text(cx);
+                            this.st
+                                .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
+                        });
+                    div().flex().flex_col().child(row).when(is_previewed, |d| {
+                        d.child(div().px(px(8.)).pb(px(6.)).child(redacted_code_preview(
+                            ui,
+                            ("ctx-preview-pane", i),
+                            &c.content,
+                            180.0,
+                        )))
                     })
                 })),
         )
@@ -509,6 +788,112 @@ fn context_checklist(
         })
 }
 
+fn ab_model_pair_bar(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    let (model_a_id, model_b_id) = s.effective_ab_models();
+    let label_a = s
+        .ab_model_label(model_a_id.as_deref())
+        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+    let label_b = s
+        .ab_model_label(model_b_id.as_deref())
+        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+    let has_two = model_a_id.is_some() && model_b_id.is_some();
+    let can_compare = s.can_start_ab_compare();
+
+    let slot_btn = |id: &'static str, prefix_key: &'static str, value: String, pop: Pop| {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border_control())
+            .bg(p.surface())
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.hover()))
+            .focusable_ring(this.focus.get(id, cx), p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .min_w_0()
+                    .child(
+                        ui.micro(format!("{}:", ui.l.t(prefix_key)))
+                            .text_color(p.muted())
+                            .flex_none(),
+                    )
+                    .child(ui.label(value).text_color(p.text()).min_w_0().truncate()),
+            )
+            .child(ui.micro("▾").text_color(p.muted()).flex_none())
+            .on_activate(cx, move |this, window, cx| this.open_pop(pop, window, cx))
+    };
+
+    ui.card()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(slot_btn(
+                    "ab-model-a",
+                    "improve.ab_model_a",
+                    label_a,
+                    Pop::AbModelA,
+                ))
+                .child(ui.micro("vs").text_color(p.muted()).flex_none())
+                .child(slot_btn(
+                    "ab-model-b",
+                    "improve.ab_model_b",
+                    label_b,
+                    Pop::AbModelB,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .when(!has_two, |d| {
+                    d.child(
+                        ui.micro(ui.l.t("improve.ab_need_two_models"))
+                            .text_color(p.muted())
+                            .min_w_0(),
+                    )
+                })
+                .child(
+                    ui.btn_secondary_state(
+                        "ab-compare-run",
+                        format!("⇄  {}", ui.l.t("improve.ab_compare")),
+                        can_compare,
+                        this.focus.get("ab-compare-run", cx),
+                    )
+                    .when(has_two, |b| b.w_full().justify_center())
+                    .when(can_compare, |b| {
+                        b.border_color(p.primary())
+                            .text_color(p.primary())
+                            .on_activate(cx, |this, _window, cx| this.start_ab_compare(cx))
+                    }),
+                ),
+        )
+}
+
 fn left_column(
     this: &PromptLens,
     ui: &Ui,
@@ -522,11 +907,29 @@ fn left_column(
         .flex()
         .flex_col()
         .when(!stacked, |d| d.flex_1().h_full())
-        .when(stacked, |d| d.flex_none().h(px(640.)))
+        .when(stacked, |d| d.flex_none().h(px(STACKED_LEFT_HEIGHT)))
         .min_w_0()
         .gap(px(12.))
         .p(px(20.))
-        .child(ui.headline_md(ui.l.t("ui.original_idea")))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.headline_md(ui.l.t("ui.original_idea")))
+                .when(stacked, |d| {
+                    d.child(
+                        ui.btn_ghost(
+                            "improve-jump-result",
+                            format!("↓ {}", ui.l.t("ui.result")),
+                            this.focus.get("improve-jump-result", cx),
+                        )
+                        .flex_none()
+                        .on_activate(cx, |this, _window, cx| this.scroll_improve_to_result(cx)),
+                    )
+                }),
+        )
         .child(composer_card(this, ui, s, cx))
         .child(
             div()
@@ -536,7 +939,17 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child(if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+                .child(if busy {
+                    ui.btn_secondary(
+                        "improve-cancel",
+                        ui.l.t("improve.cancel"),
+                        this.focus.get("improve-cancel", cx),
+                    )
+                    .on_activate(cx, |this, _window, cx| {
+                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+                    })
+                    .into_any_element()
+                } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
                     ui.btn_primary(
                         "improve",
                         ui.l.t("ui.setup_configure"),
@@ -546,19 +959,17 @@ fn left_column(
                     .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
                     .into_any_element()
                 } else {
-                    ui.btn_primary_state(
+                    ui.btn_primary(
                         "improve",
                         ui.l.t("ui.improve"),
                         Some("Enter"),
-                        !busy,
                         this.focus.get("improve", cx),
                     )
-                    .when(!busy, |b| {
-                        b.on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                    })
+                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
                     .into_any_element()
                 }),
         )
+        .child(ab_model_pair_bar(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, cx))
 }
@@ -580,7 +991,33 @@ fn right_column(
 ) -> impl IntoElement {
     let p = ui.p;
     let has_result = s.has_visible_result();
-    let body: AnyElement = if s.phase.busy() {
+    let mut banners: Vec<AnyElement> = Vec::new();
+    if let Some(banner) = paste_recovery_banner(this, ui, s, cx) {
+        banners.push(banner);
+    }
+    if s.ab_compare.is_none() && !s.phase.busy() && has_result {
+        banners.extend(
+            [
+                truncation_banner(this, ui, s, cx),
+                dropped_attachments_banner(this, ui, s, cx),
+                secrets_banner(this, ui, s, cx),
+                fallback_log(this, ui, s, cx),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+    let body: AnyElement = if let Some(ab) = &s.ab_compare {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .children(secrets_banner_for_ab(this, ui, ab, cx))
+            .child(comparison::ab_panel(this, ui, ab, pane_w, cx))
+            .into_any_element()
+    } else if s.phase.busy() {
         progress_view(this, ui, s, true, cx)
     } else if has_result {
         div()
@@ -589,10 +1026,6 @@ fn right_column(
             .flex_1()
             .min_h_0()
             .gap(px(8.))
-            .children(truncation_banner(this, ui, s, cx))
-            .children(dropped_attachments_banner(this, ui, s, cx))
-            .children(secrets_banner(this, ui, s, cx))
-            .children(fallback_log(this, ui, s, cx))
             .child(
                 div()
                     .flex()
@@ -609,10 +1042,7 @@ fn right_column(
                             this.focus.get("compare", cx),
                         )
                         .on_activate(cx, |this, _, cx| {
-                            this.commit_draft(cx);
-                            this.compare_previous = false;
-                            this.comparing = !this.comparing;
-                            cx.notify();
+                            this.toggle_comparing(cx);
                         }),
                     )
                     .child(
@@ -641,7 +1071,7 @@ fn right_column(
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(if stacked { 240. } else { 0. }))
+                    .min_h(px(RESULT_WRAPPER_MIN_H))
                     .child(if this.comparing {
                         comparison::panel(this, ui, s, pane_w, cx)
                     } else {
@@ -697,8 +1127,9 @@ fn right_column(
         .when(!stacked, |d| d.flex_1().h_full().border_l_1())
         .when(stacked, |d| d.flex_none().min_h(px(560.)).border_t_1())
         .min_w_0()
-        .gap(px(12.))
-        .p(px(20.))
+        .gap(px(RIGHT_COLUMN_GAP))
+        .px(px(20.))
+        .py(px(RIGHT_COLUMN_PY))
         .border_color(p.border())
         .child(
             div()
@@ -730,10 +1161,35 @@ fn right_column(
                                 .flex_none()
                                 .on_activate(cx, |this, _window, cx| this.regenerate(cx)),
                             )
+                        })
+                        .when(stacked, |d| {
+                            d.child(
+                                ui.btn_ghost(
+                                    "improve-jump-composer",
+                                    format!("↑ {}", ui.l.t("ui.original_idea")),
+                                    this.focus.get("improve-jump-composer", cx),
+                                )
+                                .flex_none()
+                                .on_activate(cx, |this, _window, cx| {
+                                    this.scroll_improve_to_composer(cx)
+                                }),
+                            )
                         }),
                 ),
         )
-        .children(paste_recovery_banner(this, ui, s, cx))
+        .when(!banners.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("improve-result-banners")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(8.))
+                    .max_h(px(IMPROVE_BANNERS_MAX_H))
+                    .overflow_y_scroll()
+                    .children(banners),
+            )
+        })
         .child(body)
         .child(
             div()
@@ -760,7 +1216,7 @@ pub fn render(
     viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
-    let stacked = viewport_w < 960.0;
+    let stacked = viewport_w < STACKED_BREAKPOINT;
     let pane_w = right_pane_width(viewport_w, stacked);
     if stacked {
         div()
@@ -770,6 +1226,7 @@ pub fn render(
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&this.improve_scroll)
             .child(left_column(this, ui, s, viewport_w, true, cx))
             .child(right_column(this, ui, s, true, pane_w, cx))
             .into_any_element()
@@ -786,7 +1243,12 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{comparison, right_pane_width};
+    use super::{
+        IMPROVE_BANNERS_MAX_H, RESULT_WRAPPER_MIN_H, RIGHT_COLUMN_GAP, RIGHT_COLUMN_PY,
+        STACKED_LEFT_HEIGHT, StackedPhaseKind, StackedScrollTracker, comparison, right_pane_width,
+    };
+    use crate::state::Phase;
+    use crate::theme::{TITLEBAR_HEIGHT, WORKBENCH_MIN_SIZE};
 
     #[test]
     fn right_pane_width_triggers_vertical_diff_stack_at_960px_and_side_by_side_at_520px_pane() {
@@ -809,5 +1271,169 @@ mod tests {
         let w_840 = right_pane_width(840.0, true);
         assert_eq!(w_840, 640.0);
         assert!(!comparison::should_stack_sides(w_840));
+    }
+
+    #[test]
+    fn improve_right_column_retains_at_least_160px_result_scroll_at_960x600_with_all_banners() {
+        let content_h = WORKBENCH_MIN_SIZE.1 - TITLEBAR_HEIGHT;
+        let column_py = RIGHT_COLUMN_PY * 2.0;
+        let header = 28.0;
+        let delivery_footer = 62.0;
+        let column_gaps = RIGHT_COLUMN_GAP * 3.0;
+        let action_row = 28.0;
+        let body_gap = 8.0;
+
+        let wrapper_h = content_h
+            - column_py
+            - header
+            - IMPROVE_BANNERS_MAX_H
+            - delivery_footer
+            - column_gaps
+            - action_row
+            - body_gap;
+        assert!(
+            wrapper_h >= RESULT_WRAPPER_MIN_H,
+            "result wrapper height {wrapper_h}px < {RESULT_WRAPPER_MIN_H}px floor"
+        );
+
+        let card_head = 28.0;
+        let card_gaps = 14.0;
+        let followup_bar = 38.0;
+        let result_scroll_h = wrapper_h - card_head - card_gaps - followup_bar;
+        assert!(
+            result_scroll_h >= 160.0,
+            "result-scroll remaining height {result_scroll_h}px < 160px floor"
+        );
+    }
+
+    #[test]
+    fn stacked_left_column_leaves_right_header_peek_in_minimum_viewport() {
+        let content_h = WORKBENCH_MIN_SIZE.1 - TITLEBAR_HEIGHT;
+        let peek = content_h - STACKED_LEFT_HEIGHT;
+        assert!(
+            peek >= 100.0,
+            "stacked right_column peek {peek}px should clearly show the Result header"
+        );
+    }
+
+    #[test]
+    fn stacked_tracker_reveals_on_busy_result_and_failure_and_respects_manual_scroll() {
+        let mut tracker = StackedScrollTracker::default();
+        let max_y = 440.0;
+
+        // Initial idle state does not scroll.
+        assert_eq!(
+            tracker.reconcile(true, 0, StackedPhaseKind::Idle, false, 0.0, max_y),
+            (None, false)
+        );
+
+        // Starting an enhancement (busy) reveals right_column.
+        assert_eq!(
+            tracker.reconcile(true, 1, StackedPhaseKind::Busy, false, 0.0, max_y),
+            (Some(-STACKED_LEFT_HEIGHT), false)
+        );
+
+        // Result arriving while still following does not snap back if already at right_column,
+        // and reveals right_column cleanly.
+        assert_eq!(
+            tracker.reconcile(
+                true,
+                1,
+                StackedPhaseKind::Result,
+                true,
+                -STACKED_LEFT_HEIGHT,
+                max_y,
+            ),
+            (Some(-STACKED_LEFT_HEIGHT), false)
+        );
+
+        // User manually scrolls up to edit the composer: must not snap back on subsequent renders.
+        assert_eq!(
+            tracker.reconcile(true, 1, StackedPhaseKind::Result, false, -120.0, max_y),
+            (None, false)
+        );
+        assert_eq!(
+            tracker.reconcile(true, 1, StackedPhaseKind::Result, false, 0.0, max_y),
+            (None, false)
+        );
+        // Even if result_changed fires without a new generation, manual scroll is respected.
+        assert_eq!(
+            tracker.reconcile(true, 1, StackedPhaseKind::Result, true, 0.0, max_y),
+            (None, false)
+        );
+
+        // Starting a new enhancement generation clears manual override and reveals right_column.
+        assert_eq!(
+            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, max_y),
+            (Some(-STACKED_LEFT_HEIGHT), false)
+        );
+
+        // User manually scrolls up while busy, then enhancement fails -> reveals failure_view.
+        assert_eq!(
+            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, max_y),
+            (None, false)
+        );
+        assert_eq!(
+            tracker.reconcile(true, 2, StackedPhaseKind::Failed, false, 0.0, max_y),
+            (Some(-STACKED_LEFT_HEIGHT), false)
+        );
+
+        // Jump to composer returns to 0.0 and prevents snap-back until next run.
+        assert_eq!(tracker.mark_jump_to_composer(), 0.0);
+        assert_eq!(
+            tracker.reconcile(true, 2, StackedPhaseKind::Failed, false, 0.0, max_y),
+            (None, false)
+        );
+
+        // Jump to result scrolls back to right_column.
+        assert_eq!(
+            tracker.mark_jump_to_result(max_y),
+            (-STACKED_LEFT_HEIGHT, false)
+        );
+    }
+
+    #[test]
+    fn stacked_tracker_defers_reveal_until_layout_computes_max_offset_and_skips_two_column() {
+        let mut tracker = StackedScrollTracker::default();
+
+        // Two-column mode never triggers stacked scrolling.
+        assert_eq!(
+            tracker.reconcile(false, 1, StackedPhaseKind::Busy, false, 0.0, 440.0),
+            (None, false)
+        );
+
+        // In stacked mode with max_offset_y == 0 (pre-layout), defers reveal to next frame.
+        assert_eq!(
+            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, 0.0),
+            (None, true)
+        );
+
+        // Next frame once layout computes max_offset_y, applies clamped reveal offset.
+        assert_eq!(
+            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, 320.0),
+            (Some(-320.0), false)
+        );
+
+        // StackedPhaseKind classification covers all phases.
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Idle, false),
+            StackedPhaseKind::Idle
+        );
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Gathering, false),
+            StackedPhaseKind::Busy
+        );
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Calling, true),
+            StackedPhaseKind::Busy
+        );
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Done, true),
+            StackedPhaseKind::Result
+        );
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::failed("err"), false),
+            StackedPhaseKind::Failed
+        );
     }
 }
