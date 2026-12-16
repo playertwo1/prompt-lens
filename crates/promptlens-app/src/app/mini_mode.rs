@@ -388,7 +388,7 @@ impl PromptLens {
             self.dismiss_inline_triggers(cx);
             return;
         }
-        let (draft_open, mode, tab, rules_tab, has_visible_result, busy) = {
+        let (draft_open, mode, tab, rules_tab, has_visible_result, busy, ab_busy, ab_open) = {
             let s = self.st.read(cx);
             (
                 s.draft.is_some(),
@@ -397,6 +397,8 @@ impl PromptLens {
                 s.rules_tab,
                 s.has_visible_result(),
                 s.phase.busy(),
+                s.ab_compare_busy(),
+                s.ab_compare.is_some(),
             )
         };
         let editing_draft_visible = is_editing_draft_visible(
@@ -424,6 +426,8 @@ impl PromptLens {
             editing_draft_visible,
             active_inline_edit.is_some(),
             busy,
+            ab_busy,
+            ab_open,
             self.comparing,
             has_visible_result,
             mode,
@@ -473,6 +477,14 @@ impl PromptLens {
             }
             EscapeAction::CancelEnhance => {
                 self.st.update(cx, |s, cx| s.cancel_enhance(cx));
+                self.refocus(window, cx);
+            }
+            EscapeAction::CancelAbCompare => {
+                self.st.update(cx, |s, cx| s.cancel_ab_compare(cx));
+                self.refocus(window, cx);
+            }
+            EscapeAction::DismissAbCompare => {
+                self.st.update(cx, |s, cx| s.dismiss_ab_compare(cx));
                 self.refocus(window, cx);
             }
             EscapeAction::ExitCompare => {

@@ -639,7 +639,7 @@ pub(crate) fn ab_panel(
                     .flex_none()
                     .into_any_element(),
             ),
-            crate::state::AbSlotPhase::Failed(_) => None,
+            crate::state::AbSlotPhase::Failed { .. } => None,
         };
 
         let slot_idx: usize = match slot_id {
@@ -802,9 +802,25 @@ pub(crate) fn ab_panel(
                     .child(content)
                     .into_any_element()
             }
-            crate::state::AbSlotPhase::Failed(err) => div()
+            crate::state::AbSlotPhase::Failed {
+                message,
+                primary_class,
+                failed_profile_id,
+            } => div()
+                .id(("ab-failed", slot_idx))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .p(px(12.))
-                .child(ui.body_sm(err.clone()).text_color(p.danger()))
+                .child(crate::views::shared::ab_slot_failure_view(
+                    this,
+                    ui,
+                    slot_id,
+                    message,
+                    *primary_class,
+                    failed_profile_id.as_deref(),
+                    cx,
+                ))
                 .into_any_element(),
             crate::state::AbSlotPhase::Cancelled => div()
                 .p(px(12.))
@@ -816,10 +832,34 @@ pub(crate) fn ab_panel(
         };
 
         let footer = matches!(slot.phase, crate::state::AbSlotPhase::Done { .. }).then(|| {
-            let btn_label = if adopted {
-                ui.l.t("improve.ab_selected")
+            let control: AnyElement = if adopted {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.primary())
+                    .bg(p.primary_tint())
+                    .child(
+                        ui.micro(format!("✓ {}", ui.l.t("improve.ab_selected")))
+                            .text_color(p.primary()),
+                    )
+                    .into_any_element()
             } else {
-                ui.l.t("improve.ab_use_version")
+                ui.btn_secondary(
+                    ("ab-adopt", slot_idx),
+                    ui.l.t("improve.ab_use_version"),
+                    this.focus.get(format!("ab-adopt:{slot_tag}"), cx),
+                )
+                .on_activate(cx, move |this, _, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.adopt_ab_slot(slot_id, cx);
+                    });
+                })
+                .into_any_element()
             };
             div()
                 .flex()
@@ -831,27 +871,7 @@ pub(crate) fn ab_panel(
                 .py(px(8.))
                 .border_t_1()
                 .border_color(p.border())
-                .child(
-                    ui.btn_secondary_state(
-                        ("ab-adopt", slot_idx),
-                        btn_label,
-                        !adopted,
-                        this.focus.get(format!("ab-adopt:{slot_tag}"), cx),
-                    )
-                    .when(adopted, |b| {
-                        b.opacity(1.0)
-                            .border_color(p.primary())
-                            .bg(p.primary_tint())
-                            .text_color(p.primary())
-                    })
-                    .when(!adopted, |b| {
-                        b.on_activate(cx, move |this, _, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.adopt_ab_slot(slot_id, cx);
-                            });
-                        })
-                    }),
-                )
+                .child(control)
                 .child(
                     div()
                         .flex()

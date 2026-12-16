@@ -550,7 +550,7 @@ pub fn overlay(
             (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
             (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
             (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
-            (_, Pop::Model) if this.pop_anchor.is_some() => {
+            (_, Pop::Model | Pop::AbModelA | Pop::AbModelB) if this.pop_anchor.is_some() => {
                 let anchor = this.pop_anchor.unwrap_or_default();
                 (
                     Some(anchor.x.as_f32() - 20.),

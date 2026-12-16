@@ -57,8 +57,22 @@ pub(crate) enum StackedPhaseKind {
 }
 
 impl StackedPhaseKind {
-    pub(crate) fn from_state(phase: &Phase, has_visible_result: bool) -> Self {
-        if phase.busy() {
+    pub(crate) fn from_state(
+        phase: &Phase,
+        has_visible_result: bool,
+        ab_compare: Option<&crate::state::AbCompareState>,
+    ) -> Self {
+        if let Some(ab) = ab_compare {
+            if ab.is_busy() {
+                Self::Busy
+            } else if matches!(ab.slot_a.phase, crate::state::AbSlotPhase::Failed { .. })
+                && matches!(ab.slot_b.phase, crate::state::AbSlotPhase::Failed { .. })
+            {
+                Self::Failed
+            } else {
+                Self::Result
+            }
+        } else if phase.busy() {
             Self::Busy
         } else if matches!(phase, Phase::Failed { .. }) {
             Self::Failed
@@ -1439,7 +1453,7 @@ fn right_column(
                 .child(delivery_bar(
                     this,
                     ui,
-                    !s.phase.busy() && this.has_delivery_text(cx),
+                    !s.is_enhance_or_ab_busy() && this.has_delivery_text(cx),
                     cx,
                 )),
         )
@@ -1687,35 +1701,35 @@ mod tests {
 
         // StackedPhaseKind classification covers all phases.
         assert_eq!(
-            StackedPhaseKind::from_state(&Phase::Idle, false),
+            StackedPhaseKind::from_state(&Phase::Idle, false, None),
             StackedPhaseKind::Idle
         );
         assert_eq!(
-            StackedPhaseKind::from_state(&Phase::Gathering, false),
+            StackedPhaseKind::from_state(&Phase::Gathering, false, None),
             StackedPhaseKind::Busy
         );
         assert_eq!(
-            StackedPhaseKind::from_state(&Phase::Calling, true),
+            StackedPhaseKind::from_state(&Phase::Calling, true, None),
             StackedPhaseKind::Busy
         );
         assert_eq!(
-            StackedPhaseKind::from_state(&Phase::Done, true),
+            StackedPhaseKind::from_state(&Phase::Done, true, None),
             StackedPhaseKind::Result
         );
         assert_eq!(
-            StackedPhaseKind::from_state(&Phase::failed("err"), false),
+            StackedPhaseKind::from_state(&Phase::failed("err"), false, None),
             StackedPhaseKind::Failed
         );
     }
 
     #[test]
     fn ab_disclosure_predicates_hide_single_model_and_reveal_on_toggle_or_active_compare() {
-        // Fewer than two models and no active A/B compare: hide both toggle and pair bar.
+        // No enabled models and no active A/B compare: hide both toggle and pair bar.
         assert!(!show_ab_toggle(false, false));
         assert!(!show_ab_pair_bar(false, false, false));
         assert!(!show_ab_pair_bar(false, true, false));
 
-        // Two or more models: show toggle; pair bar follows ab_panel_open by default.
+        // Available A/B models: show toggle; pair bar follows ab_panel_open by default.
         assert!(show_ab_toggle(true, false));
         assert!(!show_ab_pair_bar(true, false, false));
         assert!(show_ab_pair_bar(true, true, false));
@@ -1771,6 +1785,91 @@ mod tests {
         assert_eq!(
             tracker.mark_jump_to_result(480.0, expanded_h),
             (-480.0, false)
+        );
+    }
+
+    #[test]
+    fn stacked_phase_kind_classifies_ab_compare_states() {
+        use crate::state::{
+            AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, Enhanced, QuickSel,
+        };
+        use promptlens_core::context::CancellationToken;
+
+        let make_ab = |phase_a: AbSlotPhase, phase_b: AbSlotPhase| AbCompareState {
+            generation: 1,
+            mode: AbCompareMode::Models,
+            original_prompt: "Original".into(),
+            sent_prompt: "Original".into(),
+            slot_a: AbSlot {
+                slot: AbSlotId::A,
+                profile_id: "a".into(),
+                label: "Model A".into(),
+                variant_label: "Balanced".into(),
+                phase: phase_a,
+                cancel: CancellationToken::new(),
+            },
+            slot_b: AbSlot {
+                slot: AbSlotId::B,
+                profile_id: "b".into(),
+                label: "Model B".into(),
+                variant_label: "Balanced".into(),
+                phase: phase_b,
+                cancel: CancellationToken::new(),
+            },
+            adopted: None,
+            secrets: 0,
+            masked_labels: vec![],
+            redactions: vec![],
+            dropped_attachments: vec![],
+            gather_cancel: CancellationToken::new(),
+            prepared: None,
+            context_block: None,
+            quick: QuickSel::Auto,
+        };
+
+        let done_slot = || AbSlotPhase::Done {
+            enhanced: Box::new(Enhanced {
+                text: "Improved".into(),
+                original: "Original".into(),
+                model: "Model A".into(),
+                profile_id: Some("a".into()),
+                ms: 250,
+                bypassed: false,
+                truncated: false,
+                quick: QuickSel::Auto,
+                fell_back: None,
+                secrets: 0,
+                masked_labels: vec![],
+                redactions: vec![],
+                notes: vec![],
+                redacted_files: vec![],
+                dropped_attachments: vec![],
+            }),
+            raw_model: Some("model-a".into()),
+        };
+
+        let ab_busy = make_ab(AbSlotPhase::Gathering, done_slot());
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Idle, false, Some(&ab_busy)),
+            StackedPhaseKind::Busy
+        );
+
+        let ab_both_failed = make_ab(AbSlotPhase::failed("err a"), AbSlotPhase::failed("err b"));
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Idle, false, Some(&ab_both_failed)),
+            StackedPhaseKind::Failed
+        );
+
+        let ab_partial = make_ab(done_slot(), AbSlotPhase::failed("err b"));
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Idle, false, Some(&ab_partial)),
+            StackedPhaseKind::Result
+        );
+
+        let ab_done = make_ab(done_slot(), done_slot());
+        assert_eq!(
+            StackedPhaseKind::from_state(&Phase::Idle, false, Some(&ab_done)),
+            StackedPhaseKind::Result
         );
     }
 }

@@ -355,6 +355,8 @@ pub(super) enum EscapeAction {
     StopEditingDraft,
     CloseInlineEdit,
     CancelEnhance,
+    CancelAbCompare,
+    DismissAbCompare,
     ExitCompare,
     ReturnToInput,
     CloseWindow,
@@ -382,6 +384,8 @@ pub(super) fn escape_action(
     editing_draft: bool,
     inline_edit_open: bool,
     busy: bool,
+    ab_busy: bool,
+    ab_open: bool,
     comparing: bool,
     has_visible_result: bool,
     mode: Mode,
@@ -398,6 +402,10 @@ pub(super) fn escape_action(
         EscapeAction::CloseInlineEdit
     } else if busy {
         EscapeAction::CancelEnhance
+    } else if ab_busy {
+        EscapeAction::CancelAbCompare
+    } else if ab_open {
+        EscapeAction::DismissAbCompare
     } else if comparing && has_visible_result {
         EscapeAction::ExitCompare
     } else if mode == Mode::Floating && has_visible_result {

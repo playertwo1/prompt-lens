@@ -459,7 +459,20 @@ pub fn pop_apply_with_shift(
             match mode {
                 crate::state::AbCompareMode::Models => {
                     if let Some(pid) = ab_model_profile_id_at(this.st.read(cx), index) {
-                        this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
+                        this.st.update(cx, |s, cx| {
+                            s.set_ab_model(slot, pid.clone(), cx);
+                            let should_retry_slot = s.ab_compare.as_ref().is_some_and(|ab| {
+                                ab.mode == crate::state::AbCompareMode::Models
+                                    && matches!(
+                                        ab.slot(slot).phase,
+                                        crate::state::AbSlotPhase::Failed { .. }
+                                            | crate::state::AbSlotPhase::Cancelled
+                                    )
+                            });
+                            if should_retry_slot {
+                                s.retry_ab_slot(slot, Some(pid), cx);
+                            }
+                        });
                     }
                 }
                 crate::state::AbCompareMode::Style => {

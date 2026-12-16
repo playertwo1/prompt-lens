@@ -63,6 +63,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CancelEnhance
@@ -77,6 +79,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Mini
         ),
         EscapeAction::CancelEnhance
@@ -89,6 +93,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
+            false,
             false,
             false,
             Mode::Workbench
@@ -105,6 +111,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseWindow
@@ -119,12 +127,16 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Mini
         ),
         EscapeAction::CloseWindow
     );
     assert_eq!(
         escape_action(
+            false,
+            false,
             false,
             false,
             false,
@@ -148,6 +160,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseQuickForm
@@ -160,6 +174,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
+            false,
             false,
             false,
             Mode::Floating
@@ -176,6 +192,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseDraft
@@ -188,6 +206,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             true,
+            false,
+            false,
             false,
             false,
             Mode::Floating
@@ -204,9 +224,66 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Workbench
         ),
         EscapeAction::CloseInlineEdit
+    );
+}
+
+#[test]
+fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
+    // Open popover dismisses before cancelling or closing A/B compare.
+    assert_eq!(
+        escape_action(
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
+            Mode::Workbench,
+        ),
+        EscapeAction::ClosePop
+    );
+    // First Escape while A/B streams run cancels both slots without closing the panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            Mode::Workbench,
+        ),
+        EscapeAction::CancelAbCompare
+    );
+    // Second Escape once A/B is idle dismisses the A/B comparison panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            true,
+            Mode::Workbench,
+        ),
+        EscapeAction::DismissAbCompare
     );
 }
 
@@ -414,6 +491,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 true,
                 false,
                 false,
+                false,
+                false,
                 mode,
             ),
             EscapeAction::CancelEnhance
@@ -425,6 +504,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 visible_draft,
                 visible_edit.is_some(),
+                false,
+                false,
                 false,
                 false,
                 false,
@@ -442,6 +523,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             mini_draft,
+            false,
+            false,
             false,
             false,
             false,
@@ -466,6 +549,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 true,
                 false,
                 false,
+                false,
+                false,
                 Mode::Workbench,
             ),
             EscapeAction::CancelEnhance
@@ -477,6 +562,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 visible_draft,
                 visible_edit.is_some(),
+                false,
+                false,
                 false,
                 false,
                 false,
@@ -507,6 +594,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Workbench,
         ),
         EscapeAction::None
@@ -521,6 +610,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             visible_improve_draft,
+            false,
+            false,
             false,
             false,
             false,
@@ -639,6 +730,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             true,
             true,
             Mode::Floating
@@ -647,6 +740,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
     );
     assert_eq!(
         escape_action(
+            false,
+            false,
             false,
             false,
             false,
@@ -669,12 +764,16 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseWindow
     );
     assert_eq!(
         escape_action(
+            false,
+            false,
             false,
             false,
             false,
@@ -1660,7 +1759,9 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
         );
         let scope = resolve_focus_scope(false, false, false, false, active, false);
         assert_eq!(scope, FocusScope::Main);
-        let esc = escape_action(false, false, false, active, false, false, true, false, mode);
+        let esc = escape_action(
+            false, false, false, active, false, false, false, false, true, false, mode,
+        );
         assert_eq!(esc, expected_escape);
         assert_eq!(
             resolve_delivery_source(active, "stale draft", None, "composer prompt"),
@@ -1695,6 +1796,8 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
             false,
             false,
             is_draft_editing_active(true, Mode::Workbench, tab, true),
+            false,
+            false,
             false,
             false,
             false,

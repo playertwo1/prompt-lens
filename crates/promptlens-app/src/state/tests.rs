@@ -3984,6 +3984,9 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 redactions: vec![],
                 dropped_attachments: vec![],
                 gather_cancel: CancellationToken::new(),
+                prepared: None,
+                context_block: None,
+                quick: QuickSel::Auto,
             });
             s
         });
@@ -4153,6 +4156,9 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         masked_labels: vec!["API key".into()],
         redactions: vec![],
         dropped_attachments: vec![],
+        prepared: None,
+        context_block: None,
+        quick: QuickSel::Auto,
     };
     assert!(ab.is_busy());
     ab.slot_mut(AbSlotId::A).cancel.cancel();
@@ -4213,6 +4219,205 @@ fn history_style_for_quick_preserves_slot_style_or_structure() {
         state.history_style_for_quick(&QuickSel::Structure("spec".into())),
         "structure:spec"
     );
+}
+
+#[test]
+fn classify_ab_slot_failure_populates_error_class_and_profile_id() {
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::fallback::{Attempt, ErrorClass};
+    use promptlens_core::pipeline::EnhanceError;
+
+    let mut labels = HashMap::new();
+    labels.insert("prof-b".to_string(), "GPT-4o".to_string());
+
+    let auth_err = EnhanceError {
+        error: LlmError::new(ErrorCode::ActionFailed, "error.http_auth"),
+        attempts: vec![Attempt {
+            profile_id: "prof-b".into(),
+            ok: false,
+            error: Some("401 Unauthorized".into()),
+            error_key: Some("error.http_auth".into()),
+            detail: None,
+            status: Some(401),
+            retry_after_secs: None,
+            class: Some(ErrorClass::Auth),
+            ms: 120,
+        }],
+    };
+    let phase = ab_compare::classify_ab_slot_failure(Lang::En, &auth_err, &labels, Some("prof-b"));
+    match phase {
+        AbSlotPhase::Failed {
+            message,
+            primary_class,
+            failed_profile_id,
+        } => {
+            assert_eq!(primary_class, Some(ErrorClass::Auth));
+            assert_eq!(failed_profile_id.as_deref(), Some("prof-b"));
+            assert!(message.contains("GPT-4o"));
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+
+    let cancelled_err = EnhanceError {
+        error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+        attempts: vec![],
+    };
+    assert_eq!(
+        ab_compare::classify_ab_slot_failure(Lang::En, &cancelled_err, &labels, Some("prof-b")),
+        AbSlotPhase::Cancelled
+    );
+
+    let timeout_err = EnhanceError {
+        error: LlmError::new(ErrorCode::Timeout, "error.model_timeout"),
+        attempts: vec![],
+    };
+    match ab_compare::classify_ab_slot_failure(Lang::En, &timeout_err, &labels, Some("prof-b")) {
+        AbSlotPhase::Failed {
+            primary_class,
+            failed_profile_id,
+            ..
+        } => {
+            assert_eq!(primary_class, Some(ErrorClass::Timeout));
+            assert_eq!(failed_profile_id.as_deref(), Some("prof-b"));
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[test]
+fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
+    let mut state = AppState::new();
+    let make_enhanced = |text: &str, model: &str, pid: &str| Enhanced {
+        text: text.into(),
+        original: "Original prompt".into(),
+        model: model.into(),
+        profile_id: Some(pid.into()),
+        ms: 320,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    };
+    state.result = Some(make_enhanced("Prior result", "Prior", "p0"));
+    state.ab_compare = Some(AbCompareState {
+        generation: 1,
+        mode: AbCompareMode::Models,
+        original_prompt: "Original prompt".into(),
+        sent_prompt: "Original prompt".into(),
+        slot_a: AbSlot {
+            slot: AbSlotId::A,
+            profile_id: "pa".into(),
+            label: "Claude Sonnet 4".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Done {
+                enhanced: Box::new(make_enhanced("Result A", "Claude Sonnet 4", "pa")),
+                raw_model: Some("claude-sonnet-4".into()),
+            },
+            cancel: CancellationToken::new(),
+        },
+        slot_b: AbSlot {
+            slot: AbSlotId::B,
+            profile_id: "pb".into(),
+            label: "GPT-4o".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Done {
+                enhanced: Box::new(make_enhanced("Result B", "GPT-4o", "pb")),
+                raw_model: Some("gpt-4o".into()),
+            },
+            cancel: CancellationToken::new(),
+        },
+        adopted: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        dropped_attachments: vec![],
+        gather_cancel: CancellationToken::new(),
+        prepared: None,
+        context_block: None,
+        quick: QuickSel::Auto,
+    });
+
+    // First adoption of Slot A succeeds and records one undo entry.
+    let first = state.adopt_ab_slot_state(AbSlotId::A);
+    assert!(first.is_some());
+    assert_eq!(state.undo.len(), 1);
+    assert_eq!(
+        state.ab_compare.as_ref().and_then(|ab| ab.adopted),
+        Some(AbSlotId::A)
+    );
+    assert_eq!(
+        state.result.as_ref().map(|r| r.text.as_str()),
+        Some("Result A")
+    );
+
+    // Re-adopting Slot A is a no-op: returns None and does not push a duplicate undo entry.
+    let second = state.adopt_ab_slot_state(AbSlotId::A);
+    assert!(second.is_none());
+    assert_eq!(state.undo.len(), 1);
+
+    // Switching adoption to Slot B succeeds and pushes one new undo entry.
+    let switch = state.adopt_ab_slot_state(AbSlotId::B);
+    assert!(switch.is_some());
+    assert_eq!(state.undo.len(), 2);
+    assert_eq!(
+        state.ab_compare.as_ref().and_then(|ab| ab.adopted),
+        Some(AbSlotId::B)
+    );
+}
+
+#[test]
+fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
+    let mut state = AppState::new();
+    assert!(!state.is_enhance_or_ab_busy());
+
+    state.phase = Phase::Calling;
+    assert!(state.is_enhance_or_ab_busy());
+    state.phase = Phase::Done;
+    assert!(!state.is_enhance_or_ab_busy());
+
+    state.ab_compare = Some(AbCompareState {
+        generation: 1,
+        mode: AbCompareMode::Models,
+        original_prompt: "Original".into(),
+        sent_prompt: "Original".into(),
+        slot_a: AbSlot {
+            slot: AbSlotId::A,
+            profile_id: "a".into(),
+            label: "A".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Gathering,
+            cancel: CancellationToken::new(),
+        },
+        slot_b: AbSlot {
+            slot: AbSlotId::B,
+            profile_id: "b".into(),
+            label: "B".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Cancelled,
+            cancel: CancellationToken::new(),
+        },
+        adopted: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        dropped_attachments: vec![],
+        gather_cancel: CancellationToken::new(),
+        prepared: None,
+        context_block: None,
+        quick: QuickSel::Auto,
+    });
+    assert!(state.is_enhance_or_ab_busy());
+
+    if let Some(ab) = &mut state.ab_compare {
+        ab.slot_a.phase = AbSlotPhase::failed("err");
+    }
+    assert!(!state.is_enhance_or_ab_busy());
 }
 
 #[test]
