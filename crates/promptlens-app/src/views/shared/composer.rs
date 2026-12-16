@@ -1,5 +1,43 @@
 use super::*;
 
+pub fn handle_inline_trigger_key_down(
+    this: &mut PromptLens,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    if !this.has_active_inline_triggers(cx) {
+        return;
+    }
+    let no_mods = !event.keystroke.modifiers.control
+        && !event.keystroke.modifiers.alt
+        && !event.keystroke.modifiers.platform;
+    let no_shift = !event.keystroke.modifiers.shift;
+    match event.keystroke.key.as_str() {
+        "down" if no_mods => {
+            cx.stop_propagation();
+            this.select_inline_trigger_delta(1, cx);
+        }
+        "up" if no_mods => {
+            cx.stop_propagation();
+            this.select_inline_trigger_delta(-1, cx);
+        }
+        "tab" if no_mods && no_shift => {
+            cx.stop_propagation();
+            this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
+        }
+        "enter" if no_mods && no_shift => {
+            cx.stop_propagation();
+            this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
+        }
+        "escape" => {
+            cx.stop_propagation();
+            this.dismiss_inline_triggers(cx);
+        }
+        _ => {}
+    }
+}
+
 pub fn composer_card(
     this: &PromptLens,
     ui: &Ui,
@@ -31,38 +69,7 @@ pub fn composer_card(
         .pt(px(8.))
         .pb(px(8.))
         .gap(px(6.))
-        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if !this.has_active_inline_triggers(cx) {
-                return;
-            }
-            let no_mods = !event.keystroke.modifiers.control
-                && !event.keystroke.modifiers.alt
-                && !event.keystroke.modifiers.platform;
-            let no_shift = !event.keystroke.modifiers.shift;
-            match event.keystroke.key.as_str() {
-                "down" if no_mods => {
-                    cx.stop_propagation();
-                    this.select_inline_trigger_delta(1, cx);
-                }
-                "up" if no_mods => {
-                    cx.stop_propagation();
-                    this.select_inline_trigger_delta(-1, cx);
-                }
-                "tab" if no_mods && no_shift => {
-                    cx.stop_propagation();
-                    this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
-                }
-                "enter" if no_mods && no_shift => {
-                    cx.stop_propagation();
-                    this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
-                }
-                "escape" => {
-                    cx.stop_propagation();
-                    this.dismiss_inline_triggers(cx);
-                }
-                _ => {}
-            }
-        }))
+        .capture_key_down(cx.listener(handle_inline_trigger_key_down))
         .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(p.primary_tint()))
         .on_drop(
             cx.listener(|this, paths: &ExternalPaths, _window, cx| this.on_drop_paths(paths, cx)),
@@ -136,28 +143,41 @@ pub fn composer_card(
         .flex_col()
         .gap(px(6.))
         .child(card)
-        .children(inline_trigger_popover(this, ui, s, cx))
+        .children(inline_trigger_popover(this, ui, s, false, cx))
 }
 
-pub(super) fn inline_trigger_popover(
+pub fn inline_trigger_popover(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    compact: bool,
     cx: &Context<PromptLens>,
 ) -> Option<AnyElement> {
     if this.pop.is_some() || this.quick_form.is_some() || this.inline_triggers.token.is_none() {
         return None;
     }
+    let cursor = this.composer_caret_offset(cx)?;
     let draft = this.composer_text(cx);
-    if this.inline_triggers.dismissed_draft.as_deref() == Some(draft.as_str()) {
+    if this.inline_triggers.is_dismissed(&draft, cursor) {
         return None;
     }
-    let lookup = match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &draft)?;
+    let lookup = match_inline_triggers_at(
+        &s.quick_lib.prompts,
+        s.project_key().as_deref(),
+        &draft,
+        cursor,
+    )?;
     let p = ui.p;
     let sel = this
         .inline_triggers
         .selected
         .min(lookup.matches.len().saturating_sub(1));
+    let preview_limit = if compact { 36 } else { 64 };
+    let (row_px, row_py, row_gap, left_gap) = if compact {
+        (8., 5., 6., 6.)
+    } else {
+        (12., 7., 10., 8.)
+    };
 
     let rows: Vec<AnyElement> = lookup
         .matches
@@ -170,7 +190,7 @@ pub(super) fn inline_trigger_popover(
             let preview = if armed {
                 ui.l.t("ui.quick_confirm_armed").to_string()
             } else {
-                quick_preview_line(&m.prompt.text, 64)
+                quick_preview_line(&m.prompt.text, preview_limit)
             };
             let scope_badge = if is_project {
                 ui.l.t("ui.quick_scope_badge_project")
@@ -201,7 +221,7 @@ pub(super) fn inline_trigger_popover(
                     p.warning_tint(),
                     ui.l.t("ui.quick_badge_send"),
                 ));
-            } else if active && !m.prompt.confirm_2_clicks {
+            } else if !compact && active && !m.prompt.confirm_2_clicks {
                 badges = badges.child(ui.status_badge(
                     p.text2(),
                     p.hover(),
@@ -247,11 +267,12 @@ pub(super) fn inline_trigger_popover(
             div()
                 .id(("inline-trigger-row", i))
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(7.))
+                .gap(px(row_gap))
+                .px(px(row_px))
+                .py(px(row_py))
                 .cursor_pointer()
                 .when(i > 0, |d| d.border_t_1().border_color(p.border()))
                 .when(active && !armed, |d| {
@@ -276,7 +297,7 @@ pub(super) fn inline_trigger_popover(
                         .flex_1()
                         .min_w_0()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(left_gap))
                         .child(trig_badge)
                         .child(
                             ui.label(m.prompt.title.clone())
@@ -294,18 +315,21 @@ pub(super) fn inline_trigger_popover(
         })
         .collect();
 
+    let (hdr_px, hdr_py, hdr_gap) = if compact { (8., 4., 6.) } else { (12., 6., 8.) };
     let header = div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(6.))
+        .gap(px(hdr_gap))
+        .px(px(hdr_px))
+        .py(px(hdr_py))
         .border_b_1()
         .border_color(p.border())
         .bg(p.surface())
         .child(
             div()
+                .flex_none()
                 .text_size(px(TEXT_MICRO))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text2())
@@ -331,16 +355,30 @@ pub(super) fn inline_trigger_popover(
                 ),
         );
 
-    Some(
-        ui.popover_surface()
-            .id("inline-trigger-popover")
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(header)
-            .children(rows)
-            .into_any_element(),
-    )
+    let popover = ui
+        .popover_surface()
+        .id("inline-trigger-popover")
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden()
+        .child(header);
+
+    let popover = if compact {
+        popover.child(
+            div()
+                .id("inline-trigger-list")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(rows),
+        )
+    } else {
+        popover.children(rows)
+    };
+
+    Some(popover.into_any_element())
 }
 
 pub fn quick_pills(

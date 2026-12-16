@@ -56,14 +56,30 @@ impl StructEdit {
 /// Estado do autocomplete inline de gatilhos no composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InlineTriggerState {
-    /// Token ativo detectado no final do rascunho (ex.: `":rev"`), ou `None` quando fechado.
+    /// Token ativo detectado no cursor do rascunho (ex.: `":rev"`), ou `None` quando fechado.
     pub token: Option<String>,
     /// Faixa de bytes no composer correspondente ao token ativo.
     pub range: Option<std::ops::Range<usize>>,
     /// Índice selecionado na lista de correspondências.
     pub selected: usize,
-    /// Rascunho para o qual o usuário dispensou o popover com `Esc` (evita reabrir sem editar).
-    pub dismissed_draft: Option<String>,
+    /// Rascunho e posição do cursor para os quais o usuário dispensou o popover com `Esc`
+    /// (mover o cursor ou editar o texto reabilita o autocomplete).
+    pub dismissed: Option<(String, usize)>,
+}
+
+impl InlineTriggerState {
+    pub fn is_dismissed(&self, draft: &str, cursor: usize) -> bool {
+        self.dismissed
+            .as_ref()
+            .is_some_and(|(d, c)| d == draft && *c == cursor)
+    }
+
+    pub fn dismiss(&mut self, draft: String, cursor: usize) {
+        self.dismissed = Some((draft, cursor));
+        self.token = None;
+        self.range = None;
+        self.selected = 0;
+    }
 }
 
 /// Snapshot inicial dos campos de `QuickEdit` para detectar alterações não salvas.

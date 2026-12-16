@@ -1544,6 +1544,26 @@ fn quick_and_folder_edit_dirty_checks() {
         false, false, false
     ));
 
+    let mut trigger_state = InlineTriggerState {
+        token: Some(":rev".into()),
+        range: Some(6..10),
+        selected: 1,
+        dismissed: None,
+    };
+    trigger_state.dismiss("Check :rev before merge".into(), 10);
+    assert_eq!(trigger_state.token, None);
+    assert_eq!(trigger_state.range, None);
+    assert_eq!(trigger_state.selected, 0);
+    assert!(trigger_state.is_dismissed("Check :rev before merge", 10));
+    assert!(
+        !trigger_state.is_dismissed("Check :rev before merge", 11),
+        "moving the caret should re-enable inline trigger matching"
+    );
+    assert!(
+        !trigger_state.is_dismissed("Check :review before merge", 10),
+        "editing the draft should re-enable inline trigger matching"
+    );
+
     let folder_initial = FolderEditSnapshot {
         name: "Daily".into(),
         icon: "▣".into(),
