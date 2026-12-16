@@ -1,15 +1,16 @@
 use crate::autostart::{AutostartError, RUN_KEY_PATH, RunKeyStore};
 use crate::clipboard::{
     CF_UNICODETEXT, ClipboardFormatKind, ClipboardSnapshotBuilder, classify_clipboard_format,
+    decode_utf16le_clipboard_bytes,
 };
 use crate::geometry::{
     Corner, Rect, STANDARD_DPI, centered_rect_clamped, corner_rect, resolve_active_monitor,
-    scale_factor_from_dpi,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
-    UiaSelectionOutcome, capture_selection_with_fallback, normalize_selected_text,
-    poll_until_or_cancel,
+    FALLBACK_CLIPBOARD_RESTORE_GRACE, FALLBACK_POLL_INTERVAL, UiaSelectionOutcome,
+    capture_selection_with_fallback, has_send_input_budget, normalize_selected_text,
+    poll_until_or_cancel_before,
 };
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
@@ -93,10 +94,11 @@ use windows::{
 };
 
 pub use crate::clipboard::{
-    CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshot, SnapshotCapture, SnapshotSkipReason,
-    should_restore_clipboard,
+    CLIPBOARD_OPEN_CAPTURE_MAX_BYTES, CLIPBOARD_SNAPSHOT_MAX_BYTES, ClipboardSnapshot,
+    SnapshotCapture, SnapshotSkipReason, should_restore_clipboard,
 };
 pub use crate::geometry::logical_to_physical_size;
+pub use crate::selection::SELECTION_CAPTURE_OPEN_BUDGET;
 
 const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
@@ -482,24 +484,41 @@ impl WindowsPasteBack {
     }
 
     /// Fallback limitado via `Ctrl+C` simulado para controles que não expõem UIA `TextPattern`.
-    fn capture_selected_text_ctrl_c_fallback(&self, cancelled: &AtomicBool) -> Option<String> {
+    /// Compartilha `deadline` entre espera de teclas e polling do clipboard, limita o snapshot ao
+    /// teto rápido de abertura e garante restauração em background caso o prazo expire após `SendInput`.
+    fn capture_selected_text_ctrl_c_fallback(
+        &self,
+        cancelled: &AtomicBool,
+        deadline: std::time::Instant,
+    ) -> Option<String> {
         // Com Ctrl/Shift/Alt do atalho global ainda pressionados, o Ctrl+C viraria outro comando.
-        let keys_released = poll_until_or_cancel(
-            FALLBACK_KEY_RELEASE_TIMEOUT,
+        let keys_released = poll_until_or_cancel_before(
+            deadline,
             FALLBACK_POLL_INTERVAL,
             cancelled,
             paste_keys_released,
             std::thread::sleep,
         );
-        if !keys_released || !self.is_foreground() {
+        if !keys_released
+            || !self.is_foreground()
+            || !has_send_input_budget(std::time::Instant::now(), deadline)
+        {
             return None;
         }
-        // Snapshot multi-formato antes do Ctrl+C simulado. Se o clipboard contém payload grande
-        // demais ou formato não serializável, pulamos a captura destrutiva para não perder dados.
-        let snapshot = match capture_clipboard_snapshot() {
+        // Snapshot multi-formato antes do Ctrl+C simulado com teto reduzido no caminho de abertura.
+        // Se o clipboard contém payload grande demais ou formato não serializável, pulamos a captura
+        // destrutiva para não perder dados nem estourar o orçamento de 150 ms.
+        let snapshot = match capture_clipboard_snapshot_with_limit(CLIPBOARD_OPEN_CAPTURE_MAX_BYTES)
+        {
             SnapshotCapture::Captured(snapshot) => snapshot,
             SnapshotCapture::Unsafe(_) => return None,
         };
+        if cancelled.load(Ordering::Relaxed)
+            || !self.is_foreground()
+            || !has_send_input_budget(std::time::Instant::now(), deadline)
+        {
+            return None;
+        }
         let before = clipboard_sequence_number();
         let inputs = [
             key(VK_CONTROL, false),
@@ -511,15 +530,21 @@ impl WindowsPasteBack {
         {
             return None;
         }
-        let updated = poll_until_or_cancel(
-            FALLBACK_CLIPBOARD_TIMEOUT,
+        let updated = poll_until_or_cancel_before(
+            deadline,
             FALLBACK_POLL_INTERVAL,
             cancelled,
             || clipboard_sequence_number() != before,
             std::thread::sleep,
         );
         if !updated {
-            return None; // nada selecionado ou cancelado antes do clipboard mudar
+            // O prazo de abertura expirou (ou a captura foi cancelada) depois que SendInput já
+            // rodou. Desbloqueamos a UI imediatamente e deixamos uma thread curta em background
+            // restaurar o snapshot caso o app alvo termine de copiar logo em seguida.
+            if !snapshot.is_empty() {
+                spawn_delayed_clipboard_restore(snapshot, before, FALLBACK_CLIPBOARD_RESTORE_GRACE);
+            }
+            return None;
         }
         let after_copy_seq = clipboard_sequence_number();
         let captured = read_clipboard_text().and_then(|t| normalize_selected_text(&t));
@@ -532,12 +557,16 @@ impl WindowsPasteBack {
         captured
     }
 
-    /// Captura o texto selecionado na janela anterior usando UI Automation primeiro e caindo para
-    /// `Ctrl+C` limitado apenas quando o controle focado não expõe `TextPattern`.
-    /// Pode ser cancelada via `cancelled` se um evento mais novo chegar.
+    /// Captura o texto selecionado na janela anterior respeitando `deadline` de tempo de parede.
+    /// Usa UI Automation primeiro e só cai para `Ctrl+C` limitado quando há orçamento restante.
     /// Deve rodar fora da thread de UI (inicializa COM MTA com escopo na thread de trabalho).
-    pub fn capture_selected_text_cancelable(&self, cancelled: &AtomicBool) -> Option<String> {
+    pub fn capture_selected_text_with_deadline(
+        &self,
+        cancelled: &AtomicBool,
+        deadline: std::time::Instant,
+    ) -> Option<String> {
         if cancelled.load(Ordering::Relaxed)
+            || std::time::Instant::now() >= deadline
             || self.validate_target().is_err()
             || self.is_target_elevated()
             || !self.is_foreground()
@@ -546,8 +575,19 @@ impl WindowsPasteBack {
         }
         capture_selection_with_fallback(
             cancelled,
+            deadline,
             || self.query_uia_selection(),
-            |cancel| self.capture_selected_text_ctrl_c_fallback(cancel),
+            |cancel, dl| self.capture_selected_text_ctrl_c_fallback(cancel, dl),
+        )
+    }
+
+    /// Captura o texto selecionado na janela anterior usando o orçamento padrão de abertura
+    /// ([`SELECTION_CAPTURE_OPEN_BUDGET`]). Pode ser cancelada via `cancelled` se um evento mais
+    /// novo chegar. Deve rodar fora da thread de UI.
+    pub fn capture_selected_text_cancelable(&self, cancelled: &AtomicBool) -> Option<String> {
+        self.capture_selected_text_with_deadline(
+            cancelled,
+            std::time::Instant::now() + SELECTION_CAPTURE_OPEN_BUDGET,
         )
     }
 
@@ -559,9 +599,31 @@ impl WindowsPasteBack {
     }
 }
 
-const FALLBACK_KEY_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(700);
-const FALLBACK_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(350);
-const FALLBACK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+/// Aguarda brevemente em background por uma atualização tardia do clipboard após `SendInput` e
+/// restaura `snapshot` via [`restore_clipboard_snapshot_if_unchanged`] sem bloquear a abertura da UI.
+fn spawn_delayed_clipboard_restore(
+    snapshot: ClipboardSnapshot,
+    before_sequence: u32,
+    grace: std::time::Duration,
+) {
+    let _ = std::thread::Builder::new()
+        .name("promptlens-clipboard-restore".into())
+        .spawn(move || {
+            let never_cancelled = AtomicBool::new(false);
+            let deadline = std::time::Instant::now() + grace;
+            let updated = poll_until_or_cancel_before(
+                deadline,
+                FALLBACK_POLL_INTERVAL,
+                &never_cancelled,
+                || clipboard_sequence_number() != before_sequence,
+                std::thread::sleep,
+            );
+            if updated {
+                let after_copy_seq = clipboard_sequence_number();
+                let _ = restore_clipboard_snapshot_if_unchanged(0, &snapshot, after_copy_seq);
+            }
+        });
+}
 
 struct ComGuard {
     uninitialize: bool,
@@ -930,18 +992,22 @@ pub fn read_clipboard_text() -> Option<String> {
         }
         let text = (|| {
             let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            if handle.0.is_null() {
+                return None;
+            }
             let global = HGLOBAL(handle.0);
-            let ptr = GlobalLock(global).cast::<u16>();
+            let size = GlobalSize(global);
+            if size < size_of::<u16>() {
+                return None;
+            }
+            let ptr = GlobalLock(global);
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0;
-            while *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), size);
+            let text = decode_utf16le_clipboard_bytes(bytes);
             let _ = GlobalUnlock(global);
-            Some(text)
+            text
         })();
         let _ = CloseClipboard();
         text
@@ -966,10 +1032,6 @@ pub struct ActiveMonitor {
 }
 
 impl ActiveMonitor {
-    pub fn scale_factor(&self) -> f32 {
-        scale_factor_from_dpi(self.dpi)
-    }
-
     pub fn display_id(&self) -> Option<u64> {
         (self.handle != 0).then_some(self.handle as usize as u64)
     }

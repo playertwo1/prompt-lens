@@ -235,6 +235,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.undo", "Desfazer", "Undo"),
     ("ui.regenerate", "Regenerar", "Regenerate"),
+    ("ui.refine", "Refinar", "Refine"),
+    (
+        "ui.refine_placeholder",
+        "Ajustar resultado (ex.: deixe mais curto, adicione testes)…",
+        "Refine result (e.g., make it shorter, add tests)…",
+    ),
     ("ui.edit_draft", "Editar rascunho", "Edit draft"),
     ("ui.done_editing", "Concluir edição", "Done editing"),
     ("ui.fire_cli", "Disparar CLI", "Launch CLI"),
@@ -283,6 +289,18 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "A resposta parou no limite de tokens. Todo o texto gerado foi preservado e pode ser copiado ou colado.",
         "The response stopped at the token limit. All generated text was preserved and can still be copied or pasted.",
     ),
+    ("ui.continue", "Continuar", "Continue"),
+    ("ui.raise_limit", "Aumentar limite", "Raise limit"),
+    (
+        "ui.edit_credentials",
+        "Editar credenciais",
+        "Edit credentials",
+    ),
+    (
+        "ui.increase_timeout",
+        "Aumentar timeout",
+        "Increase timeout",
+    ),
     ("ui.attach", "Anexar", "Attach"),
     ("ui.skills", "Skills", "Skills"),
     (
@@ -306,10 +324,39 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Structure ready for delivery",
     ),
     ("ui.fallback_log", "Fallback Log", "Fallback Log"),
+    ("ui.fallback_hop_one", "1 troca", "1 hop"),
+    ("ui.fallback_hops", "{count} trocas", "{count} hops"),
+    ("ui.max_tokens_label", "Máximo de tokens", "Max tokens"),
     (
-        "ui.fallback_line",
-        "{from} ({reason}) → Alternado automaticamente para {to}",
-        "{from} ({reason}) → Switched automatically to {to}",
+        "ui.max_tokens_hint",
+        "Limite de saída por resposta (128–32000).",
+        "Output token limit per response (128–32000).",
+    ),
+    (
+        "ui.max_tokens_invalid",
+        "Informe um número válido entre 128 e 32000.",
+        "Enter a valid number between 128 and 32000.",
+    ),
+    ("ui.sec_limits", "Limites e execução", "Limits & Execution"),
+    (
+        "ui.timeout_label",
+        "Timeout (segundos)",
+        "Timeout (seconds)",
+    ),
+    (
+        "ui.timeout_hint",
+        "Tempo máximo de espera por provedor antes de falhar ou acionar fallback (5–600s).",
+        "Maximum wait time per provider before failing or triggering fallback (5–600s).",
+    ),
+    (
+        "ui.timeout_invalid",
+        "Informe um número válido entre 5 e 600 segundos.",
+        "Enter a valid number between 5 and 600 seconds.",
+    ),
+    (
+        "ui.timeout_saved",
+        "Timeout atualizado para {secs}s.",
+        "Timeout updated to {secs}s.",
     ),
     (
         "ui.failed_title",
@@ -333,6 +380,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.compare_short", "Comparar", "Compare"),
     ("ui.model_ready", "Pronto", "Ready"),
     ("ui.model_offline", "Offline", "Offline"),
+    ("ui.model_vision", "Visão", "Vision"),
     ("ui.dismiss_error", "Dispensar", "Dismiss"),
     (
         "ui.back_to_result",
@@ -367,6 +415,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.effort_high", "High", "High"),
     ("ui.model_custom", "Outro…", "Other…"),
     ("ui.subscription", "Assinatura", "Subscription"),
+    ("ui.custom_cli", "CLI personalizada", "Custom CLI"),
     (
         "ui.save_quick_prompt",
         "Salvar como Quick Prompt",
@@ -503,6 +552,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.fallback_compact", "Fallback → {to}", "Fallback → {to}"),
     ("ui.redact_src_prompt", "Prompt", "Prompt"),
+    (
+        "ui.redact_src_prior_result",
+        "Resultado anterior",
+        "Previous result",
+    ),
+    ("ui.redact_src_refinement", "Refinamento", "Refinement"),
     ("ui.redact_src_rules", "Regras", "Rules"),
     ("ui.redact_src_structure", "Estrutura", "Structure"),
     (
@@ -512,6 +567,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.redact_src_attachments", "Anexo", "Attachment"),
     ("ui.inspect", "Inspecionar", "Inspect"),
+    ("ui.view_payload", "Ver payload", "View payload"),
+    ("ui.hide_payload", "Ocultar payload", "Hide payload"),
+    (
+        "ui.preview_context",
+        "Pré-visualizar conteúdo redigido",
+        "Preview redacted content",
+    ),
+    (
+        "ui.auto_masking_active",
+        "Mascaramento automático ativo",
+        "Automatic masking active",
+    ),
+    (
+        "ui.payload_empty_active",
+        "Nenhum item de contexto ativo para enviar.",
+        "No active context items to send.",
+    ),
+    (
+        "ui.preview_lines_more",
+        "… (+{count} linhas)",
+        "… (+{count} lines)",
+    ),
     (
         "ui.inspect_none",
         "Os segredos foram mascarados no pedido ou em itens de contexto.",
@@ -668,6 +745,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Configure provider",
     ),
     (
+        "ui.setup_required_notice",
+        "Configure um provedor de IA antes de melhorar prompts.",
+        "Configure an AI provider before enhancing prompts.",
+    ),
+    (
         "ui.setup_use_env_keys",
         "Usar chaves do ambiente",
         "Use Env API Keys",
@@ -678,6 +760,107 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Environment API keys enabled.",
     ),
     ("ui.quick_import", "Importar snippets", "Import Snippets"),
+    ("ui.quick_export_json", "Exportar JSON", "Export JSON"),
+    ("ui.quick_export_yaml", "Exportar YAML", "Export YAML"),
+    (
+        "ui.quick_exported",
+        "{count} snippet(s) exportado(s) para {file}.",
+        "Exported {count} snippet(s) to {file}.",
+    ),
+    (
+        "ui.quick_exported_skipped",
+        "{count} snippet(s) exportado(s) para {file} ({skipped} ignorado(s) por conter chave).",
+        "Exported {count} snippet(s) to {file} ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.quick_export_empty",
+        "Nenhum snippet para exportar.",
+        "No snippets to export.",
+    ),
+    (
+        "ui.quick_export_all_secrets",
+        "Nenhum snippet exportado: {skipped} ignorado(s) por conter chave.",
+        "No snippets exported: {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.quick_export_error",
+        "Não foi possível exportar snippets: {error}",
+        "Could not export snippets: {error}",
+    ),
+    ("ui.rules_export", "Exportar JSON", "Export JSON"),
+    ("ui.rules_import", "Importar JSON", "Import JSON"),
+    (
+        "ui.rules_exported",
+        "{count} regra(s) exportada(s) para {file}.",
+        "Exported {count} rule(s) to {file}.",
+    ),
+    (
+        "ui.rules_exported_skipped",
+        "{count} regra(s) exportada(s) para {file} ({skipped} ignorada(s) por conter chave).",
+        "Exported {count} rule(s) to {file} ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.rules_export_empty",
+        "Nenhuma regra para exportar.",
+        "No rules to export.",
+    ),
+    (
+        "ui.rules_export_all_secrets",
+        "Nenhuma regra exportada: {skipped} ignorada(s) por conter chave.",
+        "No rules exported: {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.rules_imported",
+        "{count} regra(s) importada(s).",
+        "Imported {count} rule(s).",
+    ),
+    (
+        "ui.rules_imported_skipped",
+        "{count} regra(s) importada(s) ({skipped} ignorada(s) por conter chave).",
+        "Imported {count} rule(s) ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.rules_import_empty",
+        "Nenhuma regra nova encontrada no arquivo.",
+        "No new rules found in the file.",
+    ),
+    ("ui.structures_export", "Exportar JSON", "Export JSON"),
+    ("ui.structures_import", "Importar JSON", "Import JSON"),
+    (
+        "ui.structures_exported",
+        "{count} estrutura(s) exportada(s) para {file}.",
+        "Exported {count} structure(s) to {file}.",
+    ),
+    (
+        "ui.structures_exported_skipped",
+        "{count} estrutura(s) exportada(s) para {file} ({skipped} ignorada(s) por conter chave).",
+        "Exported {count} structure(s) to {file} ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.structures_export_empty",
+        "Nenhuma estrutura personalizada para exportar.",
+        "No custom structures to export.",
+    ),
+    (
+        "ui.structures_export_all_secrets",
+        "Nenhuma estrutura exportada: {skipped} ignorada(s) por conter chave.",
+        "No structures exported: {skipped} skipped for containing a key.",
+    ),
+    (
+        "ui.structures_imported",
+        "{count} estrutura(s) importada(s).",
+        "Imported {count} structure(s).",
+    ),
+    (
+        "ui.structures_imported_skipped",
+        "{count} estrutura(s) importada(s) ({skipped} ignorada(s) por conter chave).",
+        "Imported {count} structure(s) ({skipped} skipped for containing a key).",
+    ),
+    (
+        "ui.structures_import_empty",
+        "Nenhuma estrutura nova encontrada no arquivo.",
+        "No new structures found in the file.",
+    ),
     (
         "ui.quick_restore_starters",
         "Restaurar pacote inicial",
@@ -719,6 +902,18 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Model ID (empty = CLI default)",
     ),
     ("ui.custom_args", "Argumentos extras", "Extra arguments"),
+    (
+        "ui.custom_args_hint",
+        "Suporta argumentos entre aspas e caminhos do Windows.",
+        "Supports quoted arguments and Windows paths.",
+    ),
+    ("ui.command_preview", "Prévia do comando", "Command preview"),
+    ("ui.command_preview_empty_cmd", "<comando>", "<command>"),
+    (
+        "ui.command_preview_stdin",
+        "< prompt via stdin",
+        "< prompt via stdin",
+    ),
     (
         "ui.cli_desc_claude",
         "Usa a sessão autenticada da CLI claude local.",
@@ -762,6 +957,52 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.conn_ok",
         "Conexão validada · {ms}ms",
         "Connection verified · {ms}ms",
+    ),
+    (
+        "ui.conn_ok_models",
+        "Conectado · {ms} ms · {count} modelos encontrados",
+        "Connected · {ms} ms · {count} models found",
+    ),
+    (
+        "ui.live_models_from_provider",
+        "Modelos ao vivo do provedor · Lista online ativa",
+        "Live models from provider · Online list active",
+    ),
+    (
+        "ui.live_models_local",
+        "Modelos ao vivo do provedor local",
+        "Live models from local provider",
+    ),
+    (
+        "ui.model_search_placeholder",
+        "Filtrar modelos…",
+        "Filter models…",
+    ),
+    (
+        "ui.model_picker_count",
+        "{shown} de {total} modelos",
+        "{shown} of {total} models",
+    ),
+    (
+        "ui.model_picker_no_matches",
+        "Nenhum modelo corresponde ao filtro",
+        "No models match the filter",
+    ),
+    (
+        "ui.model_picker_more",
+        "+{count} modelos — refine a busca para ver mais",
+        "+{count} more models — refine your search",
+    ),
+    ("ui.model_badge_default", "Padrão", "Default"),
+    (
+        "ui.online_models_disabled_notice",
+        "Lista de modelos online desativada nas Configurações. Escolha o padrão ou digite o ID do modelo.",
+        "Online model lists are off in Settings. Pick the default or type any model ID manually.",
+    ),
+    (
+        "ui.conn_online_models_disabled",
+        "Lista online desativada · busca remota ignorada",
+        "Online list off · remote fetch skipped",
     ),
     ("ui.conn_fail", "Falhou: {error}", "Failed: {error}"),
     (
@@ -822,6 +1063,23 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     // --- histórico ---
     ("ui.search_history", "Buscar no histórico", "Search history"),
     ("ui.all_models", "Todos os modelos", "All models"),
+    ("ui.all_styles", "Todos os estilos", "All styles"),
+    ("ui.history_pinned_filter", "Fixados", "Pinned"),
+    ("ui.history_pin", "Fixar", "Pin"),
+    ("ui.history_pinned", "Fixado", "Pinned"),
+    ("ui.history_cards", "Cartões", "Cards"),
+    ("ui.history_export", "Exportar", "Export"),
+    ("ui.history_export_item", "Exportar item", "Export item"),
+    (
+        "ui.history_exported",
+        "{n} itens exportados para {name}.",
+        "Exported {n} items to {name}.",
+    ),
+    (
+        "ui.history_exported_one",
+        "Item exportado para {name}.",
+        "Exported item to {name}.",
+    ),
     ("ui.no_project_short", "Sem projeto", "No project"),
     ("ui.reuse", "Reutilizar no Composer", "Reuse in Composer"),
     (
@@ -849,6 +1107,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.history_load_more_error",
         "Não foi possível carregar mais itens do histórico.",
         "Could not load more history entries.",
+    ),
+    (
+        "ui.history_detail_error_title",
+        "Não foi possível carregar este item.",
+        "Could not load this entry.",
+    ),
+    (
+        "ui.history_detail_error_desc",
+        "Não foi possível ler este prompt no banco local. Tente carregar novamente.",
+        "Could not read this prompt from the local database. Try loading it again.",
     ),
     ("ui.retry", "Tentar novamente", "Retry"),
     ("ui.ago_now", "agora", "now"),
@@ -994,8 +1262,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.sync_note",
-        "Sincroniza os domínios selecionados (regras, estruturas, Quick Prompts, pastas e slots fixos) mantendo a alteração mais recente e exclusões por 90 dias. Chaves de API nunca são sincronizadas.",
-        "Syncs selected domains (rules, structures, Quick Prompts, folders, and pinned slots) using newest-wins and 90-day deletions. API keys are never synced.",
+        "Sincroniza os domínios selecionados (regras, estruturas, Quick Prompts, pastas, slots fixos e filtros de projeto) mantendo a alteração mais recente e exclusões por 90 dias. Chaves de API nunca são sincronizadas.",
+        "Syncs selected domains (rules, structures, Quick Prompts, folders, pinned slots, and project filters) using newest-wins and 90-day deletions. API keys are never synced.",
     ),
     ("ui.sync_scope_rules", "Regras", "Rules"),
     ("ui.sync_scope_structures", "Estruturas", "Structures"),
@@ -1119,6 +1387,25 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_folder_label", "Pasta", "Folder"),
     ("ui.quick_folder_name", "Nome da pasta", "Folder name"),
     ("ui.quick_title_label", "Título", "Title"),
+    ("ui.quick_trigger_label", "Gatilho", "Trigger"),
+    (
+        "ui.quick_trigger_placeholder",
+        ":review (opcional)",
+        ":review (optional)",
+    ),
+    (
+        "ui.err_quick_trigger_whitespace",
+        "O gatilho não pode conter espaços.",
+        "Trigger cannot contain spaces.",
+    ),
+    (
+        "ui.err_quick_trigger_duplicate",
+        "Já existe outro snippet com este gatilho neste escopo.",
+        "Another snippet already uses this trigger in this scope.",
+    ),
+    ("ui.trigger_pop_title", "Triggers", "Triggers"),
+    ("ui.trigger_pop_expand", "expandir", "expand"),
+    ("ui.trigger_pop_close", "fechar", "close"),
     (
         "ui.quick_insert_placeholder",
         "Inserir marcador",
@@ -1250,6 +1537,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.command_required",
         "Informe o comando da CLI.",
         "Enter the CLI command.",
+    ),
+    (
+        "ui.custom_args_unclosed_quote",
+        "Feche todas as aspas abertas em Argumentos extras.",
+        "Close all open quotes in Extra arguments.",
+    ),
+    (
+        "ui.custom_args_control_char",
+        "Argumentos extras não podem conter quebras de linha ou caracteres nulos.",
+        "Extra arguments cannot contain newlines or NUL characters.",
+    ),
+    (
+        "ui.custom_args_unsafe_cmd_shim",
+        "Scripts .cmd/.bat não aceitam metacaracteres de shell (\", %, ^, &, |, <, >, !) nos argumentos.",
+        ".cmd/.bat shims cannot accept shell metacharacters (\", %, ^, &, |, <, >, !) in arguments.",
     ),
     ("ui.clear_filters", "Limpar filtros", "Clear filters"),
     ("ui.load_more", "Carregar mais", "Load more"),
@@ -2472,46 +2774,6 @@ mod tests {
     }
 
     #[test]
-    fn format_context_budget_scales_tokens_and_matches_across_locales() {
-        use promptlens_core::context::Level;
-
-        let cases = [
-            (Level::Off, 0usize, "~0.00k / 0.00k tokens"),
-            (Level::Basic, 1, "~0.00k / 0.25k tokens"),
-            (Level::Basic, 4, "~0.00k / 0.25k tokens"),
-            (Level::Basic, 1_000, "~0.25k / 0.25k tokens"),
-            (Level::Standard, 6_000, "~1.50k / 3.00k tokens"),
-            (Level::Deep, 14_001, "~3.50k / 7.00k tokens"),
-            (Level::Max, 45_000, "~11.25k / 11.25k tokens"),
-            (Level::Basic, 2_500, "~0.62k / 0.25k tokens"),
-            (Level::Max, 60_000, "~15.00k / 11.25k tokens"),
-        ];
-
-        for lang in [Lang::PtBr, Lang::En] {
-            for (level, used_chars, expected_base) in cases {
-                let budget_chars = level.budget();
-                let without_chars = format_context_budget(lang, used_chars, budget_chars, false);
-                let with_chars = format_context_budget(lang, used_chars, budget_chars, true);
-
-                assert_eq!(without_chars, expected_base);
-                assert_eq!(with_chars, format!("{expected_base} ({used_chars} chars)"));
-                assert!(
-                    !without_chars.contains('{') && !without_chars.contains('}'),
-                    "unexpanded placeholder in {without_chars:?}"
-                );
-                assert!(
-                    !with_chars.contains('{') && !with_chars.contains('}'),
-                    "unexpanded placeholder in {with_chars:?}"
-                );
-                assert!(
-                    with_chars.starts_with(&without_chars),
-                    "with_chars {with_chars:?} should share prefix with {without_chars:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn sync_note_and_done_report_cover_all_domains_in_both_languages() {
         let pt_note = tx(Lang::PtBr, "ui.sync_note");
         let en_note = tx(Lang::En, "ui.sync_note");
@@ -2583,6 +2845,46 @@ mod tests {
         assert!(pt_done.contains("Quick Prompts (pausado)"));
         assert!(en_done.contains("rules 3 pulled, 1 pushed"));
         assert!(en_done.contains("Quick Prompts (paused)"));
+    }
+
+    #[test]
+    fn format_context_budget_scales_tokens_and_matches_across_locales() {
+        use promptlens_core::context::Level;
+
+        let cases = [
+            (Level::Off, 0usize, "~0.00k / 0.00k tokens"),
+            (Level::Basic, 1, "~0.00k / 0.25k tokens"),
+            (Level::Basic, 4, "~0.00k / 0.25k tokens"),
+            (Level::Basic, 1_000, "~0.25k / 0.25k tokens"),
+            (Level::Standard, 6_000, "~1.50k / 3.00k tokens"),
+            (Level::Deep, 14_001, "~3.50k / 7.00k tokens"),
+            (Level::Max, 45_000, "~11.25k / 11.25k tokens"),
+            (Level::Basic, 2_500, "~0.62k / 0.25k tokens"),
+            (Level::Max, 60_000, "~15.00k / 11.25k tokens"),
+        ];
+
+        for lang in [Lang::PtBr, Lang::En] {
+            for (level, used_chars, expected_base) in cases {
+                let budget_chars = level.budget();
+                let without_chars = format_context_budget(lang, used_chars, budget_chars, false);
+                let with_chars = format_context_budget(lang, used_chars, budget_chars, true);
+
+                assert_eq!(without_chars, expected_base);
+                assert_eq!(with_chars, format!("{expected_base} ({used_chars} chars)"));
+                assert!(
+                    !without_chars.contains('{') && !without_chars.contains('}'),
+                    "unexpanded placeholder in {without_chars:?}"
+                );
+                assert!(
+                    !with_chars.contains('{') && !with_chars.contains('}'),
+                    "unexpanded placeholder in {with_chars:?}"
+                );
+                assert!(
+                    with_chars.starts_with(&without_chars),
+                    "with_chars {with_chars:?} should share prefix with {without_chars:?}"
+                );
+            }
+        }
     }
 }
 

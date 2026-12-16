@@ -1,0 +1,484 @@
+use super::*;
+
+/// Popover aberto (no máximo um por vez).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pop {
+    Projects,
+    QuickPrompts,
+    Level,
+    Skills,
+    Cli,
+    Style,
+    Output,
+    Structure,
+    HistoryProject,
+    HistoryModel,
+    HistoryStyle,
+    PinFile,
+    Model,
+    AbModelA,
+    AbModelB,
+    CompareBase,
+    EvalStructureA,
+    EvalStructureB,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleEdit {
+    pub id: Option<String>,
+    pub project_only: bool,
+    pub error: Option<&'static str>,
+    pub initial_text: String,
+    pub initial_project_only: bool,
+}
+
+impl RuleEdit {
+    pub fn is_dirty(&self, text: &str) -> bool {
+        text != self.initial_text || self.project_only != self.initial_project_only
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructEdit {
+    pub id: Option<String>,
+    pub label_error: Option<&'static str>,
+    pub sections_error: Option<&'static str>,
+    pub initial_label: String,
+    pub initial_sections: String,
+}
+
+impl StructEdit {
+    pub fn is_dirty(&self, label: &str, sections: &str) -> bool {
+        label != self.initial_label || sections != self.initial_sections
+    }
+}
+
+/// Estado do autocomplete inline de gatilhos no composer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InlineTriggerState {
+    /// Token ativo detectado no final do rascunho (ex.: `":rev"`), ou `None` quando fechado.
+    pub token: Option<String>,
+    /// Faixa de bytes no composer correspondente ao token ativo.
+    pub range: Option<std::ops::Range<usize>>,
+    /// Índice selecionado na lista de correspondências.
+    pub selected: usize,
+    /// Rascunho para o qual o usuário dispensou o popover com `Esc` (evita reabrir sem editar).
+    pub dismissed_draft: Option<String>,
+}
+
+/// Snapshot inicial dos campos de `QuickEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickEditSnapshot {
+    pub title: String,
+    pub trigger: String,
+    pub text: String,
+    pub folder_id: Option<String>,
+    pub slot: Option<u8>,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
+    pub confirm_2_clicks: bool,
+    pub send: bool,
+}
+
+/// Editor de Quick Prompt aberto (título, gatilho e texto vivem nos campos de `Inputs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickEdit {
+    pub id: Option<String>,
+    pub folder_id: Option<String>,
+    pub slot: Option<u8>,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
+    pub confirm_2_clicks: bool,
+    pub send: bool,
+    pub error: Option<&'static str>,
+    pub trigger_error: Option<&'static str>,
+    pub initial: QuickEditSnapshot,
+}
+
+impl QuickEdit {
+    pub fn is_dirty(&self, title: &str, trigger: &str, text: &str) -> bool {
+        title != self.initial.title
+            || trigger != self.initial.trigger
+            || text != self.initial.text
+            || self.folder_id != self.initial.folder_id
+            || self.slot != self.initial.slot
+            || self.icon != self.initial.icon
+            || self.color != self.initial.color
+            || self.project_only != self.initial.project_only
+            || self.confirm_2_clicks != self.initial.confirm_2_clicks
+            || self.send != self.initial.send
+    }
+}
+
+/// Snapshot inicial dos campos de `FolderEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderEditSnapshot {
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
+}
+
+/// Editor de pasta aberto (o nome vive em `Inputs::quick_folder`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderEdit {
+    pub id: Option<String>,
+    pub icon: String,
+    pub color: String,
+    pub project_only: bool,
+    pub error: Option<&'static str>,
+    pub initial: FolderEditSnapshot,
+}
+
+impl FolderEdit {
+    pub fn is_dirty(&self, name: &str) -> bool {
+        name != self.initial.name
+            || self.icon != self.initial.icon
+            || self.color != self.initial.color
+            || self.project_only != self.initial.project_only
+    }
+}
+
+/// Todos os campos de texto da janela (criados uma vez, com a janela).
+pub struct Inputs {
+    pub composer: Entity<TextareaState>,
+    pub draft: Entity<TextareaState>,
+    pub followup: Entity<InputState>,
+    pub project_filter: Entity<InputState>,
+    pub pin_file_query: Entity<InputState>,
+    pub exclude_glob: Entity<InputState>,
+    pub quick_search: Entity<InputState>,
+    pub quick_library_search: Entity<InputState>,
+    pub history_search: Entity<InputState>,
+    pub rule_body: Entity<TextareaState>,
+    pub struct_label: Entity<InputState>,
+    pub struct_sections: Entity<TextareaState>,
+    pub quick_title: Entity<InputState>,
+    pub quick_trigger: Entity<InputState>,
+    pub quick_text: Entity<TextareaState>,
+    pub quick_folder: Entity<InputState>,
+    pub prov_label: Entity<InputState>,
+    pub prov_key: Entity<InputState>,
+    pub prov_model: Entity<InputState>,
+    pub prov_model_search: Entity<InputState>,
+    pub prov_url: Entity<InputState>,
+    pub prov_cmd: Entity<InputState>,
+    pub prov_args: Entity<InputState>,
+    pub prov_max_tokens: Entity<InputState>,
+    pub terminal: Entity<InputState>,
+    pub editor: Entity<InputState>,
+    pub sync_path: Entity<InputState>,
+    pub cli_template: Entity<InputState>,
+    pub timeout_secs: Entity<InputState>,
+}
+
+/// Campo inicial focado ao abrir o modal de provedor via ações de recuperação inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalFocusTarget {
+    Default,
+    ApiKey,
+    MaxTokens,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardBackup {
+    pub snapshot: ClipboardSnapshot,
+    pub expected_sequence: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteKind {
+    None,
+    Paste {
+        mode: PasteMode,
+        window_mode: Mode,
+        lang: Lang,
+        backup: Option<ClipboardBackup>,
+    },
+}
+
+pub(super) const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
+
+pub(super) fn clipboard_restore_snapshot(
+    backup: Option<&ClipboardBackup>,
+    current_sequence: u32,
+) -> Option<&ClipboardSnapshot> {
+    let backup = backup?;
+    should_restore_clipboard(backup.expected_sequence, current_sequence).then_some(&backup.snapshot)
+}
+
+pub(super) fn begin_paste_in_flight(in_flight: &mut bool) -> bool {
+    if *in_flight {
+        return false;
+    }
+    *in_flight = true;
+    true
+}
+
+pub(super) fn prepare_paste_clipboard_with(
+    elevated: bool,
+    preserve_clipboard: bool,
+    capture_snapshot: impl FnOnce() -> Option<ClipboardSnapshot>,
+    copy_clipboard: impl FnOnce() -> Result<(), promptlens_platform::traits::ClipboardError>,
+    sequence_number: impl FnOnce() -> u32,
+) -> Result<(bool, Option<ClipboardBackup>), promptlens_platform::traits::ClipboardError> {
+    let snapshot = (preserve_clipboard && !elevated)
+        .then(capture_snapshot)
+        .flatten()
+        .filter(|snap| !snap.is_empty());
+    copy_clipboard()?;
+    let backup = snapshot.map(|snapshot| ClipboardBackup {
+        snapshot,
+        expected_sequence: sequence_number(),
+    });
+    Ok((elevated, backup))
+}
+
+pub(super) fn prepare_paste_clipboard(
+    previous: WindowsPasteBack,
+    owner: isize,
+    text: &str,
+    preserve_clipboard: bool,
+) -> Result<(bool, Option<ClipboardBackup>), PasteError> {
+    prepare_paste_clipboard_with(
+        previous.is_target_elevated(),
+        preserve_clipboard,
+        || match capture_clipboard_snapshot() {
+            SnapshotCapture::Captured(snap) if !snap.is_empty() => Some(snap),
+            _ => None,
+        },
+        || copy_to_clipboard(owner, text),
+        clipboard_sequence_number,
+    )
+    .map_err(PasteError::from)
+}
+
+pub(super) fn restore_clipboard_with(
+    backup: &ClipboardBackup,
+    current_sequence: u32,
+    restore_snapshot: impl FnOnce(
+        &ClipboardSnapshot,
+        u32,
+    ) -> Result<bool, promptlens_platform::traits::ClipboardError>,
+) -> Result<(), promptlens_platform::traits::ClipboardError> {
+    if let Some(snapshot) = clipboard_restore_snapshot(Some(backup), current_sequence) {
+        let _ = restore_snapshot(snapshot, backup.expected_sequence)?;
+    }
+    Ok(())
+}
+
+pub(super) fn restore_clipboard_if_unchanged(
+    backup: &ClipboardBackup,
+) -> Result<(), promptlens_platform::traits::ClipboardError> {
+    restore_clipboard_with(
+        backup,
+        clipboard_sequence_number(),
+        |snapshot, expected_sequence| {
+            restore_clipboard_snapshot_if_unchanged(0, snapshot, expected_sequence)
+        },
+    )
+}
+
+/// Pedido para reabrir a janela com a sessão salva quando a colagem pós-fechamento falha.
+#[derive(Clone)]
+pub struct PasteReopenRequest {
+    pub mode: Mode,
+    pub previous: WindowsPasteBack,
+    pub reason: PasteFailureReason,
+}
+
+pub(super) static PASTE_REOPEN_TX: std::sync::Mutex<
+    Option<async_channel::Sender<PasteReopenRequest>>,
+> = std::sync::Mutex::new(None);
+
+/// Abre o canal de reabertura por falha de colagem; chamado uma vez por `desktop()`.
+pub fn install_paste_reopen_channel() -> async_channel::Receiver<PasteReopenRequest> {
+    let (send, receive) = async_channel::unbounded();
+    if let Ok(mut slot) = PASTE_REOPEN_TX.lock() {
+        *slot = Some(send);
+    }
+    receive
+}
+
+/// Solicita ao loop principal a reabertura da janela com a sessão salva.
+pub fn request_paste_reopen(request: PasteReopenRequest) -> bool {
+    PASTE_REOPEN_TX
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().cloned())
+        .is_some_and(|sender| sender.try_send(request).is_ok())
+}
+
+/// Avisos que nascem fora da janela (antes do idioma salvo carregar) e são formatados após `Loaded`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupWarning {
+    InvalidHotkey {
+        error: HotkeyParseError,
+        fallback: String,
+    },
+    HotkeyFallback {
+        requested: String,
+        active: String,
+        error: HotkeyError,
+    },
+    HotkeyFailed {
+        error: HotkeyError,
+    },
+    ClipboardRestoreFailed {
+        error: String,
+    },
+}
+
+impl StartupWarning {
+    pub fn format(&self, lang: Lang) -> String {
+        match self {
+            Self::InvalidHotkey { error, fallback } => {
+                crate::i18n::format_startup_hotkey_invalid(lang, error, fallback)
+            }
+            Self::HotkeyFallback {
+                requested,
+                active,
+                error,
+            } => crate::i18n::format_startup_hotkey_fallback(lang, requested, active, error),
+            Self::HotkeyFailed { error } => crate::i18n::format_startup_hotkey_failed(lang, error),
+            Self::ClipboardRestoreFailed { error } => trx(
+                lang,
+                "ui.warn_clipboard_restore_failed",
+                &[("error", error)],
+            ),
+        }
+    }
+}
+
+pub(super) static STARTUP_WARNINGS: std::sync::Mutex<Vec<StartupWarning>> =
+    std::sync::Mutex::new(Vec::new());
+/// Atalho global realmente registrado (pode ser o de reserva).
+pub(super) static ACTIVE_HOTKEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Espelho em memória de `Prefs::capture_selection` para o loop de atalho global não ler o disco.
+pub(super) static CAPTURE_SELECTION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn push_startup_warning(warning: StartupWarning) {
+    if let Ok(mut list) = STARTUP_WARNINGS.lock() {
+        list.push(warning);
+    }
+}
+
+pub fn take_startup_warnings() -> Vec<StartupWarning> {
+    STARTUP_WARNINGS
+        .lock()
+        .map(|mut list| list.drain(..).collect())
+        .unwrap_or_default()
+}
+
+pub fn tray_labels(lang: Lang) -> TrayLabels {
+    TrayLabels {
+        open: tx(lang, "ui.tray_open").to_string(),
+        toggle: tx(lang, "ui.tray_toggle").to_string(),
+        mini: tx(lang, "ui.tray_mini").to_string(),
+        exit: tx(lang, "ui.tray_exit").to_string(),
+    }
+}
+
+pub(super) static TRAY_LABELS_TX: std::sync::OnceLock<async_channel::Sender<TrayLabels>> =
+    std::sync::OnceLock::new();
+
+pub fn install_tray_label_channel() -> async_channel::Receiver<TrayLabels> {
+    let (send, receive) = async_channel::unbounded();
+    let _ = TRAY_LABELS_TX.set(send);
+    receive
+}
+
+pub fn update_tray_labels(lang: Lang) {
+    if let Some(sender) = TRAY_LABELS_TX.get() {
+        let _ = sender.try_send(tray_labels(lang));
+    }
+}
+
+pub fn set_active_hotkey(text: String) {
+    if let Ok(mut slot) = ACTIVE_HOTKEY.lock() {
+        *slot = text;
+    }
+}
+
+pub fn active_hotkey() -> Option<String> {
+    ACTIVE_HOTKEY
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn set_capture_selection(enabled: bool) {
+    CAPTURE_SELECTION.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn capture_selection_enabled() -> bool {
+    CAPTURE_SELECTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Falha estruturada ao solicitar ou processar a troca de atalho global ao vivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyRebindError {
+    Unavailable,
+    ChannelClosed,
+    Platform(HotkeyError),
+    Parse(HotkeyParseError),
+}
+
+impl std::fmt::Display for HotkeyRebindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => write!(f, "global hotkey rebind channel unavailable"),
+            Self::ChannelClosed => write!(f, "global hotkey rebind channel closed"),
+            Self::Platform(e) => write!(f, "{e}"),
+            Self::Parse(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Pedido para trocar o atalho global ao vivo. Quem registra é a tarefa `desktop()` (a thread dona
+/// do gerenciador de atalhos); a resposta traz o atalho ativo ou o motivo da recusa.
+pub struct HotkeyRebind {
+    pub spec: HotkeySpec,
+    pub reply: async_channel::Sender<Result<String, HotkeyError>>,
+}
+
+pub(super) static REBIND_TX: std::sync::OnceLock<async_channel::Sender<HotkeyRebind>> =
+    std::sync::OnceLock::new();
+
+/// Abre o canal de pedidos de troca; chamado uma vez por `desktop()`.
+pub fn install_rebind_channel() -> async_channel::Receiver<HotkeyRebind> {
+    let (send, receive) = async_channel::unbounded();
+    let _ = REBIND_TX.set(send);
+    receive
+}
+
+/// Pede a troca do atalho global e devolve o canal da resposta.
+pub fn request_rebind(
+    spec: HotkeySpec,
+) -> Result<async_channel::Receiver<Result<String, HotkeyError>>, HotkeyRebindError> {
+    let sender = REBIND_TX.get().ok_or(HotkeyRebindError::Unavailable)?;
+    let (reply, answer) = async_channel::bounded(1);
+    sender
+        .try_send(HotkeyRebind { spec, reply })
+        .map_err(|_| HotkeyRebindError::ChannelClosed)?;
+    Ok(answer)
+}
+
+/// O que as Configurações mostram sobre o atalho global depois de uma tentativa de troca.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    /// Registrado e valendo agora.
+    Active(String),
+    /// O Windows recusou (ocupado por outro programa); o atalho anterior continua ativo.
+    Taken { wanted: String, reason: HotkeyError },
+    /// Faltou Ctrl, Alt ou Win na combinação gravada.
+    NeedsModifier,
+    /// Tecla fora de A–Z, 0–9, Espaço e F1–F12.
+    BadKey(String),
+    /// Não houve como falar com o registro de atalhos.
+    Failed(HotkeyRebindError),
+}

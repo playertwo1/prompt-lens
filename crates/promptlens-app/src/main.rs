@@ -26,6 +26,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use promptlens_platform::{
+    selection::SELECTION_CAPTURE_OPEN_BUDGET,
     traits::HotkeySpec,
     windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray, active_monitor},
 };
@@ -166,16 +167,22 @@ enum LoopEvent {
         target: WindowsPasteBack,
         selection: Option<String>,
     },
+    SelectionCaptureTimedOut {
+        generation: u64,
+        target: WindowsPasteBack,
+    },
     ReopenPasteFailure(PasteReopenRequest),
 }
 
 /// Coordena capturas de seleção em background para que qualquer novo evento de desktop
-/// cancele imediatamente uma captura pendente e descarte resultados atrasados.
+/// cancele imediatamente uma captura pendente, abra a janela ao expirar o orçamento de abertura
+/// e descarte resultados atrasados.
 #[derive(Default)]
 struct PendingCapture {
     generation: u64,
     cancel: Option<Arc<AtomicBool>>,
     task: Option<gpui::Task<()>>,
+    timeout_task: Option<gpui::Task<()>>,
 }
 
 impl PendingCapture {
@@ -185,6 +192,7 @@ impl PendingCapture {
             flag.store(true, Ordering::Relaxed);
         }
         self.task = None;
+        self.timeout_task = None;
     }
 
     fn begin(&mut self) -> (u64, Arc<AtomicBool>) {
@@ -194,8 +202,9 @@ impl PendingCapture {
         (self.generation, flag)
     }
 
-    fn set_task(&mut self, task: gpui::Task<()>) {
+    fn set_tasks(&mut self, task: gpui::Task<()>, timeout_task: gpui::Task<()>) {
         self.task = Some(task);
+        self.timeout_task = Some(timeout_task);
     }
 
     fn accept(&mut self, generation: u64) -> bool {
@@ -204,6 +213,21 @@ impl PendingCapture {
         }
         self.cancel = None;
         self.task = None;
+        self.timeout_task = None;
+        true
+    }
+
+    /// Expira a espera da UI para `generation` sem sinalizar cancelamento duro nem abortar a
+    /// tarefa de limpeza em background (que pode ainda estar restaurando o clipboard).
+    fn expire(&mut self, generation: u64) -> bool {
+        if generation != self.generation || self.cancel.is_none() {
+            return false;
+        }
+        self.cancel = None;
+        if let Some(task) = self.task.take() {
+            task.detach();
+        }
+        self.timeout_task = None;
         true
     }
 }
@@ -403,6 +427,12 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                 }
                 present_desktop_window(cx, &mut handle, target, false, false, selection).await;
             }
+            LoopEvent::SelectionCaptureTimedOut { generation, target } => {
+                if !pending_capture.expire(generation) {
+                    continue;
+                }
+                present_desktop_window(cx, &mut handle, target, false, false, None).await;
+            }
             LoopEvent::Desktop(desktop_event) => {
                 pending_capture.cancel();
                 let (target, toggle, mini) = match desktop_event {
@@ -444,22 +474,38 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
                     }
                 };
                 // Opcional (Configurações): traz o texto selecionado na janela anterior para o composer.
-                // Roda em background sem bloquear o loop de eventos para que novos DesktopEvents
-                // cancelem uma captura pendente imediatamente.
+                // Roda em background com prazo de parede limitado para nunca atrasar a abertura da
+                // barra flutuante além do orçamento.
                 if !toggle && !mini && capture_selection_enabled() {
                     let (generation, cancel) = pending_capture.begin();
-                    let send = send.clone();
+                    let deadline = Instant::now() + SELECTION_CAPTURE_OPEN_BUDGET;
+                    let send_capture = send.clone();
+                    let capture_cancel = cancel.clone();
                     let task = cx.background_executor().spawn(async move {
-                        let selection = target.capture_selected_text_cancelable(&cancel);
-                        if !cancel.load(Ordering::Relaxed) {
-                            let _ = send.try_send(LoopEvent::SelectionCaptured {
+                        let selection =
+                            target.capture_selected_text_with_deadline(&capture_cancel, deadline);
+                        if !capture_cancel.load(Ordering::Relaxed) {
+                            let _ = send_capture.try_send(LoopEvent::SelectionCaptured {
                                 generation,
                                 target,
                                 selection,
                             });
                         }
                     });
-                    pending_capture.set_task(task);
+                    let timer = cx
+                        .background_executor()
+                        .timer(SELECTION_CAPTURE_OPEN_BUDGET);
+                    let send_timeout = send.clone();
+                    let timeout_task = cx.background_executor().spawn(async move {
+                        timer.await;
+                        if !cancel.load(Ordering::Relaxed) {
+                            let _ = send_timeout.try_send(LoopEvent::SelectionCaptureTimedOut {
+                                generation,
+                                target,
+                            });
+                        }
+                    });
+                    pending_capture.set_tasks(task, timeout_task);
                     continue;
                 }
                 present_desktop_window(cx, &mut handle, target, toggle, mini, None).await;
@@ -467,6 +513,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
         }
     }
     pending_capture.cancel();
+    cache::await_history_clear_flushes(cx).await;
     cx.update(|cx| {
         cache::clear_process_cache(cx);
         theme::Fonts::clear_cache(cx);
@@ -493,10 +540,24 @@ async fn bench_open(cx: &mut AsyncApp, with_capture: bool) -> Result<(), String>
         let started = Instant::now();
         let selection = if with_capture {
             let capture_started = Instant::now();
-            let selection = cx
+            let deadline = capture_started + SELECTION_CAPTURE_OPEN_BUDGET;
+            let (tx, rx) = async_channel::bounded(1);
+            let tx_timeout = tx.clone();
+            let capture_task = cx.background_executor().spawn(async move {
+                let cancel = AtomicBool::new(false);
+                let selection = target.capture_selected_text_with_deadline(&cancel, deadline);
+                let _ = tx.try_send(selection);
+            });
+            let timer = cx
                 .background_executor()
-                .spawn(async move { target.capture_selected_text() })
-                .await;
+                .timer(SELECTION_CAPTURE_OPEN_BUDGET);
+            let timeout_task = cx.background_executor().spawn(async move {
+                timer.await;
+                let _ = tx_timeout.try_send(None);
+            });
+            let selection = rx.recv().await.ok().flatten();
+            capture_task.detach();
+            drop(timeout_task);
             let capture_ms = capture_started.elapsed().as_secs_f64() * 1_000.;
             println!("capture-{cycle}-ms={capture_ms:.3}");
             capture_samples.push(capture_ms);
@@ -639,5 +700,40 @@ mod tests {
         pending.cancel();
         assert!(cancel.load(Ordering::Relaxed));
         assert!(!pending.accept(generation));
+        assert!(!pending.expire(generation));
+    }
+
+    #[test]
+    fn pending_capture_expires_without_canceling_cleanup_and_ignores_late_capture() {
+        let mut pending = PendingCapture::default();
+        let (generation, cancel) = pending.begin();
+
+        assert!(
+            pending.expire(generation),
+            "active generation should expire to open the window on deadline"
+        );
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "deadline expiry must not signal hard cancellation so clipboard cleanup can finish"
+        );
+        assert!(
+            !pending.expire(generation),
+            "expired generation must not open the window twice"
+        );
+        assert!(
+            !pending.accept(generation),
+            "late SelectionCaptured from an expired generation must be ignored"
+        );
+
+        let (gen2, _cancel2) = pending.begin();
+        assert!(
+            !pending.expire(generation),
+            "stale timeout from older generation must be ignored"
+        );
+        assert!(pending.accept(gen2));
+        assert!(
+            !pending.expire(gen2),
+            "timeout firing after accepted capture must be ignored"
+        );
     }
 }

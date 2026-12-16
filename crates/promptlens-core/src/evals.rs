@@ -122,9 +122,10 @@ fn fixture_cli_args_cases() {
         .unwrap();
     assert_eq!(cases.len(), 5);
     for c in cases {
-        // O fork usava o Gemini CLI (`-p <instrução>`); aqui ele virou Agy CLI, com argumentos
-        // próprios cobertos em `cli_runner::tests` (o fixture do fork fica como referência).
-        if c["kind"] == "gemini-cli" {
+        // O fork usava o Gemini CLI (`-p <instrução>`) e filtrava `custom-cli` silenciosamente;
+        // aqui o Gemini virou Agy CLI e `custom-cli` usa o parser com aspas coberto em
+        // `cli_runner::tests` (o fixture do fork fica como referência).
+        if matches!(c["kind"].as_str(), Some("gemini-cli" | "custom-cli")) {
             continue;
         }
         let kind = CliKind::from_preset(c["kind"].as_str().unwrap()).unwrap();
@@ -135,7 +136,8 @@ fn fixture_cli_args_cases() {
             c["outFile"].as_str(),
             &strings(&c["images"]),
             c["customArgs"].as_str().unwrap_or(""),
-        );
+        )
+        .unwrap();
         if let Some(expected) = c.get("expected") {
             assert_eq!(args, strings(expected), "{}", c["kind"]);
         }

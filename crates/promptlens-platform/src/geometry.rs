@@ -71,29 +71,6 @@ pub fn centered_rect_clamped(work: Rect, width: i32, height: i32) -> Rect {
     centered_rect(work, clamped_w, clamped_h)
 }
 
-/// Plano puro de reposicionamento ao centralizar uma janela não-Mini.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CenterWindowPlan {
-    /// `true` quando a janela estava maximizada e precisa ser restaurada antes de posicionar.
-    pub restore_before_position: bool,
-    /// Retângulo final centralizado e contido em `work`.
-    pub rect: Rect,
-}
-
-/// Calcula se a janela precisa sair do estado maximizado antes de aplicar o retângulo centralizado
-/// dentro da área de trabalho do monitor ativo.
-pub fn plan_unmaximized_center(
-    work: Rect,
-    width: i32,
-    height: i32,
-    is_maximized: bool,
-) -> CenterWindowPlan {
-    CenterWindowPlan {
-        restore_before_position: is_maximized,
-        rect: centered_rect_clamped(work, width, height),
-    }
-}
-
 /// DPI padrão do Windows (100% de escala).
 pub const STANDARD_DPI: u32 = 96;
 
@@ -440,22 +417,6 @@ mod tests {
         assert_eq!(clamped, Rect::new(-1600, -900, 1200, 700));
         assert!(clamped.x >= secondary.x && clamped.right() <= secondary.right());
         assert!(clamped.y >= secondary.y && clamped.bottom() <= secondary.bottom());
-    }
-
-    #[test]
-    fn plan_unmaximized_center_restores_maximized_window_and_centers_on_active_monitor() {
-        let secondary = Rect::new(1920, 0, 2560, 1400);
-        let from_maximized = plan_unmaximized_center(secondary, 760, 460, true);
-        assert!(from_maximized.restore_before_position);
-        assert_eq!(from_maximized.rect, Rect::new(2820, 470, 760, 460));
-        assert!(from_maximized.rect.x >= secondary.x);
-        assert!(from_maximized.rect.right() <= secondary.right());
-        assert!(from_maximized.rect.y >= secondary.y);
-        assert!(from_maximized.rect.bottom() <= secondary.bottom());
-
-        let from_normal = plan_unmaximized_center(WORK, 1280, 820, false);
-        assert!(!from_normal.restore_before_position);
-        assert_eq!(from_normal.rect, Rect::new(320, 110, 1280, 820));
     }
 
     #[test]

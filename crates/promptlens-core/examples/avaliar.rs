@@ -1,76 +1,23 @@
 //! Compara a montagem local de duas estruturas. Nenhum provedor é chamado.
 use promptlens_core::{
-    context::format::build_user_message,
-    prompts::{SystemPromptInput, build_system_prompt},
+    eval_structure::{StructureEvalReport, evaluate_structure},
     rules::Structure,
 };
 
-const CASES: [(&str, &str, &str, &str, &str); 2] = [
-    (
-        "Corrija o erro em src/ação.rs e preserve os dados.",
-        "src/ação.rs",
-        "preserve os dados",
-        "pt",
-        "Portuguese",
-    ),
-    (
-        "Review auth.ts and do not change the public API.",
-        "auth.ts",
-        "do not change the public API",
-        "en",
-        "English",
-    ),
-];
-
-fn checks(
-    system: &str,
-    user: &str,
-    file: &str,
-    constraint: &str,
-    language: &str,
-    sections: &[String],
-) -> [bool; 4] {
-    [
-        user.contains(file),
-        user.contains(constraint),
-        system.contains(&format!("Write the final prompt in {language}.")),
-        !sections.is_empty()
-            && sections
-                .iter()
-                .all(|s| !s.trim().is_empty() && system.contains(s.trim())),
-    ]
-}
-
-fn evaluate(structure: &Structure) -> bool {
-    let mut passed = true;
-    for (request, file, constraint, code, language) in CASES {
-        let system = build_system_prompt(&SystemPromptInput {
-            structure: Some(structure),
-            language: code,
-            request_for_lang: request,
-            ..Default::default()
-        });
-        let user = build_user_message(&[], request, &[], &[]);
-        let scores = checks(
-            &system,
-            &user,
-            file,
-            constraint,
-            language,
-            &structure.sections,
-        );
+fn print_report(report: &StructureEvalReport) -> bool {
+    for case in &report.cases {
         println!(
-            "{} | {code} | arquivo {} | restrição {} | idioma {} | seções {} | {} chars",
-            structure.label,
-            scores[0],
-            scores[1],
-            scores[2],
-            scores[3],
-            system.chars().count()
+            "{} | {} | arquivo {} | restrição {} | idioma {} | seções {} | {} chars",
+            report.structure_label,
+            case.language_code,
+            case.keeps_file,
+            case.keeps_constraint,
+            case.keeps_language,
+            case.keeps_sections,
+            case.system_chars
         );
-        passed &= scores.iter().all(|x| *x);
     }
-    passed
+    report.passed()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -94,7 +41,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
         _ => return Err("Informe dois arquivos JSON ou nenhum".into()),
     };
-    let results: Vec<_> = variants.iter().map(evaluate).collect();
+    let results: Vec<_> = variants
+        .iter()
+        .map(evaluate_structure)
+        .map(|report| print_report(&report))
+        .collect();
     if results.contains(&false) {
         return Err("Falha na montagem das instruções".into());
     }
@@ -104,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn detects_lost_requirements() {
     assert_eq!(
-        checks(
+        promptlens_core::eval_structure::check_prompt_assembly(
             "Goal",
             "auth.ts",
             "auth.ts",
