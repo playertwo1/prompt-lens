@@ -355,10 +355,7 @@ impl Render for PromptLens {
             let stream_info = (s.phase == Phase::Calling)
                 .then(|| s.stream.as_ref().map(|st| (s.enhance_gen, st.text.len())))
                 .flatten();
-            let stacked_kind = crate::views::improve::StackedPhaseKind::from_state(
-                &s.phase,
-                s.has_visible_result(),
-            );
+            let stacked_kind = s.stacked_phase_kind();
             (
                 s.mode,
                 s.tab,

@@ -38,8 +38,9 @@ use crate::cache::{
     sync_cached_snapshot, sync_cached_stamps, track_history_clear_flush,
 };
 use crate::engine::{
-    AbRunJob, DroppedAttachment, DroppedAttachmentReason, RedactionGroup, RedactionSource, RunJob,
-    RunOutcome, prepare_ab_job, run_ab_slot, run_job, test_connection,
+    AbRunJob, DroppedAttachment, DroppedAttachmentReason, PreparedAbJob, RedactionGroup,
+    RedactionSource, RunJob, RunOutcome, prepare_ab_job, resolve_ab_slot_chain, run_ab_slot,
+    run_ab_slot_with_chain, run_job, test_connection,
 };
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -656,6 +657,15 @@ impl AppState {
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
     pub fn has_visible_result(&self) -> bool {
         self.result.is_some() && matches!(self.phase, Phase::Done | Phase::Cancelled)
+    }
+
+    /// Classificação unificada da fase para o auto-scroll do modo empilhado (< 960px).
+    pub(crate) fn stacked_phase_kind(&self) -> crate::views::improve::StackedPhaseKind {
+        crate::views::improve::StackedPhaseKind::from_state(
+            &self.phase,
+            self.has_visible_result(),
+            self.ab_compare.as_ref(),
+        )
     }
 
     /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).

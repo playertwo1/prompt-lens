@@ -22,13 +22,63 @@ pub enum AbSlotPhase {
     Gathering,
     Streaming(StreamingState),
     Done(Box<Enhanced>),
-    Failed(String),
+    Failed {
+        message: String,
+        primary_class: Option<ErrorClass>,
+        failed_profile_id: Option<String>,
+    },
     Cancelled,
 }
 
 impl AbSlotPhase {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self::Failed {
+            message: message.into(),
+            primary_class: None,
+            failed_profile_id: None,
+        }
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self, Self::Gathering | Self::Streaming(_))
+    }
+}
+
+pub(crate) fn classify_ab_slot_failure(
+    lang: Lang,
+    error: &promptlens_core::pipeline::EnhanceError,
+    labels: &HashMap<String, String>,
+    fallback_profile_id: Option<&str>,
+) -> AbSlotPhase {
+    if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
+        return AbSlotPhase::Cancelled;
+    }
+    let primary_attempt = error
+        .attempts
+        .iter()
+        .find(|a| !a.ok && a.class.is_some())
+        .or_else(|| error.attempts.iter().find(|a| !a.ok));
+    let primary_class = primary_attempt
+        .and_then(|a| a.class)
+        .or_else(|| Some(classify_error(&error.error)));
+    let failed_profile_id = primary_attempt
+        .map(|a| a.profile_id.clone())
+        .or_else(|| fallback_profile_id.map(str::to_string));
+    let mut text = promptlens_core::i18n::error_text(lang, &error.error);
+    for a in error.attempts.iter().filter(|a| !a.ok) {
+        let raw = a.error.as_deref().unwrap_or("");
+        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
+            let name = labels
+                .get(&a.profile_id)
+                .cloned()
+                .unwrap_or_else(|| a.profile_id.clone());
+            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
+        }
+    }
+    AbSlotPhase::Failed {
+        message: text,
+        primary_class,
+        failed_profile_id,
     }
 }
 
@@ -56,6 +106,9 @@ pub struct AbCompareState {
     pub redactions: Vec<RedactionGroup>,
     pub dropped_attachments: Vec<DroppedAttachment>,
     pub gather_cancel: CancellationToken,
+    pub prepared: Option<Arc<PreparedAbJob>>,
+    pub context_block: Option<ContextBlock>,
+    pub quick: QuickSel,
 }
 
 impl AbCompareState {
@@ -127,9 +180,14 @@ impl AppState {
             .is_some_and(AbCompareState::is_busy)
     }
 
+    /// `true` quando uma melhoria única ou qualquer slot A/B está em execução.
+    pub fn is_enhance_or_ab_busy(&self) -> bool {
+        self.phase.busy() || self.ab_compare_busy()
+    }
+
     /// `true` quando dois modelos configurados estão prontos para disparar uma comparação A/B.
     pub fn can_start_ab_compare(&self) -> bool {
-        if self.phase.busy() || self.ab_compare_busy() {
+        if self.is_enhance_or_ab_busy() {
             return false;
         }
         let (a, b) = self.effective_ab_models();
@@ -139,7 +197,7 @@ impl AppState {
     /// Inicia comparação A/B paralela: coleta contexto e mascara segredos uma única vez,
     /// depois dispara Modelo A e Modelo B em paralelo no runtime Tokio compartilhado.
     pub fn start_ab_compare(&mut self, prompt: String, cx: &mut Context<Self>) {
-        if self.phase.busy() || self.ab_compare_busy() {
+        if self.is_enhance_or_ab_busy() {
             return;
         }
         if prompt.trim().is_empty() {
@@ -175,6 +233,8 @@ impl AppState {
         let cancel_a = CancellationToken::new();
         let cancel_b = CancellationToken::new();
 
+        let quick = self.quick.clone();
+
         self.ab_compare = Some(AbCompareState {
             generation,
             original_prompt: prompt.clone(),
@@ -199,13 +259,15 @@ impl AppState {
             redactions: Vec::new(),
             dropped_attachments: Vec::new(),
             gather_cancel: gather_cancel.clone(),
+            prepared: None,
+            context_block: None,
+            quick: quick.clone(),
         });
 
         let live_vars_gen = self.live_vars_gen;
         let request = self.context_request(&prompt);
         let preview = self.cached_preview_for(&prompt, request.root.as_deref(), false);
         let excluded = self.excluded.clone();
-        let quick = self.quick.clone();
         let structure = match &quick {
             QuickSel::Structure(id) => find_structure(id, &self.structures),
             _ => None,
@@ -354,10 +416,10 @@ impl AppState {
                             && ab.generation == generation
                         {
                             if ab.slot_a.phase.busy() {
-                                ab.slot_a.phase = AbSlotPhase::Failed(msg.clone());
+                                ab.slot_a.phase = AbSlotPhase::failed(msg.clone());
                             }
                             if ab.slot_b.phase.busy() {
-                                ab.slot_b.phase = AbSlotPhase::Failed(msg.clone());
+                                ab.slot_b.phase = AbSlotPhase::failed(msg.clone());
                             }
                             cx.notify();
                         }
@@ -385,6 +447,8 @@ impl AppState {
                     ab.masked_labels = masked_labels;
                     ab.redactions = redactions;
                     ab.dropped_attachments = prepared.dropped_attachments.clone();
+                    ab.prepared = Some(prepared.clone());
+                    ab.context_block = Some(block.clone());
                     let now = std::time::Instant::now();
                     if !ab.slot_a.cancel.is_cancelled() {
                         ab.slot_a.phase = AbSlotPhase::Streaming(StreamingState {
@@ -466,11 +530,15 @@ impl AppState {
                 .detach();
 
                 let finish_this = this.clone();
+                let finish_cancel = slot_cancel.clone();
                 let block_for_slot = block.clone();
                 let original_for_slot = prompt.clone();
                 let quick_for_slot = quick.clone();
                 cx.spawn(async move |cx| {
                     let outcome = handle.await;
+                    if finish_cancel.is_cancelled() {
+                        return;
+                    }
                     let _ = finish_this.update(cx, |state, cx| match outcome {
                         Ok(outcome) => state.finish_ab_slot(
                             generation,
@@ -485,7 +553,7 @@ impl AppState {
                             if let Some(ab) = &mut state.ab_compare
                                 && ab.generation == generation
                             {
-                                ab.slot_mut(slot_id).phase = AbSlotPhase::Failed(error.to_string());
+                                ab.slot_mut(slot_id).phase = AbSlotPhase::failed(error.to_string());
                                 cx.notify();
                             }
                         }
@@ -493,6 +561,170 @@ impl AppState {
                 })
                 .detach();
             }
+        })
+        .detach();
+    }
+
+    /// Reexecuta apenas um slot A/B usando o [`PreparedAbJob`] em cache (sem recoletar contexto),
+    /// resolvendo credenciais/modelo atualizado no runtime Tokio em segundo plano.
+    pub fn retry_ab_slot(
+        &mut self,
+        slot_id: AbSlotId,
+        override_profile_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pid) = override_profile_id.as_ref() {
+            match slot_id {
+                AbSlotId::A => self.ab_model_a = Some(pid.clone()),
+                AbSlotId::B => self.ab_model_b = Some(pid.clone()),
+            }
+        }
+        let Some(ab) = &self.ab_compare else {
+            return;
+        };
+        if ab.slot(slot_id).phase.busy() {
+            return;
+        }
+        let (Some(prepared), Some(block)) = (ab.prepared.clone(), ab.context_block.clone()) else {
+            let original = ab.original_prompt.clone();
+            self.start_ab_compare(original, cx);
+            return;
+        };
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+
+        let target_profile_id =
+            override_profile_id.unwrap_or_else(|| ab.slot(slot_id).profile_id.clone());
+        let target_label = self
+            .profiles
+            .iter()
+            .find(|p| p.id == target_profile_id)
+            .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
+        let generation = ab.generation;
+        let original_prompt = ab.original_prompt.clone();
+        let quick = ab.quick.clone();
+        let slot_cancel = CancellationToken::new();
+
+        if let Some(ab) = &mut self.ab_compare {
+            if ab.adopted == Some(slot_id) {
+                ab.adopted = None;
+            }
+            let slot = ab.slot_mut(slot_id);
+            slot.cancel.cancel();
+            slot.profile_id = target_profile_id.clone();
+            slot.label = target_label.clone();
+            slot.cancel = slot_cancel.clone();
+            slot.phase = AbSlotPhase::Streaming(StreamingState {
+                profile_id: target_profile_id.clone(),
+                model: target_label,
+                text: String::new(),
+                started_at: std::time::Instant::now(),
+                truncated: false,
+            });
+        }
+
+        let profiles = self.profiles.clone();
+        let clis = self.clis.clone();
+        let allow_env = self.settings.allow_env_keys;
+        let timeout_s = self.settings.timeout_seconds;
+        let fallback_on = self.settings.fallback_on;
+        cx.notify();
+
+        let runtime = promptlens_core::runtime::shared();
+        let (stream_tx, stream_rx) = stream_channel();
+        let run_cancel = slot_cancel.clone();
+        let handle = runtime.spawn(async move {
+            let (chain, labels) = resolve_ab_slot_chain(
+                backend,
+                profiles,
+                clis,
+                target_profile_id,
+                allow_env,
+                run_cancel.clone(),
+            )
+            .await;
+            run_ab_slot_with_chain(
+                &prepared,
+                &chain,
+                Some(&labels),
+                timeout_s,
+                fallback_on,
+                run_cancel,
+                Some(stream_tx),
+            )
+            .await
+        });
+
+        let stream_cancel = slot_cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            drive_stream_consumer(
+                stream_rx,
+                stream_cancel.clone(),
+                |dur| executor.timer(dur),
+                |action| {
+                    if stream_cancel.is_cancelled() {
+                        return false;
+                    }
+                    match action {
+                        StreamConsumerAction::Batch(batch) => this
+                            .update(cx, |state, cx| {
+                                if state.apply_ab_stream_events(generation, slot_id, &batch) {
+                                    cx.notify();
+                                }
+                                state
+                                    .ab_compare
+                                    .as_ref()
+                                    .is_some_and(|ab| ab.generation == generation)
+                            })
+                            .unwrap_or(false),
+                        StreamConsumerAction::IdleTick => this
+                            .update(cx, |state, cx| {
+                                let active = state.ab_compare.as_ref().is_some_and(|ab| {
+                                    ab.generation == generation
+                                        && matches!(
+                                            ab.slot(slot_id).phase,
+                                            AbSlotPhase::Streaming(_)
+                                        )
+                                });
+                                if active {
+                                    cx.notify();
+                                }
+                                active
+                            })
+                            .unwrap_or(false),
+                    }
+                },
+            )
+            .await;
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = handle.await;
+            if slot_cancel.is_cancelled() {
+                return;
+            }
+            let _ = this.update(cx, |state, cx| match outcome {
+                Ok(outcome) => state.finish_ab_slot(
+                    generation,
+                    slot_id,
+                    outcome,
+                    &block,
+                    original_prompt,
+                    quick,
+                    cx,
+                ),
+                Err(error) => {
+                    if let Some(ab) = &mut state.ab_compare
+                        && ab.generation == generation
+                    {
+                        ab.slot_mut(slot_id).phase = AbSlotPhase::failed(error.to_string());
+                        cx.notify();
+                    }
+                }
+            });
         })
         .detach();
     }
@@ -568,23 +800,11 @@ impl AppState {
                 AbSlotPhase::Done(Box::new(enhanced))
             }
             Err(error) => {
-                if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
-                    AbSlotPhase::Cancelled
-                } else {
-                    let mut text = promptlens_core::i18n::error_text(lang, &error.error);
-                    for a in error.attempts.iter().filter(|a| !a.ok) {
-                        let raw = a.error.as_deref().unwrap_or("");
-                        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
-                            let name = outcome
-                                .labels
-                                .get(&a.profile_id)
-                                .cloned()
-                                .unwrap_or_else(|| a.profile_id.clone());
-                            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
-                        }
-                    }
-                    AbSlotPhase::Failed(text)
-                }
+                let fallback_profile_id = self
+                    .ab_compare
+                    .as_ref()
+                    .map(|ab| ab.slot(slot_id).profile_id.as_str());
+                classify_ab_slot_failure(lang, error, &outcome.labels, fallback_profile_id)
             }
         };
         if let Some(ab) = &mut self.ab_compare
@@ -627,17 +847,20 @@ impl AppState {
         }
     }
 
-    /// Adota o resultado de um slot A/B como resultado ativo e salva no histórico SQLite.
-    pub fn adopt_ab_slot(&mut self, slot_id: AbSlotId, cx: &mut Context<Self>) -> bool {
-        let Some((enhanced, sent_prompt)) = self.ab_compare.as_ref().and_then(|ab| {
-            if let AbSlotPhase::Done(enhanced) = &ab.slot(slot_id).phase {
-                Some(((**enhanced).clone(), ab.sent_prompt.clone()))
-            } else {
-                None
-            }
-        }) else {
-            return false;
+    /// Aplica a adoção de um slot A/B ao estado em memória de forma idempotente.
+    pub(crate) fn adopt_ab_slot_state(
+        &mut self,
+        slot_id: AbSlotId,
+    ) -> Option<(EnhanceOutput, String)> {
+        let ab = self.ab_compare.as_ref()?;
+        if ab.adopted == Some(slot_id) {
+            return None;
+        }
+        let AbSlotPhase::Done(enhanced) = &ab.slot(slot_id).phase else {
+            return None;
         };
+        let enhanced = (**enhanced).clone();
+        let sent_prompt = ab.sent_prompt.clone();
         if let Some(current) = self.result.replace(enhanced.clone()) {
             self.push_undo(UndoEntry {
                 text: current.original.clone(),
@@ -657,6 +880,14 @@ impl AppState {
             bypassed: enhanced.bypassed,
             attempts: Vec::new(),
             ms: enhanced.ms,
+        };
+        Some((out, sent_prompt))
+    }
+
+    /// Adota o resultado de um slot A/B como resultado ativo e salva no histórico SQLite.
+    pub fn adopt_ab_slot(&mut self, slot_id: AbSlotId, cx: &mut Context<Self>) -> bool {
+        let Some((out, sent_prompt)) = self.adopt_ab_slot_state(slot_id) else {
+            return false;
         };
         self.save_history_entry(&out, &sent_prompt, cx);
         cx.notify();

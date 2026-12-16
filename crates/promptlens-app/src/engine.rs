@@ -943,6 +943,18 @@ pub struct PreparedAbJob {
     pub fallback_on: FallbackOn,
 }
 
+impl std::fmt::Debug for PreparedAbJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedAbJob")
+            .field("chain_a_len", &self.chain_a.len())
+            .field("chain_b_len", &self.chain_b.len())
+            .field("prompt_secrets", &self.prompt_secrets)
+            .field("timeout_s", &self.timeout_s)
+            .field("fallback_on", &self.fallback_on)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Prepara contexto, mascaramento de segredos, anexos e credenciais uma única vez para A/B.
 pub async fn prepare_ab_job(
     job: AbRunJob,
@@ -1087,6 +1099,50 @@ pub async fn prepare_ab_job(
     })
 }
 
+/// Resolve a cadeia de credenciais de um único perfil A/B em segundo plano (sem recoletar contexto).
+pub async fn resolve_ab_slot_chain(
+    backend: Arc<Backend>,
+    mut profiles: Vec<Profile>,
+    clis: Vec<DetectedCli>,
+    target_profile_id: String,
+    allow_env: bool,
+    cancel: CancellationToken,
+) -> (Vec<ChainProfile>, HashMap<String, String>) {
+    let runtime = promptlens_core::runtime::shared();
+    runtime
+        .spawn_blocking(move || {
+            let env = EnvKeyFallback::new(allow_env);
+            if profiles.is_empty() {
+                profiles = profiles_from_clis(&clis);
+            }
+            if profiles.is_empty() {
+                profiles = env_profiles(0, allow_env, |v| env.get(v));
+            }
+            let labels: HashMap<String, String> = profiles
+                .iter()
+                .map(|p| (p.id.clone(), p.label.clone()))
+                .collect();
+            let selected = candidates(&profiles, Some(&target_profile_id), false);
+            let mut chain = Vec::with_capacity(selected.len());
+            for profile in selected {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let key = resolve_key(
+                    &profile,
+                    |k| backend.secrets.get(k).ok().flatten(),
+                    |v| env.get(v),
+                    allow_env,
+                )
+                .key;
+                chain.push(ChainProfile { profile, key });
+            }
+            (chain, labels)
+        })
+        .await
+        .unwrap_or_default()
+}
+
 /// Executa um único slot (Modelo A ou Modelo B) usando o [`PreparedAbJob`] compartilhado.
 pub async fn run_ab_slot(
     prepared: Arc<PreparedAbJob>,
@@ -1094,12 +1150,34 @@ pub async fn run_ab_slot(
     cancel: CancellationToken,
     stream: Option<StreamSender>,
 ) -> RunOutcome {
-    let runtime = promptlens_core::runtime::shared();
     let chain = if use_slot_b {
         &prepared.chain_b
     } else {
         &prepared.chain_a
     };
+    run_ab_slot_with_chain(
+        &prepared,
+        chain,
+        None,
+        prepared.timeout_s,
+        prepared.fallback_on,
+        cancel,
+        stream,
+    )
+    .await
+}
+
+/// Executa um único slot A/B com cadeia, timeout e rótulos resolvidos para retry ou troca de modelo.
+pub async fn run_ab_slot_with_chain(
+    prepared: &PreparedAbJob,
+    chain: &[ChainProfile],
+    labels_override: Option<&HashMap<String, String>>,
+    timeout_s: u64,
+    fallback_on: FallbackOn,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
+    let runtime = promptlens_core::runtime::shared();
     let (result, updated_telemetry) = if cancel.is_cancelled() {
         (
             Err(EnhanceError {
@@ -1117,9 +1195,9 @@ pub async fn run_ab_slot(
             Ok(completer) => {
                 let telemetry = Mutex::new(Telemetry::default());
                 let opts = ChainOptions {
-                    timeout: Duration::from_secs(prepared.timeout_s.max(5)),
+                    timeout: Duration::from_secs(timeout_s.max(5)),
                     total: None,
-                    fallback_on: prepared.fallback_on,
+                    fallback_on,
                 };
                 let result = run_enhance(
                     &prepared.input,
@@ -1161,7 +1239,7 @@ pub async fn run_ab_slot(
 
     RunOutcome {
         result,
-        labels: prepared.labels.clone(),
+        labels: labels_override.unwrap_or(&prepared.labels).clone(),
         prompt_secrets: prepared.prompt_secrets,
         sent_prompt: prepared.sent_prompt.clone(),
         redactions: prepared.redactions.clone(),

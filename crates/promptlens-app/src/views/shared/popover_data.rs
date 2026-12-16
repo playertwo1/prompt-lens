@@ -393,7 +393,19 @@ pub fn pop_apply_with_shift(
                 crate::state::AbSlotId::B
             };
             if let Some(pid) = this.st.read(cx).profiles.get(index).map(|p| p.id.clone()) {
-                this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
+                this.st.update(cx, |s, cx| {
+                    s.set_ab_model(slot, pid.clone(), cx);
+                    let should_retry_slot = s.ab_compare.as_ref().is_some_and(|ab| {
+                        matches!(
+                            ab.slot(slot).phase,
+                            crate::state::AbSlotPhase::Failed { .. }
+                                | crate::state::AbSlotPhase::Cancelled
+                        )
+                    });
+                    if should_retry_slot {
+                        s.retry_ab_slot(slot, Some(pid), cx);
+                    }
+                });
             }
             this.close_pop(window, cx);
             return;
