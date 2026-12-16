@@ -113,6 +113,7 @@ pub struct PromptLens {
     pub show_prompt_preview: bool,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
+    pub custom_style_edit: Option<CustomStyleEdit>,
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
@@ -314,6 +315,12 @@ impl PromptLens {
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
+        });
+        self.inp.custom_style_name.update(cx, |i, cx| {
+            i.set_placeholder(l.t("style.custom_name_placeholder"), window, cx)
+        });
+        self.inp.custom_style_instructions.update(cx, |i, cx| {
+            i.set_placeholder(l.t("style.custom_instructions_placeholder"), window, cx)
         });
     }
 

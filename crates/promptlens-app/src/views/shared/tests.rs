@@ -25,13 +25,37 @@ fn make_project(key: &str, name: &str, pinned: bool) -> Project {
 }
 
 #[test]
-fn available_styles_hides_custom_until_instructions_exist() {
+fn available_styles_includes_built_ins_and_named_custom_presets() {
     let mut s = AppState::new();
-    assert!(!available_styles(&s).contains(&Style::Custom));
-    s.settings.custom_instructions = "   \n  ".into();
-    assert!(!available_styles(&s).contains(&Style::Custom));
-    s.settings.custom_instructions = "Always reply in bullet points.".into();
-    assert!(available_styles(&s).contains(&Style::Custom));
+    let initial = available_styles(&s);
+    assert_eq!(initial.len(), Style::BUILT_IN.len());
+    assert!(initial.iter().all(|c| matches!(c, StyleChoice::BuiltIn(_))));
+
+    let pr = CustomStyle {
+        id: "pr-review".into(),
+        name: "PR Review Rigoroso".into(),
+        instructions: "Liste riscos por severidade.".into(),
+        color: CustomStyleColor::Emerald,
+    };
+    let sql = CustomStyle {
+        id: "sql-brief".into(),
+        name: "SQL Migration Brief".into(),
+        instructions: "Inclua plano de rollback.".into(),
+        color: CustomStyleColor::Amber,
+    };
+    s.settings.custom_styles = vec![pr.clone(), sql.clone()];
+
+    let with_custom = available_styles(&s);
+    assert_eq!(with_custom.len(), Style::BUILT_IN.len() + 2);
+    assert!(with_custom.contains(&StyleChoice::Custom(pr.clone())));
+    assert!(with_custom.contains(&StyleChoice::Custom(sql.clone())));
+
+    let ui = test_ui();
+    let filtered = matching_styles(&ui, &s, "sql");
+    assert_eq!(filtered, vec![StyleChoice::Custom(sql)]);
+
+    let filtered_pr = matching_styles(&ui, &s, "PR");
+    assert!(filtered_pr.contains(&StyleChoice::Custom(pr)));
 }
 
 #[test]

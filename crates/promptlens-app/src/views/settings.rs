@@ -1,13 +1,45 @@
 //! Aba **Configurações & Privacidade** (T7).
 
-use crate::app::{HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state};
+use crate::app::{
+    CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state,
+};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
 use crate::widgets::{KeyboardControl, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui_component::input::Textarea;
 use promptlens_core::i18n::Lang;
+use promptlens_core::storage::{CustomStyle, CustomStyleColor, new_id};
 use promptlens_platform::traits::{CaptureError, HotkeySpec, PRESET_HOTKEYS};
+
+fn custom_style_color_key(color: CustomStyleColor) -> &'static str {
+    match color {
+        CustomStyleColor::Tangerine => "style.color.tangerine",
+        CustomStyleColor::Amber => "style.color.amber",
+        CustomStyleColor::Emerald => "style.color.emerald",
+        CustomStyleColor::Coral => "style.color.coral",
+        CustomStyleColor::Slate => "style.color.slate",
+    }
+}
+
+pub(crate) fn validate_custom_style_input(
+    name: &str,
+    instructions: &str,
+) -> Result<(String, String), (Option<&'static str>, Option<&'static str>)> {
+    let trimmed_name = name.trim();
+    let trimmed_instructions = instructions.trim();
+    let name_error = trimmed_name
+        .is_empty()
+        .then_some("style.custom_name_required");
+    let instructions_error = trimmed_instructions
+        .is_empty()
+        .then_some("style.custom_instructions_required");
+    if name_error.is_some() || instructions_error.is_some() {
+        return Err((name_error, instructions_error));
+    }
+    Ok((trimmed_name.to_string(), trimmed_instructions.to_string()))
+}
 
 fn section(ui: &Ui, title: &'static str) -> gpui::Div {
     div()
@@ -86,6 +118,85 @@ impl PromptLens {
     /// Atalho global realmente ativo (pode ser o de reserva `Ctrl+Alt+P`).
     pub fn hotkey_hint(&self) -> String {
         crate::app::active_hotkey().unwrap_or_else(|| HotkeySpec::default_hotkey().to_string())
+    }
+
+    pub(crate) fn start_new_custom_style(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp
+            .custom_style_instructions
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.custom_style_edit = Some(CustomStyleEdit {
+            id: None,
+            color: CustomStyleColor::Amber,
+            name_error: None,
+            instructions_error: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn edit_custom_style(
+        &mut self,
+        preset: &CustomStyle,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = preset.name.clone();
+        let instructions = preset.instructions.clone();
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.set_value(name, window, cx));
+        self.inp
+            .custom_style_instructions
+            .update(cx, |i, cx| i.set_value(instructions, window, cx));
+        self.custom_style_edit = Some(CustomStyleEdit {
+            id: Some(preset.id.clone()),
+            color: preset.color,
+            name_error: None,
+            instructions_error: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_custom_style_edit(&mut self, cx: &mut Context<Self>) {
+        self.custom_style_edit = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save_custom_style_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.custom_style_edit.as_mut() else {
+            return;
+        };
+        let name_raw = self.inp.custom_style_name.read(cx).value().to_string();
+        let instr_raw = self
+            .inp
+            .custom_style_instructions
+            .read(cx)
+            .value()
+            .to_string();
+        let (name, instructions) = match validate_custom_style_input(&name_raw, &instr_raw) {
+            Ok(valid) => valid,
+            Err((name_err, instr_err)) => {
+                edit.name_error = name_err;
+                edit.instructions_error = instr_err;
+                cx.notify();
+                return;
+            }
+        };
+        let style = CustomStyle {
+            id: edit.id.clone().unwrap_or_else(new_id),
+            name,
+            instructions,
+            color: edit.color,
+        };
+        self.custom_style_edit = None;
+        self.st.update(cx, |s, cx| s.upsert_custom_style(style, cx));
+        cx.notify();
     }
 
     fn export_sync(&mut self, cx: &mut Context<Self>) {
@@ -815,6 +926,269 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .to_string_lossy()
         .into_owned();
 
+    let render_custom_style_editor = |title: String, edit: &CustomStyleEdit| -> AnyElement {
+        let selected_color = edit.color;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(14.))
+            .bg(p.hover())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .h(px(10.))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(p.custom_style_color(selected_color)),
+                    )
+                    .child(ui.label(title)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(ui.field_label(ui.l.t("style.custom_name")))
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.custom_style_name,
+                        edit.name_error.is_some(),
+                    ))
+                    .when_some(edit.name_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(ui.field_label(ui.l.t("style.custom_instructions")))
+                    .child(
+                        ui.field_frame_state(edit.instructions_error.is_some())
+                            .child(
+                                Textarea::new(&this.inp.custom_style_instructions)
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                    )
+                    .when_some(edit.instructions_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(ui.micro(ui.l.t("style.custom_color")).text_color(p.muted()))
+                            .children(CustomStyleColor::ALL.into_iter().map(|c| {
+                                let active = c == selected_color;
+                                let swatch_id = format!("custom-style-color-{}", c.as_str());
+                                div()
+                                    .id(gpui::SharedString::from(swatch_id.clone()))
+                                    .w(px(20.))
+                                    .h(px(20.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(p.custom_style_color(c))
+                                    .border_2()
+                                    .border_color(if active { p.text() } else { p.border() })
+                                    .focusable_ring(this.focus.get(swatch_id, cx), p)
+                                    .on_activate(cx, move |this, _w, cx| {
+                                        if let Some(e) = &mut this.custom_style_edit {
+                                            e.color = c;
+                                            cx.notify();
+                                        }
+                                    })
+                            }))
+                            .child(
+                                ui.micro(ui.l.t(custom_style_color_key(selected_color)))
+                                    .text_color(p.muted()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                ui.btn_secondary(
+                                    "custom-style-cancel",
+                                    ui.l.t("ui.cancel"),
+                                    this.focus.get("custom-style-cancel", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| this.cancel_custom_style_edit(cx)),
+                            )
+                            .child(
+                                ui.btn_primary(
+                                    "custom-style-save",
+                                    ui.l.t("ui.save"),
+                                    None,
+                                    this.focus.get("custom-style-save", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| this.save_custom_style_edit(cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    };
+
+    let mut custom_style_rows: Vec<AnyElement> = vec![
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(ui.label(ui.l.t("style.custom_section")))
+            .child(
+                ui.btn_primary(
+                    "custom-style-new",
+                    ui.l.t("style.custom_new"),
+                    None,
+                    this.focus.get("custom-style-new", cx),
+                )
+                .on_activate(cx, |this, window, cx| {
+                    this.start_new_custom_style(window, cx)
+                }),
+            )
+            .into_any_element(),
+    ];
+
+    if s.settings.custom_styles.is_empty() && this.custom_style_edit.is_none() {
+        custom_style_rows.push(
+            div()
+                .px(px(14.))
+                .py(px(12.))
+                .child(
+                    ui.body_sm(ui.l.t("style.custom_empty"))
+                        .text_color(p.muted()),
+                )
+                .into_any_element(),
+        );
+    } else {
+        for preset in &s.settings.custom_styles {
+            if let Some(edit) = &this.custom_style_edit
+                && edit.id.as_deref() == Some(preset.id.as_str())
+            {
+                custom_style_rows.push(render_custom_style_editor(preset.name.clone(), edit));
+                continue;
+            }
+            let preset_for_edit = preset.clone();
+            let id_for_delete = preset.id.clone();
+            let edit_key = format!("custom-style-edit:{}", preset.id);
+            let del_key = format!("custom-style-del:{}", preset.id);
+            custom_style_rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .h(px(10.))
+                                    .rounded_full()
+                                    .flex_none()
+                                    .bg(p.custom_style_color(preset.color)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(ui.label(preset.name.clone()).truncate())
+                                    .child(
+                                        ui.body_sm(preset.instructions.clone())
+                                            .text_color(p.muted())
+                                            .truncate(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_none()
+                            .child(
+                                ui.btn_ghost(
+                                    gpui::SharedString::from(edit_key.clone()),
+                                    ui.l.t("style.custom_edit"),
+                                    this.focus.get(edit_key, cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, window, cx| {
+                                        this.edit_custom_style(&preset_for_edit, window, cx)
+                                    },
+                                ),
+                            )
+                            .child(
+                                ui.btn_ghost(
+                                    gpui::SharedString::from(del_key.clone()),
+                                    ui.l.t("style.custom_delete"),
+                                    this.focus.get(del_key, cx),
+                                )
+                                .text_color(p.danger())
+                                .on_activate(
+                                    cx,
+                                    move |this, _w, cx| {
+                                        if this
+                                            .custom_style_edit
+                                            .as_ref()
+                                            .and_then(|e| e.id.as_deref())
+                                            == Some(id_for_delete.as_str())
+                                        {
+                                            this.custom_style_edit = None;
+                                        }
+                                        this.st.update(cx, |s, cx| {
+                                            s.delete_custom_style(&id_for_delete, cx)
+                                        });
+                                    },
+                                ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+    }
+
+    if let Some(edit) = &this.custom_style_edit
+        && edit.id.is_none()
+    {
+        custom_style_rows.push(render_custom_style_editor(
+            ui.l.t("style.custom_new").to_string(),
+            edit,
+        ));
+    }
+
     div()
         .id("settings-scroll")
         .track_scroll(&this.settings_scroll)
@@ -833,6 +1207,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .child(ui.headline_lg(ui.l.t("ui.settings_title")))
                 .child(ui.body_sm(ui.l.t("ui.settings_sub"))),
         )
+        .child(section(ui, "style.custom_section").child(divided(ui, custom_style_rows)))
         .child(section(ui, "ui.sec_limits").child(divided(ui, limits)))
         .child(section(ui, "ui.sec_windows").child(divided(ui, windows)))
         .child(section(ui, "ui.sec_mini").child(divided(ui, mini)))
@@ -856,8 +1231,37 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_timeout_value, clear_timeout_error, parse_timeout_seconds};
+    use super::{
+        apply_timeout_value, clear_timeout_error, parse_timeout_seconds,
+        validate_custom_style_input,
+    };
     use crate::state::{MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
+
+    #[test]
+    fn validate_custom_style_input_rejects_blank_name_or_instructions() {
+        assert_eq!(
+            validate_custom_style_input("  PR Review  ", "  List risks by severity.  "),
+            Ok((
+                "PR Review".to_string(),
+                "List risks by severity.".to_string()
+            ))
+        );
+        assert_eq!(
+            validate_custom_style_input("   ", "Valid instructions"),
+            Err((Some("style.custom_name_required"), None))
+        );
+        assert_eq!(
+            validate_custom_style_input("Valid name", " \n\t "),
+            Err((None, Some("style.custom_instructions_required")))
+        );
+        assert_eq!(
+            validate_custom_style_input("", ""),
+            Err((
+                Some("style.custom_name_required"),
+                Some("style.custom_instructions_required")
+            ))
+        );
+    }
 
     #[test]
     fn parse_timeout_seconds_clamps_and_rejects_invalid() {

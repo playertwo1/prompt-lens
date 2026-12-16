@@ -130,6 +130,10 @@ impl AppState {
                 self.settings.style = s.as_str().into();
                 self.settings.structure_id = None;
             }
+            QuickSel::CustomStyle(id) => {
+                self.settings.style = custom_style_tag(id);
+                self.settings.structure_id = None;
+            }
             QuickSel::Structure(id) => self.settings.structure_id = Some(id.clone()),
         }
         self.save_settings(cx);
@@ -145,6 +149,64 @@ impl AppState {
             },
             cx,
         );
+    }
+
+    pub fn set_custom_style(&mut self, id: String, cx: &mut Context<Self>) {
+        self.set_quick(QuickSel::CustomStyle(id), cx);
+    }
+
+    pub fn upsert_custom_style(&mut self, style: CustomStyle, cx: &mut Context<Self>) {
+        if let Some(existing) = self
+            .settings
+            .custom_styles
+            .iter_mut()
+            .find(|s| s.id == style.id)
+        {
+            *existing = style;
+        } else {
+            self.settings.custom_styles.push(style);
+        }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub fn delete_custom_style(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.settings.custom_styles.len();
+        self.settings.custom_styles.retain(|s| s.id != id);
+        if self.settings.custom_styles.len() == before {
+            return;
+        }
+        let tag = custom_style_tag(id);
+        if self.settings.style == tag {
+            self.settings.style = Style::Balanced.as_str().into();
+        }
+        if matches!(&self.quick, QuickSel::CustomStyle(active) if active == id) {
+            self.quick = QuickSel::Auto;
+        }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub fn active_custom_style(&self) -> Option<&CustomStyle> {
+        match &self.quick {
+            QuickSel::CustomStyle(id) => self.settings.find_custom_style(id),
+            QuickSel::Auto => self.settings.active_custom_style(),
+            QuickSel::Style(_) | QuickSel::Structure(_) => None,
+        }
+    }
+
+    pub fn resolve_active_style_and_custom(&self) -> (Style, String) {
+        match &self.quick {
+            QuickSel::Style(s) => (*s, self.settings.custom_instructions.clone()),
+            QuickSel::CustomStyle(id) => {
+                let (style, custom) = self.settings.resolve_style(&custom_style_tag(id));
+                (style, custom.to_string())
+            }
+            QuickSel::Auto | QuickSel::Structure(_) => {
+                let (style, custom) = self.settings.resolve_active_style();
+                (style, custom.to_string())
+            }
+        }
     }
 
     pub fn set_output_language(&mut self, code: &str, cx: &mut Context<Self>) {

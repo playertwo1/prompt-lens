@@ -34,6 +34,14 @@ impl PromptLens {
                 .as_mut()
                 .and_then(|e| e.trigger_error.take()),
             "quick_folder" => self.folder_edit.as_mut().and_then(|e| e.error.take()),
+            "custom_style_name" => self
+                .custom_style_edit
+                .as_mut()
+                .and_then(|e| e.name_error.take()),
+            "custom_style_instructions" => self
+                .custom_style_edit
+                .as_mut()
+                .and_then(|e| e.instructions_error.take()),
             provider => self.st.update(cx, |s, _| {
                 let draft = s.draft.as_mut()?;
                 crate::views::models::clear_provider_field_error(draft, provider)

@@ -421,10 +421,7 @@ impl AppState {
             QuickSel::Structure(id) => find_structure(id, &self.structures),
             _ => None,
         };
-        let style = match &quick {
-            QuickSel::Style(s) => *s,
-            _ => Style::parse(&self.settings.style).unwrap_or(Style::Balanced),
-        };
+        let (style, custom_instructions) = self.resolve_active_style_and_custom();
         let project_key = self.project_key();
         let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -525,7 +522,7 @@ impl AppState {
                 structure,
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
-                custom_instructions: settings.custom_instructions.clone(),
+                custom_instructions,
                 rules,
                 attachments,
                 mask_secrets: prefs.mask_secrets,

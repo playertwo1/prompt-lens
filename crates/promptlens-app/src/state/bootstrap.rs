@@ -345,12 +345,14 @@ impl AppState {
             self.level = level_from_str(&snap.settings.context_level);
             self.quick = match (
                 &snap.settings.structure_id,
+                snap.settings.active_custom_style(),
                 Style::parse(&snap.settings.style),
             ) {
-                (Some(id), _) if find_structure(id, &snap.structures).is_some() => {
+                (Some(id), _, _) if find_structure(id, &snap.structures).is_some() => {
                     QuickSel::Structure(id.clone())
                 }
-                (_, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => {
+                (_, Some(preset), _) => QuickSel::CustomStyle(preset.id.clone()),
+                (_, _, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => {
                     QuickSel::Style(s)
                 }
                 _ => QuickSel::Auto,

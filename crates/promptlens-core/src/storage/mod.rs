@@ -316,6 +316,91 @@ impl SyncScope {
     }
 }
 
+/// Prefixo usado em `Settings::style` para referenciar um estilo personalizado salvo por ID.
+pub const CUSTOM_STYLE_PREFIX: &str = "custom:";
+
+/// Formata a tag persistida em `Settings::style` para o estilo personalizado `id`.
+pub fn custom_style_tag(id: &str) -> String {
+    format!("{CUSTOM_STYLE_PREFIX}{id}")
+}
+
+/// Extrai o `id` de uma tag `"custom:<id>"`, rejeitando IDs vazios.
+pub fn parse_custom_style_tag(tag: &str) -> Option<&str> {
+    tag.strip_prefix(CUSTOM_STYLE_PREFIX)
+        .filter(|id| !id.is_empty())
+}
+
+/// Cor segura para o tema (Dark/Light) associada a um estilo personalizado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CustomStyleColor {
+    Tangerine,
+    #[default]
+    Amber,
+    Emerald,
+    Coral,
+    Slate,
+}
+
+impl CustomStyleColor {
+    pub const ALL: [CustomStyleColor; 5] = [
+        CustomStyleColor::Tangerine,
+        CustomStyleColor::Amber,
+        CustomStyleColor::Emerald,
+        CustomStyleColor::Coral,
+        CustomStyleColor::Slate,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CustomStyleColor::Tangerine => "tangerine",
+            CustomStyleColor::Amber => "amber",
+            CustomStyleColor::Emerald => "emerald",
+            CustomStyleColor::Coral => "coral",
+            CustomStyleColor::Slate => "slate",
+        }
+    }
+
+    pub fn parse(tag: &str) -> Self {
+        match tag.trim().to_ascii_lowercase().as_str() {
+            "tangerine" => CustomStyleColor::Tangerine,
+            "amber" => CustomStyleColor::Amber,
+            "emerald" => CustomStyleColor::Emerald,
+            "coral" => CustomStyleColor::Coral,
+            "slate" => CustomStyleColor::Slate,
+            _ => CustomStyleColor::Amber,
+        }
+    }
+}
+
+impl Serialize for CustomStyleColor {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CustomStyleColor {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse(&raw))
+    }
+}
+
+/// Preset de estilo personalizado nomeado e identificado por cor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomStyle {
+    pub id: String,
+    pub name: String,
+    pub instructions: String,
+    #[serde(default)]
+    pub color: CustomStyleColor,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -334,6 +419,8 @@ pub struct Settings {
     pub allow_env_keys: bool,
     pub preferred_profile_id: Option<String>,
     pub custom_instructions: String,
+    /// Presets de estilo personalizados nomeados e com cor.
+    pub custom_styles: Vec<CustomStyle>,
     /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
     pub sync_file_path: Option<String>,
     /// Quais domínios são incluídos no Sync multi-máquina e no Export/Import JSON.
@@ -407,6 +494,77 @@ impl Settings {
             ..Self::default()
         }
     }
+
+    /// Migra `custom_instructions` legado para um preset inicial em `custom_styles` quando a lista
+    /// ainda está vazia. Limpa `custom_instructions` após migrar para que apagar o preset não o
+    /// ressuscite na próxima abertura.
+    pub fn migrate_legacy_custom_instructions(&mut self) -> bool {
+        if !self.custom_styles.is_empty() {
+            return false;
+        }
+        let trimmed = self.custom_instructions.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        const LEGACY_ID: &str = "legacy-custom";
+        let name = if self.ui_language.eq_ignore_ascii_case("pt-BR") {
+            "Personalizado"
+        } else {
+            "Custom"
+        };
+        self.custom_styles.push(CustomStyle {
+            id: LEGACY_ID.to_string(),
+            name: name.to_string(),
+            instructions: trimmed.to_string(),
+            color: CustomStyleColor::Amber,
+        });
+        self.custom_instructions.clear();
+        if self.style == crate::prompts::Style::Custom.as_str() {
+            self.style = custom_style_tag(LEGACY_ID);
+        }
+        true
+    }
+
+    /// Procura um preset personalizado pelo `id`.
+    pub fn find_custom_style(&self, id: &str) -> Option<&CustomStyle> {
+        self.custom_styles.iter().find(|s| s.id == id)
+    }
+
+    /// Retorna o preset personalizado ativo quando `self.style` aponta para `"custom:<id>"` válido.
+    pub fn active_custom_style(&self) -> Option<&CustomStyle> {
+        parse_custom_style_tag(&self.style).and_then(|id| self.find_custom_style(id))
+    }
+
+    /// Resolve `style_tag` (`"balanced"`, `"custom:<id>"`, etc.) para `(Style, instructions)`.
+    /// IDs ausentes em `"custom:<id>"` caem com segurança em `Style::Balanced`.
+    pub fn resolve_style(&self, style_tag: &str) -> (crate::prompts::Style, &str) {
+        if let Some(id) = parse_custom_style_tag(style_tag) {
+            return match self.find_custom_style(id) {
+                Some(preset) => (crate::prompts::Style::Custom, preset.instructions.as_str()),
+                None => (crate::prompts::Style::Balanced, ""),
+            };
+        }
+        if style_tag == crate::prompts::Style::Custom.as_str() {
+            if let Some(first) = self.custom_styles.first() {
+                return (crate::prompts::Style::Custom, first.instructions.as_str());
+            }
+            if !self.custom_instructions.trim().is_empty() {
+                return (
+                    crate::prompts::Style::Custom,
+                    self.custom_instructions.as_str(),
+                );
+            }
+            return (crate::prompts::Style::Balanced, "");
+        }
+        let style =
+            crate::prompts::Style::parse(style_tag).unwrap_or(crate::prompts::Style::Balanced);
+        (style, self.custom_instructions.as_str())
+    }
+
+    /// Resolve o estilo atualmente salvo em `self.style`.
+    pub fn resolve_active_style(&self) -> (crate::prompts::Style, &str) {
+        self.resolve_style(&self.style)
+    }
 }
 
 impl Default for Settings {
@@ -424,6 +582,7 @@ impl Default for Settings {
             allow_env_keys: false,
             preferred_profile_id: None,
             custom_instructions: String::new(),
+            custom_styles: Vec::new(),
             sync_file_path: None,
             sync_scope: SyncScope::default(),
         }
@@ -653,7 +812,10 @@ impl Storage {
     // --- configurações ---------------------------------------------------------------------
 
     pub fn settings(&self) -> Result<Settings> {
-        Ok(read_json_optional(&self.path("settings.json"))?.unwrap_or_else(Settings::first_run))
+        let mut settings: Settings =
+            read_json_optional(&self.path("settings.json"))?.unwrap_or_else(Settings::first_run);
+        settings.migrate_legacy_custom_instructions();
+        Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
@@ -1091,6 +1253,98 @@ mod tests {
             s.save_settings(&settings),
             Err(StorageError::SecretDetected(SecretGuardTarget::Settings))
         ));
+        let custom_style_leak = Settings {
+            custom_styles: vec![CustomStyle {
+                id: "s1".into(),
+                name: "Leaked".into(),
+                instructions: "Use token sk-abcdefghijklmnopqrstuvwxyz123456".into(),
+                color: CustomStyleColor::Coral,
+            }],
+            ..Settings::default()
+        };
+        assert!(matches!(
+            s.save_settings(&custom_style_leak),
+            Err(StorageError::SecretDetected(SecretGuardTarget::Settings))
+        ));
+    }
+
+    #[test]
+    fn legacy_custom_instructions_migrates_once_and_preserves_active_selection() {
+        let (_d, s) = store();
+        let legacy_json = r#"{
+            "uiLanguage": "en",
+            "style": "custom",
+            "customInstructions": "  Always reply in 3 bullets.  "
+        }"#;
+        std::fs::write(s.dir().join("settings.json"), legacy_json).unwrap();
+
+        let loaded = s.settings().unwrap();
+        assert_eq!(loaded.custom_styles.len(), 1);
+        assert_eq!(loaded.custom_styles[0].id, "legacy-custom");
+        assert_eq!(loaded.custom_styles[0].name, "Custom");
+        assert_eq!(
+            loaded.custom_styles[0].instructions,
+            "Always reply in 3 bullets."
+        );
+        assert_eq!(loaded.custom_styles[0].color, CustomStyleColor::Amber);
+        assert!(loaded.custom_instructions.is_empty());
+        assert_eq!(loaded.style, "custom:legacy-custom");
+        assert_eq!(
+            loaded.resolve_active_style(),
+            (crate::prompts::Style::Custom, "Always reply in 3 bullets.")
+        );
+
+        // Saving after deleting the migrated preset must not resurrect it on reload.
+        let mut after_delete = loaded;
+        after_delete.custom_styles.clear();
+        after_delete.style = "balanced".into();
+        s.save_settings(&after_delete).unwrap();
+        let reloaded = s.settings().unwrap();
+        assert!(reloaded.custom_styles.is_empty());
+        assert!(reloaded.custom_instructions.is_empty());
+    }
+
+    #[test]
+    fn custom_style_resolution_and_missing_id_fallback() {
+        let mut settings = Settings::default();
+        settings.custom_styles.push(CustomStyle {
+            id: "pr-review".into(),
+            name: "PR Review".into(),
+            instructions: "List risks by severity with file and line.".into(),
+            color: CustomStyleColor::Emerald,
+        });
+        settings.style = custom_style_tag("pr-review");
+        assert_eq!(
+            settings.resolve_active_style(),
+            (
+                crate::prompts::Style::Custom,
+                "List risks by severity with file and line."
+            )
+        );
+        assert_eq!(
+            settings.active_custom_style().map(|c| c.name.as_str()),
+            Some("PR Review")
+        );
+
+        // Deleted or unknown custom style ID falls back safely to Balanced.
+        settings.style = custom_style_tag("deleted-id");
+        assert_eq!(
+            settings.resolve_active_style(),
+            (crate::prompts::Style::Balanced, "")
+        );
+        assert!(settings.active_custom_style().is_none());
+    }
+
+    #[test]
+    fn unknown_custom_style_color_deserializes_to_amber() {
+        let raw = r#"{
+            "id": "p1",
+            "name": "Preset",
+            "instructions": "Be direct.",
+            "color": "ultraviolet"
+        }"#;
+        let parsed: CustomStyle = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.color, CustomStyleColor::Amber);
     }
 
     #[test]

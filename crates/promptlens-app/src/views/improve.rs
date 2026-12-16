@@ -14,7 +14,6 @@ use crate::views::shared::{
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use gpui_component::input::Input;
-use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
 pub(crate) const STACKED_BREAKPOINT: f32 = 960.0;
@@ -194,7 +193,12 @@ fn options_row(
     viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
-    let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
+    let style_label = if let Some(preset) = s.active_custom_style() {
+        preset.name.clone()
+    } else {
+        let (style, _) = s.resolve_active_style_and_custom();
+        ui.l.t(style_key(style)).to_string()
+    };
     let output = match s.settings.output_language.as_str() {
         "en" => ui.l.t("ui.output_en"),
         "pt" => ui.l.t("ui.output_pt"),
@@ -219,7 +223,7 @@ fn options_row(
             ui,
             "opt-style",
             "ui.style",
-            ui.l.t(style_key(style)).to_string(),
+            style_label,
             Pop::Style,
             cx,
         ))

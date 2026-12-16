@@ -53,6 +53,15 @@ impl StructEdit {
     }
 }
 
+/// Editor inline de preset de estilo personalizado na aba Configurações.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomStyleEdit {
+    pub id: Option<String>,
+    pub color: promptlens_core::storage::CustomStyleColor,
+    pub name_error: Option<&'static str>,
+    pub instructions_error: Option<&'static str>,
+}
+
 /// Estado do autocomplete inline de gatilhos no composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InlineTriggerState {
@@ -188,6 +197,8 @@ pub struct Inputs {
     pub sync_path: Entity<InputState>,
     pub cli_template: Entity<InputState>,
     pub timeout_secs: Entity<InputState>,
+    pub custom_style_name: Entity<InputState>,
+    pub custom_style_instructions: Entity<TextareaState>,
 }
 
 /// Campo inicial focado ao abrir o modal de provedor via ações de recuperação inline.
