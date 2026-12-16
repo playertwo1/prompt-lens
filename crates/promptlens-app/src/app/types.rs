@@ -834,6 +834,7 @@ impl PromptLens {
             quick_form: None,
             inline_triggers: InlineTriggerState::default(),
             comparing: false,
+            ab_panel_open: false,
             ab_diff_mode: AbDiffMode::VsOriginal,
             history_diff: false,
             filters_open: false,
