@@ -13,6 +13,9 @@ pub mod history;
 pub mod sync;
 
 use crate::context::secrets::contains_secret;
+use crate::eval_structure::{
+    EvalCase, default_eval_cases, merge_eval_cases, parse_eval_cases_json, sanitize_eval_cases,
+};
 use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::quick::{QuickLibrary, sanitize_library};
@@ -604,6 +607,14 @@ struct StructuresFile {
     structures: Vec<Structure>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct EvalCasesFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    cases: Vec<EvalCase>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -898,6 +909,102 @@ impl Storage {
     pub fn save_structures(&self, list: Vec<Structure>) -> Result<()> {
         let _guard = self.lock_json();
         self.save_structures_unlocked(list)
+    }
+
+    // --- casos de avaliação offline --------------------------------------------------------
+
+    fn eval_cases_unlocked(&self) -> Result<Vec<EvalCase>> {
+        let path = self.dir.join("eval_cases.json");
+        match read_json_optional::<EvalCasesFile>(&path)? {
+            Some(file) => Ok(sanitize_eval_cases(file.cases)),
+            None => Ok(default_eval_cases()),
+        }
+    }
+
+    fn save_eval_cases_unlocked(&self, list: Vec<EvalCase>) -> Result<()> {
+        self.save_json(
+            "eval_cases.json",
+            &EvalCasesFile {
+                version: 1,
+                cases: sanitize_eval_cases(list),
+            },
+            None,
+        )
+    }
+
+    pub fn eval_cases(&self) -> Result<Vec<EvalCase>> {
+        self.eval_cases_unlocked()
+    }
+
+    pub fn save_eval_cases(&self, list: Vec<EvalCase>) -> Result<()> {
+        let _guard = self.lock_json();
+        self.save_eval_cases_unlocked(list)
+    }
+
+    /// Exporta casos de avaliação para JSON ignorando entradas que contenham segredos.
+    /// Não grava o arquivo quando não há casos exportáveis.
+    pub fn export_eval_cases_json(&self, path: &Path) -> Result<sync::SyncReport> {
+        let _guard = self.lock_json();
+        let all = self.eval_cases_unlocked()?;
+        let mut safe_cases = Vec::with_capacity(all.len());
+        let mut skipped_secrets = 0usize;
+        for case in all {
+            let serialized = serde_json::to_string(&case).unwrap_or_default();
+            if contains_secret(&serialized) {
+                skipped_secrets += 1;
+                continue;
+            }
+            safe_cases.push(case);
+        }
+        let exported = safe_cases.len();
+        if exported > 0 {
+            let payload = EvalCasesFile {
+                version: 1,
+                cases: safe_cases,
+            };
+            write_json_atomic(path, &payload, Some(SecretGuardTarget::SyncFile))?;
+        }
+        Ok(sync::SyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets,
+            ..sync::SyncReport::default()
+        })
+    }
+
+    /// Importa casos de avaliação de um arquivo JSON, ignorando entradas com segredos e
+    /// mesclando por ID com a suíte local existente.
+    pub fn import_eval_cases_json(&self, path: &Path) -> Result<sync::SyncReport> {
+        let _guard = self.lock_json();
+        let raw = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StorageError::NotFound);
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let parsed = parse_eval_cases_json(&raw)?;
+        let mut safe_incoming = Vec::with_capacity(parsed.len());
+        let mut skipped_secrets = 0usize;
+        for case in parsed {
+            let serialized = serde_json::to_string(&case).unwrap_or_default();
+            if contains_secret(&serialized) {
+                skipped_secrets += 1;
+                continue;
+            }
+            safe_incoming.push(case);
+        }
+        let existing = self.eval_cases_unlocked()?;
+        let (merged, pulled) = merge_eval_cases(&existing, safe_incoming);
+        if pulled > 0 {
+            self.save_eval_cases_unlocked(merged)?;
+        }
+        Ok(sync::SyncReport {
+            pulled,
+            pushed: 0,
+            skipped_secrets,
+            ..sync::SyncReport::default()
+        })
     }
 
     // --- Quick Prompts e pastas (P5.1) -----------------------------------------------------
@@ -1935,5 +2042,67 @@ mod tests {
 
         // Explicit clear on missing file is a no-op.
         clear_session_draft(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn eval_cases_persist_and_transfer_with_secret_scanning() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::open(dir.path().to_path_buf()).unwrap();
+
+        // Fresh storage seeds the two default cases.
+        let initial = s.eval_cases().unwrap();
+        assert_eq!(initial.len(), 2);
+
+        let secret_token = concat!("sk-ant-", "api03-abcdefghijklmnopqrstuvwxyz0123456789");
+        let custom = EvalCase {
+            id: "custom-auth".into(),
+            name: "Auth bug".into(),
+            request: "Fix src/auth.rs without breaking API".into(),
+            language: "en".into(),
+            must_keep: vec!["src/auth.rs".into()],
+            forbidden_patterns: vec!["(?i)todo".into()],
+            expected_lead_command: None,
+            max_chars: Some(12000),
+            enabled: true,
+        };
+        let leaky = EvalCase {
+            id: "leaky".into(),
+            name: "Leaky".into(),
+            request: format!("Use key {secret_token} to deploy"),
+            language: "en".into(),
+            must_keep: Vec::new(),
+            forbidden_patterns: Vec::new(),
+            expected_lead_command: None,
+            max_chars: None,
+            enabled: true,
+        };
+        s.save_eval_cases(vec![custom.clone(), leaky]).unwrap();
+        assert_eq!(s.eval_cases().unwrap().len(), 2);
+
+        // Export skips the secret-bearing case and writes only the clean case.
+        let export_path = dir.path().join("exported-eval-cases.json");
+        let exp = s.export_eval_cases_json(&export_path).unwrap();
+        assert_eq!(exp.pushed, 1);
+        assert_eq!(exp.skipped_secrets, 1);
+        assert!(export_path.is_file());
+
+        // Import into a second storage brings in the clean case while skipping secrets.
+        let dir_b = tempfile::tempdir().unwrap();
+        let s_b = Storage::open(dir_b.path().to_path_buf()).unwrap();
+        let imp = s_b.import_eval_cases_json(&export_path).unwrap();
+        assert_eq!(imp.pulled, 1);
+        assert_eq!(imp.skipped_secrets, 0);
+        let loaded_b = s_b.eval_cases().unwrap();
+        assert!(loaded_b.iter().any(|c| c.id == custom.id));
+
+        // Importing a file with a secret entry skips it.
+        let leaky_file = dir_b.path().join("leaky-import.json");
+        let leaky_json = format!(
+            r#"{{"cases":[{{"id":"bad","request":"token {secret_token}"}},{{"id":"good","request":"Keep src/lib.rs"}}]}}"#
+        );
+        std::fs::write(&leaky_file, leaky_json).unwrap();
+        let imp2 = s_b.import_eval_cases_json(&leaky_file).unwrap();
+        assert_eq!(imp2.pulled, 1);
+        assert_eq!(imp2.skipped_secrets, 1);
     }
 }
