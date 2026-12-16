@@ -991,22 +991,24 @@ pub async fn prepare_ab_job(
     let keys_task = runtime.spawn_blocking(move || {
         let env = EnvKeyFallback::new(allow_env);
         let build_single = |target_id: &str| {
-            let selected = candidates(&profiles, Some(target_id), false);
-            let mut chain = Vec::with_capacity(selected.len());
-            for profile in selected {
-                if cancel_for_keys.is_cancelled() {
-                    break;
-                }
-                let key = resolve_key(
-                    &profile,
-                    |k| backend_for_keys.secrets.get(k).ok().flatten(),
-                    |v| env.get(v),
-                    allow_env,
-                )
-                .key;
-                chain.push(ChainProfile { profile, key });
+            if cancel_for_keys.is_cancelled() {
+                return Vec::new();
             }
-            chain
+            let Some(profile) = profiles
+                .iter()
+                .find(|p| p.enabled && p.id == target_id)
+                .cloned()
+            else {
+                return Vec::new();
+            };
+            let key = resolve_key(
+                &profile,
+                |k| backend_for_keys.secrets.get(k).ok().flatten(),
+                |v| env.get(v),
+                allow_env,
+            )
+            .key;
+            vec![ChainProfile { profile, key }]
         };
         (build_single(&model_a), build_single(&model_b))
     });
@@ -2451,6 +2453,58 @@ mod tests {
         server.join().unwrap();
         assert!(!local_res.online_models_skipped);
         assert_eq!(local_res.models.len(), 12);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_ab_job_builds_empty_chain_for_disabled_target_without_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-disabled-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        let mut enabled_first = Profile::from_preset("p-enabled", "openai");
+        enabled_first.enabled = true;
+        let mut disabled_target = Profile::from_preset("p-disabled", "anthropic");
+        disabled_target.enabled = false;
+
+        let job = AbRunJob {
+            backend,
+            prompt: "Improve this prompt".into(),
+            context: ContextBlock::default(),
+            style: Style::Balanced,
+            structure: None,
+            agent: None,
+            output_language: "auto".into(),
+            custom_instructions: String::new(),
+            rules: Vec::new(),
+            attachments: Vec::new(),
+            mask_secrets: false,
+            profiles: vec![enabled_first, disabled_target],
+            clis: Vec::new(),
+            model_a: "p-disabled".into(),
+            model_b: "p-enabled".into(),
+            fallback_on: FallbackOn::default(),
+            timeout_s: 30,
+            allow_env: false,
+        };
+
+        let prepared = rt
+            .block_on(prepare_ab_job(job, CancellationToken::new()))
+            .unwrap_or_else(|_| panic!("expected prepare_ab_job to succeed"));
+
+        assert!(
+            prepared.chain_a.is_empty(),
+            "disabled target must not fall back to list[0]"
+        );
+        assert_eq!(prepared.chain_b.len(), 1);
+        assert_eq!(prepared.chain_b[0].profile.id, "p-enabled");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -160,6 +160,7 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
             let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
             s.profiles
                 .iter()
+                .filter(|p| p.enabled)
                 .map(|profile| {
                     let model = promptlens_core::presets::effective_model(profile);
                     let name = profile.label.split(" (").next().unwrap_or(&profile.label);
@@ -392,7 +393,7 @@ pub fn pop_apply_with_shift(
             } else {
                 crate::state::AbSlotId::B
             };
-            if let Some(pid) = this.st.read(cx).profiles.get(index).map(|p| p.id.clone()) {
+            if let Some(pid) = ab_model_profile_id_at(this.st.read(cx), index) {
                 this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
             }
             this.close_pop(window, cx);
@@ -512,6 +513,14 @@ pub fn pop_apply_with_shift(
     this.close_pop(window, cx);
 }
 
+pub(crate) fn ab_model_profile_id_at(s: &AppState, index: usize) -> Option<String> {
+    s.profiles
+        .iter()
+        .filter(|p| p.enabled)
+        .nth(index)
+        .map(|p| p.id.clone())
+}
+
 pub(super) fn popover_header(
     ui: &Ui,
     title: impl Into<SharedString>,
@@ -528,4 +537,65 @@ pub(super) fn popover_header(
         .border_color(ui.p.border())
         .child(ui.label(title).text_color(ui.p.text()))
         .children(right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use promptlens_core::i18n::Lang;
+    use promptlens_core::presets::Profile;
+
+    #[test]
+    fn ab_model_picker_filters_disabled_profiles_and_maps_indices() {
+        let mut state = AppState::new();
+        let mut disabled_first = Profile::from_preset("p-disabled-0", "openai");
+        disabled_first.label = "Disabled First (OpenAI)".into();
+        disabled_first.enabled = false;
+
+        let mut enabled_a = Profile::from_preset("p-enabled-a", "anthropic");
+        enabled_a.label = "Enabled Alpha (Anthropic)".into();
+        enabled_a.enabled = true;
+
+        let mut disabled_mid = Profile::from_preset("p-disabled-1", "gemini");
+        disabled_mid.label = "Disabled Middle (Gemini)".into();
+        disabled_mid.enabled = false;
+
+        let mut enabled_b = Profile::from_preset("p-enabled-b", "openai");
+        enabled_b.label = "Enabled Beta (OpenAI)".into();
+        enabled_b.enabled = true;
+
+        state.profiles = vec![disabled_first, enabled_a, disabled_mid, enabled_b];
+
+        let ui = Ui {
+            p: &crate::theme::DARK,
+            fonts: crate::theme::Fonts {
+                ui: "Inter".into(),
+                mono: "JetBrains Mono".into(),
+            },
+            l: crate::i18n::L(Lang::En),
+        };
+
+        let items_a = menu_items(&ui, &state, Pop::AbModelA);
+        let items_b = menu_items(&ui, &state, Pop::AbModelB);
+        assert_eq!(items_a.len(), 2);
+        assert_eq!(items_b.len(), 2);
+        assert!(items_a[0].0.starts_with("Enabled Alpha"));
+        assert!(items_a[0].1);
+        assert!(items_a[1].0.starts_with("Enabled Beta"));
+        assert!(!items_a[1].1);
+
+        assert!(!items_b[0].1);
+        assert!(items_b[1].1);
+
+        // Click indices must map to the filtered enabled profiles, skipping disabled ones.
+        assert_eq!(
+            ab_model_profile_id_at(&state, 0).as_deref(),
+            Some("p-enabled-a")
+        );
+        assert_eq!(
+            ab_model_profile_id_at(&state, 1).as_deref(),
+            Some("p-enabled-b")
+        );
+        assert_eq!(ab_model_profile_id_at(&state, 2), None);
+    }
 }

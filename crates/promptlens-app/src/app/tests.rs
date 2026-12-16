@@ -2154,3 +2154,36 @@ fn followup_change_notifies_only_when_non_empty_state_toggles() {
     assert!(!should_notify_followup_change(&mut has_text, false));
     assert!(!has_text);
 }
+
+#[test]
+fn cached_diff_retains_alternating_ab_pairs_and_bounds_capacity_to_four() {
+    let cache: DiffCache = RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY));
+    let base = "Original prompt text for comparison";
+    let slot_a = "Enhanced prompt text from model A";
+    let slot_b = "Enhanced prompt text from model B";
+
+    // Alternating slot A and slot B hits must reuse the exact same Rc<DiffResult> pointers.
+    let a1 = cached_diff_in(&cache, base, slot_a);
+    let b1 = cached_diff_in(&cache, base, slot_b);
+    let a2 = cached_diff_in(&cache, base, slot_a);
+    let b2 = cached_diff_in(&cache, base, slot_b);
+    assert!(Rc::ptr_eq(&a1, &a2));
+    assert!(Rc::ptr_eq(&b1, &b2));
+    assert_eq!(cache.borrow().len(), 2);
+
+    // Filling to 4 entries keeps all 4 resident.
+    let c1 = cached_diff_in(&cache, base, "Variant C");
+    let d1 = cached_diff_in(&cache, base, "Variant D");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+
+    // Adding a 5th entry evicts the least-recently-used entry ("Variant C"), keeping A, B, D, E.
+    let e1 = cached_diff_in(&cache, base, "Variant E");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+    assert!(Rc::ptr_eq(&d1, &cached_diff_in(&cache, base, "Variant D")));
+    assert!(Rc::ptr_eq(&e1, &cached_diff_in(&cache, base, "Variant E")));
+    assert!(!Rc::ptr_eq(&c1, &cached_diff_in(&cache, base, "Variant C")));
+}
