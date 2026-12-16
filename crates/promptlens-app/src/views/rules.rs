@@ -46,6 +46,7 @@ pub(crate) struct PromptPreview {
     pub structure_id: Option<String>,
     pub structure_label: Option<String>,
     pub style: Style,
+    pub custom_style_name: Option<String>,
     pub active_rules_count: usize,
     pub project_name: Option<String>,
 }
@@ -59,12 +60,10 @@ pub(crate) fn build_rules_prompt_preview(s: &AppState) -> PromptPreview {
             .structure_id
             .as_deref()
             .and_then(|id| find_structure(id, &s.structures)),
-        QuickSel::Style(_) => None,
+        QuickSel::Style(_) | QuickSel::CustomStyle(_) => None,
     };
-    let style = match &s.quick {
-        QuickSel::Style(st) => *st,
-        _ => Style::parse(&s.settings.style).unwrap_or(Style::Balanced),
-    };
+    let (style, custom_instructions) = s.resolve_active_style_and_custom();
+    let custom_style_name = s.active_custom_style().map(|c| c.name.clone());
     let workspace_name = s.project.as_ref().map_or("", |p| p.name.as_str());
     let project_key = s.project_key();
     let rules = applicable_rules(&s.rules, workspace_name, project_key.as_deref());
@@ -76,7 +75,7 @@ pub(crate) fn build_rules_prompt_preview(s: &AppState) -> PromptPreview {
         has_skills_catalog: false,
         language: &s.settings.output_language,
         request_for_lang: "",
-        custom: &s.settings.custom_instructions,
+        custom: &custom_instructions,
         rules: &rules,
     });
     PromptPreview {
@@ -84,6 +83,7 @@ pub(crate) fn build_rules_prompt_preview(s: &AppState) -> PromptPreview {
         structure_id: structure.as_ref().map(|st| st.id.clone()),
         structure_label: structure.as_ref().map(|st| st.label.clone()),
         style,
+        custom_style_name,
         active_rules_count: rules.len(),
         project_name: s.project.as_ref().map(|p| p.name.clone()),
     }
@@ -1195,12 +1195,16 @@ fn prompt_preview_card(
             )
         }
         _ => {
-            let style_label = ui.l.t(crate::views::shared::style_key(preview.style));
+            let fallback_style = ui.l.t(crate::views::shared::style_key(preview.style));
+            let style_label = preview
+                .custom_style_name
+                .as_deref()
+                .unwrap_or(fallback_style.as_ref());
             ui.l.f(
                 "rules.preview_meta_style",
                 &[
                     ("project", &project_part),
-                    ("style", style_label.as_ref()),
+                    ("style", style_label),
                     ("rules", &rules_part),
                 ],
             )

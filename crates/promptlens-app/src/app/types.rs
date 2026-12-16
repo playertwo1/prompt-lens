@@ -545,6 +545,13 @@ impl PromptLens {
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
             timeout_secs: input(window, cx, "60"),
+            custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
+            custom_style_instructions: textarea(
+                window,
+                cx,
+                &lang.t("style.custom_instructions_placeholder"),
+                (3, 6),
+            ),
         };
         let fonts = Fonts::cached(cx);
         let mut subs = Vec::new();
@@ -749,6 +756,7 @@ impl PromptLens {
             ("prov_cmd", &inp.prov_cmd),
             ("prov_args", &inp.prov_args),
             ("prov_max_tokens", &inp.prov_max_tokens),
+            ("custom_style_name", &inp.custom_style_name),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -783,6 +791,7 @@ impl PromptLens {
             ("rule_body", &inp.rule_body),
             ("struct_sections", &inp.struct_sections),
             ("quick_text", &inp.quick_text),
+            ("custom_style_instructions", &inp.custom_style_instructions),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -829,6 +838,7 @@ impl PromptLens {
             show_prompt_preview: false,
             quick_edit: None,
             folder_edit: None,
+            custom_style_edit: None,
             rules_scroll: ScrollHandle::new(),
             quick_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),

@@ -75,8 +75,9 @@ use promptlens_core::rules::{
 };
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError, SyncScope, new_id,
-    normalize_project_key, now_ms, sanitize_project_filters, write_text_atomic,
+    CustomStyle, Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError,
+    SyncScope, custom_style_tag, new_id, normalize_project_key, now_ms, sanitize_project_filters,
+    write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};

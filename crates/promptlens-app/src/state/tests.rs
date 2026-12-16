@@ -3205,6 +3205,7 @@ fn quick_sel_draft_str_round_trips() {
         QuickSel::Style(Style::Bugfix),
         QuickSel::Style(Style::Refactor),
         QuickSel::Style(Style::Review),
+        QuickSel::CustomStyle("pr-review".into()),
         QuickSel::Structure("spec".into()),
     ] {
         assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);

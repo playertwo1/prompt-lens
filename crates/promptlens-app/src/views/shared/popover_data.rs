@@ -66,13 +66,49 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
     list
 }
 
-/// Estilos disponíveis no seletor: oculta `Style::Custom` quando não há `custom_instructions` configuradas.
-pub fn available_styles(s: &AppState) -> Vec<Style> {
-    let has_custom = !s.settings.custom_instructions.trim().is_empty();
-    Style::ALL
+/// Opção exibida no seletor de estilos (`Ctrl+Shift+S`): estilo nativo ou preset personalizado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StyleChoice {
+    BuiltIn(Style),
+    Custom(CustomStyle),
+}
+
+impl StyleChoice {
+    pub fn is_selected(&self, active_style: &str) -> bool {
+        match self {
+            StyleChoice::BuiltIn(st) => active_style == st.as_str(),
+            StyleChoice::Custom(preset) => active_style == custom_style_tag(&preset.id),
+        }
+    }
+
+    pub fn label(&self, ui: &Ui) -> String {
+        match self {
+            StyleChoice::BuiltIn(st) => ui.l.t(style_key(*st)).to_string(),
+            StyleChoice::Custom(preset) => preset.name.clone(),
+        }
+    }
+
+    pub fn color(&self) -> Option<CustomStyleColor> {
+        match self {
+            StyleChoice::BuiltIn(_) => None,
+            StyleChoice::Custom(preset) => Some(preset.color),
+        }
+    }
+}
+
+/// Estilos disponíveis no seletor: os 8 estilos nativos seguidos pelos presets personalizados.
+pub fn available_styles(s: &AppState) -> Vec<StyleChoice> {
+    Style::BUILT_IN
         .iter()
         .copied()
-        .filter(|st| *st != Style::Custom || has_custom)
+        .map(StyleChoice::BuiltIn)
+        .chain(
+            s.settings
+                .custom_styles
+                .iter()
+                .cloned()
+                .map(StyleChoice::Custom),
+        )
         .collect()
 }
 
@@ -81,12 +117,7 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     match pop {
         Pop::Style => available_styles(s)
             .into_iter()
-            .map(|st| {
-                (
-                    ui.l.t(style_key(st)).to_string(),
-                    s.settings.style == st.as_str(),
-                )
-            })
+            .map(|choice| (choice.label(ui), choice.is_selected(&s.settings.style)))
             .collect(),
         Pop::Output => vec![
             (
@@ -195,11 +226,16 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     }
 }
 
-pub(super) fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<Style> {
-    let q = query.to_lowercase();
+pub(super) fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<StyleChoice> {
+    let q = query.trim().to_lowercase();
     available_styles(s)
         .into_iter()
-        .filter(|st| ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q))
+        .filter(|choice| match choice {
+            StyleChoice::BuiltIn(st) => {
+                ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q)
+            }
+            StyleChoice::Custom(preset) => preset.name.to_lowercase().contains(&q),
+        })
         .collect()
 }
 
@@ -434,14 +470,22 @@ pub fn pop_apply_with_shift(
             return;
         }
         Pop::Style => {
-            let style = {
+            let choice = {
                 let s = this.st.read(cx);
                 matching_styles(&items_ui, s, &this.style_query)
-                    .get(index)
-                    .copied()
+                    .into_iter()
+                    .nth(index)
             };
-            if let Some(style) = style {
-                this.st.update(cx, |s, cx| s.set_style(style, cx));
+            if let Some(choice) = choice {
+                match choice {
+                    StyleChoice::BuiltIn(style) => {
+                        this.st.update(cx, |s, cx| s.set_style(style, cx));
+                    }
+                    StyleChoice::Custom(preset) => {
+                        this.st
+                            .update(cx, |s, cx| s.set_custom_style(preset.id, cx));
+                    }
+                }
             }
         }
         Pop::Output => {

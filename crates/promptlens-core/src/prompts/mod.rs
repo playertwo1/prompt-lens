@@ -37,6 +37,17 @@ pub enum Style {
 }
 
 impl Style {
+    pub const BUILT_IN: [Style; 8] = [
+        Style::Balanced,
+        Style::Concise,
+        Style::Detailed,
+        Style::Bugfix,
+        Style::Feature,
+        Style::Refactor,
+        Style::Review,
+        Style::Plan,
+    ];
+
     pub const ALL: [Style; 9] = [
         Style::Balanced,
         Style::Concise,
@@ -332,6 +343,9 @@ mod tests {
         assert!(Style::Concise.rule().contains("at most four lines"));
         assert_eq!(Style::Detailed.label(), "Detailed spec");
         assert_eq!(Style::Plan.label(), "Plan first");
+        assert_eq!(Style::BUILT_IN.len(), 8);
+        assert!(!Style::BUILT_IN.contains(&Style::Custom));
+        assert_eq!(Style::parse("custom:preset-1"), None);
     }
 
     #[test]
