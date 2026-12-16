@@ -31,7 +31,7 @@ use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
-use crate::views::improve::comparison::{self, DiffResult};
+use crate::views::improve::comparison::{self, AbDiffMode, DiffResult};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
@@ -81,7 +81,7 @@ struct StreamListSync {
 }
 
 type MarkdownCache = RefCell<IncrementalMarkdown>;
-type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
+type DiffCache = RefCell<VecDeque<(String, String, Rc<DiffResult>)>>;
 
 pub struct PromptLens {
     pub st: Entity<AppState>,
@@ -94,7 +94,7 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub inline_triggers: InlineTriggerState,
     pub comparing: bool,
-    pub ab_show_diff: bool,
+    pub ab_diff_mode: AbDiffMode,
     pub history_diff: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,
@@ -253,14 +253,21 @@ impl PromptLens {
     }
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
-        if let Some((cached_base, cached_text, diff)) = self.diff_cache.borrow().as_ref()
-            && cached_base == base
-            && cached_text == text
         {
-            return diff.clone();
+            let cache = self.diff_cache.borrow();
+            if let Some((_, _, diff)) = cache
+                .iter()
+                .find(|(cached_base, cached_text, _)| cached_base == base && cached_text == text)
+            {
+                return diff.clone();
+            }
         }
         let diff = Rc::new(comparison::changes(base, text));
-        *self.diff_cache.borrow_mut() = Some((base.to_string(), text.to_string(), diff.clone()));
+        let mut cache = self.diff_cache.borrow_mut();
+        if cache.len() >= 4 {
+            cache.pop_front();
+        }
+        cache.push_back((base.to_string(), text.to_string(), diff.clone()));
         diff
     }
 

@@ -21,7 +21,7 @@ mod rules;
 mod sync;
 mod types;
 
-pub use ab_compare::{AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
+pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
@@ -38,8 +38,8 @@ use crate::cache::{
     sync_cached_snapshot, sync_cached_stamps, track_history_clear_flush,
 };
 use crate::engine::{
-    AbRunJob, DroppedAttachment, DroppedAttachmentReason, RedactionGroup, RedactionSource, RunJob,
-    RunOutcome, prepare_ab_job, run_ab_slot, run_job, test_connection,
+    AbRunJob, AbSlotSpec, DroppedAttachment, DroppedAttachmentReason, RedactionGroup,
+    RedactionSource, RunJob, RunOutcome, prepare_ab_job, run_ab_slot, run_job, test_connection,
 };
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -364,9 +364,14 @@ pub struct AppState {
     pub paste_manual_retry_only: bool,
     /// Perfil escolhido inline no seletor de modelos (`Pop::Model`) para a próxima execução.
     pub active_profile_override: Option<String>,
-    /// Modelos selecionados para comparação A/B inline no Workbench.
+    /// Eixo e seleções da comparação A/B inline no Workbench (Modelos, Estilo ou Estrutura).
+    pub ab_mode: AbCompareMode,
     pub ab_model_a: Option<String>,
     pub ab_model_b: Option<String>,
+    pub ab_style_a: Option<Style>,
+    pub ab_style_b: Option<Style>,
+    pub ab_struct_a: Option<String>,
+    pub ab_struct_b: Option<String>,
     /// Estado da comparação A/B ativa (dois slots paralelos com cancelamento independente).
     pub ab_compare: Option<AbCompareState>,
     /// Entradas do histórico SQLite com o mesmo prompt original para o seletor de base de comparação.
@@ -635,8 +640,13 @@ impl AppState {
             paste_recovery: None,
             paste_manual_retry_only: false,
             active_profile_override: None,
+            ab_mode: AbCompareMode::Models,
             ab_model_a: None,
             ab_model_b: None,
+            ab_style_a: None,
+            ab_style_b: None,
+            ab_struct_a: None,
+            ab_struct_b: None,
             ab_compare: None,
             compare_history_matches: Vec::new(),
             compare_history_for: None,

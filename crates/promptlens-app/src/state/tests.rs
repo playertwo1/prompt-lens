@@ -3496,6 +3496,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
     let token_b = CancellationToken::new();
     let mut ab = AbCompareState {
         generation: 1,
+        mode: AbCompareMode::Models,
         original_prompt: "Original".into(),
         sent_prompt: "Original".into(),
         gather_cancel: CancellationToken::new(),
@@ -3503,6 +3504,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
             slot: AbSlotId::A,
             profile_id: "a".into(),
             label: "Model A".into(),
+            variant_label: "Balanced".into(),
             phase: AbSlotPhase::Gathering,
             cancel: token_a.clone(),
         },
@@ -3510,6 +3512,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
             slot: AbSlotId::B,
             profile_id: "b".into(),
             label: "Model B".into(),
+            variant_label: "Balanced".into(),
             phase: AbSlotPhase::Gathering,
             cancel: token_b.clone(),
         },
@@ -3526,6 +3529,58 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
     assert!(!token_b.is_cancelled());
     assert!(ab.slot(AbSlotId::B).phase.busy());
     assert!(ab.is_busy());
+}
+
+#[test]
+fn can_start_ab_compare_supports_single_profile_in_style_and_structure_modes() {
+    let mut state = AppState::new();
+    let mut profile = Profile::from_preset("single-model", "openai");
+    profile.label = "Claude Sonnet".into();
+    state.profiles = vec![profile];
+
+    // Models mode still requires 2 profiles.
+    state.ab_mode = AbCompareMode::Models;
+    assert!(!state.can_start_ab_compare());
+
+    // Style mode works with 1 profile and picks two distinct default styles.
+    state.ab_mode = AbCompareMode::Style;
+    assert!(state.can_start_ab_compare());
+    let (style_a, style_b) = state.effective_ab_styles();
+    assert!(style_a.is_some());
+    assert!(style_b.is_some());
+    assert_ne!(style_a, style_b);
+
+    // Structure mode works with 1 profile and picks two distinct default structures.
+    state.ab_mode = AbCompareMode::Structure;
+    assert!(state.can_start_ab_compare());
+    let (struct_a, struct_b) = state.effective_ab_structures();
+    assert!(struct_a.is_some());
+    assert!(struct_b.is_some());
+    assert_ne!(
+        struct_a.as_ref().map(|s| s.id.as_str()),
+        struct_b.as_ref().map(|s| s.id.as_str())
+    );
+
+    // With zero profiles, even variant modes cannot start.
+    state.profiles.clear();
+    assert!(!state.can_start_ab_compare());
+    state.ab_mode = AbCompareMode::Style;
+    assert!(!state.can_start_ab_compare());
+}
+
+#[test]
+fn history_style_for_quick_preserves_slot_style_or_structure() {
+    let mut state = AppState::new();
+    state.settings.style = "balanced".into();
+    assert_eq!(state.history_style_for_quick(&QuickSel::Auto), "balanced");
+    assert_eq!(
+        state.history_style_for_quick(&QuickSel::Style(Style::Bugfix)),
+        "bugfix"
+    );
+    assert_eq!(
+        state.history_style_for_quick(&QuickSel::Structure("spec".into())),
+        "structure:spec"
+    );
 }
 
 #[test]

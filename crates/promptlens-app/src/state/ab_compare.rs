@@ -9,6 +9,15 @@ pub enum CompareBase {
     History(i64),
 }
 
+/// Eixo de variação na comparação A/B inline (dois modelos, dois estilos ou duas estruturas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AbCompareMode {
+    #[default]
+    Models,
+    Style,
+    Structure,
+}
+
 /// Identificador de slot na comparação A/B inline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbSlotId {
@@ -16,7 +25,7 @@ pub enum AbSlotId {
     B,
 }
 
-/// Fase individual de cada modelo em uma comparação A/B paralela.
+/// Fase individual de cada variante em uma comparação A/B paralela.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AbSlotPhase {
     Gathering,
@@ -32,12 +41,13 @@ impl AbSlotPhase {
     }
 }
 
-/// Estado de um dos dois modelos (A ou B) em execução paralela.
+/// Estado de um dos dois slots (A ou B) em execução paralela.
 #[derive(Debug, Clone)]
 pub struct AbSlot {
     pub slot: AbSlotId,
     pub profile_id: String,
     pub label: String,
+    pub variant_label: String,
     pub phase: AbSlotPhase,
     pub cancel: CancellationToken,
 }
@@ -46,6 +56,7 @@ pub struct AbSlot {
 #[derive(Debug, Clone)]
 pub struct AbCompareState {
     pub generation: u64,
+    pub mode: AbCompareMode,
     pub original_prompt: String,
     pub sent_prompt: String,
     pub slot_a: AbSlot,
@@ -111,11 +122,93 @@ impl AppState {
             .map(|p| p.label.split(" (").next().unwrap_or(&p.label).to_string())
     }
 
+    /// Atualiza o eixo de comparação A/B (`Models`, `Style`, `Structure`).
+    pub fn set_ab_mode(&mut self, mode: AbCompareMode, cx: &mut Context<Self>) {
+        if self.ab_mode != mode {
+            self.ab_mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// Resolve o modelo único efetivo para comparações por Estilo ou Estrutura.
+    pub fn effective_ab_single_model(&self) -> Option<String> {
+        self.active_profile_id()
+            .filter(|target| self.profiles.iter().any(|p| p.id == *target))
+            .map(str::to_string)
+            .or_else(|| self.effective_ab_models().0)
+    }
+
+    /// Estilos elegíveis para comparação A/B (oculta `Style::Custom` sem instruções personalizadas).
+    pub fn ab_available_styles(&self) -> Vec<Style> {
+        let has_custom = !self.settings.custom_instructions.trim().is_empty();
+        Style::ALL
+            .iter()
+            .copied()
+            .filter(|st| *st != Style::Custom || has_custom)
+            .collect()
+    }
+
+    /// Resolve o par efetivo `(Estilo A, Estilo B)` para comparação A/B por estilo.
+    pub fn effective_ab_styles(&self) -> (Option<Style>, Option<Style>) {
+        let styles = self.ab_available_styles();
+        let valid = |s: Option<Style>| s.filter(|target| styles.contains(target));
+        let style_a = valid(self.ab_style_a)
+            .or_else(|| valid(Style::parse(&self.settings.style)))
+            .or_else(|| styles.first().copied());
+        let style_b = valid(self.ab_style_b)
+            .or_else(|| styles.iter().copied().find(|st| Some(*st) != style_a))
+            .or(style_a);
+        (style_a, style_b)
+    }
+
+    /// Resolve o par efetivo `(Estrutura A, Estrutura B)` para comparação A/B por estrutura.
+    pub fn effective_ab_structures(&self) -> (Option<Structure>, Option<Structure>) {
+        let all = self.all_structures();
+        let find = |id: &Option<String>| {
+            id.as_deref()
+                .and_then(|target| all.iter().find(|s| s.id == target).cloned())
+        };
+        let struct_a = find(&self.ab_struct_a)
+            .or_else(|| find(&self.settings.structure_id))
+            .or_else(|| all.first().cloned());
+        let struct_b = find(&self.ab_struct_b)
+            .or_else(|| {
+                all.iter()
+                    .find(|s| Some(s.id.as_str()) != struct_a.as_ref().map(|a| a.id.as_str()))
+                    .cloned()
+            })
+            .or_else(|| struct_a.clone());
+        (struct_a, struct_b)
+    }
+
     /// Atualiza o modelo escolhido para o slot A ou B.
     pub fn set_ab_model(&mut self, slot: AbSlotId, profile_id: String, cx: &mut Context<Self>) {
         match slot {
             AbSlotId::A => self.ab_model_a = Some(profile_id),
             AbSlotId::B => self.ab_model_b = Some(profile_id),
+        }
+        cx.notify();
+    }
+
+    /// Atualiza o estilo escolhido para o slot A ou B.
+    pub fn set_ab_style(&mut self, slot: AbSlotId, style: Style, cx: &mut Context<Self>) {
+        match slot {
+            AbSlotId::A => self.ab_style_a = Some(style),
+            AbSlotId::B => self.ab_style_b = Some(style),
+        }
+        cx.notify();
+    }
+
+    /// Atualiza a estrutura escolhida para o slot A ou B.
+    pub fn set_ab_structure(
+        &mut self,
+        slot: AbSlotId,
+        structure_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        match slot {
+            AbSlotId::A => self.ab_struct_a = Some(structure_id),
+            AbSlotId::B => self.ab_struct_b = Some(structure_id),
         }
         cx.notify();
     }
@@ -127,17 +220,29 @@ impl AppState {
             .is_some_and(AbCompareState::is_busy)
     }
 
-    /// `true` quando dois modelos configurados estão prontos para disparar uma comparação A/B.
+    /// `true` quando os pré-requisitos do eixo ativo (`Models`, `Style` ou `Structure`) estão prontos.
     pub fn can_start_ab_compare(&self) -> bool {
         if self.phase.busy() || self.ab_compare_busy() {
             return false;
         }
-        let (a, b) = self.effective_ab_models();
-        a.is_some() && b.is_some()
+        match self.ab_mode {
+            AbCompareMode::Models => {
+                let (a, b) = self.effective_ab_models();
+                a.is_some() && b.is_some()
+            }
+            AbCompareMode::Style => {
+                let (a, b) = self.effective_ab_styles();
+                self.effective_ab_single_model().is_some() && a.is_some() && b.is_some()
+            }
+            AbCompareMode::Structure => {
+                let (a, b) = self.effective_ab_structures();
+                self.effective_ab_single_model().is_some() && a.is_some() && b.is_some()
+            }
+        }
     }
 
     /// Inicia comparação A/B paralela: coleta contexto e mascara segredos uma única vez,
-    /// depois dispara Modelo A e Modelo B em paralelo no runtime Tokio compartilhado.
+    /// depois dispara Slot A e Slot B em paralelo no runtime Tokio compartilhado.
     pub fn start_ab_compare(&mut self, prompt: String, cx: &mut Context<Self>) {
         if self.phase.busy() || self.ab_compare_busy() {
             return;
@@ -152,10 +257,106 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         };
-        let (Some(model_a), Some(model_b)) = self.effective_ab_models() else {
-            let text = tx(self.lang, "improve.ab_need_two_models").to_string();
-            self.notify_user(text, cx);
-            return;
+
+        let mode = self.ab_mode;
+        let base_style = Style::parse(&self.settings.style).unwrap_or(Style::Balanced);
+        let (
+            model_a,
+            model_b,
+            style_a,
+            style_b,
+            structure_a,
+            structure_b,
+            quick_a,
+            quick_b,
+            variant_label_a,
+            variant_label_b,
+        ) = match mode {
+            AbCompareMode::Models => {
+                let (Some(model_a), Some(model_b)) = self.effective_ab_models() else {
+                    let text = tx(self.lang, "improve.ab_need_two_models").to_string();
+                    self.notify_user(text, cx);
+                    return;
+                };
+                let quick = self.quick.clone();
+                let structure = match &quick {
+                    QuickSel::Structure(id) => find_structure(id, &self.structures),
+                    _ => None,
+                };
+                let style = match &quick {
+                    QuickSel::Style(s) => *s,
+                    _ => base_style,
+                };
+                let variant_label = if let Some(st) = &structure {
+                    crate::views::shared::structure_label(self.lang, &st.id, &st.label)
+                } else {
+                    tx(self.lang, crate::views::shared::style_key(style)).to_string()
+                };
+                (
+                    model_a,
+                    model_b,
+                    style,
+                    style,
+                    structure.clone(),
+                    structure,
+                    quick.clone(),
+                    quick,
+                    variant_label.clone(),
+                    variant_label,
+                )
+            }
+            AbCompareMode::Style => {
+                let Some(model) = self.effective_ab_single_model() else {
+                    let text = tx(self.lang, "improve.ab_need_one_model").to_string();
+                    self.notify_user(text, cx);
+                    return;
+                };
+                let (Some(style_a), Some(style_b)) = self.effective_ab_styles() else {
+                    return;
+                };
+                let label_a = tx(self.lang, crate::views::shared::style_key(style_a)).to_string();
+                let label_b = tx(self.lang, crate::views::shared::style_key(style_b)).to_string();
+                (
+                    model.clone(),
+                    model,
+                    style_a,
+                    style_b,
+                    None,
+                    None,
+                    QuickSel::Style(style_a),
+                    QuickSel::Style(style_b),
+                    label_a,
+                    label_b,
+                )
+            }
+            AbCompareMode::Structure => {
+                let Some(model) = self.effective_ab_single_model() else {
+                    let text = tx(self.lang, "improve.ab_need_one_model").to_string();
+                    self.notify_user(text, cx);
+                    return;
+                };
+                let (Some(struct_a), Some(struct_b)) = self.effective_ab_structures() else {
+                    return;
+                };
+                let label_a =
+                    crate::views::shared::structure_label(self.lang, &struct_a.id, &struct_a.label);
+                let label_b =
+                    crate::views::shared::structure_label(self.lang, &struct_b.id, &struct_b.label);
+                let quick_a = QuickSel::Structure(struct_a.id.clone());
+                let quick_b = QuickSel::Structure(struct_b.id.clone());
+                (
+                    model.clone(),
+                    model,
+                    base_style,
+                    base_style,
+                    Some(struct_a),
+                    Some(struct_b),
+                    quick_a,
+                    quick_b,
+                    label_a,
+                    label_b,
+                )
+            }
         };
 
         let label_a = self
@@ -177,12 +378,14 @@ impl AppState {
 
         self.ab_compare = Some(AbCompareState {
             generation,
+            mode,
             original_prompt: prompt.clone(),
             sent_prompt: prompt.clone(),
             slot_a: AbSlot {
                 slot: AbSlotId::A,
                 profile_id: model_a.clone(),
                 label: label_a,
+                variant_label: variant_label_a,
                 phase: AbSlotPhase::Gathering,
                 cancel: cancel_a.clone(),
             },
@@ -190,6 +393,7 @@ impl AppState {
                 slot: AbSlotId::B,
                 profile_id: model_b.clone(),
                 label: label_b,
+                variant_label: variant_label_b,
                 phase: AbSlotPhase::Gathering,
                 cancel: cancel_b.clone(),
             },
@@ -205,15 +409,6 @@ impl AppState {
         let request = self.context_request(&prompt);
         let preview = self.cached_preview_for(&prompt, request.root.as_deref(), false);
         let excluded = self.excluded.clone();
-        let quick = self.quick.clone();
-        let structure = match &quick {
-            QuickSel::Structure(id) => find_structure(id, &self.structures),
-            _ => None,
-        };
-        let style = match &quick {
-            QuickSel::Style(s) => *s,
-            _ => Style::parse(&self.settings.style).unwrap_or(Style::Balanced),
-        };
         let project_key = self.project_key();
         let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -255,11 +450,17 @@ impl AppState {
 
             filter_preview(&mut block, &excluded);
 
+            let structure_mentions_clipboard = |s: &Structure| {
+                mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
+            };
             let wants_clipboard = mentions_clipboard(&prompt)
                 || rules.iter().any(|r| mentions_clipboard(r))
-                || structure.as_ref().is_some_and(|s| {
-                    mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
-                });
+                || structure_a
+                    .as_ref()
+                    .is_some_and(structure_mentions_clipboard)
+                || structure_b
+                    .as_ref()
+                    .is_some_and(structure_mentions_clipboard);
             let clipboard = if wants_clipboard {
                 this.update(cx, |_, cx| {
                     cx.read_from_clipboard().and_then(|item| item.text())
@@ -303,13 +504,22 @@ impl AppState {
             }
 
             let rules = expand_all(&rules, &vars);
-            let structure = structure.map(|s| expand_structure(&s, &vars));
+            let structure_a = structure_a.map(|s| expand_structure(&s, &vars));
+            let structure_b = structure_b.map(|s| expand_structure(&s, &vars));
             let ab_job = AbRunJob {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
                 context: block.clone(),
-                style,
-                structure,
+                slot_a: AbSlotSpec {
+                    profile_id: model_a,
+                    style: style_a,
+                    structure: structure_a,
+                },
+                slot_b: AbSlotSpec {
+                    profile_id: model_b,
+                    style: style_b,
+                    structure: structure_b,
+                },
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
                 custom_instructions: settings.custom_instructions.clone(),
@@ -318,8 +528,6 @@ impl AppState {
                 mask_secrets: prefs.mask_secrets,
                 profiles,
                 clis,
-                model_a: model_a.clone(),
-                model_b: model_b.clone(),
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
@@ -412,9 +620,9 @@ impl AppState {
                 return;
             }
 
-            for (slot_id, use_slot_b, slot_cancel) in [
-                (AbSlotId::A, false, cancel_a),
-                (AbSlotId::B, true, cancel_b),
+            for (slot_id, use_slot_b, slot_cancel, quick_for_slot) in [
+                (AbSlotId::A, false, cancel_a, quick_a),
+                (AbSlotId::B, true, cancel_b, quick_b),
             ] {
                 let (stream_tx, stream_rx) = stream_channel();
                 let handle = runtime.spawn(run_ab_slot(
@@ -468,7 +676,6 @@ impl AppState {
                 let finish_this = this.clone();
                 let block_for_slot = block.clone();
                 let original_for_slot = prompt.clone();
-                let quick_for_slot = quick.clone();
                 cx.spawn(async move |cx| {
                     let outcome = handle.await;
                     let _ = finish_this.update(cx, |state, cx| match outcome {
@@ -658,7 +865,8 @@ impl AppState {
             attempts: Vec::new(),
             ms: enhanced.ms,
         };
-        self.save_history_entry(&out, &sent_prompt, cx);
+        let style = self.history_style_for_quick(&enhanced.quick);
+        self.save_history_entry_with_style(&out, &sent_prompt, style, cx);
         cx.notify();
         true
     }
