@@ -570,8 +570,9 @@ pub async fn resolve_executable_async(kind: CliKind, command: String) -> Option<
         .flatten()
 }
 
-/// Tempo limite rígido do teste de autenticação de CLI (10 segundos).
-pub const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Tempo limite do teste de autenticação de CLI (45 segundos, suficiente para CLIs com modelos
+/// mais lentos na inicialização como Carbon/Opus/Astra responderem ao ping).
+pub const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Executa uma verificação headless mínima para confirmar que a CLI está autenticada.
 /// Falhas de login são classificadas por [`classify_failure`] como `error.cli_sign_in`.
