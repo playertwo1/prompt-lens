@@ -54,7 +54,10 @@ use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
     CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, Request,
 };
-use promptlens_core::eval_structure::{StructureEvalReport, compare_structures};
+use promptlens_core::eval_structure::{
+    EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
+    merge_eval_cases, reference_eval_cases,
+};
 use promptlens_core::fallback::{
     Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
 };
@@ -378,6 +381,8 @@ pub struct AppState {
     /// Estruturas selecionadas para avaliação offline em Regras & Estruturas -> Estruturas.
     pub eval_struct_a: Option<String>,
     pub eval_struct_b: Option<String>,
+    pub eval_cases: Vec<EvalCase>,
+    eval_cases_gen: u64,
     pub eval_report: Option<(StructureEvalReport, StructureEvalReport)>,
 }
 
@@ -529,6 +534,7 @@ struct RevalidationGens {
     project_filters: u64,
     profiles: u64,
     synced: u64,
+    eval_cases: u64,
 }
 
 impl EventEmitter<StateEvent> for AppState {}
@@ -644,6 +650,8 @@ impl AppState {
             compare_base: CompareBase::Original,
             eval_struct_a: None,
             eval_struct_b: None,
+            eval_cases: default_eval_cases(),
+            eval_cases_gen: 0,
             eval_report: None,
         }
     }

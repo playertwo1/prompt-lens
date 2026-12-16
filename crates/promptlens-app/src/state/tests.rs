@@ -3535,15 +3535,38 @@ fn effective_eval_structures_picks_two_built_ins_and_evaluates_offline() {
     let a = a.expect("expected first built-in structure");
     let b = b.expect("expected second built-in structure");
     assert_ne!(a.id, b.id);
-    let (rep_a, rep_b) = promptlens_core::eval_structure::compare_structures(&a, &b);
-    assert_eq!(
-        rep_a.cases.len(),
-        promptlens_core::eval_structure::SYNTHETIC_CASES.len()
-    );
-    assert_eq!(
-        rep_b.cases.len(),
-        promptlens_core::eval_structure::SYNTHETIC_CASES.len()
-    );
+    let ctx = state.build_eval_context();
+    let (rep_a, rep_b) =
+        promptlens_core::eval_structure::compare_structures(&a, &b, &state.eval_cases, &ctx);
+    assert_eq!(rep_a.cases.len(), state.eval_cases.len());
+    assert_eq!(rep_b.cases.len(), state.eval_cases.len());
     assert!(rep_a.passed());
     assert!(rep_b.passed());
+}
+
+#[test]
+fn build_eval_context_reflects_active_rules_agent_and_custom_instructions() {
+    let mut state = AppState::new();
+    state.settings.agent = Some("claude".to_string());
+    state.settings.custom_instructions = "Sempre inclua plano de rollback".to_string();
+    state.settings.output_language = "pt".to_string();
+    state.rules = vec![
+        promptlens_core::rules::Rule {
+            id: "r1".into(),
+            text: "Nunca usar unsafe em Rust".into(),
+            enabled: true,
+            scope: String::new(),
+        },
+        promptlens_core::rules::Rule {
+            id: "r2".into(),
+            text: "Regra desativada".into(),
+            enabled: false,
+            scope: String::new(),
+        },
+    ];
+    let ctx = state.build_eval_context();
+    assert_eq!(ctx.rules, vec!["Nunca usar unsafe em Rust".to_string()]);
+    assert_eq!(ctx.agent.as_deref(), Some("claude"));
+    assert_eq!(ctx.custom_instructions, "Sempre inclua plano de rollback");
+    assert_eq!(ctx.output_language, "pt");
 }

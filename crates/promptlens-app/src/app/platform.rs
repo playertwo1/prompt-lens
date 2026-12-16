@@ -53,6 +53,17 @@ impl StructEdit {
     }
 }
 
+/// Estado do editor inline de caso de teste na avaliação de estruturas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalCaseEdit {
+    pub id: Option<String>,
+    pub name: String,
+    pub enabled: bool,
+    pub request_error: Option<&'static str>,
+    pub regex_error: Option<String>,
+    pub max_chars_error: Option<&'static str>,
+}
+
 /// Estado do autocomplete inline de gatilhos no composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InlineTriggerState {
@@ -155,6 +166,12 @@ pub struct Inputs {
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
     pub struct_sections: Entity<TextareaState>,
+    pub eval_case_request: Entity<InputState>,
+    pub eval_case_must_keep: Entity<InputState>,
+    pub eval_case_forbidden: Entity<InputState>,
+    pub eval_case_lead_cmd: Entity<InputState>,
+    pub eval_case_language: Entity<InputState>,
+    pub eval_case_max_chars: Entity<InputState>,
     pub quick_title: Entity<InputState>,
     pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,

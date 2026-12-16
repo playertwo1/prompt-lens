@@ -110,6 +110,7 @@ pub struct PromptLens {
     pub inspect_dropped: bool,
     pub rule_edit: Option<RuleEdit>,
     pub struct_edit: Option<StructEdit>,
+    pub eval_case_edit: Option<EvalCaseEdit>,
     pub show_prompt_preview: bool,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
@@ -296,6 +297,24 @@ impl PromptLens {
         });
         self.inp.struct_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.struct_name"), window, cx)
+        });
+        self.inp.eval_case_request.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_request_ph"), window, cx)
+        });
+        self.inp.eval_case_must_keep.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_terms_ph"), window, cx)
+        });
+        self.inp.eval_case_forbidden.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_regex_ph"), window, cx)
+        });
+        self.inp.eval_case_lead_cmd.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_cmd_ph"), window, cx)
+        });
+        self.inp.eval_case_language.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_lang_ph"), window, cx)
+        });
+        self.inp.eval_case_max_chars.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_max_ph"), window, cx)
         });
         self.inp.quick_title.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
