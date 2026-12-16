@@ -28,7 +28,10 @@ use gpui_component::Root;
 use promptlens_platform::{
     selection::SELECTION_CAPTURE_OPEN_BUDGET,
     traits::HotkeySpec,
-    windows::{DesktopEvent, WindowsHotkey, WindowsPasteBack, WindowsTray, active_monitor},
+    windows::{
+        DesktopEvent, SingleInstance, SingleInstanceStatus, WindowsHotkey, WindowsPasteBack,
+        WindowsTray, active_monitor,
+    },
 };
 use state::Mode;
 use std::rc::Rc;
@@ -282,8 +285,18 @@ async fn present_desktop_window(
     }
 }
 
-async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
+async fn desktop(
+    cx: &mut AsyncApp,
+    tray_only: bool,
+    mut single_instance: Option<SingleInstance>,
+) -> Result<(), String> {
     let (send, events) = async_channel::unbounded::<LoopEvent>();
+    if let Some(instance) = single_instance.as_mut() {
+        let send = send.clone();
+        instance.on_activate(move |event| {
+            let _ = send.try_send(LoopEvent::Desktop(event));
+        });
+    }
     let (initial_prefs, lang) = cx
         .background_executor()
         .spawn(async move {
@@ -525,6 +538,7 @@ async fn desktop(cx: &mut AsyncApp, tray_only: bool) -> Result<(), String> {
     drop(rebind_task);
     drop(hotkey);
     drop(tray);
+    drop(single_instance);
     Ok(())
 }
 
@@ -637,6 +651,19 @@ fn main() -> std::process::ExitCode {
         }
     }
 
+    let single_instance = if !benchmark {
+        match SingleInstance::acquire(!tray_only) {
+            Ok(SingleInstanceStatus::Primary(guard)) => Some(guard),
+            Ok(SingleInstanceStatus::AlreadyRunning) => return std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("PromptLens: single-instance lock failed: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let run_failed = failed.clone();
     gpui_platform::application()
@@ -646,7 +673,7 @@ fn main() -> std::process::ExitCode {
                 let result = if benchmark {
                     bench_open(cx, bench_capture).await
                 } else {
-                    desktop(cx, tray_only).await
+                    desktop(cx, tray_only, single_instance).await
                 };
                 if let Err(error) = result {
                     eprintln!("PromptLens: {error}");

@@ -264,7 +264,10 @@ pub fn cli_args(
             Ok(a)
         }
         CliKind::AgyCli => {
-            let mut a: Vec<String> = ["-p", "--output-format", "text", "--disable-slash-commands"]
+            // `agy` lê o prompt de stdin em modo print quando stdin é pipe; `-p` exige argumento
+            // inline (`-p="prompt"`), então passá-lo antes de `--output-format` faz a flag engolir
+            // `--output-format` como se fosse o prompt.
+            let mut a: Vec<String> = ["--output-format", "text", "--disable-slash-commands"]
                 .iter()
                 .map(|v| s(v))
                 .collect();
@@ -611,9 +614,22 @@ pub struct CliRunConfig {
 }
 
 static SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)log ?in|auth|sign in|credential|unauthori[sz]ed|401").unwrap()
+    Regex::new(r"(?i)log ?in|auth|sign in|credential|unauthori[sz]ed|\b401\b").unwrap()
 });
-static LIMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)limit|quota|429|rate").unwrap());
+static EXPLICIT_SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)authentication required|waiting for authentication|please (log ?in|sign in)|not logged in|unauthori[sz]ed|\b401\b").unwrap()
+});
+static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)limit|quota|\b429\b|rate|too many requests|out of credits|exhausted|try again later",
+    )
+    .unwrap()
+});
+static TIMEOUT_ERR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)timed? ?out|timeout|deadline exceeded|\b408\b").unwrap());
+static SERVER_OR_NET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(500|502|503|504|529)\b|overloaded|internal server error|bad gateway|service unavailable|gateway timeout|server error|temporarily unavailable|connection (reset|refused|closed|aborted)|network error|econnreset|econnrefused|etimedout|enotfound|broken pipe").unwrap()
+});
 
 /// Classifica a saída de um CLI que terminou com código diferente de zero.
 pub fn classify_failure(stdout: &str, stderr: &str) -> LlmError {
@@ -625,10 +641,19 @@ pub fn classify_failure(stdout: &str, stderr: &str) -> LlmError {
     let lines: Vec<&str> = source.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(3)..].join("\n");
     let detail: String = tail.chars().take(300).collect();
-    if SIGN_IN.is_match(&detail) {
+    let full = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+        (true, _) => stderr.to_string(),
+        (_, true) => stdout.to_string(),
+        (false, false) => format!("{stderr}\n{stdout}"),
+    };
+    if SIGN_IN.is_match(&detail) || EXPLICIT_SIGN_IN.is_match(&full) {
         LlmError::new(ErrorCode::ActionFailed, "error.cli_sign_in").with_detail(detail)
-    } else if LIMIT.is_match(&detail) {
+    } else if LIMIT.is_match(&detail) || LIMIT.is_match(&full) {
         LlmError::new(ErrorCode::RateLimited, "error.cli_failed").with_detail(detail)
+    } else if TIMEOUT_ERR.is_match(&detail) || TIMEOUT_ERR.is_match(&full) {
+        LlmError::new(ErrorCode::Timeout, "error.cli_failed").with_detail(detail)
+    } else if SERVER_OR_NET.is_match(&detail) || SERVER_OR_NET.is_match(&full) {
+        LlmError::new(ErrorCode::Unavailable, "error.cli_failed").with_detail(detail)
     } else {
         LlmError::new(ErrorCode::ActionFailed, "error.cli_failed").with_detail(detail)
     }
@@ -934,6 +959,48 @@ async fn kill_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
     }
 }
 
+static INTERACTIVE_AUTH_PROMPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)authentication required|waiting for authentication").unwrap()
+});
+
+struct AuthPromptWatch {
+    notify: tokio::sync::Notify,
+    detail: std::sync::Mutex<Option<String>>,
+}
+
+impl AuthPromptWatch {
+    fn new() -> Self {
+        Self {
+            notify: tokio::sync::Notify::new(),
+            detail: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn inspect(&self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        if INTERACTIVE_AUTH_PROMPT.is_match(&text) {
+            let mut slot = self.detail.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                let first_line = text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("Authentication required")
+                    .trim();
+                *slot = Some(first_line.chars().take(300).collect());
+                self.notify.notify_one();
+            }
+        }
+    }
+
+    fn take_detail(&self) -> String {
+        self.detail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| "Authentication required".to_string())
+    }
+}
+
 async fn read_all<R: tokio::io::AsyncRead + Unpin>(r: R, max_bytes: usize) -> (Vec<u8>, bool) {
     let mut buf = Vec::new();
     let _ = r.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
@@ -944,10 +1011,43 @@ async fn read_all<R: tokio::io::AsyncRead + Unpin>(r: R, max_bytes: usize) -> (V
     (buf, truncated)
 }
 
+async fn read_stderr_watching<R: tokio::io::AsyncRead + Unpin>(
+    mut r: R,
+    max_bytes: usize,
+    auth_watch: Option<&AuthPromptWatch>,
+) -> (Vec<u8>, bool) {
+    let Some(watch) = auth_watch else {
+        return read_all(r, max_bytes).await;
+    };
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 4096];
+    loop {
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                if take > 0 {
+                    let slice = &chunk[..take];
+                    out.extend_from_slice(slice);
+                    watch.inspect(&out);
+                }
+                if n > remaining {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+    }
+    (out, truncated)
+}
+
 async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
     mut r: R,
     stream: Option<&StreamSender>,
     max_bytes: usize,
+    auth_watch: Option<&AuthPromptWatch>,
 ) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut truncated = false;
@@ -963,6 +1063,9 @@ async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
                 if take > 0 {
                     let slice = &chunk[..take];
                     out.extend_from_slice(slice);
+                    if let Some(watch) = auth_watch {
+                        watch.inspect(&out);
+                    }
                     if let Some(tx) = stream {
                         let decoded = decoder.push(slice);
                         if !decoded.is_empty() {
@@ -1086,6 +1189,8 @@ pub async fn run_cli_streaming(
     let stderr = child.stderr.take().expect("stderr piped");
     let payload = stdin_payload(system, user);
 
+    let auth_watch = (cfg.kind == CliKind::AgyCli).then(AuthPromptWatch::new);
+
     enum RunStop {
         Finished {
             status: std::io::Result<std::process::ExitStatus>,
@@ -1095,9 +1200,11 @@ pub async fn run_cli_streaming(
         },
         Cancelled,
         TimedOut,
+        AuthPrompt,
     }
 
     let stop = {
+        let auth_ref = auth_watch.as_ref();
         let work = async {
             let write = async move {
                 if let Some(mut s) = stdin {
@@ -1107,8 +1214,8 @@ pub async fn run_cli_streaming(
             };
             let (_, (out, out_truncated), (err, _err_truncated)) = tokio::join!(
                 write,
-                read_stdout_streaming(stdout, stream, MAX_CLI_STDOUT_BYTES),
-                read_all(stderr, MAX_CLI_STDERR_BYTES)
+                read_stdout_streaming(stdout, stream, MAX_CLI_STDOUT_BYTES, auth_ref),
+                read_stderr_watching(stderr, MAX_CLI_STDERR_BYTES, auth_ref)
             );
             let status = child.wait().await;
             RunStop::Finished {
@@ -1118,8 +1225,15 @@ pub async fn run_cli_streaming(
                 err,
             }
         };
+        let auth_wait = async {
+            match auth_ref {
+                Some(w) => w.notify.notified().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             r = work => r,
+            () = auth_wait => RunStop::AuthPrompt,
             () = cancel.cancelled() => RunStop::Cancelled,
             () = tokio::time::sleep(cfg.timeout) => RunStop::TimedOut,
         }
@@ -1146,6 +1260,18 @@ pub async fn run_cli_streaming(
             tree_guard.disarm();
             tree_guard.cleanup_scratch().await;
             return Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout"));
+        }
+        RunStop::AuthPrompt => {
+            let detail = auth_watch
+                .as_ref()
+                .map(AuthPromptWatch::take_detail)
+                .unwrap_or_else(|| "Authentication required".to_string());
+            kill_tree(pid, &mut child).await;
+            tree_guard.disarm();
+            tree_guard.cleanup_scratch().await;
+            return Err(
+                LlmError::new(ErrorCode::ActionFailed, "error.cli_sign_in").with_detail(detail)
+            );
         }
     };
     let stdout = String::from_utf8_lossy(&out).to_string();
@@ -1249,12 +1375,11 @@ mod tests {
         );
         assert_eq!(
             cli_args(CliKind::AgyCli, "", None, None, &[], "").unwrap(),
-            v(&["-p", "--output-format", "text", "--disable-slash-commands"])
+            v(&["--output-format", "text", "--disable-slash-commands"])
         );
         assert_eq!(
             cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "").unwrap(),
             v(&[
-                "-p",
                 "--output-format",
                 "text",
                 "--disable-slash-commands",
@@ -1430,7 +1555,6 @@ mod tests {
             )
             .unwrap(),
             v(&[
-                "-p",
                 "--output-format",
                 "text",
                 "--disable-slash-commands",
@@ -1443,7 +1567,6 @@ mod tests {
         assert_eq!(
             cli_args(CliKind::AgyCli, "", Some("high"), None, &[], "").unwrap(),
             v(&[
-                "-p",
                 "--output-format",
                 "text",
                 "--disable-slash-commands",
@@ -1528,6 +1651,24 @@ mod tests {
             classify_failure("", many).detail.as_deref(),
             Some("c\nd\ne")
         );
+        // Erros transitórios de servidor, rede e timeout em CLIs devem acionar fallback.
+        let e = classify_failure("", "Error: HTTP 503 Service Unavailable");
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert!(e.is_transient());
+        let e = classify_failure("", "API overloaded, please try again");
+        assert_eq!(e.code, ErrorCode::Unavailable);
+        assert!(e.is_transient());
+        let e = classify_failure("", "request timed out after 30s");
+        assert_eq!(e.code, ErrorCode::Timeout);
+        assert!(e.is_transient());
+        // Erro transitório antes das últimas 3 linhas ou em stdout continua sendo classificado.
+        let multi = "Error: 429 Too Many Requests\nline 2\nline 3\nline 4\nline 5";
+        let e = classify_failure("", multi);
+        assert_eq!(e.code, ErrorCode::RateLimited);
+        assert!(e.is_transient());
+        let e = classify_failure("Error: quota exceeded", "warning: verbose log");
+        assert_eq!(e.code, ErrorCode::RateLimited);
+        assert!(e.is_transient());
     }
 
     #[test]
@@ -1867,7 +2008,7 @@ mod tests {
         #[tokio::test]
         async fn agy_cli_runs_with_one_shot_flags() {
             let dir = tempfile::tempdir().unwrap();
-            // ecoa os três primeiros argumentos para provar que `-p --output-format text` chegou, e consome o stdin
+            // ecoa os três primeiros argumentos para provar que `--output-format text --disable-slash-commands` chegou, e consome o stdin
             let exe = script(dir.path(), "agy", "more > nul\r\necho flag=%~1 %~2 %~3");
             let out = run_cli(
                 &cfg(CliKind::AgyCli, exe),
@@ -1877,7 +2018,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(out, "flag=-p --output-format text");
+            assert_eq!(out, "flag=--output-format text --disable-slash-commands");
         }
 
         #[tokio::test]
@@ -2449,7 +2590,7 @@ mod tests {
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (stream_bytes, stream_truncated) =
-            read_stdout_streaming(std::io::Cursor::new(oversized), Some(&tx), 128).await;
+            read_stdout_streaming(std::io::Cursor::new(oversized), Some(&tx), 128, None).await;
         drop(tx);
         assert!(stream_truncated);
         assert_eq!(stream_bytes.len(), 128);
@@ -2463,7 +2604,7 @@ mod tests {
 
         // Verify exact-limit streaming input is not marked truncated.
         let (exact_stream, exact_stream_truncated) =
-            read_stdout_streaming(std::io::Cursor::new(vec![b'z'; 128]), None, 128).await;
+            read_stdout_streaming(std::io::Cursor::new(vec![b'z'; 128]), None, 128, None).await;
         assert!(!exact_stream_truncated);
         assert_eq!(exact_stream.len(), 128);
     }

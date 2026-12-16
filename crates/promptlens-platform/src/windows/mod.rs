@@ -33,8 +33,8 @@ use tray_icon::{
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT,
-            RPC_E_CHANGED_MODE, WPARAM,
+            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
+            LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WAIT_OBJECT_0, WPARAM,
         },
         Graphics::Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -59,8 +59,10 @@ use windows::{
                 RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Threading::{
-                AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
-                OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+                AttachThreadInput, CreateEventW, CreateMutexW, EVENT_MODIFY_STATE,
+                GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, INFINITE, OpenEventW,
+                OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, SetEvent,
+                WaitForMultipleObjects,
             },
         },
         UI::{
@@ -225,6 +227,55 @@ pub struct TrayLabels {
     pub exit: String,
 }
 
+/// Carrega o ícone de bandeja a partir do recurso `.ico` embutido no executável (ID `1` do
+/// `winresource`, gerado de `assets/promptlens.ico`) e cai num ícone RGBA da lente âmbar quando
+/// o recurso não está presente (ex.: binários de teste).
+fn load_tray_icon() -> Result<Icon, TrayError> {
+    if let Ok(icon) = Icon::from_resource(1, None) {
+        return Ok(icon);
+    }
+    build_fallback_tray_icon()
+}
+
+fn build_fallback_tray_icon() -> Result<Icon, TrayError> {
+    const SIZE: usize = 32;
+    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
+    let center = (SIZE as f32 - 1.0) / 2.0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = x as f32 - center;
+            let fy = y as f32 - center;
+            let dist = (fx * fx + fy * fy).sqrt();
+            // Cantos arredondados da base escura.
+            let corner_x = fx.abs() - 10.5;
+            let corner_y = fy.abs() - 10.5;
+            let outside_rounded = corner_x > 0.0
+                && corner_y > 0.0
+                && (corner_x * corner_x + corner_y * corner_y).sqrt() > 5.0;
+            if outside_rounded {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let outer_ring = (dist - 10.2).abs() <= 1.35;
+            let inner_ring = (dist - 7.0).abs() <= 0.85;
+            let sparkle = (fx.abs() + fy.abs()) <= 3.0
+                || (fx.abs() <= 0.9 && fy.abs() <= 4.2)
+                || (fy.abs() <= 0.9 && fx.abs() <= 4.2);
+            let px = if sparkle {
+                [253, 186, 116, 255]
+            } else if outer_ring || inner_ring {
+                [249, 115, 22, 255]
+            } else {
+                [22, 22, 26, 255]
+            };
+            rgba.extend_from_slice(&px);
+        }
+    }
+    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).map_err(|e| TrayError::IconCreationFailed {
+        detail: Some(e.to_string()),
+    })
+}
+
 pub struct WindowsTray {
     _tray: TrayIcon,
     open: MenuItem,
@@ -245,22 +296,7 @@ impl WindowsTray {
                 detail: Some(e.to_string()),
             })?;
 
-        // An opaque blue tile with a white prompt chevron and cursor.
-        let mut rgba = Vec::new();
-        for y in 0_i32..16 {
-            for x in 0_i32..16 {
-                let chevron = (4..=8).contains(&x) && ((y - 7).abs() - (8 - x)).abs() <= 1;
-                let cursor = (9..=12).contains(&x) && y == 11;
-                rgba.extend_from_slice(if chevron || cursor {
-                    &[255, 255, 255, 255]
-                } else {
-                    &[37, 99, 235, 255]
-                });
-            }
-        }
-        let icon = Icon::from_rgba(rgba, 16, 16).map_err(|e| TrayError::IconCreationFailed {
-            detail: Some(e.to_string()),
-        })?;
+        let icon = load_tray_icon()?;
         let tray = TrayIconBuilder::new()
             .with_id(TRAY_ID)
             .with_icon(icon)
@@ -1778,6 +1814,135 @@ impl RunKeyStore for RegistryRunKey {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Instância única (mutex nomeado + evento de ativação)
+// ---------------------------------------------------------------------------
+
+const SINGLE_INSTANCE_BASE: &str = "Local\\PromptLens.SingleInstance";
+
+fn encode_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Resultado da tentativa de adquirir a trava de instância única no Windows.
+pub enum SingleInstanceStatus {
+    /// Esta é a primeira instância; mantenha o guarda vivo até o encerramento.
+    Primary(SingleInstance),
+    /// Outra instância já está em execução (e foi sinalizada para abrir a janela, se pedido).
+    AlreadyRunning,
+}
+
+/// Guarda de instância única baseado em mutex nomeado + evento auto-reset do Windows.
+pub struct SingleInstance {
+    mutex: isize,
+    activate_event: isize,
+    shutdown_event: isize,
+    listener: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SingleInstance {
+    /// Garante apenas uma instância do PromptLens na sessão atual do Windows.
+    ///
+    /// Se outra instância já existir e `signal_existing` for `true`, sinaliza o evento de ativação
+    /// para trazer a janela existente à frente.
+    pub fn acquire(signal_existing: bool) -> Result<SingleInstanceStatus, String> {
+        Self::acquire_named(SINGLE_INSTANCE_BASE, signal_existing)
+    }
+
+    fn acquire_named(
+        base_name: &str,
+        signal_existing: bool,
+    ) -> Result<SingleInstanceStatus, String> {
+        let mutex_name = encode_wide_nul(base_name);
+        let event_name = encode_wide_nul(&format!("{base_name}.Activate"));
+        // SAFETY: `mutex_name` e `event_name` são buffers UTF-16 terminados em NUL válidos durante
+        // as chamadas Win32; todos os handles abertos são fechados em erro ou em `Drop`.
+        unsafe {
+            let mutex = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr()))
+                .map_err(|e| format!("CreateMutexW failed: {e}"))?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(mutex);
+                if signal_existing
+                    && let Ok(event) =
+                        OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(event_name.as_ptr()))
+                {
+                    let _ = SetEvent(event);
+                    let _ = CloseHandle(event);
+                }
+                return Ok(SingleInstanceStatus::AlreadyRunning);
+            }
+            let activate_event = match CreateEventW(None, false, false, PCWSTR(event_name.as_ptr()))
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = CloseHandle(mutex);
+                    return Err(format!("CreateEventW(activate) failed: {e}"));
+                }
+            };
+            let shutdown_event = match CreateEventW(None, true, false, PCWSTR::null()) {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = CloseHandle(activate_event);
+                    let _ = CloseHandle(mutex);
+                    return Err(format!("CreateEventW(shutdown) failed: {e}"));
+                }
+            };
+            Ok(SingleInstanceStatus::Primary(Self {
+                mutex: mutex.0 as isize,
+                activate_event: activate_event.0 as isize,
+                shutdown_event: shutdown_event.0 as isize,
+                listener: None,
+            }))
+        }
+    }
+
+    /// Inicia a thread que escuta sinais de ativação enviados por novas tentativas de abrir o app.
+    pub fn on_activate(&mut self, emit: impl Fn(DesktopEvent) + Send + 'static) {
+        if self.listener.is_some() {
+            return;
+        }
+        let activate_raw = self.activate_event;
+        let shutdown_raw = self.shutdown_event;
+        let handle = std::thread::Builder::new()
+            .name("promptlens-single-instance".into())
+            .spawn(move || {
+                let handles = [
+                    HANDLE(activate_raw as *mut _),
+                    HANDLE(shutdown_raw as *mut _),
+                ];
+                loop {
+                    // SAFETY: os handles pertencem a `SingleInstance`, que sinaliza `shutdown_event`
+                    // e faz `join()` nesta thread antes de fechá-los no `Drop`.
+                    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                    if wait == WAIT_OBJECT_0 {
+                        emit(DesktopEvent::Open(WindowsPasteBack::capture()));
+                    } else {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        self.listener = handle;
+    }
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        // SAFETY: sinaliza o encerramento, aguarda a thread terminar e só então fecha os handles.
+        unsafe {
+            let _ = SetEvent(HANDLE(self.shutdown_event as *mut _));
+        }
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+        unsafe {
+            let _ = CloseHandle(HANDLE(self.shutdown_event as *mut _));
+            let _ = CloseHandle(HANDLE(self.activate_event as *mut _));
+            let _ = CloseHandle(HANDLE(self.mutex as *mut _));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2095,5 +2260,43 @@ mod tests {
         );
         assert!(started_cancel.elapsed() < std::time::Duration::from_millis(50));
         assert_eq!(clipboard_sequence_number(), before_seq);
+    }
+
+    #[test]
+    fn fallback_tray_icon_builds_valid_icon() {
+        assert!(build_fallback_tray_icon().is_ok());
+    }
+
+    #[test]
+    fn single_instance_blocks_second_launch_and_signals_primary() {
+        let unique = format!(
+            "Local\\PromptLens.TestSingleInstance.{}.{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let primary = SingleInstance::acquire_named(&unique, true).expect("primary acquire");
+        let mut primary = match primary {
+            SingleInstanceStatus::Primary(guard) => guard,
+            SingleInstanceStatus::AlreadyRunning => panic!("expected Primary"),
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        primary.on_activate(move |_event| {
+            let _ = tx.send(());
+        });
+
+        let second = SingleInstance::acquire_named(&unique, true).expect("second acquire");
+        assert!(matches!(second, SingleInstanceStatus::AlreadyRunning));
+
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("primary should receive activation signal from second instance");
+
+        drop(primary);
+
+        let reacquired =
+            SingleInstance::acquire_named(&unique, true).expect("reacquire after drop");
+        assert!(matches!(reacquired, SingleInstanceStatus::Primary(_)));
     }
 }
