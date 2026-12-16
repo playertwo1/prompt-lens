@@ -196,6 +196,15 @@ impl Palette {
     pub fn overlay(&self) -> Rgba {
         self.alpha(if self.dark { 0x000000 } else { 0x18181B }, 0x66)
     }
+    pub fn custom_style_color(&self, color: promptlens_core::storage::CustomStyleColor) -> Rgba {
+        match color {
+            promptlens_core::storage::CustomStyleColor::Tangerine => self.primary(),
+            promptlens_core::storage::CustomStyleColor::Amber => self.warning(),
+            promptlens_core::storage::CustomStyleColor::Emerald => self.success(),
+            promptlens_core::storage::CustomStyleColor::Coral => self.danger(),
+            promptlens_core::storage::CustomStyleColor::Slate => self.text2(),
+        }
+    }
 }
 
 /// Famílias de fonte resolvidas a partir das instaladas (Inter / JetBrains Mono quando existem).

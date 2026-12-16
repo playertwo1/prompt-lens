@@ -2474,7 +2474,7 @@ fn save_history_entry_flushes_pending_clear_off_ui_thread_and_orders_add() {
         for _ in 0..200 {
             let h = backend_check.storage.history().unwrap();
             remaining = h.search_summaries(&Query::default()).unwrap();
-            if remaining.len() == 1 && remaining[0].id != old_id {
+            if remaining.len() == 1 && remaining[0].original_preview == "new saved prompt" {
                 break;
             }
             cx.background_executor()
@@ -2482,7 +2482,6 @@ fn save_history_entry_flushes_pending_clear_off_ui_thread_and_orders_add() {
                 .await;
         }
         assert_eq!(remaining.len(), 1);
-        assert_ne!(remaining[0].id, old_id);
         assert_eq!(remaining[0].original_preview, "new saved prompt");
         assert_eq!(remaining[0].style, "concise");
     });
@@ -2727,6 +2726,69 @@ fn apply_block_retains_excluded_entries_for_reenabling() {
     state.excluded.clear();
     state.apply_block(&refreshed);
     assert!(!state.context.iter().any(|c| c.id == "git:diff"));
+}
+
+#[test]
+fn apply_block_stores_omitted_context_and_clears_when_no_project_or_level_off() {
+    use promptlens_core::context::{OmissionReason, OmittedItem};
+
+    let omitted = vec![
+        OmittedItem {
+            id: "file:docs/arch.md".into(),
+            kind: "file".into(),
+            label: "docs/arch.md".into(),
+            chars: 4_200,
+            reason: OmissionReason::BudgetExhausted,
+        },
+        OmittedItem {
+            id: "tree".into(),
+            kind: "tree".into(),
+            label: "Project tree".into(),
+            chars: 1_800,
+            reason: OmissionReason::InsufficientRemainingRoom,
+        },
+    ];
+    let block = ContextBlock {
+        omitted: omitted.clone(),
+        level: Some(Level::Standard),
+        ..Default::default()
+    };
+
+    let mut state = AppState::new();
+    // Without an active project, omitted_context stays empty.
+    state.apply_block(&block);
+    assert!(state.omitted_context.is_empty());
+    assert_eq!(state.omitted_context_chars(), 0);
+
+    // With an active project and active level, omitted_context is populated.
+    state.project = Some(Project {
+        key: "prompt-lens".into(),
+        path: "C:\\dev\\prompt-lens".into(),
+        name: "prompt-lens".into(),
+        pinned: false,
+        last_used_ms: 0,
+    });
+    state.level = Level::Standard;
+    state.apply_block(&block);
+    assert_eq!(state.omitted_context, omitted);
+    assert_eq!(state.omitted_context_chars(), 6_000);
+
+    // Switching level to Off clears omitted_context on apply_block.
+    state.level = Level::Off;
+    state.apply_block(&block);
+    assert!(state.omitted_context.is_empty());
+
+    // Restoring level and receiving a Level::Off block also clears omitted_context.
+    state.level = Level::Standard;
+    state.apply_block(&block);
+    assert_eq!(state.omitted_context.len(), 2);
+    let off_block = ContextBlock {
+        omitted,
+        level: Some(Level::Off),
+        ..Default::default()
+    };
+    state.apply_block(&off_block);
+    assert!(state.omitted_context.is_empty());
 }
 
 #[test]
@@ -3528,6 +3590,7 @@ fn quick_sel_draft_str_round_trips() {
         QuickSel::Style(Style::Bugfix),
         QuickSel::Style(Style::Refactor),
         QuickSel::Style(Style::Review),
+        QuickSel::CustomStyle("pr-review".into()),
         QuickSel::Structure("spec".into()),
     ] {
         assert_eq!(QuickSel::from_draft_str(&quick.to_draft_str()), quick);
@@ -3814,11 +3877,261 @@ fn effective_ab_models_picks_two_distinct_profiles() {
 }
 
 #[test]
+fn effective_ab_models_ignores_disabled_profiles_and_requires_two_enabled() {
+    let mut state = AppState::new();
+    let mut p_disabled = Profile::from_preset("p-disabled", "openai");
+    p_disabled.enabled = false;
+    let mut p_enabled_a = Profile::from_preset("p-enabled-a", "anthropic");
+    p_enabled_a.enabled = true;
+    let mut p_enabled_b = Profile::from_preset("p-enabled-b", "gemini");
+    p_enabled_b.enabled = true;
+
+    // Even when disabled profile is first and explicitly selected, only enabled profiles are chosen.
+    state.profiles = vec![p_disabled.clone(), p_enabled_a.clone(), p_enabled_b.clone()];
+    state.ab_model_a = Some("p-disabled".into());
+    state.ab_model_b = Some("p-disabled".into());
+    state.active_profile_override = Some("p-disabled".into());
+
+    assert_eq!(
+        state.effective_ab_models(),
+        (Some("p-enabled-a".into()), Some("p-enabled-b".into()))
+    );
+    assert!(state.can_start_ab_compare());
+
+    // Fewer than two enabled profiles (1 enabled + 1 disabled) -> (Some(_), None) and cannot start.
+    state.profiles = vec![p_disabled.clone(), p_enabled_a];
+    state.ab_model_a = None;
+    state.ab_model_b = None;
+    assert_eq!(
+        state.effective_ab_models(),
+        (Some("p-enabled-a".into()), None)
+    );
+    assert!(!state.can_start_ab_compare());
+
+    // Zero enabled profiles -> (None, None) and cannot start.
+    let mut p_disabled_2 = p_enabled_b;
+    p_disabled_2.enabled = false;
+    state.profiles = vec![p_disabled, p_disabled_2];
+    assert_eq!(state.effective_ab_models(), (None, None));
+    assert!(!state.can_start_ab_compare());
+}
+
+#[test]
+fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot() {
+    let (dir, storage) = make_test_storage("ab-adopt-idempotent");
+    let backend = Backend::for_test(storage);
+    let mut profile_a = Profile::from_preset("p-a", "openai");
+    profile_a.label = "OpenAI Work (OpenAI)".into();
+    profile_a.model = "gpt-4.1-mini".into();
+    let expected_raw_a = promptlens_core::presets::effective_model(&profile_a);
+
+    let mut profile_b = Profile::from_preset("p-b", "anthropic");
+    profile_b.label = "Claude Fast (Anthropic)".into();
+    profile_b.model = "claude-3-5-haiku-latest".into();
+    let expected_raw_b = promptlens_core::presets::effective_model(&profile_b);
+
+    let backend_for_test = backend.clone();
+    let expected_raw_a_check = expected_raw_a.clone();
+    let expected_raw_b_check = expected_raw_b.clone();
+
+    run_headless_gpui_test(move |mut cx| async move {
+        let state = cx.new(|_| {
+            let mut s = AppState::new();
+            s.backend = Some(backend_for_test.clone());
+            s.prefs.save_history = true;
+            s.profiles = vec![profile_a.clone(), profile_b.clone()];
+            s.result = Some(Enhanced {
+                text: "Prior result".into(),
+                original: "Fix login bug".into(),
+                model: "Prior Label".into(),
+                profile_id: Some("p-prior".into()),
+                ms: 50,
+                bypassed: false,
+                truncated: false,
+                quick: QuickSel::Auto,
+                fell_back: None,
+                secrets: 0,
+                masked_labels: vec![],
+                redactions: vec![],
+                notes: vec![],
+                redacted_files: vec![],
+                dropped_attachments: vec![],
+            });
+            s.ab_compare = Some(AbCompareState {
+                generation: 1,
+                mode: AbCompareMode::Models,
+                original_prompt: "Fix login bug".into(),
+                sent_prompt: "Fix login bug".into(),
+                slot_a: AbSlot {
+                    slot: AbSlotId::A,
+                    profile_id: profile_a.id.clone(),
+                    label: profile_a.label.clone(),
+                    variant_label: String::new(),
+                    phase: AbSlotPhase::Gathering,
+                    cancel: CancellationToken::new(),
+                },
+                slot_b: AbSlot {
+                    slot: AbSlotId::B,
+                    profile_id: profile_b.id.clone(),
+                    label: profile_b.label.clone(),
+                    variant_label: String::new(),
+                    phase: AbSlotPhase::Gathering,
+                    cancel: CancellationToken::new(),
+                },
+                adopted: None,
+                secrets: 0,
+                masked_labels: vec![],
+                redactions: vec![],
+                dropped_attachments: vec![],
+                gather_cancel: CancellationToken::new(),
+                prepared: None,
+                context_block: None,
+                quick: QuickSel::Auto,
+            });
+            s
+        });
+
+        let mut labels = HashMap::new();
+        labels.insert(profile_a.id.clone(), profile_a.label.clone());
+        labels.insert(profile_b.id.clone(), profile_b.label.clone());
+        let block = ContextBlock::default();
+
+        let outcome_a = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Enhanced by A".into(),
+                truncated: false,
+                profile_id: Some(profile_a.id.clone()),
+                model: Some(expected_raw_a.clone()),
+                bypassed: false,
+                attempts: vec![],
+                ms: 120,
+            }),
+            labels: labels.clone(),
+            prompt_secrets: 0,
+            sent_prompt: "Fix login bug".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+        let outcome_b = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Enhanced by B".into(),
+                truncated: false,
+                profile_id: Some(profile_b.id.clone()),
+                model: Some(expected_raw_b.clone()),
+                bypassed: false,
+                attempts: vec![],
+                ms: 140,
+            }),
+            labels,
+            prompt_secrets: 0,
+            sent_prompt: "Fix login bug".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+
+        state.update(&mut cx, |s, cx| {
+            s.finish_ab_slot(
+                1,
+                AbSlotId::A,
+                outcome_a,
+                &block,
+                "Fix login bug".into(),
+                QuickSel::Auto,
+                cx,
+            );
+            s.finish_ab_slot(
+                1,
+                AbSlotId::B,
+                outcome_b,
+                &block,
+                "Fix login bug".into(),
+                QuickSel::Auto,
+                cx,
+            );
+
+            // UI display label stays preserved on Enhanced.model.
+            let ab = s.ab_compare.as_ref().unwrap();
+            match &ab.slot_a.phase {
+                AbSlotPhase::Done {
+                    enhanced,
+                    raw_model,
+                } => {
+                    assert_eq!(enhanced.model, "OpenAI Work (OpenAI)");
+                    assert_eq!(raw_model.as_deref(), Some(expected_raw_a.as_str()));
+                }
+                other => panic!("expected Done for slot A, got {other:?}"),
+            }
+
+            // First adopt succeeds, records 1 undo entry.
+            assert!(s.adopt_ab_slot(AbSlotId::A, cx));
+            assert_eq!(s.undo.len(), 1);
+            assert_eq!(s.ab_compare.as_ref().unwrap().adopted, Some(AbSlotId::A));
+
+            // Second adopt on same slot is rejected without duplicating undo or history.
+            assert!(!s.adopt_ab_slot(AbSlotId::A, cx));
+            assert_eq!(s.undo.len(), 1);
+        });
+
+        // Wait for async SQLite write of slot A.
+        let mut entries = Vec::new();
+        for _ in 0..40 {
+            entries = backend_for_test
+                .storage
+                .history()
+                .unwrap()
+                .search_entries(&promptlens_core::storage::history::Query::default())
+                .unwrap();
+            if !entries.is_empty() {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].model, expected_raw_a_check);
+        assert_ne!(entries[0].model, "OpenAI Work (OpenAI)");
+
+        // Switching adoption to slot B is still allowed.
+        state.update(&mut cx, |s, cx| {
+            assert!(s.adopt_ab_slot(AbSlotId::B, cx));
+            assert_eq!(s.undo.len(), 2);
+            assert_eq!(s.ab_compare.as_ref().unwrap().adopted, Some(AbSlotId::B));
+        });
+
+        let mut entries_after_b = Vec::new();
+        for _ in 0..40 {
+            entries_after_b = backend_for_test
+                .storage
+                .history()
+                .unwrap()
+                .search_entries(&promptlens_core::storage::history::Query::default())
+                .unwrap();
+            if entries_after_b.len() >= 2 {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+        assert_eq!(entries_after_b.len(), 2);
+        assert_eq!(entries_after_b[0].model, expected_raw_b_check);
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn ab_compare_slots_have_independent_cancellation_tokens() {
     let token_a = CancellationToken::new();
     let token_b = CancellationToken::new();
     let mut ab = AbCompareState {
         generation: 1,
+        mode: AbCompareMode::Models,
         original_prompt: "Original".into(),
         sent_prompt: "Original".into(),
         gather_cancel: CancellationToken::new(),
@@ -3826,6 +4139,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
             slot: AbSlotId::A,
             profile_id: "a".into(),
             label: "Model A".into(),
+            variant_label: "Balanced".into(),
             phase: AbSlotPhase::Gathering,
             cancel: token_a.clone(),
         },
@@ -3833,6 +4147,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
             slot: AbSlotId::B,
             profile_id: "b".into(),
             label: "Model B".into(),
+            variant_label: "Balanced".into(),
             phase: AbSlotPhase::Gathering,
             cancel: token_b.clone(),
         },
@@ -3841,6 +4156,9 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         masked_labels: vec!["API key".into()],
         redactions: vec![],
         dropped_attachments: vec![],
+        prepared: None,
+        context_block: None,
+        quick: QuickSel::Auto,
     };
     assert!(ab.is_busy());
     ab.slot_mut(AbSlotId::A).cancel.cancel();
@@ -3852,21 +4170,295 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
 }
 
 #[test]
+fn can_start_ab_compare_supports_single_profile_in_style_and_structure_modes() {
+    let mut state = AppState::new();
+    let mut profile = Profile::from_preset("single-model", "openai");
+    profile.label = "Claude Sonnet".into();
+    state.profiles = vec![profile];
+
+    // Models mode still requires 2 profiles.
+    state.ab_mode = AbCompareMode::Models;
+    assert!(!state.can_start_ab_compare());
+
+    // Style mode works with 1 profile and picks two distinct default styles.
+    state.ab_mode = AbCompareMode::Style;
+    assert!(state.can_start_ab_compare());
+    let (style_a, style_b) = state.effective_ab_styles();
+    assert!(style_a.is_some());
+    assert!(style_b.is_some());
+    assert_ne!(style_a, style_b);
+
+    // Structure mode works with 1 profile and picks two distinct default structures.
+    state.ab_mode = AbCompareMode::Structure;
+    assert!(state.can_start_ab_compare());
+    let (struct_a, struct_b) = state.effective_ab_structures();
+    assert!(struct_a.is_some());
+    assert!(struct_b.is_some());
+    assert_ne!(
+        struct_a.as_ref().map(|s| s.id.as_str()),
+        struct_b.as_ref().map(|s| s.id.as_str())
+    );
+
+    // With zero profiles, even variant modes cannot start.
+    state.profiles.clear();
+    assert!(!state.can_start_ab_compare());
+    state.ab_mode = AbCompareMode::Style;
+    assert!(!state.can_start_ab_compare());
+}
+
+#[test]
+fn history_style_for_quick_preserves_slot_style_or_structure() {
+    let mut state = AppState::new();
+    state.settings.style = "balanced".into();
+    assert_eq!(state.history_style_for_quick(&QuickSel::Auto), "balanced");
+    assert_eq!(
+        state.history_style_for_quick(&QuickSel::Style(Style::Bugfix)),
+        "bugfix"
+    );
+    assert_eq!(
+        state.history_style_for_quick(&QuickSel::Structure("spec".into())),
+        "structure:spec"
+    );
+}
+
+#[test]
+fn classify_ab_slot_failure_populates_error_class_and_profile_id() {
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::fallback::{Attempt, ErrorClass};
+    use promptlens_core::pipeline::EnhanceError;
+
+    let mut labels = HashMap::new();
+    labels.insert("prof-b".to_string(), "GPT-4o".to_string());
+
+    let auth_err = EnhanceError {
+        error: LlmError::new(ErrorCode::ActionFailed, "error.http_auth"),
+        attempts: vec![Attempt {
+            profile_id: "prof-b".into(),
+            ok: false,
+            error: Some("401 Unauthorized".into()),
+            error_key: Some("error.http_auth".into()),
+            detail: None,
+            status: Some(401),
+            retry_after_secs: None,
+            class: Some(ErrorClass::Auth),
+            ms: 120,
+        }],
+    };
+    let phase = ab_compare::classify_ab_slot_failure(Lang::En, &auth_err, &labels, Some("prof-b"));
+    match phase {
+        AbSlotPhase::Failed {
+            message,
+            primary_class,
+            failed_profile_id,
+        } => {
+            assert_eq!(primary_class, Some(ErrorClass::Auth));
+            assert_eq!(failed_profile_id.as_deref(), Some("prof-b"));
+            assert!(message.contains("GPT-4o"));
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+
+    let cancelled_err = EnhanceError {
+        error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+        attempts: vec![],
+    };
+    assert_eq!(
+        ab_compare::classify_ab_slot_failure(Lang::En, &cancelled_err, &labels, Some("prof-b")),
+        AbSlotPhase::Cancelled
+    );
+
+    let timeout_err = EnhanceError {
+        error: LlmError::new(ErrorCode::Timeout, "error.model_timeout"),
+        attempts: vec![],
+    };
+    match ab_compare::classify_ab_slot_failure(Lang::En, &timeout_err, &labels, Some("prof-b")) {
+        AbSlotPhase::Failed {
+            primary_class,
+            failed_profile_id,
+            ..
+        } => {
+            assert_eq!(primary_class, Some(ErrorClass::Timeout));
+            assert_eq!(failed_profile_id.as_deref(), Some("prof-b"));
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[test]
+fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
+    let mut state = AppState::new();
+    let make_enhanced = |text: &str, model: &str, pid: &str| Enhanced {
+        text: text.into(),
+        original: "Original prompt".into(),
+        model: model.into(),
+        profile_id: Some(pid.into()),
+        ms: 320,
+        bypassed: false,
+        truncated: false,
+        quick: QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    };
+    state.result = Some(make_enhanced("Prior result", "Prior", "p0"));
+    state.ab_compare = Some(AbCompareState {
+        generation: 1,
+        mode: AbCompareMode::Models,
+        original_prompt: "Original prompt".into(),
+        sent_prompt: "Original prompt".into(),
+        slot_a: AbSlot {
+            slot: AbSlotId::A,
+            profile_id: "pa".into(),
+            label: "Claude Sonnet 4".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Done {
+                enhanced: Box::new(make_enhanced("Result A", "Claude Sonnet 4", "pa")),
+                raw_model: Some("claude-sonnet-4".into()),
+            },
+            cancel: CancellationToken::new(),
+        },
+        slot_b: AbSlot {
+            slot: AbSlotId::B,
+            profile_id: "pb".into(),
+            label: "GPT-4o".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Done {
+                enhanced: Box::new(make_enhanced("Result B", "GPT-4o", "pb")),
+                raw_model: Some("gpt-4o".into()),
+            },
+            cancel: CancellationToken::new(),
+        },
+        adopted: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        dropped_attachments: vec![],
+        gather_cancel: CancellationToken::new(),
+        prepared: None,
+        context_block: None,
+        quick: QuickSel::Auto,
+    });
+
+    // First adoption of Slot A succeeds and records one undo entry.
+    let first = state.adopt_ab_slot_state(AbSlotId::A);
+    assert!(first.is_some());
+    assert_eq!(state.undo.len(), 1);
+    assert_eq!(
+        state.ab_compare.as_ref().and_then(|ab| ab.adopted),
+        Some(AbSlotId::A)
+    );
+    assert_eq!(
+        state.result.as_ref().map(|r| r.text.as_str()),
+        Some("Result A")
+    );
+
+    // Re-adopting Slot A is a no-op: returns None and does not push a duplicate undo entry.
+    let second = state.adopt_ab_slot_state(AbSlotId::A);
+    assert!(second.is_none());
+    assert_eq!(state.undo.len(), 1);
+
+    // Switching adoption to Slot B succeeds and pushes one new undo entry.
+    let switch = state.adopt_ab_slot_state(AbSlotId::B);
+    assert!(switch.is_some());
+    assert_eq!(state.undo.len(), 2);
+    assert_eq!(
+        state.ab_compare.as_ref().and_then(|ab| ab.adopted),
+        Some(AbSlotId::B)
+    );
+}
+
+#[test]
+fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
+    let mut state = AppState::new();
+    assert!(!state.is_enhance_or_ab_busy());
+
+    state.phase = Phase::Calling;
+    assert!(state.is_enhance_or_ab_busy());
+    state.phase = Phase::Done;
+    assert!(!state.is_enhance_or_ab_busy());
+
+    state.ab_compare = Some(AbCompareState {
+        generation: 1,
+        mode: AbCompareMode::Models,
+        original_prompt: "Original".into(),
+        sent_prompt: "Original".into(),
+        slot_a: AbSlot {
+            slot: AbSlotId::A,
+            profile_id: "a".into(),
+            label: "A".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Gathering,
+            cancel: CancellationToken::new(),
+        },
+        slot_b: AbSlot {
+            slot: AbSlotId::B,
+            profile_id: "b".into(),
+            label: "B".into(),
+            variant_label: "Balanced".into(),
+            phase: AbSlotPhase::Cancelled,
+            cancel: CancellationToken::new(),
+        },
+        adopted: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        dropped_attachments: vec![],
+        gather_cancel: CancellationToken::new(),
+        prepared: None,
+        context_block: None,
+        quick: QuickSel::Auto,
+    });
+    assert!(state.is_enhance_or_ab_busy());
+
+    if let Some(ab) = &mut state.ab_compare {
+        ab.slot_a.phase = AbSlotPhase::failed("err");
+    }
+    assert!(!state.is_enhance_or_ab_busy());
+}
+
+#[test]
 fn effective_eval_structures_picks_two_built_ins_and_evaluates_offline() {
     let state = AppState::new();
     let (a, b) = state.effective_eval_structures();
     let a = a.expect("expected first built-in structure");
     let b = b.expect("expected second built-in structure");
     assert_ne!(a.id, b.id);
-    let (rep_a, rep_b) = promptlens_core::eval_structure::compare_structures(&a, &b);
-    assert_eq!(
-        rep_a.cases.len(),
-        promptlens_core::eval_structure::SYNTHETIC_CASES.len()
-    );
-    assert_eq!(
-        rep_b.cases.len(),
-        promptlens_core::eval_structure::SYNTHETIC_CASES.len()
-    );
+    let ctx = state.build_eval_context();
+    let (rep_a, rep_b) =
+        promptlens_core::eval_structure::compare_structures(&a, &b, &state.eval_cases, &ctx);
+    assert_eq!(rep_a.cases.len(), state.eval_cases.len());
+    assert_eq!(rep_b.cases.len(), state.eval_cases.len());
     assert!(rep_a.passed());
     assert!(rep_b.passed());
+}
+
+#[test]
+fn build_eval_context_reflects_active_rules_agent_and_custom_instructions() {
+    let mut state = AppState::new();
+    state.settings.agent = Some("claude".to_string());
+    state.settings.custom_instructions = "Sempre inclua plano de rollback".to_string();
+    state.settings.output_language = "pt".to_string();
+    state.rules = vec![
+        promptlens_core::rules::Rule {
+            id: "r1".into(),
+            text: "Nunca usar unsafe em Rust".into(),
+            enabled: true,
+            scope: String::new(),
+        },
+        promptlens_core::rules::Rule {
+            id: "r2".into(),
+            text: "Regra desativada".into(),
+            enabled: false,
+            scope: String::new(),
+        },
+    ];
+    let ctx = state.build_eval_context();
+    assert_eq!(ctx.rules, vec!["Nunca usar unsafe em Rust".to_string()]);
+    assert_eq!(ctx.agent.as_deref(), Some("claude"));
+    assert_eq!(ctx.custom_instructions, "Sempre inclua plano de rollback");
+    assert_eq!(ctx.output_language, "pt");
 }

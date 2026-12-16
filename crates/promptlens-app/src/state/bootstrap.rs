@@ -10,6 +10,7 @@ impl AppState {
             profiles: self.profiles.clone(),
             rules: self.rules.clone(),
             structures: self.structures.clone(),
+            eval_cases: self.eval_cases.clone(),
             quick: self.quick_lib.clone(),
             clis: self.clis.clone(),
             telemetry: self.telemetry.clone(),
@@ -181,6 +182,7 @@ impl AppState {
             project_filters: self.project_filters_gen,
             profiles: self.profiles_gen,
             synced: self.synced_gen,
+            eval_cases: self.eval_cases_gen,
         }
     }
 
@@ -323,6 +325,14 @@ impl AppState {
                 effects.changed = true;
             }
         }
+        if self.eval_cases_gen == gens.eval_cases
+            && let Some(eval_cases) = delta.eval_cases
+            && eval_cases != self.eval_cases
+        {
+            self.eval_cases = eval_cases;
+            self.eval_report = None;
+            effects.changed = true;
+        }
         if let Some(telemetry) = delta.telemetry
             && telemetry != self.telemetry
         {
@@ -345,12 +355,14 @@ impl AppState {
             self.level = level_from_str(&snap.settings.context_level);
             self.quick = match (
                 &snap.settings.structure_id,
+                snap.settings.active_custom_style(),
                 Style::parse(&snap.settings.style),
             ) {
-                (Some(id), _) if find_structure(id, &snap.structures).is_some() => {
+                (Some(id), _, _) if find_structure(id, &snap.structures).is_some() => {
                     QuickSel::Structure(id.clone())
                 }
-                (_, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => {
+                (_, Some(preset), _) => QuickSel::CustomStyle(preset.id.clone()),
+                (_, _, Some(s @ (Style::Bugfix | Style::Refactor | Style::Review))) => {
                     QuickSel::Style(s)
                 }
                 _ => QuickSel::Auto,
@@ -372,6 +384,7 @@ impl AppState {
         self.telemetry = snap.telemetry;
         self.rules = snap.rules;
         self.structures = snap.structures;
+        self.eval_cases = snap.eval_cases;
         self.set_quick_lib(snap.quick);
         self.history_count = snap.history_count;
         self.history_match_count = snap.history_count;

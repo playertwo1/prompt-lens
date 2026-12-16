@@ -403,9 +403,46 @@ pub(crate) fn panel(
         .into_any_element()
 }
 
-fn render_inline_diff(ui: &Ui, base: &str, text: &str) -> StyledText {
+/// Modo de diff exibido nos cartões da comparação A/B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AbDiffMode {
+    Off,
+    #[default]
+    VsOriginal,
+    CrossAB,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AbSlotDiffView<'a> {
+    Plain,
+    WaitingForOtherSlot,
+    Diff { base: &'a str },
+}
+
+pub(crate) fn resolve_ab_slot_diff<'a>(
+    mode: AbDiffMode,
+    original: &'a str,
+    other_phase: &'a crate::state::AbSlotPhase,
+) -> AbSlotDiffView<'a> {
+    match mode {
+        AbDiffMode::Off => AbSlotDiffView::Plain,
+        AbDiffMode::VsOriginal => AbSlotDiffView::Diff { base: original },
+        AbDiffMode::CrossAB => match other_phase {
+            crate::state::AbSlotPhase::Done {
+                enhanced: other, ..
+            } => AbSlotDiffView::Diff { base: &other.text },
+            _ => AbSlotDiffView::WaitingForOtherSlot,
+        },
+    }
+}
+
+fn build_inline_diff_spans(
+    ui: &Ui,
+    base: &str,
+    text: &str,
+    diff: &DiffResult,
+) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
     let p = ui.p;
-    let diff = changes(base, text);
     let mut merged = String::with_capacity(base.len().max(text.len()) + 32);
     let mut marks = Vec::new();
     let mut cursor = 0usize;
@@ -448,6 +485,16 @@ fn render_inline_diff(ui: &Ui, base: &str, text: &str) -> StyledText {
     if cursor < text.len() {
         merged.push_str(&text[cursor..]);
     }
+    (merged, marks)
+}
+
+fn render_inline_diff_from_result(
+    ui: &Ui,
+    base: &str,
+    text: &str,
+    diff: &DiffResult,
+) -> StyledText {
+    let (merged, marks) = build_inline_diff_spans(ui, base, text, diff);
     StyledText::new(merged).with_highlights(marks)
 }
 
@@ -461,7 +508,34 @@ pub(crate) fn ab_panel(
 ) -> AnyElement {
     let p = ui.p;
     let stack_sides = should_stack_sides(pane_w);
-    let show_diff = this.ab_show_diff;
+    let diff_mode = this.ab_diff_mode;
+
+    let diff_btn = |id: &'static str, label_key: &'static str, target: AbDiffMode| {
+        let active = diff_mode == target;
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .focusable_ring(this.focus.get(id, cx), p)
+            .when(active, |d| d.bg(p.primary()).text_color(p.on_primary()))
+            .when(!active, |d| {
+                d.text_color(p.text2())
+                    .hover(move |h| h.bg(p.hover()).text_color(p.text()))
+            })
+            .child(ui.micro(ui.l.t(label_key)).text_color(if active {
+                p.on_primary()
+            } else {
+                p.text2()
+            }))
+            .on_activate(cx, move |this, _, cx| {
+                if this.ab_diff_mode != target {
+                    this.ab_diff_mode = target;
+                    cx.notify();
+                }
+            })
+    };
 
     let top_bar = div()
         .flex()
@@ -476,19 +550,30 @@ pub(crate) fn ab_panel(
         .border_color(p.border())
         .bg(p.card())
         .child(
-            ui.btn_secondary(
-                "ab-toggle-diff",
-                if show_diff {
-                    ui.l.t("improve.ab_diff_on")
-                } else {
-                    ui.l.t("improve.ab_diff_off")
-                },
-                this.focus.get("ab-toggle-diff", cx),
-            )
-            .on_activate(cx, |this, _, cx| {
-                this.ab_show_diff = !this.ab_show_diff;
-                cx.notify();
-            }),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.surface())
+                .child(diff_btn(
+                    "ab-diff-off",
+                    "improve.ab_diff_mode_off",
+                    AbDiffMode::Off,
+                ))
+                .child(diff_btn(
+                    "ab-diff-original",
+                    "improve.ab_diff_mode_original",
+                    AbDiffMode::VsOriginal,
+                ))
+                .child(diff_btn(
+                    "ab-diff-cross",
+                    "improve.ab_diff_mode_cross",
+                    AbDiffMode::CrossAB,
+                )),
         )
         .child(
             ui.btn_ghost(
@@ -501,7 +586,7 @@ pub(crate) fn ab_panel(
             }),
         );
 
-    let render_slot = |slot: &crate::state::AbSlot| {
+    let render_slot = |slot: &crate::state::AbSlot, other: &crate::state::AbSlot| {
         let slot_id = slot.slot;
         let slot_tag = match slot_id {
             crate::state::AbSlotId::A => "a",
@@ -509,39 +594,67 @@ pub(crate) fn ab_panel(
         };
         let adopted = ab.adopted == Some(slot_id);
         let latency_badge: Option<AnyElement> = match &slot.phase {
-            crate::state::AbSlotPhase::Done(enhanced) => Some(
-                ui.mono(format!("{} ms", enhanced.ms), TEXT_MICRO)
-                    .text_color(p.text2())
+            crate::state::AbSlotPhase::Done { enhanced, .. } => Some(
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.surface())
+                    .flex_none()
+                    .child(
+                        ui.mono(format!("{} ms", enhanced.ms), TEXT_MICRO)
+                            .text_color(p.text2()),
+                    )
                     .into_any_element(),
             ),
             crate::state::AbSlotPhase::Streaming(st) => Some(
-                ui.mono(
-                    format!("{} ms", st.started_at.elapsed().as_millis()),
-                    TEXT_MICRO,
-                )
-                .text_color(p.primary())
-                .into_any_element(),
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.surface())
+                    .flex_none()
+                    .child(
+                        ui.mono(
+                            format!("{} ms", st.started_at.elapsed().as_millis()),
+                            TEXT_MICRO,
+                        )
+                        .text_color(p.primary()),
+                    )
+                    .into_any_element(),
             ),
             crate::state::AbSlotPhase::Gathering => Some(
                 ui.micro(ui.l.t("improve.ab_gathering"))
                     .text_color(p.muted())
+                    .flex_none()
                     .into_any_element(),
             ),
             crate::state::AbSlotPhase::Cancelled => Some(
                 ui.micro(ui.l.t("improve.ab_cancelled"))
                     .text_color(p.muted())
+                    .flex_none()
                     .into_any_element(),
             ),
-            crate::state::AbSlotPhase::Failed(_) => None,
+            crate::state::AbSlotPhase::Failed { .. } => None,
         };
 
         let slot_idx: usize = match slot_id {
             crate::state::AbSlotId::A => 0,
             crate::state::AbSlotId::B => 1,
         };
+        let (primary_title, subtitle) = match ab.mode {
+            crate::state::AbCompareMode::Models => (slot.label.clone(), slot.variant_label.clone()),
+            crate::state::AbCompareMode::Style | crate::state::AbCompareMode::Structure => {
+                (slot.variant_label.clone(), slot.label.clone())
+            }
+        };
         let header = div()
             .flex()
-            .items_center()
+            .items_start()
             .justify_between()
             .gap(px(8.))
             .px(px(12.))
@@ -551,25 +664,35 @@ pub(crate) fn ab_panel(
             .child(
                 div()
                     .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .min_w_0()
+                    .child(ui.title_md(primary_title).truncate())
+                    .when(!subtitle.is_empty(), |d| {
+                        d.child(ui.micro(subtitle).text_color(p.text2()).truncate())
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
                     .items_center()
                     .gap(px(6.))
-                    .min_w_0()
-                    .child(ui.title_md(slot.label.clone()).truncate())
-                    .children(latency_badge),
-            )
-            .when(slot.phase.busy(), |d| {
-                d.child(
-                    ui.btn_ghost(
-                        ("ab-cancel", slot_idx),
-                        ui.l.t("improve.cancel"),
-                        this.focus.get(format!("ab-cancel:{slot_tag}"), cx),
-                    )
-                    .text_color(p.danger())
-                    .on_activate(cx, move |this, _, cx| {
-                        this.st.update(cx, |s, cx| s.cancel_ab_slot(slot_id, cx));
+                    .flex_none()
+                    .children(latency_badge)
+                    .when(slot.phase.busy(), |d| {
+                        d.child(
+                            ui.btn_ghost(
+                                ("ab-cancel", slot_idx),
+                                ui.l.t("improve.cancel"),
+                                this.focus.get(format!("ab-cancel:{slot_tag}"), cx),
+                            )
+                            .text_color(p.danger())
+                            .on_activate(cx, move |this, _, cx| {
+                                this.st.update(cx, |s, cx| s.cancel_ab_slot(slot_id, cx));
+                            }),
+                        )
                     }),
-                )
-            });
+            );
 
         let body: AnyElement = match &slot.phase {
             crate::state::AbSlotPhase::Gathering => div()
@@ -597,29 +720,107 @@ pub(crate) fn ab_panel(
                         .into_any_element()
                 })
                 .into_any_element(),
-            crate::state::AbSlotPhase::Done(enhanced) => div()
-                .id(("ab-done", slot_idx))
+            crate::state::AbSlotPhase::Done { enhanced, .. } => {
+                let content: AnyElement =
+                    match resolve_ab_slot_diff(diff_mode, &ab.original_prompt, &other.phase) {
+                        AbSlotDiffView::Plain => div()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(p.text())
+                            .child(enhanced.text.clone())
+                            .into_any_element(),
+                        AbSlotDiffView::WaitingForOtherSlot => div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .px(px(8.))
+                                    .py(px(6.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.border())
+                                    .bg(p.surface())
+                                    .child(
+                                        ui.micro(ui.l.t("improve.ab_cross_waiting"))
+                                            .text_color(p.text2()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_SMALL))
+                                    .text_color(p.text())
+                                    .child(enhanced.text.clone()),
+                            )
+                            .into_any_element(),
+                        AbSlotDiffView::Diff { base } => {
+                            let diff = this.cached_diff(base, &enhanced.text);
+                            if diff.truncated_large {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(6.))
+                                            .rounded(px(RADIUS_SM))
+                                            .border_1()
+                                            .border_color(p.warning())
+                                            .bg(p.warning_tint())
+                                            .child(
+                                                ui.micro(ui.l.t("ui.large_diff_notice"))
+                                                    .text_color(p.warning()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_SMALL))
+                                            .text_color(p.text())
+                                            .child(enhanced.text.clone()),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_size(px(TEXT_SMALL))
+                                    .text_color(p.text())
+                                    .child(render_inline_diff_from_result(
+                                        ui,
+                                        base,
+                                        &enhanced.text,
+                                        &diff,
+                                    ))
+                                    .into_any_element()
+                            }
+                        }
+                    };
+                div()
+                    .id(("ab-done", slot_idx))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .child(content)
+                    .into_any_element()
+            }
+            crate::state::AbSlotPhase::Failed {
+                message,
+                primary_class,
+                failed_profile_id,
+            } => div()
+                .id(("ab-failed", slot_idx))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .p(px(12.))
-                .child(if show_diff {
-                    div()
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(p.text())
-                        .child(render_inline_diff(ui, &ab.original_prompt, &enhanced.text))
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(TEXT_SMALL))
-                        .text_color(p.text())
-                        .child(enhanced.text.clone())
-                        .into_any_element()
-                })
-                .into_any_element(),
-            crate::state::AbSlotPhase::Failed(err) => div()
-                .p(px(12.))
-                .child(ui.body_sm(err.clone()).text_color(p.danger()))
+                .child(crate::views::shared::ab_slot_failure_view(
+                    this,
+                    ui,
+                    slot_id,
+                    message,
+                    *primary_class,
+                    failed_profile_id.as_deref(),
+                    cx,
+                ))
                 .into_any_element(),
             crate::state::AbSlotPhase::Cancelled => div()
                 .p(px(12.))
@@ -630,35 +831,95 @@ pub(crate) fn ab_panel(
                 .into_any_element(),
         };
 
-        let footer = matches!(slot.phase, crate::state::AbSlotPhase::Done(_)).then(|| {
-            let btn_label = if adopted {
-                ui.l.t("improve.ab_selected")
+        let footer = matches!(slot.phase, crate::state::AbSlotPhase::Done { .. }).then(|| {
+            let control: AnyElement = if adopted {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.primary())
+                    .bg(p.primary_tint())
+                    .child(
+                        ui.micro(format!("✓ {}", ui.l.t("improve.ab_selected")))
+                            .text_color(p.primary()),
+                    )
+                    .into_any_element()
             } else {
-                ui.l.t("improve.ab_use_version")
+                ui.btn_secondary(
+                    ("ab-adopt", slot_idx),
+                    ui.l.t("improve.ab_use_version"),
+                    this.focus.get(format!("ab-adopt:{slot_tag}"), cx),
+                )
+                .on_activate(cx, move |this, _, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.adopt_ab_slot(slot_id, cx);
+                    });
+                })
+                .into_any_element()
             };
             div()
                 .flex()
-                .justify_end()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
                 .px(px(12.))
                 .py(px(8.))
                 .border_t_1()
                 .border_color(p.border())
+                .child(control)
                 .child(
-                    ui.btn_secondary(
-                        ("ab-adopt", slot_idx),
-                        btn_label,
-                        this.focus.get(format!("ab-adopt:{slot_tag}"), cx),
-                    )
-                    .when(adopted, |b| {
-                        b.border_color(p.primary())
-                            .bg(p.primary_tint())
-                            .text_color(p.primary())
-                    })
-                    .on_activate(cx, move |this, _, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.adopt_ab_slot(slot_id, cx);
-                        });
-                    }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            ui.btn_secondary(
+                                ("ab-copy", slot_idx),
+                                ui.l.t("improve.ab_copy"),
+                                this.focus.get(format!("ab-copy:{slot_tag}"), cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    let ready = this.st.update(cx, |s, cx| {
+                                        s.adopt_ab_slot(slot_id, cx)
+                                            || s.ab_compare
+                                                .as_ref()
+                                                .is_some_and(|ab| ab.adopted == Some(slot_id))
+                                    });
+                                    if ready {
+                                        this.copy_delivery(window, cx);
+                                    }
+                                },
+                            ),
+                        )
+                        .child(
+                            ui.btn_primary(
+                                ("ab-paste", slot_idx),
+                                ui.l.t("improve.ab_paste_back"),
+                                None,
+                                this.focus.get(format!("ab-paste:{slot_tag}"), cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    let ready = this.st.update(cx, |s, cx| {
+                                        s.adopt_ab_slot(slot_id, cx)
+                                            || s.ab_compare
+                                                .as_ref()
+                                                .is_some_and(|ab| ab.adopted == Some(slot_id))
+                                    });
+                                    if ready {
+                                        this.paste_back(window, cx);
+                                    }
+                                },
+                            ),
+                        ),
                 )
         });
 
@@ -691,8 +952,8 @@ pub(crate) fn ab_panel(
                 .min_h_0()
                 .when(stack_sides, |d| d.flex_col().overflow_y_scroll())
                 .gap(px(10.))
-                .child(render_slot(&ab.slot_a))
-                .child(render_slot(&ab.slot_b)),
+                .child(render_slot(&ab.slot_a, &ab.slot_b))
+                .child(render_slot(&ab.slot_b, &ab.slot_a)),
         )
         .into_any_element()
 }
@@ -794,4 +1055,89 @@ fn compare_base_choices_includes_original_undo_and_sqlite_history_matches() {
     assert_eq!(choices[2].base, crate::state::CompareBase::History(42));
     assert_eq!(choices[2].text, "Versão salva no SQLite");
     assert!(choices[2].menu_label.contains("gpt-4o"));
+}
+
+#[test]
+fn resolve_ab_slot_diff_handles_off_original_and_cross_ab_states() {
+    let done_other = crate::state::AbSlotPhase::Done {
+        enhanced: Box::new(crate::state::Enhanced {
+            text: "Variant B output".into(),
+            original: "Original draft".into(),
+            model: "Claude Sonnet".into(),
+            profile_id: Some("p1".into()),
+            ms: 300,
+            bypassed: false,
+            truncated: false,
+            quick: crate::state::QuickSel::Structure("spec".into()),
+            fell_back: None,
+            secrets: 0,
+            masked_labels: vec![],
+            redactions: vec![],
+            notes: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+        }),
+        raw_model: Some("claude-sonnet".into()),
+    };
+
+    assert_eq!(
+        resolve_ab_slot_diff(AbDiffMode::Off, "Original draft", &done_other),
+        AbSlotDiffView::Plain
+    );
+    assert_eq!(
+        resolve_ab_slot_diff(AbDiffMode::VsOriginal, "Original draft", &done_other),
+        AbSlotDiffView::Diff {
+            base: "Original draft"
+        }
+    );
+    assert_eq!(
+        resolve_ab_slot_diff(AbDiffMode::CrossAB, "Original draft", &done_other),
+        AbSlotDiffView::Diff {
+            base: "Variant B output"
+        }
+    );
+    assert_eq!(
+        resolve_ab_slot_diff(
+            AbDiffMode::CrossAB,
+            "Original draft",
+            &crate::state::AbSlotPhase::Gathering
+        ),
+        AbSlotDiffView::WaitingForOtherSlot
+    );
+    assert_eq!(
+        resolve_ab_slot_diff(
+            AbDiffMode::CrossAB,
+            "Original draft",
+            &crate::state::AbSlotPhase::Failed {
+                message: "timeout".into(),
+                primary_class: None,
+                failed_profile_id: None,
+            }
+        ),
+        AbSlotDiffView::WaitingForOtherSlot
+    );
+}
+
+#[test]
+fn render_inline_diff_from_result_highlights_cross_ab_changes() {
+    let ui = Ui {
+        p: &crate::theme::DARK,
+        fonts: crate::theme::Fonts {
+            ui: "Inter".into(),
+            mono: "JetBrains Mono".into(),
+        },
+        l: crate::i18n::L(promptlens_core::i18n::Lang::En),
+    };
+    let a = "Fix auth session handling in client.ts";
+    let b = "Specify auth token contract in client.ts";
+    let diff = changes(b, a);
+    assert!(!diff.truncated_large);
+    assert!(!diff.edits.is_empty());
+    let (merged, marks) = build_inline_diff_spans(&ui, b, a, &diff);
+    assert!(merged.contains("Fix"));
+    assert!(merged.contains("Specify"));
+    assert!(merged.contains("client.ts"));
+    assert!(marks.iter().any(|(_, style)| style.strikethrough.is_some()));
+    assert!(marks.iter().any(|(_, style)| style.strikethrough.is_none()));
+    let _styled = render_inline_diff_from_result(&ui, b, a, &diff);
 }
