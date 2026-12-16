@@ -105,19 +105,33 @@ pub fn is_bare_command(prompt: &str, known_triggers: &[String]) -> bool {
         || split_lead_command(trimmed, known_triggers, false).is_some_and(|l| l.rest.is_empty())
 }
 
+/// Indica se `text` (ignorando espaços iniciais) já começa com `command` seguido de fim ou espaço.
+pub fn has_lead_command(command: &str, text: &str) -> bool {
+    strip_lead_command(command, text).is_some()
+}
+
+/// Remove `command` do início de `text` (ignorando espaços iniciais) quando seguido de fim ou espaço,
+/// preservando o restante de `text` (incluindo o espaço separador se houver).
+pub fn strip_lead_command<'a>(command: &str, text: &'a str) -> Option<&'a str> {
+    let trimmed = text.trim_start();
+    let head = trimmed.get(..command.len())?;
+    if !head.eq_ignore_ascii_case(command) {
+        return None;
+    }
+    let tail = &trimmed[command.len()..];
+    if tail.is_empty() || tail.starts_with(char::is_whitespace) {
+        Some(tail)
+    } else {
+        None
+    }
+}
+
 /// `restoreLeadCommand`: devolve o comando na frente, sem duplicar se o modelo o repetiu.
 pub fn restore_lead_command(command: &str, enhanced: &str) -> String {
     let text = enhanced.trim();
-    let stripped = match text.get(..command.len()) {
-        Some(head) if head.eq_ignore_ascii_case(command) => {
-            let tail = &text[command.len()..];
-            if tail.is_empty() || tail.starts_with(char::is_whitespace) {
-                tail.trim()
-            } else {
-                text
-            }
-        }
-        _ => text,
+    let stripped = match strip_lead_command(command, text) {
+        Some(tail) => tail.trim(),
+        None => text,
     };
     if stripped.is_empty() {
         command.to_string()
@@ -152,6 +166,118 @@ pub fn clean_output(text: &str) -> String {
         t = c[1].to_string();
     }
     unwrap_tags(t.trim()).trim().to_string()
+}
+
+/// Limpa um sufixo de continuação: remove `<think>`, preâmbulo, cercas externas e tags externas,
+/// preservando espaços/quebras iniciais na fronteira de junção.
+pub fn clean_continuation_suffix(raw: &str) -> String {
+    let had_leading_think = raw.trim_start().starts_with("<think>");
+    let mut t = THINK.replace_all(raw, "").into_owned();
+    if had_leading_think {
+        if let Some(rest) = t.strip_prefix("\r\n") {
+            t = rest.to_string();
+        } else if let Some(rest) = t.strip_prefix('\n') {
+            t = rest.to_string();
+        }
+    }
+    let trimmed_start = t.trim_start();
+    if PREAMBLE.is_match(trimmed_start) {
+        t = PREAMBLE.replace(trimmed_start, "").into_owned();
+    }
+    let trimmed = t.trim();
+    if let Some(c) = FENCE.captures(trimmed) {
+        t = c[1].to_string();
+    }
+    let trimmed = t.trim();
+    let unwrapped = unwrap_tags(trimmed);
+    if unwrapped.len() != trimmed.len() {
+        t = unwrapped.to_string();
+    }
+    t.trim_end().to_string()
+}
+
+fn is_overlap_boundary_start(prefix: &str, pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    let before = prefix[..pos].chars().next_back();
+    let at = prefix[pos..].chars().next();
+    matches!(before, Some(c) if c.is_whitespace()) || matches!(at, Some(c) if c.is_whitespace())
+}
+
+fn is_valid_overlap(overlap: &str, suffix_rest: &str) -> bool {
+    let trimmed = overlap.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return true;
+    }
+    let char_len = trimmed.chars().count();
+    let rest_starts_boundary = suffix_rest.is_empty()
+        || suffix_rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c.is_ascii_punctuation());
+    (char_len >= 3 && rest_starts_boundary) || char_len >= 5
+}
+
+fn find_overlap_len(prefix: &str, suffix: &str) -> usize {
+    if prefix.is_empty() || suffix.is_empty() {
+        return 0;
+    }
+    let min_start = prefix.len().saturating_sub(suffix.len());
+    let mut start = min_start;
+    while start < prefix.len() && !prefix.is_char_boundary(start) {
+        start += 1;
+    }
+    for (rel_idx, _) in prefix[start..].char_indices() {
+        let pos = start + rel_idx;
+        if !is_overlap_boundary_start(prefix, pos) {
+            continue;
+        }
+        let candidate = &prefix[pos..];
+        if let Some(rest) = suffix.strip_prefix(candidate)
+            && is_valid_overlap(candidate, rest)
+        {
+            return candidate.len();
+        }
+    }
+    0
+}
+
+/// Costura `suffix` sobre `prefix`, removendo qualquer prefixo sobreposto no início de `suffix`
+/// que duplique a cauda de `prefix`.
+pub fn stitch_continuation(prefix: &str, suffix: &str) -> String {
+    if prefix.is_empty() {
+        return suffix.to_string();
+    }
+    if suffix.is_empty() {
+        return prefix.to_string();
+    }
+    let overlap = find_overlap_len(prefix, suffix);
+    if overlap > 0 {
+        let mut out = String::with_capacity(prefix.len() + suffix.len() - overlap);
+        out.push_str(prefix);
+        out.push_str(&suffix[overlap..]);
+        return out;
+    }
+    let trimmed_prefix = prefix.trim_end();
+    let trimmed_suffix = suffix.trim_start();
+    if trimmed_prefix.len() < prefix.len() || trimmed_suffix.len() < suffix.len() {
+        let overlap = find_overlap_len(trimmed_prefix, trimmed_suffix);
+        if overlap > 0 {
+            let rest = &trimmed_suffix[overlap..];
+            let mut out = String::with_capacity(trimmed_prefix.len() + rest.len());
+            out.push_str(trimmed_prefix);
+            out.push_str(rest);
+            return out;
+        }
+    }
+    let mut out = String::with_capacity(prefix.len() + suffix.len());
+    out.push_str(prefix);
+    out.push_str(suffix);
+    out
 }
 
 #[cfg(test)]
@@ -295,5 +421,79 @@ mod tests {
     #[test]
     fn strip_think_removes_reasoning() {
         assert_eq!(strip_think("<think>hmm\nmore</think>\nAnswer"), "Answer");
+    }
+
+    #[test]
+    fn stitch_continuation_deduplicates_overlapping_boundaries() {
+        // Full prefix repeated.
+        assert_eq!(
+            stitch_continuation(
+                "## Goal\nFix login timeout",
+                "## Goal\nFix login timeout\n\n## Steps\n1. Add test"
+            ),
+            "## Goal\nFix login timeout\n\n## Steps\n1. Add test"
+        );
+        // Overlapping tail phrase.
+        assert_eq!(
+            stitch_continuation(
+                "Fix login timeout when token expires",
+                "when token expires and retry once."
+            ),
+            "Fix login timeout when token expires and retry once."
+        );
+        // Overlapping tail word.
+        assert_eq!(
+            stitch_continuation("Implement the authentication", "authentication flow."),
+            "Implement the authentication flow."
+        );
+        // Trailing space on prefix with repeated tail word.
+        assert_eq!(
+            stitch_continuation("Implement the authentication ", "authentication flow."),
+            "Implement the authentication flow."
+        );
+        // Mid-word continuation without overlap.
+        assert_eq!(
+            stitch_continuation("Implement authenti", "cation flow."),
+            "Implement authentication flow."
+        );
+        // Mid-word overlap where model restarts the truncated word.
+        assert_eq!(
+            stitch_continuation("Implement authen", "authentication flow."),
+            "Implement authentication flow."
+        );
+        // Single-char accidental collision is NOT stripped.
+        assert_eq!(
+            stitch_continuation("Return a list of items", " such as users."),
+            "Return a list of items such as users."
+        );
+        assert_eq!(
+            stitch_continuation("Use the API", "Implementation details"),
+            "Use the APIImplementation details"
+        );
+        // Preserves leading block newlines without overlap.
+        assert_eq!(
+            stitch_continuation("## Goal\nFix bug", "\n\n## Done when\n- Tests pass"),
+            "## Goal\nFix bug\n\n## Done when\n- Tests pass"
+        );
+    }
+
+    #[test]
+    fn clean_continuation_suffix_preserves_leading_boundary_whitespace() {
+        assert_eq!(
+            clean_continuation_suffix(" flow and tests.\n"),
+            " flow and tests."
+        );
+        assert_eq!(
+            clean_continuation_suffix("\n\n## Verification\n- cargo test  "),
+            "\n\n## Verification\n- cargo test"
+        );
+        assert_eq!(
+            clean_continuation_suffix("<think>plan</think>\n and add retry."),
+            " and add retry."
+        );
+        assert_eq!(
+            clean_continuation_suffix("```markdown\n and add retry.\n```"),
+            " and add retry."
+        );
     }
 }

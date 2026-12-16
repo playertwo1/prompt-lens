@@ -63,6 +63,14 @@ pub fn centered_rect(work: Rect, width: i32, height: i32) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+/// Janela `width × height` centrada e limitada à área de trabalho útil `work`, garantindo que
+/// nenhuma borda fique cortada fora do monitor ativo (inclusive em telas menores ou com DPI alto).
+pub fn centered_rect_clamped(work: Rect, width: i32, height: i32) -> Rect {
+    let clamped_w = width.clamp(0, work.width.max(0));
+    let clamped_h = height.clamp(0, work.height.max(0));
+    centered_rect(work, clamped_w, clamped_h)
+}
+
 /// DPI padrão do Windows (100% de escala).
 pub const STANDARD_DPI: u32 = 96;
 
@@ -386,6 +394,29 @@ mod tests {
     fn centered_rect_centers_and_never_starts_outside_the_work_area() {
         assert_eq!(centered_rect(WORK, 760, 460), Rect::new(580, 290, 760, 460));
         assert_eq!(centered_rect(WORK, 2400, 1200), Rect::new(0, 0, 2400, 1200));
+    }
+
+    #[test]
+    fn centered_rect_clamped_keeps_all_edges_inside_active_monitor_work_area() {
+        // Fits comfortably on primary monitor -> centered identically.
+        let floating = centered_rect_clamped(WORK, 760, 460);
+        assert_eq!(floating, Rect::new(580, 290, 760, 460));
+        assert!(floating.x >= WORK.x && floating.right() <= WORK.right());
+        assert!(floating.y >= WORK.y && floating.bottom() <= WORK.bottom());
+
+        // Oversized Workbench on a compact laptop display -> clamped so no edge clips.
+        let small = Rect::new(0, 0, 1366, 728);
+        let workbench = centered_rect_clamped(small, 1280, 820);
+        assert_eq!(workbench, Rect::new(43, 0, 1280, 728));
+        assert!(workbench.x >= small.x && workbench.right() <= small.right());
+        assert!(workbench.y >= small.y && workbench.bottom() <= small.bottom());
+
+        // Oversized on both axes on a negative-offset secondary monitor -> fits inside work area.
+        let secondary = Rect::new(-1600, -900, 1200, 700);
+        let clamped = centered_rect_clamped(secondary, 1440, 900);
+        assert_eq!(clamped, Rect::new(-1600, -900, 1200, 700));
+        assert!(clamped.x >= secondary.x && clamped.right() <= secondary.right());
+        assert!(clamped.y >= secondary.y && clamped.bottom() <= secondary.bottom());
     }
 
     #[test]

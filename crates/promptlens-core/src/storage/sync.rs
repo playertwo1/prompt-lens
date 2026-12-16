@@ -11,7 +11,8 @@
 //!   conhecer o sync; exclusões viram *tombstones* para não ressuscitarem na outra máquina.
 
 use super::{
-    Result, SecretGuardTarget, Storage, StorageError, now_ms, read_json_optional, write_json_atomic,
+    ProjectFilters, Result, SecretGuardTarget, Storage, StorageError, SyncScope, now_ms,
+    read_json_optional, write_json_atomic,
 };
 use crate::context::secrets::contains_secret;
 use crate::quick::{QuickFolder, QuickLibrary, QuickPrompt};
@@ -52,6 +53,8 @@ pub struct SyncFile {
     pub quick_folders: Vec<SyncEntry<QuickFolder>>,
     #[serde(default)]
     pub quick_prompts: Vec<SyncEntry<QuickPrompt>>,
+    #[serde(default)]
+    pub project_filters: Vec<SyncEntry<ProjectFilters>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +74,19 @@ struct SyncMeta {
     quick_folders: BTreeMap<String, Stamp>,
     #[serde(default)]
     quick_prompts: BTreeMap<String, Stamp>,
+    #[serde(default)]
+    project_filters: BTreeMap<String, Stamp>,
+}
+
+/// Contadores de sync para um domínio individual.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DomainSyncReport {
+    /// Itens que vieram do arquivo (novos, alterados ou excluídos lá).
+    pub pulled: usize,
+    /// Itens locais novos ou mais recentes gravados no arquivo.
+    pub pushed: usize,
+    /// Itens descartados por parecerem conter uma chave/segredo.
+    pub skipped_secrets: usize,
 }
 
 /// O que um sync fez, para a UI mostrar.
@@ -82,6 +98,12 @@ pub struct SyncReport {
     pub pushed: usize,
     /// Itens descartados por parecerem conter uma chave/segredo.
     pub skipped_secrets: usize,
+    /// Contadores apenas de regras.
+    pub rules: DomainSyncReport,
+    /// Contadores apenas de estruturas.
+    pub structures: DomainSyncReport,
+    /// Contadores de Quick Prompts e pastas (inclui slots fixos).
+    pub quick_prompts: DomainSyncReport,
 }
 
 fn fnv(text: &str) -> String {
@@ -108,6 +130,17 @@ struct CachedEntry<T> {
     has_secret: Option<bool>,
 }
 
+/// Resultado do merge de uma coleção chaveada por `id`.
+struct MergedKeyed<T> {
+    items: Vec<(String, T)>,
+    entries: Vec<SyncEntry<T>>,
+    pulled: usize,
+    pushed: usize,
+    skipped: usize,
+    meta_changed: bool,
+    compacted_remote: bool,
+}
+
 /// Resultado do merge de uma coleção.
 struct Merged<T> {
     items: Vec<T>,
@@ -119,13 +152,12 @@ struct Merged<T> {
     compacted_remote: bool,
 }
 
-fn merge<T>(
-    local: Vec<T>,
-    id_of: impl Fn(&T) -> String,
+fn merge_keyed<T>(
+    local: Vec<(String, T)>,
     meta: &mut BTreeMap<String, Stamp>,
     remote: Vec<SyncEntry<T>>,
     now: i64,
-) -> Merged<T>
+) -> MergedKeyed<T>
 where
     T: Clone + Serialize,
 {
@@ -138,8 +170,7 @@ where
     let mut order_seen: HashSet<String> = HashSet::with_capacity(local.len());
     let mut local_map: HashMap<String, CachedEntry<T>> =
         HashMap::with_capacity(local.len() + meta.len());
-    for item in local {
-        let id = id_of(&item);
+    for (id, item) in local {
         let json = json_of(&item);
         let hash = fnv(&json);
         let (stamp, changed) = match meta.get(&id) {
@@ -208,7 +239,7 @@ where
     let mut remote_ids: HashMap<String, i64> = HashMap::with_capacity(remote.len());
     for entry in remote {
         let entry_json = entry.value.as_ref().map(json_of);
-        if entry_json.as_deref().is_some_and(contains_secret) {
+        if contains_secret(&entry.id) || entry_json.as_deref().is_some_and(contains_secret) {
             skipped += 1;
             continue;
         }
@@ -280,9 +311,9 @@ where
             }
             continue;
         }
-        let leaky = cached
-            .has_secret
-            .unwrap_or_else(|| cached.json.as_deref().is_some_and(contains_secret));
+        let leaky = cached.has_secret.unwrap_or_else(|| {
+            contains_secret(&id) || cached.json.as_deref().is_some_and(contains_secret)
+        });
         if leaky {
             // Fica na máquina de origem, mas nunca vai para o arquivo compartilhado.
             skipped += 1;
@@ -297,7 +328,7 @@ where
             meta_changed = true;
         }
         if let Some(v) = &entry.value {
-            items.push(v.clone());
+            items.push((id.clone(), v.clone()));
         }
         if leaky {
             continue;
@@ -307,7 +338,7 @@ where
         }
         entries.push(entry);
     }
-    Merged {
+    MergedKeyed {
         items,
         entries,
         pulled,
@@ -315,6 +346,33 @@ where
         skipped,
         meta_changed,
         compacted_remote,
+    }
+}
+
+fn merge<T>(
+    local: Vec<T>,
+    id_of: impl Fn(&T) -> String,
+    meta: &mut BTreeMap<String, Stamp>,
+    remote: Vec<SyncEntry<T>>,
+    now: i64,
+) -> Merged<T>
+where
+    T: Clone + Serialize,
+{
+    let keyed = merge_keyed(
+        local.into_iter().map(|item| (id_of(&item), item)).collect(),
+        meta,
+        remote,
+        now,
+    );
+    Merged {
+        items: keyed.items.into_iter().map(|(_, item)| item).collect(),
+        entries: keyed.entries,
+        pulled: keyed.pulled,
+        pushed: keyed.pushed,
+        skipped: keyed.skipped,
+        meta_changed: keyed.meta_changed,
+        compacted_remote: keyed.compacted_remote,
     }
 }
 
@@ -334,15 +392,13 @@ fn write_sync_file(path: &Path, file: &SyncFile) -> Result<()> {
 }
 
 struct PreparedSync {
-    rules: Vec<Rule>,
-    structures: Vec<Structure>,
-    quick: QuickLibrary,
+    rules: Option<Vec<Rule>>,
+    structures: Option<Vec<Structure>>,
+    quick: Option<QuickLibrary>,
+    project_filters: Option<BTreeMap<String, ProjectFilters>>,
     meta: SyncMeta,
     file: SyncFile,
     report: SyncReport,
-    rules_pulled: usize,
-    structures_pulled: usize,
-    quick_pulled: usize,
     meta_changed: bool,
     write_remote: bool,
 }
@@ -352,8 +408,18 @@ impl Storage {
         self.load_json::<SyncMeta>(META_FILE).unwrap_or_default()
     }
 
-    /// Mescla `remote` com o estado local apenas em memória (sem gravar nada em disco).
-    fn prepare_merge(&self, remote: Option<SyncFile>, now: i64) -> Result<PreparedSync> {
+    fn configured_sync_scope(&self) -> SyncScope {
+        self.settings().map(|s| s.sync_scope).unwrap_or_default()
+    }
+
+    /// Mescla `remote` com o estado local apenas em memória (sem gravar nada em disco),
+    /// respeitando `scope` e preservando no `SyncFile` os itens remotos de domínios desativados.
+    fn prepare_merge(
+        &self,
+        remote: Option<SyncFile>,
+        scope: SyncScope,
+        now: i64,
+    ) -> Result<PreparedSync> {
         let mut meta = self.sync_meta();
         let remote_missing = remote.is_none();
         let remote_version_differs = remote.as_ref().is_some_and(|r| r.version != SYNC_VERSION);
@@ -364,72 +430,162 @@ impl Storage {
             structures: Vec::new(),
             quick_folders: Vec::new(),
             quick_prompts: Vec::new(),
+            project_filters: Vec::new(),
         });
-        let rules = merge(
-            self.rules_unlocked()?,
-            |r| r.id.clone(),
-            &mut meta.rules,
-            remote.rules,
-            now,
-        );
-        let structures = merge(
-            self.structures_unlocked()?,
-            |s| s.id.clone(),
-            &mut meta.structures,
-            remote.structures,
-            now,
-        );
-        let quick = self.quick_unlocked()?;
-        let folders = merge(
-            quick.folders,
-            |f| f.id.clone(),
-            &mut meta.quick_folders,
-            remote.quick_folders,
-            now,
-        );
-        let prompts = merge(
-            quick.prompts,
-            |p| p.id.clone(),
-            &mut meta.quick_prompts,
-            remote.quick_prompts,
-            now,
-        );
-        let report = SyncReport {
-            pulled: rules.pulled + structures.pulled + folders.pulled + prompts.pulled,
-            pushed: rules.pushed + structures.pushed + folders.pushed + prompts.pushed,
-            skipped_secrets: rules.skipped + structures.skipped + folders.skipped + prompts.skipped,
+        let mut meta_changed = false;
+        let mut compacted_remote = false;
+
+        let (rules_items, rules_entries, rules_report) = if scope.rules {
+            let merged = merge(
+                self.rules_unlocked()?,
+                |r| r.id.clone(),
+                &mut meta.rules,
+                remote.rules,
+                now,
+            );
+            meta_changed |= merged.meta_changed;
+            compacted_remote |= merged.compacted_remote;
+            let domain_report = DomainSyncReport {
+                pulled: merged.pulled,
+                pushed: merged.pushed,
+                skipped_secrets: merged.skipped,
+            };
+            (
+                (merged.pulled > 0).then_some(merged.items),
+                merged.entries,
+                domain_report,
+            )
+        } else {
+            (None, remote.rules, DomainSyncReport::default())
         };
-        let meta_changed = rules.meta_changed
-            || structures.meta_changed
-            || folders.meta_changed
-            || prompts.meta_changed;
-        let compacted_remote = rules.compacted_remote
-            || structures.compacted_remote
-            || folders.compacted_remote
-            || prompts.compacted_remote;
-        let write_remote =
-            remote_missing || remote_version_differs || report.pushed > 0 || compacted_remote;
+
+        let (structures_items, structures_entries, structures_report) = if scope.structures {
+            let merged = merge(
+                self.structures_unlocked()?,
+                |s| s.id.clone(),
+                &mut meta.structures,
+                remote.structures,
+                now,
+            );
+            meta_changed |= merged.meta_changed;
+            compacted_remote |= merged.compacted_remote;
+            let domain_report = DomainSyncReport {
+                pulled: merged.pulled,
+                pushed: merged.pushed,
+                skipped_secrets: merged.skipped,
+            };
+            (
+                (merged.pulled > 0).then_some(merged.items),
+                merged.entries,
+                domain_report,
+            )
+        } else {
+            (None, remote.structures, DomainSyncReport::default())
+        };
+
+        let (quick_items, quick_folder_entries, quick_prompt_entries, quick_report) =
+            if scope.quick_prompts {
+                let quick = self.quick_unlocked()?;
+                let folders = merge(
+                    quick.folders,
+                    |f| f.id.clone(),
+                    &mut meta.quick_folders,
+                    remote.quick_folders,
+                    now,
+                );
+                let prompts = merge(
+                    quick.prompts,
+                    |p| p.id.clone(),
+                    &mut meta.quick_prompts,
+                    remote.quick_prompts,
+                    now,
+                );
+                meta_changed |= folders.meta_changed || prompts.meta_changed;
+                compacted_remote |= folders.compacted_remote || prompts.compacted_remote;
+                let domain_report = DomainSyncReport {
+                    pulled: folders.pulled + prompts.pulled,
+                    pushed: folders.pushed + prompts.pushed,
+                    skipped_secrets: folders.skipped + prompts.skipped,
+                };
+                let quick_pulled = domain_report.pulled > 0;
+                (
+                    quick_pulled.then_some(QuickLibrary {
+                        folders: folders.items,
+                        prompts: prompts.items,
+                    }),
+                    folders.entries,
+                    prompts.entries,
+                    domain_report,
+                )
+            } else {
+                (
+                    None,
+                    remote.quick_folders,
+                    remote.quick_prompts,
+                    DomainSyncReport::default(),
+                )
+            };
+
+        let (project_filters_items, project_filters_entries, project_filters_report) =
+            if scope.any() {
+                let merged = merge_keyed(
+                    self.project_filters_unlocked()?.into_iter().collect(),
+                    &mut meta.project_filters,
+                    remote.project_filters,
+                    now,
+                );
+                meta_changed |= merged.meta_changed;
+                compacted_remote |= merged.compacted_remote;
+                let domain_report = DomainSyncReport {
+                    pulled: merged.pulled,
+                    pushed: merged.pushed,
+                    skipped_secrets: merged.skipped,
+                };
+                (
+                    (merged.pulled > 0).then(|| merged.items.into_iter().collect()),
+                    merged.entries,
+                    domain_report,
+                )
+            } else {
+                (None, remote.project_filters, DomainSyncReport::default())
+            };
+
+        let report = SyncReport {
+            pulled: rules_report.pulled
+                + structures_report.pulled
+                + quick_report.pulled
+                + project_filters_report.pulled,
+            pushed: rules_report.pushed
+                + structures_report.pushed
+                + quick_report.pushed
+                + project_filters_report.pushed,
+            skipped_secrets: rules_report.skipped_secrets
+                + structures_report.skipped_secrets
+                + quick_report.skipped_secrets
+                + project_filters_report.skipped_secrets,
+            rules: rules_report,
+            structures: structures_report,
+            quick_prompts: quick_report,
+        };
+        let write_remote = scope.any()
+            && (remote_missing || remote_version_differs || report.pushed > 0 || compacted_remote);
         let file = SyncFile {
             version: SYNC_VERSION,
             exported_at: now,
-            rules: rules.entries,
-            structures: structures.entries,
-            quick_folders: folders.entries,
-            quick_prompts: prompts.entries,
+            rules: rules_entries,
+            structures: structures_entries,
+            quick_folders: quick_folder_entries,
+            quick_prompts: quick_prompt_entries,
+            project_filters: project_filters_entries,
         };
         Ok(PreparedSync {
-            rules: rules.items,
-            structures: structures.items,
-            quick: QuickLibrary {
-                folders: folders.items,
-                prompts: prompts.items,
-            },
+            rules: rules_items,
+            structures: structures_items,
+            quick: quick_items,
+            project_filters: project_filters_items,
             meta,
             file,
             report,
-            rules_pulled: rules.pulled,
-            structures_pulled: structures.pulled,
-            quick_pulled: folders.pulled + prompts.pulled,
             meta_changed,
             write_remote,
         })
@@ -437,14 +593,17 @@ impl Storage {
 
     /// Persiste no disco local o resultado de um merge já preparado.
     fn commit_merge(&self, prepared: &PreparedSync) -> Result<()> {
-        if prepared.rules_pulled > 0 {
-            self.save_rules_unlocked(prepared.rules.clone())?;
+        if let Some(rules) = &prepared.rules {
+            self.save_rules_unlocked(rules.clone())?;
         }
-        if prepared.structures_pulled > 0 {
-            self.save_structures_unlocked(prepared.structures.clone())?;
+        if let Some(structures) = &prepared.structures {
+            self.save_structures_unlocked(structures.clone())?;
         }
-        if prepared.quick_pulled > 0 {
-            self.save_quick_unlocked(prepared.quick.clone())?;
+        if let Some(quick) = &prepared.quick {
+            self.save_quick_unlocked(quick.clone())?;
+        }
+        if let Some(project_filters) = &prepared.project_filters {
+            self.save_project_filters_unlocked(project_filters.clone())?;
         }
         if prepared.meta_changed {
             self.save_json(META_FILE, &prepared.meta, None)?;
@@ -454,13 +613,26 @@ impl Storage {
 
     /// Sync completo: puxa o que for mais novo no arquivo e grava o resultado de volta.
     pub fn sync_with_file(&self, path: &Path) -> Result<SyncReport> {
-        self.sync_with_file_at(path, now_ms())
+        self.sync_with_file_with_scope_at(path, self.configured_sync_scope(), now_ms())
     }
 
     pub fn sync_with_file_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        self.sync_with_file_with_scope_at(path, self.configured_sync_scope(), now)
+    }
+
+    pub fn sync_with_file_with_scope(&self, path: &Path, scope: SyncScope) -> Result<SyncReport> {
+        self.sync_with_file_with_scope_at(path, scope, now_ms())
+    }
+
+    pub fn sync_with_file_with_scope_at(
+        &self,
+        path: &Path,
+        scope: SyncScope,
+        now: i64,
+    ) -> Result<SyncReport> {
         let _guard = self.lock_json();
         let remote = read_sync_file(path)?;
-        let prepared = self.prepare_merge(remote, now)?;
+        let prepared = self.prepare_merge(remote, scope, now)?;
         if prepared.write_remote {
             write_sync_file(path, &prepared.file)?;
         }
@@ -470,22 +642,197 @@ impl Storage {
 
     /// Export manual: grava só o estado local no destino (nada é puxado de lá).
     pub fn export_json(&self, path: &Path) -> Result<SyncReport> {
+        self.export_json_with_scope(path, self.configured_sync_scope())
+    }
+
+    pub fn export_json_with_scope(&self, path: &Path, scope: SyncScope) -> Result<SyncReport> {
         let _guard = self.lock_json();
-        let prepared = self.prepare_merge(None, now_ms())?;
+        let prepared = self.prepare_merge(None, scope, now_ms())?;
         write_sync_file(path, &prepared.file)?;
         self.commit_merge(&prepared)?;
         Ok(prepared.report)
     }
 
+    /// Export manual apenas de regras (sem incluir estruturas, Quick Prompts ou filtros).
+    /// Não grava o arquivo quando não há regras exportáveis (vazio ou todas contendo segredos).
+    pub fn export_rules_json(&self, path: &Path) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let now = now_ms();
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.rules_unlocked()?,
+            |r| r.id.clone(),
+            &mut meta.rules,
+            Vec::new(),
+            now,
+        );
+        let live_entries: Vec<SyncEntry<Rule>> =
+            merged.entries.into_iter().filter(|e| !e.deleted).collect();
+        let exported = live_entries.len();
+        if exported > 0 {
+            let file = SyncFile {
+                version: SYNC_VERSION,
+                exported_at: now,
+                rules: live_entries,
+                structures: Vec::new(),
+                quick_folders: Vec::new(),
+                quick_prompts: Vec::new(),
+                project_filters: Vec::new(),
+            };
+            write_sync_file(path, &file)?;
+            if merged.meta_changed {
+                self.save_json(META_FILE, &meta, None)?;
+            }
+        }
+        Ok(SyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets: merged.skipped,
+            rules: DomainSyncReport {
+                pulled: 0,
+                pushed: exported,
+                skipped_secrets: merged.skipped,
+            },
+            ..SyncReport::default()
+        })
+    }
+
+    /// Import manual apenas de regras (ignora estruturas, Quick Prompts e filtros do arquivo).
+    pub fn import_rules_json(&self, path: &Path) -> Result<SyncReport> {
+        self.import_rules_json_at(path, now_ms())
+    }
+
+    pub fn import_rules_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.rules_unlocked()?,
+            |r| r.id.clone(),
+            &mut meta.rules,
+            remote.rules,
+            now,
+        );
+        if merged.pulled > 0 {
+            self.save_rules_unlocked(merged.items)?;
+        }
+        if merged.meta_changed {
+            self.save_json(META_FILE, &meta, None)?;
+        }
+        Ok(SyncReport {
+            pulled: merged.pulled,
+            pushed: 0,
+            skipped_secrets: merged.skipped,
+            rules: DomainSyncReport {
+                pulled: merged.pulled,
+                pushed: 0,
+                skipped_secrets: merged.skipped,
+            },
+            ..SyncReport::default()
+        })
+    }
+
+    /// Export manual apenas de estruturas personalizadas (sem regras, Quick Prompts ou filtros).
+    /// Não grava o arquivo quando não há estruturas exportáveis.
+    pub fn export_structures_json(&self, path: &Path) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let now = now_ms();
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.structures_unlocked()?,
+            |s| s.id.clone(),
+            &mut meta.structures,
+            Vec::new(),
+            now,
+        );
+        let live_entries: Vec<SyncEntry<Structure>> =
+            merged.entries.into_iter().filter(|e| !e.deleted).collect();
+        let exported = live_entries.len();
+        if exported > 0 {
+            let file = SyncFile {
+                version: SYNC_VERSION,
+                exported_at: now,
+                rules: Vec::new(),
+                structures: live_entries,
+                quick_folders: Vec::new(),
+                quick_prompts: Vec::new(),
+                project_filters: Vec::new(),
+            };
+            write_sync_file(path, &file)?;
+            if merged.meta_changed {
+                self.save_json(META_FILE, &meta, None)?;
+            }
+        }
+        Ok(SyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets: merged.skipped,
+            structures: DomainSyncReport {
+                pulled: 0,
+                pushed: exported,
+                skipped_secrets: merged.skipped,
+            },
+            ..SyncReport::default()
+        })
+    }
+
+    /// Import manual apenas de estruturas personalizadas (ignora regras, Quick Prompts e filtros).
+    pub fn import_structures_json(&self, path: &Path) -> Result<SyncReport> {
+        self.import_structures_json_at(path, now_ms())
+    }
+
+    pub fn import_structures_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            self.structures_unlocked()?,
+            |s| s.id.clone(),
+            &mut meta.structures,
+            remote.structures,
+            now,
+        );
+        if merged.pulled > 0 {
+            self.save_structures_unlocked(merged.items)?;
+        }
+        if merged.meta_changed {
+            self.save_json(META_FILE, &meta, None)?;
+        }
+        Ok(SyncReport {
+            pulled: merged.pulled,
+            pushed: 0,
+            skipped_secrets: merged.skipped,
+            structures: DomainSyncReport {
+                pulled: merged.pulled,
+                pushed: 0,
+                skipped_secrets: merged.skipped,
+            },
+            ..SyncReport::default()
+        })
+    }
+
     /// Import manual: traz os itens mais novos do arquivo, sem alterá-lo.
     pub fn import_json(&self, path: &Path) -> Result<SyncReport> {
-        self.import_json_at(path, now_ms())
+        self.import_json_with_scope_at(path, self.configured_sync_scope(), now_ms())
     }
 
     pub fn import_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        self.import_json_with_scope_at(path, self.configured_sync_scope(), now)
+    }
+
+    pub fn import_json_with_scope(&self, path: &Path, scope: SyncScope) -> Result<SyncReport> {
+        self.import_json_with_scope_at(path, scope, now_ms())
+    }
+
+    pub fn import_json_with_scope_at(
+        &self,
+        path: &Path,
+        scope: SyncScope,
+        now: i64,
+    ) -> Result<SyncReport> {
         let _guard = self.lock_json();
         let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
-        let prepared = self.prepare_merge(Some(remote), now)?;
+        let prepared = self.prepare_merge(Some(remote), scope, now)?;
         self.commit_merge(&prepared)?;
         Ok(prepared.report)
     }
@@ -632,6 +979,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         let hostile_path = dir.path().join("hostile.json");
         std::fs::write(&hostile_path, serde_json::to_string(&hostile).unwrap()).unwrap();
@@ -722,6 +1070,7 @@ mod tests {
                 deleted: false,
                 value: Some(QuickPrompt::new("evil", "x", KEY, 1)),
             }],
+            project_filters: vec![],
         };
         let hp = dir.path().join("hostile.json");
         std::fs::write(&hp, serde_json::to_string(&hostile).unwrap()).unwrap();
@@ -775,6 +1124,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         std::fs::write(&remote_file, serde_json::to_string(&remote).unwrap()).unwrap();
 
@@ -1150,6 +1500,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
 
@@ -1216,6 +1567,7 @@ mod tests {
             structures: vec![],
             quick_folders: vec![],
             quick_prompts: vec![],
+            project_filters: vec![],
         };
         std::fs::write(&file, serde_json::to_string(&remote).unwrap()).unwrap();
 
@@ -1246,6 +1598,332 @@ mod tests {
         assert!(
             noop_elapsed < Duration::from_secs(2),
             "no-op sync took too long: {noop_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn disabling_quick_prompts_skips_local_changes_and_preserves_remote_entries() {
+        use crate::storage::Settings;
+
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("shared-sync.json");
+
+        // Machine A has rules, structures, and Quick Prompts (with folder + pinned slot 1).
+        a.save_rules(vec![rule("r1", "prefer rustfmt")]).unwrap();
+        a.save_structures(vec![Structure {
+            id: "s1".into(),
+            label: "Spec".into(),
+            sections: vec!["Goal".into()],
+        }])
+        .unwrap();
+        let mut remote_prompt =
+            QuickPrompt::new("q-remote", "Remote PR review", "Review carefully", 1_000);
+        remote_prompt.folder_id = Some("f-remote".into());
+        remote_prompt.pin_slot = Some(1);
+        a.save_quick(QuickLibrary {
+            folders: vec![QuickFolder::new("f-remote", "Work", 1_000)],
+            prompts: vec![remote_prompt],
+        })
+        .unwrap();
+        a.sync_with_file_at(&file, 1_000).unwrap();
+
+        // Machine B has its own local Quick Prompt in slot 1, and disables quick_prompts sync.
+        let mut local_prompt = QuickPrompt::new("q-local", "Home shortcut", "Summarize notes", 500);
+        local_prompt.folder_id = Some("f-local".into());
+        local_prompt.pin_slot = Some(1);
+        let b_local_quick = QuickLibrary {
+            folders: vec![QuickFolder::new("f-local", "Home", 500)],
+            prompts: vec![local_prompt],
+        };
+        b.save_quick(b_local_quick.clone()).unwrap();
+        b.save_rules(vec![rule("r2", "keep diffs small")]).unwrap();
+        b.save_settings(&Settings {
+            sync_scope: SyncScope {
+                rules: true,
+                structures: true,
+                quick_prompts: false,
+            },
+            ..Settings::default()
+        })
+        .unwrap();
+
+        let report = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(report.rules.pulled, 1);
+        assert_eq!(report.rules.pushed, 1);
+        assert_eq!(report.structures.pulled, 1);
+        assert_eq!(report.structures.pushed, 0);
+        assert_eq!(report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(report.pulled, 2);
+        assert_eq!(report.pushed, 1);
+
+        // Local Quick Prompts & pinned slot on B are completely untouched.
+        assert_eq!(b.quick().unwrap(), b_local_quick);
+        assert_eq!(b.rules().unwrap().len(), 2);
+        assert_eq!(b.structures().unwrap().len(), 1);
+
+        // Remote sync.json still preserves Machine A's quickFolders & quickPrompts intact!
+        let persisted: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(persisted.quick_folders.len(), 1);
+        assert_eq!(persisted.quick_folders[0].id, "f-remote");
+        assert_eq!(persisted.quick_prompts.len(), 1);
+        assert_eq!(persisted.quick_prompts[0].id, "q-remote");
+    }
+
+    #[test]
+    fn export_and_import_respect_sync_scope_and_report_per_domain_counts() {
+        use crate::storage::Settings;
+
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("export.json");
+
+        a.save_rules(vec![
+            rule("r-ok", "clean code"),
+            rule("r-secret", &format!("token={KEY}")),
+        ])
+        .unwrap();
+        a.save_structures(vec![Structure {
+            id: "s1".into(),
+            label: "Bug".into(),
+            sections: vec!["Repro".into()],
+        }])
+        .unwrap();
+        let mut quick_prompt = QuickPrompt::new("q1", "Incident", "Triage logs", 100);
+        quick_prompt.folder_id = Some("f1".into());
+        quick_prompt.pin_slot = Some(2);
+        a.save_quick(QuickLibrary {
+            folders: vec![QuickFolder::new("f1", "Ops", 100)],
+            prompts: vec![quick_prompt],
+        })
+        .unwrap();
+
+        // Export with all domains enabled: verifies per-domain pushed + secret skipping.
+        let export_report = a.export_json(&file).unwrap();
+        assert_eq!(
+            export_report.rules,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 1,
+                skipped_secrets: 1,
+            }
+        );
+        assert_eq!(
+            export_report.structures,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 1,
+                skipped_secrets: 0,
+            }
+        );
+        assert_eq!(
+            export_report.quick_prompts,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 2,
+                skipped_secrets: 0,
+            }
+        );
+        assert_eq!(export_report.pushed, 4);
+        assert_eq!(export_report.skipped_secrets, 1);
+
+        // Import on B with Quick Prompts disabled via Settings.sync_scope.
+        b.save_settings(&Settings {
+            sync_scope: SyncScope {
+                rules: true,
+                structures: true,
+                quick_prompts: false,
+            },
+            ..Settings::default()
+        })
+        .unwrap();
+        let import_report = b.import_json(&file).unwrap();
+        assert_eq!(import_report.rules.pulled, 1);
+        assert_eq!(import_report.structures.pulled, 1);
+        assert_eq!(import_report.quick_prompts, DomainSyncReport::default());
+        assert!(b.quick().unwrap().prompts.is_empty());
+        assert!(b.quick().unwrap().folders.is_empty());
+
+        // Export from A with Quick Prompts disabled excludes quick entries from output file.
+        let scoped_export = dir.path().join("export-no-quick.json");
+        let scoped_report = a
+            .export_json_with_scope(
+                &scoped_export,
+                SyncScope {
+                    rules: true,
+                    structures: false,
+                    quick_prompts: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(scoped_report.rules.pushed, 1);
+        assert_eq!(scoped_report.rules.skipped_secrets, 1);
+        assert_eq!(scoped_report.structures, DomainSyncReport::default());
+        assert_eq!(scoped_report.quick_prompts, DomainSyncReport::default());
+        let parsed: SyncFile =
+            serde_json::from_str(&std::fs::read_to_string(&scoped_export).unwrap()).unwrap();
+        assert_eq!(parsed.rules.len(), 1);
+        assert!(parsed.structures.is_empty());
+        assert!(parsed.quick_folders.is_empty());
+        assert!(parsed.quick_prompts.is_empty());
+    }
+
+    #[test]
+    fn all_domains_disabled_is_a_noop_without_writing_remote_file() {
+        let (dir, a) = store();
+        let file = dir.path().join("never-created.json");
+        a.save_rules(vec![rule("r1", "test")]).unwrap();
+        let report = a
+            .sync_with_file_with_scope_at(
+                &file,
+                SyncScope {
+                    rules: false,
+                    structures: false,
+                    quick_prompts: false,
+                },
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(report, SyncReport::default());
+        assert!(!file.exists(), "no-op sync should not create remote file");
+    }
+
+    #[test]
+    fn scoped_rules_transfer_isolates_domain_and_skips_secrets() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("rules-only.json");
+
+        // Empty export must not create a file.
+        let empty = a.export_rules_json(&file).unwrap();
+        assert_eq!(empty, SyncReport::default());
+        assert!(!file.exists());
+
+        a.save_rules(vec![
+            rule("r1", "Use rustfmt"),
+            rule("r-leak", &format!("token={KEY}")),
+        ])
+        .unwrap();
+        a.save_structures(vec![Structure {
+            id: "s1".into(),
+            label: "Only on A".into(),
+            sections: vec!["Goal".into()],
+        }])
+        .unwrap();
+
+        let exp = a.export_rules_json(&file).unwrap();
+        assert_eq!(exp.pushed, 1);
+        assert_eq!(exp.skipped_secrets, 1);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("Use rustfmt"));
+        assert!(!raw.contains("sk-proj"));
+        assert!(!raw.contains("Only on A"));
+
+        let imp = b.import_rules_json_at(&file, 2_000).unwrap();
+        assert_eq!(imp.pulled, 1);
+        assert_eq!(b.rules().unwrap(), vec![rule("r1", "Use rustfmt")]);
+        assert!(b.structures().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoped_structures_transfer_isolates_domain_and_skips_secrets() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("structures-only.json");
+
+        // Empty export must not create a file.
+        let empty = a.export_structures_json(&file).unwrap();
+        assert_eq!(empty, SyncReport::default());
+        assert!(!file.exists());
+
+        a.save_rules(vec![rule("r1", "Only on A")]).unwrap();
+        a.save_structures(vec![
+            Structure {
+                id: "s-ok".into(),
+                label: "RFC".into(),
+                sections: vec!["Context".into(), "Proposal".into()],
+            },
+            Structure {
+                id: "s-leak".into(),
+                label: "Secret".into(),
+                sections: vec![KEY.into()],
+            },
+        ])
+        .unwrap();
+
+        let exp = a.export_structures_json(&file).unwrap();
+        assert_eq!(exp.pushed, 1);
+        assert_eq!(exp.skipped_secrets, 1);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("RFC"));
+        assert!(!raw.contains("sk-proj"));
+        assert!(!raw.contains("Only on A"));
+
+        let imp = b.import_structures_json_at(&file, 2_000).unwrap();
+        assert_eq!(imp.pulled, 1);
+        assert_eq!(b.structures().unwrap().len(), 1);
+        assert_eq!(b.structures().unwrap()[0].id, "s-ok");
+        assert!(b.rules().unwrap().is_empty());
+    }
+
+    #[test]
+    fn project_filters_sync_between_machines_with_deletions_and_legacy_compat() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let file = dir.path().join("sync.json");
+
+        // Legacy v1 sync file without `projectFilters` deserializes cleanly.
+        let legacy = dir.path().join("legacy.json");
+        std::fs::write(
+            &legacy,
+            r#"{"version":1,"exportedAt":10,"rules":[],"structures":[],"quickFolders":[],"quickPrompts":[]}"#,
+        )
+        .unwrap();
+        assert!(a.import_json_at(&legacy, 20).is_ok());
+
+        a.save_project_filters_by_key(
+            "c:/repo/app",
+            ProjectFilters {
+                always_include: vec!["AGENTS.md".into()],
+                exclude_patterns: vec!["dist/**".into()],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+        a.save_project_filters_by_key(
+            "c:/repo/secret",
+            ProjectFilters {
+                always_include: vec![KEY.into()],
+                exclude_patterns: vec![],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+
+        let r1 = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(r1.pushed, 1);
+        assert_eq!(r1.skipped_secrets, 1);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("projectFilters"));
+        assert!(raw.contains("AGENTS.md"));
+        assert!(!raw.contains("sk-proj"));
+
+        let r2 = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(r2.pulled, 1);
+        let b_filters = b.project_filters_by_key("c:/repo/app").unwrap();
+        assert_eq!(b_filters.always_include, vec!["AGENTS.md"]);
+        assert_eq!(b_filters.exclude_patterns, vec!["dist/**"]);
+
+        // Resetting back to default on B propagates deletion to A.
+        b.save_project_filters_by_key("c:/repo/app", ProjectFilters::default())
+            .unwrap();
+        b.sync_with_file_at(&file, 3_000).unwrap();
+        a.sync_with_file_at(&file, 4_000).unwrap();
+        assert!(
+            a.project_filters_by_key("c:/repo/app")
+                .unwrap()
+                .is_default()
         );
     }
 }

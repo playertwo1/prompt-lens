@@ -86,7 +86,88 @@ pub(crate) fn should_stack_sides(pane_w: f32) -> bool {
     pane_w < STACK_BREAKPOINT_PX
 }
 
-pub(super) fn panel(
+pub(crate) struct CompareBaseChoice {
+    pub(crate) base: crate::state::CompareBase,
+    pub(crate) menu_label: String,
+    pub(crate) short_label: String,
+    pub(crate) header_label: String,
+    pub(crate) text: String,
+    pub(crate) restorable: Option<crate::state::Enhanced>,
+}
+
+/// Opções disponíveis para o seletor de base em "Ver alterações": Original, pilha `s.undo`
+/// da sessão atual e entradas persistidas no SQLite (`s.compare_history_matches`).
+pub(crate) fn compare_base_choices(ui: &Ui, s: &AppState) -> Vec<CompareBaseChoice> {
+    let Some(r) = &s.result else {
+        return Vec::new();
+    };
+    let mut choices = vec![CompareBaseChoice {
+        base: crate::state::CompareBase::Original,
+        menu_label: ui.l.t("improve.base_original").to_string(),
+        short_label: ui.l.t("improve.base_original").to_string(),
+        header_label: ui.l.t("ui.original").to_string(),
+        text: r.original.clone(),
+        restorable: None,
+    }];
+
+    for (idx, entry) in s.undo.iter().enumerate().rev() {
+        let Some(other) = entry.result.as_ref() else {
+            continue;
+        };
+        if other.original == r.original && other.text != r.text {
+            let model = if other.model.is_empty() {
+                ui.l.t("ui.previous_version").to_string()
+            } else {
+                other.model.clone()
+            };
+            let source = ui.l.t("improve.base_undo");
+            choices.push(CompareBaseChoice {
+                base: crate::state::CompareBase::Undo(idx),
+                menu_label: format!("{model} · {source}"),
+                short_label: format!("{model} ({source})"),
+                header_label: model,
+                text: other.text.clone(),
+                restorable: Some(other.clone()),
+            });
+        }
+    }
+
+    for entry in &s.compare_history_matches {
+        if entry.enhanced == r.text {
+            continue;
+        }
+        let model = if entry.model.is_empty() {
+            ui.l.t("improve.base_history").to_string()
+        } else {
+            entry.model.clone()
+        };
+        let source = ui.l.t("improve.base_history");
+        let ms_suffix = if entry.duration_ms > 0 {
+            format!(" · {} ms", entry.duration_ms)
+        } else {
+            String::new()
+        };
+        let mut restored = r.clone();
+        restored.text = entry.enhanced.clone();
+        restored.model = model.clone();
+        restored.profile_id = (!entry.profile_id.is_empty()).then(|| entry.profile_id.clone());
+        restored.ms = u64::try_from(entry.duration_ms.max(0)).unwrap_or(0);
+        restored.truncated = false;
+        restored.fell_back = None;
+        choices.push(CompareBaseChoice {
+            base: crate::state::CompareBase::History(entry.id),
+            menu_label: format!("{model}{ms_suffix} · {source}"),
+            short_label: format!("{source} · {model}"),
+            header_label: format!("{model} · {source}"),
+            text: entry.enhanced.clone(),
+            restorable: Some(restored),
+        });
+    }
+
+    choices
+}
+
+pub(crate) fn panel(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
@@ -98,14 +179,22 @@ pub(super) fn panel(
     };
     let p = ui.p;
     let stack_sides = should_stack_sides(pane_w);
-    let previous = s
-        .undo
+    let choices = compare_base_choices(ui, s);
+    let selected_choice = choices
         .iter()
-        .rev()
-        .filter_map(|entry| entry.result.as_ref())
-        .find(|other| other.original == r.original && other.text != r.text);
-    let active = previous.filter(|_| this.compare_previous);
-    let base = active.map_or(&r.original, |other| &other.text);
+        .find(|c| c.base == s.compare_base)
+        .or_else(|| choices.first());
+    let base = selected_choice.map_or(r.original.as_str(), |c| c.text.as_str());
+    let base_header = selected_choice.map_or_else(
+        || ui.l.t("ui.original").to_string(),
+        |c| c.header_label.clone(),
+    );
+    let base_short = selected_choice.map_or_else(
+        || ui.l.t("improve.base_original").to_string(),
+        |c| c.short_label.clone(),
+    );
+    let restorable = selected_choice.and_then(|c| c.restorable.clone());
+    let has_alt_bases = choices.len() > 1;
     let diff = this.cached_diff(base, &r.text);
     let edits = &diff.edits;
     let side = |new: bool, value: &str| {
@@ -142,16 +231,18 @@ pub(super) fn panel(
                         ui.label(if new {
                             format!("+ {}", r.model)
                         } else {
-                            active.map_or_else(
-                                || format!("− {}", ui.l.t("ui.original")),
-                                |other| format!("− {}", other.model),
-                            )
+                            format!("− {base_header}")
                         })
                         .text_color(color),
                     ),
             )
             .child(div().child(StyledText::new(value.to_owned()).with_highlights(marks)))
     };
+
+    let base_btn_label = format!(
+        "{} ▾",
+        ui.l.f("improve.base_label", &[("name", &base_short)])
+    );
 
     let action_bar = div()
         .flex()
@@ -171,25 +262,19 @@ pub(super) fn panel(
                 .flex_wrap()
                 .items_center()
                 .gap(px(6.))
-                .when(previous.is_some(), |d| {
+                .when(has_alt_bases, |d| {
                     d.child(
                         ui.btn_secondary(
                             "compare-base",
-                            if active.is_some() {
-                                ui.l.t("ui.original")
-                            } else {
-                                ui.l.t("ui.previous_version")
-                            },
+                            base_btn_label,
                             this.focus.get("compare-base", cx),
                         )
-                        .on_activate(cx, |this, _, cx| {
-                            this.compare_previous = !this.compare_previous;
-                            cx.notify();
+                        .on_activate(cx, |this, window, cx| {
+                            this.open_pop(Pop::CompareBase, window, cx);
                         }),
                     )
                 })
-                .when_some(active, |d, other| {
-                    let other = other.clone();
+                .when_some(restorable, |d, other| {
                     d.child(
                         ui.btn_secondary(
                             "use-previous",
@@ -198,13 +283,8 @@ pub(super) fn panel(
                         )
                         .on_activate(cx, move |this, _, cx| {
                             this.st.update(cx, |s, cx| {
-                                if let Some(current) = s.result.replace(other.clone()) {
-                                    s.undo.push(crate::state::UndoEntry {
-                                        text: current.original.clone(),
-                                        result: Some(current),
-                                    });
-                                }
-                                cx.notify();
+                                s.switch_result_version_undoable(other.clone(), cx);
+                                s.compare_base = crate::state::CompareBase::Original;
                             });
                             this.comparing = false;
                             cx.notify();
@@ -323,6 +403,300 @@ pub(super) fn panel(
         .into_any_element()
 }
 
+fn render_inline_diff(ui: &Ui, base: &str, text: &str) -> StyledText {
+    let p = ui.p;
+    let diff = changes(base, text);
+    let mut merged = String::with_capacity(base.len().max(text.len()) + 32);
+    let mut marks = Vec::new();
+    let mut cursor = 0usize;
+    for (old_r, new_r) in &diff.edits {
+        if new_r.start > cursor {
+            merged.push_str(&text[cursor..new_r.start]);
+        }
+        if !old_r.is_empty() {
+            let start = merged.len();
+            merged.push_str(&base[old_r.clone()]);
+            let end = merged.len();
+            marks.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(p.danger().into()),
+                    background_color: Some(p.danger().opacity(0.14).into()),
+                    strikethrough: Some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(p.danger().into()),
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
+        if !new_r.is_empty() {
+            let start = merged.len();
+            merged.push_str(&text[new_r.clone()]);
+            let end = merged.len();
+            marks.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(p.success().into()),
+                    background_color: Some(p.success().opacity(0.14).into()),
+                    ..Default::default()
+                },
+            ));
+        }
+        cursor = new_r.end;
+    }
+    if cursor < text.len() {
+        merged.push_str(&text[cursor..]);
+    }
+    StyledText::new(merged).with_highlights(marks)
+}
+
+/// Painel lado a lado da comparação A/B em tempo real no Workbench (Melhorar).
+pub(crate) fn ab_panel(
+    this: &PromptLens,
+    ui: &Ui,
+    ab: &crate::state::AbCompareState,
+    pane_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let stack_sides = should_stack_sides(pane_w);
+    let show_diff = this.ab_show_diff;
+
+    let top_bar = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .child(
+            ui.btn_secondary(
+                "ab-toggle-diff",
+                if show_diff {
+                    ui.l.t("improve.ab_diff_on")
+                } else {
+                    ui.l.t("improve.ab_diff_off")
+                },
+                this.focus.get("ab-toggle-diff", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.ab_show_diff = !this.ab_show_diff;
+                cx.notify();
+            }),
+        )
+        .child(
+            ui.btn_ghost(
+                "ab-close",
+                ui.l.t("improve.ab_close"),
+                this.focus.get("ab-close", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.st.update(cx, |s, cx| s.dismiss_ab_compare(cx));
+            }),
+        );
+
+    let render_slot = |slot: &crate::state::AbSlot| {
+        let slot_id = slot.slot;
+        let slot_tag = match slot_id {
+            crate::state::AbSlotId::A => "a",
+            crate::state::AbSlotId::B => "b",
+        };
+        let adopted = ab.adopted == Some(slot_id);
+        let latency_badge: Option<AnyElement> = match &slot.phase {
+            crate::state::AbSlotPhase::Done(enhanced) => Some(
+                ui.mono(format!("{} ms", enhanced.ms), TEXT_MICRO)
+                    .text_color(p.text2())
+                    .into_any_element(),
+            ),
+            crate::state::AbSlotPhase::Streaming(st) => Some(
+                ui.mono(
+                    format!("{} ms", st.started_at.elapsed().as_millis()),
+                    TEXT_MICRO,
+                )
+                .text_color(p.primary())
+                .into_any_element(),
+            ),
+            crate::state::AbSlotPhase::Gathering => Some(
+                ui.micro(ui.l.t("improve.ab_gathering"))
+                    .text_color(p.muted())
+                    .into_any_element(),
+            ),
+            crate::state::AbSlotPhase::Cancelled => Some(
+                ui.micro(ui.l.t("improve.ab_cancelled"))
+                    .text_color(p.muted())
+                    .into_any_element(),
+            ),
+            crate::state::AbSlotPhase::Failed(_) => None,
+        };
+
+        let slot_idx: usize = match slot_id {
+            crate::state::AbSlotId::A => 0,
+            crate::state::AbSlotId::B => 1,
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.border())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(ui.title_md(slot.label.clone()).truncate())
+                    .children(latency_badge),
+            )
+            .when(slot.phase.busy(), |d| {
+                d.child(
+                    ui.btn_ghost(
+                        ("ab-cancel", slot_idx),
+                        ui.l.t("improve.cancel"),
+                        this.focus.get(format!("ab-cancel:{slot_tag}"), cx),
+                    )
+                    .text_color(p.danger())
+                    .on_activate(cx, move |this, _, cx| {
+                        this.st.update(cx, |s, cx| s.cancel_ab_slot(slot_id, cx));
+                    }),
+                )
+            });
+
+        let body: AnyElement = match &slot.phase {
+            crate::state::AbSlotPhase::Gathering => div()
+                .p(px(12.))
+                .child(
+                    ui.body_sm(ui.l.t("improve.ab_gathering"))
+                        .text_color(p.muted()),
+                )
+                .into_any_element(),
+            crate::state::AbSlotPhase::Streaming(st) => div()
+                .id(("ab-stream", slot_idx))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(12.))
+                .child(if st.text.is_empty() {
+                    ui.body_sm(ui.l.t("improve.ab_streaming"))
+                        .text_color(p.muted())
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.text())
+                        .child(st.text.clone())
+                        .into_any_element()
+                })
+                .into_any_element(),
+            crate::state::AbSlotPhase::Done(enhanced) => div()
+                .id(("ab-done", slot_idx))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(12.))
+                .child(if show_diff {
+                    div()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.text())
+                        .child(render_inline_diff(ui, &ab.original_prompt, &enhanced.text))
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(p.text())
+                        .child(enhanced.text.clone())
+                        .into_any_element()
+                })
+                .into_any_element(),
+            crate::state::AbSlotPhase::Failed(err) => div()
+                .p(px(12.))
+                .child(ui.body_sm(err.clone()).text_color(p.danger()))
+                .into_any_element(),
+            crate::state::AbSlotPhase::Cancelled => div()
+                .p(px(12.))
+                .child(
+                    ui.body_sm(ui.l.t("improve.ab_cancelled"))
+                        .text_color(p.muted()),
+                )
+                .into_any_element(),
+        };
+
+        let footer = matches!(slot.phase, crate::state::AbSlotPhase::Done(_)).then(|| {
+            let btn_label = if adopted {
+                ui.l.t("improve.ab_selected")
+            } else {
+                ui.l.t("improve.ab_use_version")
+            };
+            div()
+                .flex()
+                .justify_end()
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(p.border())
+                .child(
+                    ui.btn_secondary(
+                        ("ab-adopt", slot_idx),
+                        btn_label,
+                        this.focus.get(format!("ab-adopt:{slot_tag}"), cx),
+                    )
+                    .when(adopted, |b| {
+                        b.border_color(p.primary())
+                            .bg(p.primary_tint())
+                            .text_color(p.primary())
+                    })
+                    .on_activate(cx, move |this, _, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.adopt_ab_slot(slot_id, cx);
+                        });
+                    }),
+                )
+        });
+
+        ui.card()
+            .when(!stack_sides, |d| d.flex_1())
+            .when(stack_sides, |d| d.w_full())
+            .when(adopted, |d| d.border_color(p.primary()))
+            .min_w_0()
+            .min_h(px(220.))
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .children(footer)
+    };
+
+    div()
+        .id("ab-compare-panel")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap(px(10.))
+        .child(top_bar)
+        .child(
+            div()
+                .id("ab-cards-scroll")
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .when(stack_sides, |d| d.flex_col().overflow_y_scroll())
+                .gap(px(10.))
+                .child(render_slot(&ab.slot_a))
+                .child(render_slot(&ab.slot_b)),
+        )
+        .into_any_element()
+}
+
 #[test]
 fn highlights_lost_constraint_and_round_trips_unicode() {
     let a = "Corrija ação.rs e preserve os dados antes de sair.";
@@ -359,4 +733,65 @@ fn stacks_diff_sides_below_520px_pane_width() {
     assert!(!should_stack_sides(520.0));
     assert!(!should_stack_sides(540.0));
     assert!(!should_stack_sides(640.0));
+}
+
+#[test]
+fn compare_base_choices_includes_original_undo_and_sqlite_history_matches() {
+    let mut state = AppState::new();
+    let res = crate::state::Enhanced {
+        text: "Versão atual".into(),
+        original: "Corrija bug no auth".into(),
+        model: "claude-sonnet".into(),
+        profile_id: Some("p1".into()),
+        ms: 420,
+        bypassed: false,
+        truncated: false,
+        quick: crate::state::QuickSel::Auto,
+        fell_back: None,
+        secrets: 0,
+        masked_labels: vec![],
+        redactions: vec![],
+        notes: vec![],
+        redacted_files: vec![],
+        dropped_attachments: vec![],
+    };
+    state.undo.push_back(crate::state::UndoEntry {
+        text: res.original.clone(),
+        result: Some(crate::state::Enhanced {
+            text: "Versão anterior na memória".into(),
+            ..res.clone()
+        }),
+    });
+    state
+        .compare_history_matches
+        .push(promptlens_core::storage::history::Entry {
+            id: 42,
+            created_ms: 1_700_000_000,
+            project: Some("prompt-lens".into()),
+            model: "gpt-4o".into(),
+            profile_id: "p2".into(),
+            style: "auto".into(),
+            original: res.original.clone(),
+            enhanced: "Versão salva no SQLite".into(),
+            duration_ms: 310,
+            pinned: false,
+        });
+    state.result = Some(res);
+    let ui = Ui {
+        p: &crate::theme::DARK,
+        fonts: crate::theme::Fonts {
+            ui: "Inter".into(),
+            mono: "JetBrains Mono".into(),
+        },
+        l: crate::i18n::L(promptlens_core::i18n::Lang::PtBr),
+    };
+    let choices = compare_base_choices(&ui, &state);
+    assert_eq!(choices.len(), 3);
+    assert_eq!(choices[0].base, crate::state::CompareBase::Original);
+    assert_eq!(choices[0].text, "Corrija bug no auth");
+    assert_eq!(choices[1].base, crate::state::CompareBase::Undo(0));
+    assert_eq!(choices[1].text, "Versão anterior na memória");
+    assert_eq!(choices[2].base, crate::state::CompareBase::History(42));
+    assert_eq!(choices[2].text, "Versão salva no SQLite");
+    assert!(choices[2].menu_label.contains("gpt-4o"));
 }

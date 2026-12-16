@@ -9,7 +9,8 @@ use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     drag_region, dropped_attachments_banner, fallback_log_compact, jump_to_latest_button,
     level_label_key, level_summary, model_indicator, paste_recovery_banner, quick_prompts_trigger,
-    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
+    render_mini_primary_recovery_action, secrets_banner_compact, setup_card_compact,
+    truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -242,7 +243,7 @@ fn body(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
-    let failed = matches!(s.phase, Phase::Failed(_));
+    let failed = matches!(s.phase, Phase::Failed { .. });
     let composer = Textarea::new(&this.inp.composer)
         .appearance(false)
         .bordered(false);
@@ -294,8 +295,20 @@ fn body(
                     .into_any_element(),
             )
         }
-    } else if let Phase::Failed(message) = &s.phase {
+    } else if let Phase::Failed {
+        message,
+        primary_class,
+        failed_profile_id,
+    } = &s.phase
+    {
         let full_error = message.clone();
+        let primary_action = render_mini_primary_recovery_action(
+            this,
+            ui,
+            *primary_class,
+            failed_profile_id.as_deref(),
+            cx,
+        );
         Some(
             div()
                 .id("mini-error")
@@ -329,6 +342,13 @@ fn body(
                         ),
                 )
                 .child(ui.body_sm(message.clone()).text_color(p.text()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(primary_action),
+                )
                 .into_any_element(),
         )
     } else if !has_result && unconfigured {
@@ -349,7 +369,7 @@ fn body(
             truncation_banner(this, ui, s, cx),
             dropped_attachments_banner(this, ui, s, cx),
             secrets_banner_compact(this, ui, s, cx),
-            fallback_log_compact(ui, s),
+            fallback_log_compact(this, ui, s, cx),
         ]
         .into_iter()
         .flatten()
@@ -406,9 +426,9 @@ fn body(
                             .id("mini-status")
                             .flex()
                             .flex_col()
-                            .gap(px(MINI_BODY_GAP))
                             .flex_1()
                             .min_h_0()
+                            .gap(px(MINI_BODY_GAP))
                             .overflow_y_scroll()
                             .track_scroll(&this.stream_scroll)
                             .children(status_items),
@@ -673,7 +693,7 @@ fn footer(
             }),
         );
     }
-    if matches!(s.phase, Phase::Failed(_)) {
+    if matches!(s.phase, Phase::Failed { .. }) {
         let dismiss_label = if s.result.is_some() {
             ui.l.t("ui.back_to_result")
         } else {
@@ -696,7 +716,7 @@ fn footer(
                 .text_size(px(TEXT_MICRO))
                 .line_height(px(14.))
                 .flex_none()
-                .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+                .on_activate(cx, |this, window, cx| this.enhance(window, cx)),
             )
             .child(
                 ui.btn_secondary(
@@ -743,7 +763,12 @@ fn footer(
             );
     }
     let can_deliver = has_delivery_text;
-    let enhance_label = ui.l.t("ui.mini_enhance");
+    let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let enhance_label = if unconfigured {
+        ui.l.t("ui.setup_configure")
+    } else {
+        ui.l.t("ui.mini_enhance")
+    };
     let paste_label = ui.l.t("ui.mini_paste");
     let enhance_tip = format!("{enhance_label} (Enter)");
     let paste_tip = format!("{paste_label} (Ctrl+Enter)");
@@ -775,7 +800,13 @@ fn footer(
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(enhance_tip.clone()).build(window, cx)
             })
-            .on_activate(cx, |this, _window, cx| this.enhance(cx)),
+            .on_activate(cx, move |this, window, cx| {
+                if unconfigured {
+                    this.open_provider_setup(window, cx)
+                } else {
+                    this.enhance(window, cx)
+                }
+            }),
     )
     .child(
         paste

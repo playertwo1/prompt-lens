@@ -87,9 +87,117 @@ pub fn is_safe_token(s: &str) -> bool {
         })
 }
 
-/// `cliArgs`: argumentos do modo one-shot. `model` e argumentos custom fora do `SAFE_TOKEN` são
-/// descartados. `out_file` e `images` só valem para o Codex. `effort` (`low|medium|high`) vale para
-/// Claude Code (`--effort`), Codex (`-c model_reasoning_effort=`) e Agy CLI (`--effort`).
+/// Erros de sintaxe ou segurança ao analisar `custom_args` de uma CLI personalizada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomArgsError {
+    /// Aspas simples ou duplas abertas sem fechamento.
+    UnclosedQuote,
+    /// Byte NUL (`\0`) ou quebra de linha (`\r`, `\n`) não permitidos em argumentos.
+    ControlChar,
+    /// Argumento com metacaractere recusado por `cmd_quote` ao executar shim `.cmd`/`.bat`.
+    UnsafeCmdShimArg(String),
+}
+
+impl CustomArgsError {
+    /// Chave i18n para exibir o erro inline no modal de provedor.
+    pub fn i18n_key(&self) -> &'static str {
+        match self {
+            CustomArgsError::UnclosedQuote => "ui.custom_args_unclosed_quote",
+            CustomArgsError::ControlChar => "ui.custom_args_control_char",
+            CustomArgsError::UnsafeCmdShimArg(_) => "ui.custom_args_unsafe_cmd_shim",
+        }
+    }
+
+    /// Converte o erro de análise para [`LlmError`] usado em tempo de execução.
+    pub fn to_llm_error(&self) -> LlmError {
+        match self {
+            CustomArgsError::UnclosedQuote => {
+                LlmError::new(ErrorCode::InvalidParams, "error.cli_unclosed_quote")
+            }
+            CustomArgsError::ControlChar => {
+                LlmError::new(ErrorCode::InvalidParams, "error.cli_unsafe_arg")
+            }
+            CustomArgsError::UnsafeCmdShimArg(arg) => {
+                LlmError::new(ErrorCode::InvalidParams, "error.cli_unsafe_arg")
+                    .with_detail(arg.chars().take(60).collect::<String>())
+            }
+        }
+    }
+}
+
+/// Analisador determinístico de argumentos extras para `custom-cli`.
+///
+/// Suporta aspas simples (`'...'`), aspas duplas (`"..."`), espaços dentro de aspas e barras
+/// invertidas literais do Windows (`\`). Recusa aspas não fechadas, bytes NUL e quebras de linha.
+pub fn parse_custom_args(input: &str) -> Result<Vec<String>, CustomArgsError> {
+    if input.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
+        return Err(CustomArgsError::ControlChar);
+    }
+
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+
+    for ch in input.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_token = true;
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                c => {
+                    current.push(c);
+                    in_token = true;
+                }
+            },
+        }
+    }
+
+    if quote.is_some() {
+        return Err(CustomArgsError::UnclosedQuote);
+    }
+    if in_token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// Analisa `custom_args` e aplica as checagens de [`cmd_quote`] quando `command` aponta para um
+/// shim `.cmd` ou `.bat`.
+pub fn parse_custom_args_for_command(
+    command: &str,
+    input: &str,
+) -> Result<Vec<String>, CustomArgsError> {
+    let args = parse_custom_args(input)?;
+    let cmd_trimmed = command.trim().trim_matches('"');
+    if is_cmd_shim(Path::new(cmd_trimmed)) {
+        for arg in &args {
+            if cmd_quote(arg).is_err() {
+                return Err(CustomArgsError::UnsafeCmdShimArg(arg.clone()));
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// `cliArgs`: argumentos do modo one-shot. `model` fora do `SAFE_TOKEN` é descartado para CLIs de
+/// assinatura; `custom-cli` usa [`parse_custom_args`] com erro explícito. `out_file` e `images` só
+/// valem para o Codex. `effort` (`low|medium|high`) vale para Claude Code (`--effort`), Codex
+/// (`-c model_reasoning_effort=`) e Agy CLI (`--effort`).
 pub fn cli_args(
     kind: CliKind,
     model: &str,
@@ -97,7 +205,7 @@ pub fn cli_args(
     out_file: Option<&str>,
     images: &[String],
     custom_args: &str,
-) -> Vec<String> {
+) -> Result<Vec<String>, LlmError> {
     let s = |v: &str| v.to_string();
     let model_ok = is_safe_token(model);
     let effort = effort.filter(|e| matches!(*e, "low" | "medium" | "high"));
@@ -124,7 +232,7 @@ pub fn cli_args(
             if let Some(e) = effort {
                 a.extend([s("--effort"), s(e)]);
             }
-            a
+            Ok(a)
         }
         CliKind::Codex => {
             let mut a: Vec<String> = [
@@ -153,7 +261,7 @@ pub fn cli_args(
                 a.extend([s("-i"), s(img)]);
             }
             a.push(s("-"));
-            a
+            Ok(a)
         }
         CliKind::AgyCli => {
             let mut a: Vec<String> = ["-p", "--output-format", "text", "--disable-slash-commands"]
@@ -166,13 +274,9 @@ pub fn cli_args(
             if let Some(e) = effort {
                 a.extend([s("--effort"), s(e)]);
             }
-            a
+            Ok(a)
         }
-        CliKind::CustomCli => custom_args
-            .split_whitespace()
-            .filter(|t| is_safe_token(t))
-            .map(s)
-            .collect(),
+        CliKind::CustomCli => parse_custom_args(custom_args).map_err(|e| e.to_llm_error()),
     }
 }
 
@@ -546,7 +650,7 @@ pub fn cmd_quote(arg: &str) -> Result<String, LlmError> {
     Ok(format!("\"{arg}\""))
 }
 
-fn is_cmd_shim(path: &Path) -> bool {
+pub fn is_cmd_shim(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
@@ -581,6 +685,10 @@ impl ScratchDir {
         self.0.as_deref().expect("ScratchDir still active")
     }
 
+    fn take_path(&mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+
     async fn cleanup(mut self) {
         if let Some(dir) = self.0.take() {
             let _ = tokio::fs::remove_dir_all(dir).await;
@@ -602,29 +710,90 @@ impl Drop for ScratchDir {
     }
 }
 
-/// Guarda RAII síncrona que encerra a árvore de processos caso `run_cli` seja descartado antes da
-/// saída normal ou da limpeza explícita. Declarada depois de `ScratchDir` para rodar antes do
-/// `ScratchDir::drop`.
+/// Prazo curto entre `SIGTERM` e escalação para `SIGKILL` no encerramento da árvore POSIX.
+const KILL_GRACE: Duration = Duration::from_millis(200);
+
+/// Limite máximo de bytes lidos de `stdout` (e arquivo `-o`) de um CLI.
+const MAX_CLI_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Limite máximo de bytes lidos de `stderr` de um CLI.
+const MAX_CLI_STDERR_BYTES: usize = 1024 * 1024;
+
+/// Guarda RAII que encerra a árvore de processos caso `run_cli` seja descartado antes da saída
+/// normal ou da limpeza explícita, coordenando a remoção da pasta temporária somente depois que a
+/// árvore terminar.
 struct ChildTreeGuard {
     pid: Option<u32>,
+    scratch: Option<ScratchDir>,
 }
 
 impl ChildTreeGuard {
-    fn new(pid: Option<u32>) -> Self {
-        Self { pid }
+    fn new(pid: Option<u32>, scratch: ScratchDir) -> Self {
+        Self {
+            pid,
+            scratch: Some(scratch),
+        }
     }
 
     fn disarm(&mut self) {
         self.pid = None;
     }
+
+    async fn cleanup_scratch(&mut self) {
+        if let Some(scratch) = self.scratch.take() {
+            scratch.cleanup().await;
+        }
+    }
 }
 
 impl Drop for ChildTreeGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            kill_tree_sync(pid);
+        let pid = self.pid.take();
+        let scratch_dir = self.scratch.as_mut().and_then(ScratchDir::take_path);
+        if pid.is_none() && scratch_dir.is_none() {
+            return;
+        }
+        let teardown = move || {
+            if let Some(pid) = pid {
+                kill_tree_sync(pid);
+            }
+            if let Some(dir) = scratch_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(teardown);
+        } else {
+            teardown();
         }
     }
+}
+
+#[cfg(unix)]
+fn process_group_alive_sync(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    std::process::Command::new("kill")
+        .args(["-s", "0", "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(unix)]
+async fn process_group_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    tokio::process::Command::new("kill")
+        .args(["-s", "0", "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success())
 }
 
 fn kill_tree_sync(pid: u32) {
@@ -641,11 +810,30 @@ fn kill_tree_sync(pid: u32) {
     #[cfg(unix)]
     {
         if pid > 0 {
+            let pgid = format!("-{pid}");
             let _ = std::process::Command::new("kill")
-                .args(["-s", "TERM", "--", &format!("-{pid}")])
+                .args(["-s", "TERM", "--", &pgid])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
+            let deadline = std::time::Instant::now() + KILL_GRACE;
+            while process_group_alive_sync(pid) {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-s", "KILL", "--", &pgid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let kill_deadline = std::time::Instant::now() + Duration::from_millis(100);
+                    while process_group_alive_sync(pid) && std::time::Instant::now() < kill_deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    break;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
         }
     }
 }
@@ -697,9 +885,14 @@ fn build_command(
     Ok(cmd)
 }
 
-/// Mata o processo e seus filhos (`taskkill /T /F` no Windows; grupo de processos no POSIX).
-async fn kill_tree(pid: Option<u32>) {
-    let Some(pid) = pid else { return };
+/// Mata o processo e seus filhos (`taskkill /T /F` no Windows; grupo de processos com `SIGTERM` e
+/// escalação para `SIGKILL` no POSIX) e faz reap do processo filho antes da remoção do scratch.
+async fn kill_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
+    let Some(pid) = pid else {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
+        return;
+    };
     #[cfg(windows)]
     {
         let mut k = tokio::process::Command::new("taskkill");
@@ -708,31 +901,56 @@ async fn kill_tree(pid: Option<u32>) {
             .stderr(Stdio::null());
         k.creation_flags(CREATE_NO_WINDOW);
         let _ = k.status().await;
+        let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
     }
     #[cfg(unix)]
     {
         if pid > 0 {
+            let pgid = format!("-{pid}");
             let _ = tokio::process::Command::new("kill")
-                .args(["-s", "TERM", "--", &format!("-{pid}")])
+                .args(["-s", "TERM", "--", &pgid])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .await;
+            let exited = tokio::time::timeout(KILL_GRACE, child.wait()).await.is_ok();
+            let group_still_alive = process_group_alive(pid).await;
+            if !exited || group_still_alive {
+                let _ = tokio::process::Command::new("kill")
+                    .args(["-s", "KILL", "--", &pgid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
+                let kill_deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+                while process_group_alive(pid).await && tokio::time::Instant::now() < kill_deadline
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
         }
     }
 }
 
-async fn read_all<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> Vec<u8> {
+async fn read_all<R: tokio::io::AsyncRead + Unpin>(r: R, max_bytes: usize) -> (Vec<u8>, bool) {
     let mut buf = Vec::new();
-    let _ = r.read_to_end(&mut buf).await;
-    buf
+    let _ = r.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    (buf, truncated)
 }
 
 async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
     mut r: R,
     stream: Option<&StreamSender>,
-) -> Vec<u8> {
+    max_bytes: usize,
+) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut chunk = [0u8; 4096];
     let mut decoder = Utf8Decoder::new();
     let mut think = ThinkFilter::new();
@@ -740,15 +958,24 @@ async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
         match r.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                out.extend_from_slice(&chunk[..n]);
-                if let Some(tx) = stream {
-                    let decoded = decoder.push(&chunk[..n]);
-                    if !decoded.is_empty() {
-                        let visible = think.push(&decoded);
-                        if !visible.is_empty() {
-                            let _ = tx.send(StreamEvent::Delta(visible));
+                let remaining = max_bytes.saturating_sub(out.len());
+                let take = n.min(remaining);
+                if take > 0 {
+                    let slice = &chunk[..take];
+                    out.extend_from_slice(slice);
+                    if let Some(tx) = stream {
+                        let decoded = decoder.push(slice);
+                        if !decoded.is_empty() {
+                            let visible = think.push(&decoded);
+                            if !visible.is_empty() {
+                                let _ = tx.send(StreamEvent::Delta(visible));
+                            }
                         }
                     }
+                }
+                if n > remaining {
+                    truncated = true;
+                    break;
                 }
             }
         }
@@ -766,7 +993,13 @@ async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
             let _ = tx.send(StreamEvent::Delta(tail));
         }
     }
-    out
+    (out, truncated)
+}
+
+async fn read_bounded_file_to_string(path: &Path, max_bytes: usize) -> Option<(String, bool)> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let (bytes, truncated) = read_all(file, max_bytes).await;
+    Some((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
 
 /// Executa o CLI uma vez e devolve o prompt melhorado.
@@ -804,7 +1037,7 @@ pub async fn run_cli_streaming(
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
     let out_file = (cfg.kind == CliKind::Codex).then(|| scratch.path().join("last-message.txt"));
-    let args = cli_args(
+    let args = match cli_args(
         cfg.kind,
         &cfg.model,
         cfg.effort.as_deref(),
@@ -814,7 +1047,21 @@ pub async fn run_cli_streaming(
             .as_deref(),
         &cfg.image_paths,
         &cfg.custom_args,
-    );
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            scratch.cleanup().await;
+            return Err(e);
+        }
+    };
+    if cfg.kind == CliKind::CustomCli && is_cmd_shim(&cfg.executable) {
+        for arg in &args {
+            if let Err(e) = cmd_quote(arg) {
+                scratch.cleanup().await;
+                return Err(e);
+            }
+        }
+    }
     let mut command = match build_command(&cfg.executable, &args, scratch.path(), &path_env) {
         Ok(c) => c,
         Err(e) => {
@@ -833,65 +1080,108 @@ pub async fn run_cli_streaming(
         }
     };
     let pid = child.id();
-    let mut tree_guard = ChildTreeGuard::new(pid);
+    let mut tree_guard = ChildTreeGuard::new(pid, scratch);
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let payload = stdin_payload(system, user);
 
-    let work = async {
-        let write = async move {
-            if let Some(mut s) = stdin {
-                let _ = s.write_all(payload.as_bytes()).await;
-                let _ = s.shutdown().await;
+    enum RunStop {
+        Finished {
+            status: std::io::Result<std::process::ExitStatus>,
+            out: Vec<u8>,
+            out_truncated: bool,
+            err: Vec<u8>,
+        },
+        Cancelled,
+        TimedOut,
+    }
+
+    let stop = {
+        let work = async {
+            let write = async move {
+                if let Some(mut s) = stdin {
+                    let _ = s.write_all(payload.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            };
+            let (_, (out, out_truncated), (err, _err_truncated)) = tokio::join!(
+                write,
+                read_stdout_streaming(stdout, stream, MAX_CLI_STDOUT_BYTES),
+                read_all(stderr, MAX_CLI_STDERR_BYTES)
+            );
+            let status = child.wait().await;
+            RunStop::Finished {
+                status,
+                out,
+                out_truncated,
+                err,
             }
         };
-        let (_, out, err) = tokio::join!(
-            write,
-            read_stdout_streaming(stdout, stream),
-            read_all(stderr)
-        );
-        let status = child.wait().await;
-        (status, out, err)
+        tokio::select! {
+            r = work => r,
+            () = cancel.cancelled() => RunStop::Cancelled,
+            () = tokio::time::sleep(cfg.timeout) => RunStop::TimedOut,
+        }
     };
 
-    let (status, out, err) = tokio::select! {
-        r = work => {
+    let (status, out, out_truncated, err) = match stop {
+        RunStop::Finished {
+            status,
+            out,
+            out_truncated,
+            err,
+        } => {
             tree_guard.disarm();
-            r
+            (status, out, out_truncated, err)
         }
-        () = cancel.cancelled() => {
-            kill_tree(pid).await;
+        RunStop::Cancelled => {
+            kill_tree(pid, &mut child).await;
             tree_guard.disarm();
-            scratch.cleanup().await;
+            tree_guard.cleanup_scratch().await;
             return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
         }
-        () = tokio::time::sleep(cfg.timeout) => {
-            kill_tree(pid).await;
+        RunStop::TimedOut => {
+            kill_tree(pid, &mut child).await;
             tree_guard.disarm();
-            scratch.cleanup().await;
+            tree_guard.cleanup_scratch().await;
             return Err(LlmError::new(ErrorCode::Timeout, "error.model_timeout"));
         }
     };
     let stdout = String::from_utf8_lossy(&out).to_string();
     let stderr = String::from_utf8_lossy(&err).to_string();
+    if out_truncated {
+        tree_guard.cleanup_scratch().await;
+        return Err(LlmError::new(ErrorCode::Unavailable, "error.bad_response")
+            .with_detail(format!("CLI stdout exceeded {MAX_CLI_STDOUT_BYTES} bytes")));
+    }
     let status = match status {
         Ok(s) => s,
         Err(e) => {
-            scratch.cleanup().await;
+            tree_guard.cleanup_scratch().await;
             return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_failed")
                 .with_detail(e.to_string()));
         }
     };
     if !status.success() {
-        scratch.cleanup().await;
+        tree_guard.cleanup_scratch().await;
         return Err(classify_failure(&stdout, &stderr));
     }
-    let raw = match &out_file {
-        Some(p) => tokio::fs::read_to_string(p).await.unwrap_or(stdout),
-        None => stdout,
+    let (raw, file_truncated) = match &out_file {
+        Some(p) => match read_bounded_file_to_string(p, MAX_CLI_STDOUT_BYTES).await {
+            Some(pair) => pair,
+            None => (stdout, false),
+        },
+        None => (stdout, false),
     };
-    scratch.cleanup().await;
+    tree_guard.cleanup_scratch().await;
+    if file_truncated {
+        return Err(
+            LlmError::new(ErrorCode::Unavailable, "error.bad_response").with_detail(format!(
+                "CLI output file exceeded {MAX_CLI_STDOUT_BYTES} bytes"
+            )),
+        );
+    }
     let text = strip_think(&raw);
     if text.is_empty() {
         return Err(LlmError::new(ErrorCode::ActionFailed, "error.cli_empty"));
@@ -910,7 +1200,7 @@ mod tests {
     #[test]
     fn cli_args_fixture_cases() {
         assert_eq!(
-            cli_args(CliKind::ClaudeCode, "haiku", None, None, &[], ""),
+            cli_args(CliKind::ClaudeCode, "haiku", None, None, &[], "").unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -926,7 +1216,8 @@ mod tests {
                 "haiku"
             ])
         );
-        let unsafe_model = cli_args(CliKind::ClaudeCode, "x; rm -rf /", None, None, &[], "");
+        let unsafe_model =
+            cli_args(CliKind::ClaudeCode, "x; rm -rf /", None, None, &[], "").unwrap();
         assert!(!unsafe_model.contains(&"--model".to_string()));
         assert_eq!(
             cli_args(
@@ -936,7 +1227,8 @@ mod tests {
                 Some("/tmp/last-message.txt"),
                 &v(&["/tmp/a.png"]),
                 ""
-            ),
+            )
+            .unwrap(),
             v(&[
                 "exec",
                 "--skip-git-repo-check",
@@ -956,11 +1248,11 @@ mod tests {
             ])
         );
         assert_eq!(
-            cli_args(CliKind::AgyCli, "", None, None, &[], ""),
+            cli_args(CliKind::AgyCli, "", None, None, &[], "").unwrap(),
             v(&["-p", "--output-format", "text", "--disable-slash-commands"])
         );
         assert_eq!(
-            cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], ""),
+            cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "").unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -972,24 +1264,108 @@ mod tests {
         );
         assert!(
             !cli_args(CliKind::AgyCli, "x; rm -rf /", None, None, &[], "")
+                .unwrap()
                 .contains(&"--model".to_string())
         );
         assert_eq!(
             cli_args(
                 CliKind::CustomCli,
-                "",
+                "ignored-model",
                 None,
                 None,
                 &[],
-                "run --quiet $(evil) \"x\""
-            ),
-            v(&["run", "--quiet"])
+                r#"--config "C:\Program Files\App\cfg.json" --flag"#
+            )
+            .unwrap(),
+            v(&["--config", r"C:\Program Files\App\cfg.json", "--flag"])
+        );
+    }
+
+    #[test]
+    fn parse_custom_args_supports_quotes_spaces_and_windows_backslashes() {
+        assert_eq!(parse_custom_args("").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_custom_args("   \t  ").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_custom_args(r#"--config "C:\Program Files\App\cfg.json" --flag"#).unwrap(),
+            v(&["--config", r"C:\Program Files\App\cfg.json", "--flag"])
+        );
+        assert_eq!(
+            parse_custom_args(r#"--dir "C:\Program Files\App\" --out 'C:\Users\My Dir\out.txt'"#)
+                .unwrap(),
+            v(&[
+                "--dir",
+                r"C:\Program Files\App\",
+                "--out",
+                r"C:\Users\My Dir\out.txt",
+            ])
+        );
+        assert_eq!(
+            parse_custom_args(r#"--prompt="hello world" '--msg="quoted"' --empty "" ''"#).unwrap(),
+            v(&[
+                "--prompt=hello world",
+                r#"--msg="quoted""#,
+                "--empty",
+                "",
+                "",
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_custom_args_rejects_unclosed_quotes_control_chars_and_unsafe_cmd_shims() {
+        assert_eq!(
+            parse_custom_args(r#"--config "C:\Program Files\App\cfg.json"#),
+            Err(CustomArgsError::UnclosedQuote)
+        );
+        assert_eq!(
+            parse_custom_args("--flag 'unterminated"),
+            Err(CustomArgsError::UnclosedQuote)
+        );
+        assert_eq!(
+            parse_custom_args("--flag\0value"),
+            Err(CustomArgsError::ControlChar)
+        );
+        assert_eq!(
+            parse_custom_args("--flag\nvalue"),
+            Err(CustomArgsError::ControlChar)
+        );
+        assert_eq!(
+            parse_custom_args("--flag\rvalue"),
+            Err(CustomArgsError::ControlChar)
+        );
+
+        let err =
+            cli_args(CliKind::CustomCli, "", None, None, &[], "--flag \"unclosed").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert_eq!(err.message, "error.cli_unclosed_quote");
+
+        // `.cmd` and `.bat` shims enforce `cmd_quote` safety checks.
+        assert_eq!(
+            parse_custom_args_for_command(
+                r"C:\Tools\my-cli.cmd",
+                r#"--config "C:\Program Files\App\cfg.json" --quiet"#
+            )
+            .unwrap(),
+            v(&["--config", r"C:\Program Files\App\cfg.json", "--quiet"])
+        );
+        assert_eq!(
+            parse_custom_args_for_command(r"C:\Tools\my-cli.bat", "--flag a&b"),
+            Err(CustomArgsError::UnsafeCmdShimArg("a&b".to_string()))
+        );
+        assert_eq!(
+            parse_custom_args_for_command(r"C:\Tools\my-cli.CMD", "'say \"hi\"'"),
+            Err(CustomArgsError::UnsafeCmdShimArg("say \"hi\"".to_string()))
+        );
+        // Native executables do not go through `cmd.exe`, so literal metacharacters are allowed.
+        assert_eq!(
+            parse_custom_args_for_command(r"C:\Tools\my-cli.exe", "'a&b' '%PATH%'").unwrap(),
+            v(&["a&b", "%PATH%"])
         );
     }
 
     #[test]
     fn effort_maps_to_each_cli_flag() {
-        let cc = cli_args(CliKind::ClaudeCode, "sonnet", Some("high"), None, &[], "");
+        let cc = cli_args(CliKind::ClaudeCode, "sonnet", Some("high"), None, &[], "").unwrap();
         assert_eq!(
             &cc[cc.len() - 4..],
             ["--model", "sonnet", "--effort", "high"]
@@ -997,10 +1373,12 @@ mod tests {
         // Auto (None) e valores fora da lista não emitem a flag.
         assert!(
             !cli_args(CliKind::ClaudeCode, "sonnet", None, None, &[], "")
+                .unwrap()
                 .contains(&"--effort".to_string())
         );
         assert!(
             !cli_args(CliKind::ClaudeCode, "sonnet", Some("max; x"), None, &[], "")
+                .unwrap()
                 .contains(&"--effort".to_string())
         );
 
@@ -1011,7 +1389,8 @@ mod tests {
             Some("/tmp/o.txt"),
             &[],
             "",
-        );
+        )
+        .unwrap();
         assert_eq!(
             cx,
             v(&[
@@ -1034,6 +1413,7 @@ mod tests {
         );
         assert!(
             !cli_args(CliKind::Codex, "", None, None, &[], "")
+                .unwrap()
                 .iter()
                 .any(|a| a == "-c")
         );
@@ -1047,7 +1427,8 @@ mod tests {
                 None,
                 &[],
                 ""
-            ),
+            )
+            .unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -1060,7 +1441,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            cli_args(CliKind::AgyCli, "", Some("high"), None, &[], ""),
+            cli_args(CliKind::AgyCli, "", Some("high"), None, &[], "").unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -1072,6 +1453,7 @@ mod tests {
         );
         assert!(
             !cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "")
+                .unwrap()
                 .contains(&"--effort".to_string())
         );
         assert!(
@@ -1083,17 +1465,18 @@ mod tests {
                 &[],
                 ""
             )
+            .unwrap()
             .contains(&"--effort".to_string())
         );
         assert_eq!(
-            cli_args(CliKind::CustomCli, "", Some("high"), None, &[], "run"),
+            cli_args(CliKind::CustomCli, "", Some("high"), None, &[], "run").unwrap(),
             v(&["run"])
         );
     }
 
     #[test]
     fn claude_code_args_match_the_spec_command_line() {
-        let a = cli_args(CliKind::ClaudeCode, "", None, None, &[], "");
+        let a = cli_args(CliKind::ClaudeCode, "", None, None, &[], "").unwrap();
         assert_eq!(a.len(), 10);
         assert_eq!(a[4], "");
         assert_eq!(a[7], "");
@@ -1560,15 +1943,38 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn custom_cli_uses_safe_custom_args() {
+        async fn custom_cli_passes_quoted_args_and_rejects_unsafe_cmd_shim_args() {
             let dir = tempfile::tempdir().unwrap();
-            let exe = script(dir.path(), "mytool", "more > nul\r\necho args=%~1 %~2 %~3");
-            let mut c = cfg(CliKind::CustomCli, exe);
-            c.custom_args = "run --quiet $(evil)".into();
+            let exe = script(
+                dir.path(),
+                "mytool",
+                "more > nul\r\necho args=[%~1][%~2][%~3]",
+            );
+            let mut c = cfg(CliKind::CustomCli, exe.clone());
+            c.custom_args = r#"--config "C:\Program Files\App\cfg.json" --quiet"#.into();
             let out = run_cli(&c, "S", "U", &CancellationToken::new())
                 .await
                 .unwrap();
-            assert_eq!(out, "args=run --quiet");
+            assert_eq!(
+                out,
+                r"args=[--config][C:\Program Files\App\cfg.json][--quiet]"
+            );
+
+            let mut bad_quote = cfg(CliKind::CustomCli, exe.clone());
+            bad_quote.custom_args = r#"--config "unclosed"#.into();
+            let err = run_cli(&bad_quote, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unclosed_quote");
+
+            let mut unsafe_cmd = cfg(CliKind::CustomCli, exe);
+            unsafe_cmd.custom_args = "--flag a&b".into();
+            let err = run_cli(&unsafe_cmd, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unsafe_arg");
         }
 
         #[tokio::test]
@@ -1879,5 +2285,186 @@ mod tests {
             assert_eq!(deltas, "streaming progress...");
             assert_eq!(final_text, "Reconciled final prompt");
         }
+
+        #[tokio::test]
+        async fn custom_cli_passes_quoted_windows_path_args_verbatim_and_rejects_errors() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = script(
+                dir.path(),
+                "custom-echo",
+                "cat >/dev/null\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\"\n",
+            );
+            let mut c = cfg(CliKind::CustomCli, exe.clone());
+            c.custom_args = r#"--config "C:\Program Files\App\cfg.json" --flag"#.into();
+            let out = run_cli(&c, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(out, r"--config|C:\Program Files\App\cfg.json|--flag");
+
+            let mut bad_quote = cfg(CliKind::CustomCli, exe);
+            bad_quote.custom_args = r#"--config "C:\Program Files\App\cfg.json"#.into();
+            let err = run_cli(&bad_quote, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unclosed_quote");
+
+            let mut unsafe_shim = cfg(CliKind::CustomCli, dir.path().join("runner.cmd"));
+            unsafe_shim.custom_args = "--flag a&b".into();
+            let err = run_cli(&unsafe_shim, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unsafe_arg");
+        }
+
+        #[tokio::test]
+        async fn timeout_escalates_to_sigkill_when_unix_child_ignores_sigterm() {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("stubborn.pid");
+            let cwd_file = dir.path().join("scratch.path");
+            let exe = script(
+                dir.path(),
+                "ignore-term",
+                &format!(
+                    "trap '' TERM\npwd > \"{}\"\necho $$ > \"{}\"\nwhile true; do sleep 1; done",
+                    cwd_file.display(),
+                    pid_file.display()
+                ),
+            );
+            let mut c = cfg(CliKind::ClaudeCode, exe);
+            c.timeout = Duration::from_millis(200);
+            let err = run_cli_streaming(&c, "S", "U", &CancellationToken::new(), None)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Timeout);
+
+            let pid: u32 = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                !pid_alive(pid),
+                "stubborn process {pid} ignoring SIGTERM survived SIGKILL escalation"
+            );
+            let scratch_path = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+            assert!(
+                !scratch_path.exists(),
+                "scratch dir leaked after SIGKILL escalation: {}",
+                scratch_path.display()
+            );
+        }
+
+        #[test]
+        fn dropping_run_cli_streaming_on_timeout_does_not_block_two_worker_runtime() {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let pid_file = dir.path().join("stubborn-drop.pid");
+                let cwd_file = dir.path().join("scratch.path");
+                let exe = script(
+                    dir.path(),
+                    "ignore-term-drop",
+                    &format!(
+                        "trap '' TERM\npwd > \"{}\"\necho $$ > \"{}\"\nwhile true; do sleep 1; done",
+                        cwd_file.display(),
+                        pid_file.display()
+                    ),
+                );
+                let mut c = cfg(CliKind::ClaudeCode, exe);
+                c.timeout = Duration::from_secs(30);
+                let token = CancellationToken::new();
+
+                // Drop the future via an outer timeout (mirroring fallback::run_chain) and verify
+                // the 2-worker runtime remains immediately responsive while teardown runs on the
+                // blocking pool.
+                let dropped_started = std::time::Instant::now();
+                let res = tokio::time::timeout(
+                    Duration::from_millis(150),
+                    run_cli_streaming(&c, "S", "U", &token, None),
+                )
+                .await;
+                assert!(res.is_err(), "outer timeout should drop run_cli_streaming");
+
+                // Schedule immediate async work right after drop: if Drop blocked a worker thread
+                // for KILL_GRACE (200 ms), two concurrent tasks on a 2-worker runtime would stall.
+                let probe_started = std::time::Instant::now();
+                let (a, b) = tokio::join!(
+                    tokio::spawn(async { 1u32 }),
+                    tokio::spawn(async { 2u32 }),
+                );
+                assert_eq!(a.unwrap() + b.unwrap(), 3);
+                assert!(
+                    probe_started.elapsed() < Duration::from_millis(100),
+                    "2-worker runtime stalled after drop: {:?}",
+                    probe_started.elapsed()
+                );
+                assert!(
+                    dropped_started.elapsed() < Duration::from_millis(400),
+                    "drop itself blocked: {:?}",
+                    dropped_started.elapsed()
+                );
+
+                // Wait for background blocking teardown (SIGTERM grace + SIGKILL + scratch removal).
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let pid: u32 = std::fs::read_to_string(&pid_file)
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                let scratch_path =
+                    PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+                while (pid_alive(pid) || scratch_path.exists())
+                    && std::time::Instant::now() < deadline
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert!(!pid_alive(pid), "stubborn process {pid} still alive after drop");
+                assert!(
+                    !scratch_path.exists(),
+                    "scratch dir leaked after drop: {}",
+                    scratch_path.display()
+                );
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn read_all_and_read_stdout_streaming_enforce_byte_caps() {
+        let oversized = vec![b'x'; 1024];
+
+        let (bytes, truncated) = read_all(std::io::Cursor::new(oversized.clone()), 128).await;
+        assert!(truncated);
+        assert_eq!(bytes.len(), 128);
+
+        let (exact_bytes, exact_truncated) =
+            read_all(std::io::Cursor::new(vec![b'y'; 128]), 128).await;
+        assert!(!exact_truncated);
+        assert_eq!(exact_bytes.len(), 128);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (stream_bytes, stream_truncated) =
+            read_stdout_streaming(std::io::Cursor::new(oversized), Some(&tx), 128).await;
+        drop(tx);
+        assert!(stream_truncated);
+        assert_eq!(stream_bytes.len(), 128);
+        let mut streamed = String::new();
+        while let Some(ev) = rx.recv().await {
+            if let StreamEvent::Delta(d) = ev {
+                streamed.push_str(&d);
+            }
+        }
+        assert_eq!(streamed.len(), 128);
+
+        // Verify exact-limit streaming input is not marked truncated.
+        let (exact_stream, exact_stream_truncated) =
+            read_stdout_streaming(std::io::Cursor::new(vec![b'z'; 128]), None, 128).await;
+        assert!(!exact_stream_truncated);
+        assert_eq!(exact_stream.len(), 128);
     }
 }
