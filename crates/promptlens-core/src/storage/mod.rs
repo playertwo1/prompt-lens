@@ -13,6 +13,9 @@ pub mod history;
 pub mod sync;
 
 use crate::context::secrets::contains_secret;
+use crate::eval_structure::{
+    EvalCase, default_eval_cases, merge_eval_cases, parse_eval_cases_json, sanitize_eval_cases,
+};
 use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::quick::{QuickLibrary, sanitize_library};
@@ -316,6 +319,91 @@ impl SyncScope {
     }
 }
 
+/// Prefixo usado em `Settings::style` para referenciar um estilo personalizado salvo por ID.
+pub const CUSTOM_STYLE_PREFIX: &str = "custom:";
+
+/// Formata a tag persistida em `Settings::style` para o estilo personalizado `id`.
+pub fn custom_style_tag(id: &str) -> String {
+    format!("{CUSTOM_STYLE_PREFIX}{id}")
+}
+
+/// Extrai o `id` de uma tag `"custom:<id>"`, rejeitando IDs vazios.
+pub fn parse_custom_style_tag(tag: &str) -> Option<&str> {
+    tag.strip_prefix(CUSTOM_STYLE_PREFIX)
+        .filter(|id| !id.is_empty())
+}
+
+/// Cor segura para o tema (Dark/Light) associada a um estilo personalizado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CustomStyleColor {
+    Tangerine,
+    #[default]
+    Amber,
+    Emerald,
+    Coral,
+    Slate,
+}
+
+impl CustomStyleColor {
+    pub const ALL: [CustomStyleColor; 5] = [
+        CustomStyleColor::Tangerine,
+        CustomStyleColor::Amber,
+        CustomStyleColor::Emerald,
+        CustomStyleColor::Coral,
+        CustomStyleColor::Slate,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CustomStyleColor::Tangerine => "tangerine",
+            CustomStyleColor::Amber => "amber",
+            CustomStyleColor::Emerald => "emerald",
+            CustomStyleColor::Coral => "coral",
+            CustomStyleColor::Slate => "slate",
+        }
+    }
+
+    pub fn parse(tag: &str) -> Self {
+        match tag.trim().to_ascii_lowercase().as_str() {
+            "tangerine" => CustomStyleColor::Tangerine,
+            "amber" => CustomStyleColor::Amber,
+            "emerald" => CustomStyleColor::Emerald,
+            "coral" => CustomStyleColor::Coral,
+            "slate" => CustomStyleColor::Slate,
+            _ => CustomStyleColor::Amber,
+        }
+    }
+}
+
+impl Serialize for CustomStyleColor {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CustomStyleColor {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::parse(&raw))
+    }
+}
+
+/// Preset de estilo personalizado nomeado e identificado por cor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomStyle {
+    pub id: String,
+    pub name: String,
+    pub instructions: String,
+    #[serde(default)]
+    pub color: CustomStyleColor,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -334,6 +422,8 @@ pub struct Settings {
     pub allow_env_keys: bool,
     pub preferred_profile_id: Option<String>,
     pub custom_instructions: String,
+    /// Presets de estilo personalizados nomeados e com cor.
+    pub custom_styles: Vec<CustomStyle>,
     /// Arquivo JSON compartilhado para o Sync multi-máquina (`None` = sync desligado).
     pub sync_file_path: Option<String>,
     /// Quais domínios são incluídos no Sync multi-máquina e no Export/Import JSON.
@@ -407,6 +497,77 @@ impl Settings {
             ..Self::default()
         }
     }
+
+    /// Migra `custom_instructions` legado para um preset inicial em `custom_styles` quando a lista
+    /// ainda está vazia. Limpa `custom_instructions` após migrar para que apagar o preset não o
+    /// ressuscite na próxima abertura.
+    pub fn migrate_legacy_custom_instructions(&mut self) -> bool {
+        if !self.custom_styles.is_empty() {
+            return false;
+        }
+        let trimmed = self.custom_instructions.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        const LEGACY_ID: &str = "legacy-custom";
+        let name = if self.ui_language.eq_ignore_ascii_case("pt-BR") {
+            "Personalizado"
+        } else {
+            "Custom"
+        };
+        self.custom_styles.push(CustomStyle {
+            id: LEGACY_ID.to_string(),
+            name: name.to_string(),
+            instructions: trimmed.to_string(),
+            color: CustomStyleColor::Amber,
+        });
+        self.custom_instructions.clear();
+        if self.style == crate::prompts::Style::Custom.as_str() {
+            self.style = custom_style_tag(LEGACY_ID);
+        }
+        true
+    }
+
+    /// Procura um preset personalizado pelo `id`.
+    pub fn find_custom_style(&self, id: &str) -> Option<&CustomStyle> {
+        self.custom_styles.iter().find(|s| s.id == id)
+    }
+
+    /// Retorna o preset personalizado ativo quando `self.style` aponta para `"custom:<id>"` válido.
+    pub fn active_custom_style(&self) -> Option<&CustomStyle> {
+        parse_custom_style_tag(&self.style).and_then(|id| self.find_custom_style(id))
+    }
+
+    /// Resolve `style_tag` (`"balanced"`, `"custom:<id>"`, etc.) para `(Style, instructions)`.
+    /// IDs ausentes em `"custom:<id>"` caem com segurança em `Style::Balanced`.
+    pub fn resolve_style(&self, style_tag: &str) -> (crate::prompts::Style, &str) {
+        if let Some(id) = parse_custom_style_tag(style_tag) {
+            return match self.find_custom_style(id) {
+                Some(preset) => (crate::prompts::Style::Custom, preset.instructions.as_str()),
+                None => (crate::prompts::Style::Balanced, ""),
+            };
+        }
+        if style_tag == crate::prompts::Style::Custom.as_str() {
+            if let Some(first) = self.custom_styles.first() {
+                return (crate::prompts::Style::Custom, first.instructions.as_str());
+            }
+            if !self.custom_instructions.trim().is_empty() {
+                return (
+                    crate::prompts::Style::Custom,
+                    self.custom_instructions.as_str(),
+                );
+            }
+            return (crate::prompts::Style::Balanced, "");
+        }
+        let style =
+            crate::prompts::Style::parse(style_tag).unwrap_or(crate::prompts::Style::Balanced);
+        (style, self.custom_instructions.as_str())
+    }
+
+    /// Resolve o estilo atualmente salvo em `self.style`.
+    pub fn resolve_active_style(&self) -> (crate::prompts::Style, &str) {
+        self.resolve_style(&self.style)
+    }
 }
 
 impl Default for Settings {
@@ -424,6 +585,7 @@ impl Default for Settings {
             allow_env_keys: false,
             preferred_profile_id: None,
             custom_instructions: String::new(),
+            custom_styles: Vec::new(),
             sync_file_path: None,
             sync_scope: SyncScope::default(),
         }
@@ -443,6 +605,14 @@ struct RulesFile {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct StructuresFile {
     structures: Vec<Structure>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct EvalCasesFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    cases: Vec<EvalCase>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -611,6 +781,12 @@ impl Storage {
         self.dir.join("history.sqlite")
     }
 
+    /// Retorna o histórico já aberto em cache, sem abrir o SQLite na thread chamadora.
+    pub fn cached_history(&self) -> Option<Arc<history::History>> {
+        let slot = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().map(Arc::clone)
+    }
+
     /// Abre (ou reutiliza) o histórico em SQLite (cria o esquema na primeira vez).
     pub fn history(&self) -> Result<Arc<history::History>> {
         let mut slot = self.history.lock().unwrap_or_else(|e| e.into_inner());
@@ -647,7 +823,10 @@ impl Storage {
     // --- configurações ---------------------------------------------------------------------
 
     pub fn settings(&self) -> Result<Settings> {
-        Ok(read_json_optional(&self.path("settings.json"))?.unwrap_or_else(Settings::first_run))
+        let mut settings: Settings =
+            read_json_optional(&self.path("settings.json"))?.unwrap_or_else(Settings::first_run);
+        settings.migrate_legacy_custom_instructions();
+        Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
@@ -730,6 +909,102 @@ impl Storage {
     pub fn save_structures(&self, list: Vec<Structure>) -> Result<()> {
         let _guard = self.lock_json();
         self.save_structures_unlocked(list)
+    }
+
+    // --- casos de avaliação offline --------------------------------------------------------
+
+    fn eval_cases_unlocked(&self) -> Result<Vec<EvalCase>> {
+        let path = self.dir.join("eval_cases.json");
+        match read_json_optional::<EvalCasesFile>(&path)? {
+            Some(file) => Ok(sanitize_eval_cases(file.cases)),
+            None => Ok(default_eval_cases()),
+        }
+    }
+
+    fn save_eval_cases_unlocked(&self, list: Vec<EvalCase>) -> Result<()> {
+        self.save_json(
+            "eval_cases.json",
+            &EvalCasesFile {
+                version: 1,
+                cases: sanitize_eval_cases(list),
+            },
+            None,
+        )
+    }
+
+    pub fn eval_cases(&self) -> Result<Vec<EvalCase>> {
+        self.eval_cases_unlocked()
+    }
+
+    pub fn save_eval_cases(&self, list: Vec<EvalCase>) -> Result<()> {
+        let _guard = self.lock_json();
+        self.save_eval_cases_unlocked(list)
+    }
+
+    /// Exporta casos de avaliação para JSON ignorando entradas que contenham segredos.
+    /// Não grava o arquivo quando não há casos exportáveis.
+    pub fn export_eval_cases_json(&self, path: &Path) -> Result<sync::SyncReport> {
+        let _guard = self.lock_json();
+        let all = self.eval_cases_unlocked()?;
+        let mut safe_cases = Vec::with_capacity(all.len());
+        let mut skipped_secrets = 0usize;
+        for case in all {
+            let serialized = serde_json::to_string(&case).unwrap_or_default();
+            if contains_secret(&serialized) {
+                skipped_secrets += 1;
+                continue;
+            }
+            safe_cases.push(case);
+        }
+        let exported = safe_cases.len();
+        if exported > 0 {
+            let payload = EvalCasesFile {
+                version: 1,
+                cases: safe_cases,
+            };
+            write_json_atomic(path, &payload, Some(SecretGuardTarget::SyncFile))?;
+        }
+        Ok(sync::SyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets,
+            ..sync::SyncReport::default()
+        })
+    }
+
+    /// Importa casos de avaliação de um arquivo JSON, ignorando entradas com segredos e
+    /// mesclando por ID com a suíte local existente.
+    pub fn import_eval_cases_json(&self, path: &Path) -> Result<sync::SyncReport> {
+        let _guard = self.lock_json();
+        let raw = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StorageError::NotFound);
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let parsed = parse_eval_cases_json(&raw)?;
+        let mut safe_incoming = Vec::with_capacity(parsed.len());
+        let mut skipped_secrets = 0usize;
+        for case in parsed {
+            let serialized = serde_json::to_string(&case).unwrap_or_default();
+            if contains_secret(&serialized) {
+                skipped_secrets += 1;
+                continue;
+            }
+            safe_incoming.push(case);
+        }
+        let existing = self.eval_cases_unlocked()?;
+        let (merged, pulled) = merge_eval_cases(&existing, safe_incoming);
+        if pulled > 0 {
+            self.save_eval_cases_unlocked(merged)?;
+        }
+        Ok(sync::SyncReport {
+            pulled,
+            pushed: 0,
+            skipped_secrets,
+            ..sync::SyncReport::default()
+        })
     }
 
     // --- Quick Prompts e pastas (P5.1) -----------------------------------------------------
@@ -1085,6 +1360,98 @@ mod tests {
             s.save_settings(&settings),
             Err(StorageError::SecretDetected(SecretGuardTarget::Settings))
         ));
+        let custom_style_leak = Settings {
+            custom_styles: vec![CustomStyle {
+                id: "s1".into(),
+                name: "Leaked".into(),
+                instructions: "Use token sk-abcdefghijklmnopqrstuvwxyz123456".into(),
+                color: CustomStyleColor::Coral,
+            }],
+            ..Settings::default()
+        };
+        assert!(matches!(
+            s.save_settings(&custom_style_leak),
+            Err(StorageError::SecretDetected(SecretGuardTarget::Settings))
+        ));
+    }
+
+    #[test]
+    fn legacy_custom_instructions_migrates_once_and_preserves_active_selection() {
+        let (_d, s) = store();
+        let legacy_json = r#"{
+            "uiLanguage": "en",
+            "style": "custom",
+            "customInstructions": "  Always reply in 3 bullets.  "
+        }"#;
+        std::fs::write(s.dir().join("settings.json"), legacy_json).unwrap();
+
+        let loaded = s.settings().unwrap();
+        assert_eq!(loaded.custom_styles.len(), 1);
+        assert_eq!(loaded.custom_styles[0].id, "legacy-custom");
+        assert_eq!(loaded.custom_styles[0].name, "Custom");
+        assert_eq!(
+            loaded.custom_styles[0].instructions,
+            "Always reply in 3 bullets."
+        );
+        assert_eq!(loaded.custom_styles[0].color, CustomStyleColor::Amber);
+        assert!(loaded.custom_instructions.is_empty());
+        assert_eq!(loaded.style, "custom:legacy-custom");
+        assert_eq!(
+            loaded.resolve_active_style(),
+            (crate::prompts::Style::Custom, "Always reply in 3 bullets.")
+        );
+
+        // Saving after deleting the migrated preset must not resurrect it on reload.
+        let mut after_delete = loaded;
+        after_delete.custom_styles.clear();
+        after_delete.style = "balanced".into();
+        s.save_settings(&after_delete).unwrap();
+        let reloaded = s.settings().unwrap();
+        assert!(reloaded.custom_styles.is_empty());
+        assert!(reloaded.custom_instructions.is_empty());
+    }
+
+    #[test]
+    fn custom_style_resolution_and_missing_id_fallback() {
+        let mut settings = Settings::default();
+        settings.custom_styles.push(CustomStyle {
+            id: "pr-review".into(),
+            name: "PR Review".into(),
+            instructions: "List risks by severity with file and line.".into(),
+            color: CustomStyleColor::Emerald,
+        });
+        settings.style = custom_style_tag("pr-review");
+        assert_eq!(
+            settings.resolve_active_style(),
+            (
+                crate::prompts::Style::Custom,
+                "List risks by severity with file and line."
+            )
+        );
+        assert_eq!(
+            settings.active_custom_style().map(|c| c.name.as_str()),
+            Some("PR Review")
+        );
+
+        // Deleted or unknown custom style ID falls back safely to Balanced.
+        settings.style = custom_style_tag("deleted-id");
+        assert_eq!(
+            settings.resolve_active_style(),
+            (crate::prompts::Style::Balanced, "")
+        );
+        assert!(settings.active_custom_style().is_none());
+    }
+
+    #[test]
+    fn unknown_custom_style_color_deserializes_to_amber() {
+        let raw = r#"{
+            "id": "p1",
+            "name": "Preset",
+            "instructions": "Be direct.",
+            "color": "ultraviolet"
+        }"#;
+        let parsed: CustomStyle = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.color, CustomStyleColor::Amber);
     }
 
     #[test]
@@ -1397,17 +1764,21 @@ mod tests {
     #[test]
     fn storage_history_caches_handle_and_retries_after_error() {
         let (_d, s) = store();
+        assert!(s.cached_history().is_none());
         // Blocking history.sqlite with a directory causes open() to fail; cache must remain None
         std::fs::create_dir_all(s.history_path()).unwrap();
         assert!(s.history().is_err());
+        assert!(s.cached_history().is_none());
         std::fs::remove_dir(s.history_path()).unwrap();
 
         let h1 = s.history().unwrap();
         let h2 = s.history().unwrap();
+        let cached = s.cached_history().expect("cached history after open");
         assert!(
             Arc::ptr_eq(&h1, &h2),
             "Storage::history deve reutilizar a mesma conexão"
         );
+        assert!(Arc::ptr_eq(&h1, &cached));
     }
 
     #[test]
@@ -1671,5 +2042,67 @@ mod tests {
 
         // Explicit clear on missing file is a no-op.
         clear_session_draft(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn eval_cases_persist_and_transfer_with_secret_scanning() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::open(dir.path().to_path_buf()).unwrap();
+
+        // Fresh storage seeds the two default cases.
+        let initial = s.eval_cases().unwrap();
+        assert_eq!(initial.len(), 2);
+
+        let secret_token = concat!("sk-ant-", "api03-abcdefghijklmnopqrstuvwxyz0123456789");
+        let custom = EvalCase {
+            id: "custom-auth".into(),
+            name: "Auth bug".into(),
+            request: "Fix src/auth.rs without breaking API".into(),
+            language: "en".into(),
+            must_keep: vec!["src/auth.rs".into()],
+            forbidden_patterns: vec!["(?i)todo".into()],
+            expected_lead_command: None,
+            max_chars: Some(12000),
+            enabled: true,
+        };
+        let leaky = EvalCase {
+            id: "leaky".into(),
+            name: "Leaky".into(),
+            request: format!("Use key {secret_token} to deploy"),
+            language: "en".into(),
+            must_keep: Vec::new(),
+            forbidden_patterns: Vec::new(),
+            expected_lead_command: None,
+            max_chars: None,
+            enabled: true,
+        };
+        s.save_eval_cases(vec![custom.clone(), leaky]).unwrap();
+        assert_eq!(s.eval_cases().unwrap().len(), 2);
+
+        // Export skips the secret-bearing case and writes only the clean case.
+        let export_path = dir.path().join("exported-eval-cases.json");
+        let exp = s.export_eval_cases_json(&export_path).unwrap();
+        assert_eq!(exp.pushed, 1);
+        assert_eq!(exp.skipped_secrets, 1);
+        assert!(export_path.is_file());
+
+        // Import into a second storage brings in the clean case while skipping secrets.
+        let dir_b = tempfile::tempdir().unwrap();
+        let s_b = Storage::open(dir_b.path().to_path_buf()).unwrap();
+        let imp = s_b.import_eval_cases_json(&export_path).unwrap();
+        assert_eq!(imp.pulled, 1);
+        assert_eq!(imp.skipped_secrets, 0);
+        let loaded_b = s_b.eval_cases().unwrap();
+        assert!(loaded_b.iter().any(|c| c.id == custom.id));
+
+        // Importing a file with a secret entry skips it.
+        let leaky_file = dir_b.path().join("leaky-import.json");
+        let leaky_json = format!(
+            r#"{{"cases":[{{"id":"bad","request":"token {secret_token}"}},{{"id":"good","request":"Keep src/lib.rs"}}]}}"#
+        );
+        std::fs::write(&leaky_file, leaky_json).unwrap();
+        let imp2 = s_b.import_eval_cases_json(&leaky_file).unwrap();
+        assert_eq!(imp2.pulled, 1);
+        assert_eq!(imp2.skipped_secrets, 1);
     }
 }

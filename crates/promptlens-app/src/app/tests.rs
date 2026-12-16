@@ -1643,6 +1643,26 @@ fn quick_and_folder_edit_dirty_checks() {
         false, false, false
     ));
 
+    let mut trigger_state = InlineTriggerState {
+        token: Some(":rev".into()),
+        range: Some(6..10),
+        selected: 1,
+        dismissed: None,
+    };
+    trigger_state.dismiss("Check :rev before merge".into(), 10);
+    assert_eq!(trigger_state.token, None);
+    assert_eq!(trigger_state.range, None);
+    assert_eq!(trigger_state.selected, 0);
+    assert!(trigger_state.is_dismissed("Check :rev before merge", 10));
+    assert!(
+        !trigger_state.is_dismissed("Check :rev before merge", 11),
+        "moving the caret should re-enable inline trigger matching"
+    );
+    assert!(
+        !trigger_state.is_dismissed("Check :review before merge", 10),
+        "editing the draft should re-enable inline trigger matching"
+    );
+
     let folder_initial = FolderEditSnapshot {
         name: "Daily".into(),
         icon: "▣".into(),
@@ -2256,4 +2276,74 @@ fn followup_change_notifies_only_when_non_empty_state_toggles() {
     // Clearing an already-empty input does not notify.
     assert!(!should_notify_followup_change(&mut has_text, false));
     assert!(!has_text);
+}
+
+#[test]
+fn cached_diff_retains_alternating_ab_pairs_and_bounds_capacity_to_four() {
+    let cache: DiffCache = RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY));
+    let base = "Original prompt text for comparison";
+    let slot_a = "Enhanced prompt text from model A";
+    let slot_b = "Enhanced prompt text from model B";
+
+    // Alternating slot A and slot B hits must reuse the exact same Rc<DiffResult> pointers.
+    let a1 = cached_diff_in(&cache, base, slot_a);
+    let b1 = cached_diff_in(&cache, base, slot_b);
+    let a2 = cached_diff_in(&cache, base, slot_a);
+    let b2 = cached_diff_in(&cache, base, slot_b);
+    assert!(Rc::ptr_eq(&a1, &a2));
+    assert!(Rc::ptr_eq(&b1, &b2));
+    assert_eq!(cache.borrow().len(), 2);
+
+    // Filling to 4 entries keeps all 4 resident.
+    let c1 = cached_diff_in(&cache, base, "Variant C");
+    let d1 = cached_diff_in(&cache, base, "Variant D");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+
+    // Adding a 5th entry evicts the least-recently-used entry ("Variant C"), keeping A, B, D, E.
+    let e1 = cached_diff_in(&cache, base, "Variant E");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+    assert!(Rc::ptr_eq(&d1, &cached_diff_in(&cache, base, "Variant D")));
+    assert!(Rc::ptr_eq(&e1, &cached_diff_in(&cache, base, "Variant E")));
+    assert!(!Rc::ptr_eq(&c1, &cached_diff_in(&cache, base, "Variant C")));
+}
+
+#[test]
+fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
+    // Collapsed Mini Mode never allows invisible inline trigger matching or confirmation.
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, true));
+
+    // Expanded Mini Mode renders the inline trigger popover (#151), so triggers are allowed
+    // only while no popover (e.g. Pop::Attachments) or dynamic form is open.
+    assert!(inline_triggers_allowed(Mode::Mini, false, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, false, true));
+
+    // Floating and Workbench allow inline triggers only when no popover or form is open.
+    assert!(inline_triggers_allowed(Mode::Floating, false, false, false));
+    assert!(inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        false
+    ));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, false, true));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        true,
+        false
+    ));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        true
+    ));
 }

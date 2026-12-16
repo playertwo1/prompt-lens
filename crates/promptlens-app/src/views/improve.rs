@@ -2,27 +2,50 @@
 //! esquerda; resultado, progresso, desfazer e entrega à direita.
 
 use crate::app::{Pop, PromptLens};
-use crate::state::{AppState, Phase};
-use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
+use crate::state::{AbCompareMode, AppState, Phase};
+use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
-    format_ctx_budget_chars, level_summary, packed_context_preview_panel, paste_recovery_banner,
-    pre_send_redactions_panel, progress_view, quick_pills, redacted_code_preview, result_badge,
-    result_card, secrets_banner, secrets_banner_for_ab, setup_card, streaming_badge,
-    structure_label, style_key, truncation_banner,
+    format_ctx_budget_chars, level_summary, omitted_context_strip, packed_context_preview_panel,
+    paste_recovery_banner, pre_send_redactions_panel, progress_view, quick_pills,
+    redacted_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
+    setup_card, streaming_badge, structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*, px,
+};
 use gpui_component::input::Input;
-use promptlens_core::prompts::Style;
 use promptlens_core::rules::find_structure;
 
 pub(crate) const STACKED_BREAKPOINT: f32 = 960.0;
 pub(crate) const STACKED_LEFT_HEIGHT: f32 = 440.0;
+pub(crate) const STACKED_AB_BAR_EXTRA_HEIGHT: f32 = 100.0;
+pub(crate) const STACKED_CONTEXT_CHECKLIST_MIN_H: f32 = 140.0;
 pub(crate) const IMPROVE_BANNERS_MAX_H: f32 = 120.0;
 pub(crate) const RESULT_WRAPPER_MIN_H: f32 = 240.0;
 const RIGHT_COLUMN_PY: f32 = 14.0;
 const RIGHT_COLUMN_GAP: f32 = 10.0;
+
+pub(crate) fn has_ab_models(s: &AppState) -> bool {
+    s.effective_ab_single_model().is_some()
+}
+
+pub(crate) fn show_ab_toggle(has_two: bool, ab_active: bool) -> bool {
+    has_two || ab_active
+}
+
+pub(crate) fn show_ab_pair_bar(has_two: bool, ab_panel_open: bool, ab_active: bool) -> bool {
+    (has_two && ab_panel_open) || ab_active
+}
+
+pub(crate) fn stacked_left_target_height(ab_bar_visible: bool) -> f32 {
+    if ab_bar_visible {
+        STACKED_LEFT_HEIGHT + STACKED_AB_BAR_EXTRA_HEIGHT
+    } else {
+        STACKED_LEFT_HEIGHT
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum StackedPhaseKind {
@@ -61,6 +84,14 @@ impl StackedPhaseKind {
     }
 }
 
+/// Limites de rolagem vertical do modo empilhado para reconciliação de auto-scroll.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StackedScrollBounds {
+    pub offset_y: f32,
+    pub max_offset_y: f32,
+    pub target_height: f32,
+}
+
 /// Controla o auto-scroll do modo empilhado (`viewport_w < 960px`) para revelar o painel de
 /// resultado sem sobrescrever a rolagem manual do usuário de volta ao composer.
 #[derive(Debug, Default)]
@@ -73,11 +104,12 @@ pub(crate) struct StackedScrollTracker {
 }
 
 impl StackedScrollTracker {
-    fn reveal_target_y(max_offset_y: f32) -> f32 {
+    fn reveal_target_y(target_height: f32, max_offset_y: f32) -> f32 {
+        let target = target_height.max(0.0);
         if max_offset_y > 0.0 {
-            -(STACKED_LEFT_HEIGHT.min(max_offset_y))
+            -(target.min(max_offset_y))
         } else {
-            -STACKED_LEFT_HEIGHT
+            -target
         }
     }
 
@@ -90,9 +122,13 @@ impl StackedScrollTracker {
         enhance_gen: u64,
         kind: StackedPhaseKind,
         result_changed: bool,
-        offset_y: f32,
-        max_offset_y: f32,
+        bounds: StackedScrollBounds,
     ) -> (Option<f32>, bool) {
+        let StackedScrollBounds {
+            offset_y,
+            max_offset_y,
+            target_height,
+        } = bounds;
         let gen_changed = enhance_gen != self.last_gen;
         let became_busy =
             kind == StackedPhaseKind::Busy && self.last_kind != StackedPhaseKind::Busy;
@@ -110,7 +146,7 @@ impl StackedScrollTracker {
             return (None, false);
         }
 
-        let target_y = Self::reveal_target_y(max_offset_y);
+        let target_y = Self::reveal_target_y(target_height, max_offset_y);
         if offset_y > self.last_scroll_y + 1.0 && offset_y > target_y + 1.0 {
             self.manual_override = true;
             self.pending_reveal = false;
@@ -149,9 +185,13 @@ impl StackedScrollTracker {
         0.0
     }
 
-    pub(crate) fn mark_jump_to_result(&mut self, max_offset_y: f32) -> (f32, bool) {
+    pub(crate) fn mark_jump_to_result(
+        &mut self,
+        max_offset_y: f32,
+        target_height: f32,
+    ) -> (f32, bool) {
         self.manual_override = false;
-        let target_y = Self::reveal_target_y(max_offset_y);
+        let target_y = Self::reveal_target_y(target_height, max_offset_y);
         self.pending_reveal = max_offset_y <= 0.0;
         self.last_scroll_y = target_y;
         (target_y, self.pending_reveal)
@@ -208,7 +248,12 @@ fn options_row(
     viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
-    let style = Style::parse(&s.settings.style).unwrap_or(Style::Balanced);
+    let style_label = if let Some(preset) = s.active_custom_style() {
+        preset.name.clone()
+    } else {
+        let (style, _) = s.resolve_active_style_and_custom();
+        ui.l.t(style_key(style)).to_string()
+    };
     let output = match s.settings.output_language.as_str() {
         "en" => ui.l.t("ui.output_en"),
         "pt" => ui.l.t("ui.output_pt"),
@@ -233,7 +278,7 @@ fn options_row(
             ui,
             "opt-style",
             "ui.style",
-            ui.l.t(style_key(style)).to_string(),
+            style_label,
             Pop::Style,
             cx,
         ))
@@ -383,6 +428,7 @@ fn context_checklist(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    stacked: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
@@ -390,11 +436,14 @@ fn context_checklist(
     let secrets = s.active_context_secrets();
     let has_project = s.project.is_some();
     let has_payload = !s.context.is_empty() && !s.context_busy;
+    let has_active_payload = !s.context_busy && s.active_context_count() > 0;
+    let has_omitted = !s.omitted_context.is_empty();
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
+        .when(stacked, |d| d.min_h(px(STACKED_CONTEXT_CHECKLIST_MIN_H)))
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(p.border())
@@ -515,6 +564,32 @@ fn context_checklist(
                                     }),
                             )
                         })
+                        .when(has_active_payload, |d| {
+                            d.child(
+                                div()
+                                    .id("workbench-copy-context-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.primary())
+                                    .bg(p.primary())
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.9))
+                                    .focusable_primary_ring(
+                                        this.focus.get("workbench-copy-context-btn", cx),
+                                        p,
+                                    )
+                                    .child(
+                                        ui.micro(ui.l.t("ui.copy_context"))
+                                            .text_color(p.on_primary())
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.copy_packed_context(cx);
+                                    }),
+                            )
+                        })
                         .when(secrets > 0, |d| {
                             let label = format!(
                                 "⚠ {} ({})",
@@ -590,12 +665,17 @@ fn context_checklist(
                     .border_b_1()
                     .border_color(p.border())
                     .child(packed_context_preview_panel(
+                        this,
                         ui,
                         s,
                         "workbench-payload-preview",
                         200.0,
+                        cx,
                     )),
             )
+        })
+        .when(has_omitted, |d| {
+            d.child(omitted_context_strip(this, ui, s, cx))
         })
         .child(
             div()
@@ -809,15 +889,102 @@ fn ab_model_pair_bar(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let mode = s.ab_mode;
     let (model_a_id, model_b_id) = s.effective_ab_models();
-    let label_a = s
-        .ab_model_label(model_a_id.as_deref())
-        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
-    let label_b = s
-        .ab_model_label(model_b_id.as_deref())
-        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
-    let has_two = model_a_id.is_some() && model_b_id.is_some();
+    let single_model_id = s.effective_ab_single_model();
+    let (label_a, label_b, blocker_key) = match mode {
+        AbCompareMode::Models => {
+            let a = s
+                .ab_model_label(model_a_id.as_deref())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+            let b = s
+                .ab_model_label(model_b_id.as_deref())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+            let blocker = (!(model_a_id.is_some() && model_b_id.is_some()))
+                .then_some("improve.ab_need_two_models");
+            (a, b, blocker)
+        }
+        AbCompareMode::Style => {
+            let (style_a, style_b) = s.effective_ab_styles();
+            let a = style_a
+                .map(|st| ui.l.t(style_key(st)).to_string())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_style").to_string());
+            let b = style_b
+                .map(|st| ui.l.t(style_key(st)).to_string())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_style").to_string());
+            let blocker = single_model_id
+                .is_none()
+                .then_some("improve.ab_need_one_model");
+            (a, b, blocker)
+        }
+        AbCompareMode::Structure => {
+            let (struct_a, struct_b) = s.effective_ab_structures();
+            let a = struct_a
+                .map(|st| structure_label(ui.l.lang(), &st.id, &st.label))
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_structure").to_string());
+            let b = struct_b
+                .map(|st| structure_label(ui.l.lang(), &st.id, &st.label))
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_structure").to_string());
+            let blocker = single_model_id
+                .is_none()
+                .then_some("improve.ab_need_one_model");
+            (a, b, blocker)
+        }
+    };
     let can_compare = s.can_start_ab_compare();
+    let active_model_pill = (mode != AbCompareMode::Models).then(|| {
+        let model_name = s
+            .ab_model_label(single_model_id.as_deref())
+            .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .min_w_0()
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded(px(RADIUS_FULL))
+                    .bg(p.primary())
+                    .flex_none(),
+            )
+            .child(
+                ui.mono(model_name, TEXT_MICRO)
+                    .text_color(p.text2())
+                    .min_w_0()
+                    .truncate(),
+            )
+    });
+
+    let axis_btn = |id: &'static str, label_key: &'static str, target: AbCompareMode| {
+        let active = mode == target;
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .focusable_ring(this.focus.get(id, cx), p)
+            .when(active, |d| d.bg(p.primary()).text_color(p.on_primary()))
+            .when(!active, |d| {
+                d.text_color(p.text2())
+                    .hover(move |h| h.bg(p.hover()).text_color(p.text()))
+            })
+            .child(ui.micro(ui.l.t(label_key)).text_color(if active {
+                p.on_primary()
+            } else {
+                p.text2()
+            }))
+            .on_activate(cx, move |this, _window, cx| {
+                this.st.update(cx, |s, cx| s.set_ab_mode(target, cx));
+            })
+    };
 
     let slot_btn = |id: &'static str, prefix_key: &'static str, value: String, pop: Pop| {
         div()
@@ -862,18 +1029,53 @@ fn ab_model_pair_bar(
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border())
+                        .bg(p.surface())
+                        .child(axis_btn(
+                            "ab-axis-models",
+                            "improve.ab_mode_models",
+                            AbCompareMode::Models,
+                        ))
+                        .child(axis_btn(
+                            "ab-axis-style",
+                            "improve.ab_mode_style",
+                            AbCompareMode::Style,
+                        ))
+                        .child(axis_btn(
+                            "ab-axis-structure",
+                            "improve.ab_mode_structure",
+                            AbCompareMode::Structure,
+                        )),
+                )
+                .children(active_model_pill),
+        )
+        .child(
+            div()
+                .flex()
                 .items_center()
                 .gap(px(6.))
                 .child(slot_btn(
                     "ab-model-a",
-                    "improve.ab_model_a",
+                    "improve.ab_slot_a",
                     label_a,
                     Pop::AbModelA,
                 ))
                 .child(ui.micro("vs").text_color(p.muted()).flex_none())
                 .child(slot_btn(
                     "ab-model-b",
-                    "improve.ab_model_b",
+                    "improve.ab_slot_b",
                     label_b,
                     Pop::AbModelB,
                 )),
@@ -884,12 +1086,8 @@ fn ab_model_pair_bar(
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .when(!has_two, |d| {
-                    d.child(
-                        ui.micro(ui.l.t("improve.ab_need_two_models"))
-                            .text_color(p.muted())
-                            .min_w_0(),
-                    )
+                .when_some(blocker_key, |d, key| {
+                    d.child(ui.micro(ui.l.t(key)).text_color(p.muted()).min_w_0())
                 })
                 .child(
                     ui.btn_secondary_state(
@@ -898,7 +1096,7 @@ fn ab_model_pair_bar(
                         can_compare,
                         this.focus.get("ab-compare-run", cx),
                     )
-                    .when(has_two, |b| b.w_full().justify_center())
+                    .when(blocker_key.is_none(), |b| b.w_full().justify_center())
                     .when(can_compare, |b| {
                         b.border_color(p.primary())
                             .text_color(p.primary())
@@ -916,12 +1114,47 @@ fn left_column(
     stacked: bool,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
+    let p = ui.p;
     let busy = s.phase.busy();
+    let has_two = has_ab_models(s);
+    let ab_active = s.ab_compare.is_some();
+    let ab_toggle_visible = show_ab_toggle(has_two, ab_active);
+    let ab_toggle_active = this.ab_panel_open || ab_active;
+    let ab_bar_visible = show_ab_pair_bar(has_two, this.ab_panel_open, ab_active);
+    let primary_action = if busy {
+        ui.btn_secondary(
+            "improve-cancel",
+            ui.l.t("improve.cancel"),
+            this.focus.get("improve-cancel", cx),
+        )
+        .on_activate(cx, |this, _window, cx| {
+            this.st.update(cx, |s, cx| s.cancel_enhance(cx))
+        })
+        .into_any_element()
+    } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
+        ui.btn_primary(
+            "improve",
+            ui.l.t("ui.setup_configure"),
+            Some("Enter"),
+            this.focus.get("improve", cx),
+        )
+        .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
+        .into_any_element()
+    } else {
+        ui.btn_primary(
+            "improve",
+            ui.l.t("ui.improve"),
+            Some("Enter"),
+            this.focus.get("improve", cx),
+        )
+        .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+        .into_any_element()
+    };
     div()
         .flex()
         .flex_col()
         .when(!stacked, |d| d.flex_1().h_full())
-        .when(stacked, |d| d.flex_none().h(px(STACKED_LEFT_HEIGHT)))
+        .when(stacked, |d| d.flex_none().min_h(px(STACKED_LEFT_HEIGHT)))
         .min_w_0()
         .gap(px(12.))
         .p(px(20.))
@@ -953,39 +1186,41 @@ fn left_column(
                 .justify_between()
                 .gap(px(12.))
                 .child(quick_pills(this, ui, s, cx))
-                .child(if busy {
-                    ui.btn_secondary(
-                        "improve-cancel",
-                        ui.l.t("improve.cancel"),
-                        this.focus.get("improve-cancel", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| s.cancel_enhance(cx))
-                    })
-                    .into_any_element()
-                } else if s.loaded && s.primary_model_line(ui.l.lang()).is_none() {
-                    ui.btn_primary(
-                        "improve",
-                        ui.l.t("ui.setup_configure"),
-                        Some("Enter"),
-                        this.focus.get("improve", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| this.open_provider_setup(window, cx))
-                    .into_any_element()
-                } else {
-                    ui.btn_primary(
-                        "improve",
-                        ui.l.t("ui.improve"),
-                        Some("Enter"),
-                        this.focus.get("improve", cx),
-                    )
-                    .on_activate(cx, |this, window, cx| this.enhance(window, cx))
-                    .into_any_element()
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(ab_toggle_visible, |d| {
+                            d.child(
+                                ui.btn_secondary(
+                                    "ab-panel-toggle",
+                                    format!("⇄ {}", ui.l.t("improve.ab_compare")),
+                                    this.focus.get("ab-panel-toggle", cx),
+                                )
+                                .when(ab_toggle_active, |b| {
+                                    b.border_color(p.primary())
+                                        .bg(p.primary_tint())
+                                        .text_color(p.primary())
+                                })
+                                .on_activate(
+                                    cx,
+                                    |this, _window, cx| {
+                                        this.ab_panel_open = !this.ab_panel_open;
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                        })
+                        .child(primary_action),
+                ),
         )
-        .child(ab_model_pair_bar(this, ui, s, cx))
+        .when(ab_bar_visible, |d| {
+            d.child(ab_model_pair_bar(this, ui, s, cx))
+        })
         .child(options_row(this, ui, s, viewport_w, cx))
-        .child(context_checklist(this, ui, s, cx))
+        .child(context_checklist(this, ui, s, stacked, cx))
 }
 
 pub(crate) mod comparison;
@@ -1259,7 +1494,9 @@ pub fn render(
 mod tests {
     use super::{
         IMPROVE_BANNERS_MAX_H, RESULT_WRAPPER_MIN_H, RIGHT_COLUMN_GAP, RIGHT_COLUMN_PY,
-        STACKED_LEFT_HEIGHT, StackedPhaseKind, StackedScrollTracker, comparison, right_pane_width,
+        STACKED_AB_BAR_EXTRA_HEIGHT, STACKED_CONTEXT_CHECKLIST_MIN_H, STACKED_LEFT_HEIGHT,
+        StackedPhaseKind, StackedScrollBounds, StackedScrollTracker, comparison, right_pane_width,
+        show_ab_pair_bar, show_ab_toggle, stacked_left_target_height,
     };
     use crate::state::Phase;
     use crate::theme::{TITLEBAR_HEIGHT, WORKBENCH_MIN_SIZE};
@@ -1334,16 +1571,21 @@ mod tests {
     fn stacked_tracker_reveals_on_busy_result_and_failure_and_respects_manual_scroll() {
         let mut tracker = StackedScrollTracker::default();
         let max_y = 440.0;
+        let bounds = |offset_y: f32| StackedScrollBounds {
+            offset_y,
+            max_offset_y: max_y,
+            target_height: STACKED_LEFT_HEIGHT,
+        };
 
         // Initial idle state does not scroll.
         assert_eq!(
-            tracker.reconcile(true, 0, StackedPhaseKind::Idle, false, 0.0, max_y),
+            tracker.reconcile(true, 0, StackedPhaseKind::Idle, false, bounds(0.0)),
             (None, false)
         );
 
         // Starting an enhancement (busy) reveals right_column.
         assert_eq!(
-            tracker.reconcile(true, 1, StackedPhaseKind::Busy, false, 0.0, max_y),
+            tracker.reconcile(true, 1, StackedPhaseKind::Busy, false, bounds(0.0)),
             (Some(-STACKED_LEFT_HEIGHT), false)
         );
 
@@ -1355,53 +1597,52 @@ mod tests {
                 1,
                 StackedPhaseKind::Result,
                 true,
-                -STACKED_LEFT_HEIGHT,
-                max_y,
+                bounds(-STACKED_LEFT_HEIGHT),
             ),
             (Some(-STACKED_LEFT_HEIGHT), false)
         );
 
         // User manually scrolls up to edit the composer: must not snap back on subsequent renders.
         assert_eq!(
-            tracker.reconcile(true, 1, StackedPhaseKind::Result, false, -120.0, max_y),
+            tracker.reconcile(true, 1, StackedPhaseKind::Result, false, bounds(-120.0)),
             (None, false)
         );
         assert_eq!(
-            tracker.reconcile(true, 1, StackedPhaseKind::Result, false, 0.0, max_y),
+            tracker.reconcile(true, 1, StackedPhaseKind::Result, false, bounds(0.0)),
             (None, false)
         );
         // Even if result_changed fires without a new generation, manual scroll is respected.
         assert_eq!(
-            tracker.reconcile(true, 1, StackedPhaseKind::Result, true, 0.0, max_y),
+            tracker.reconcile(true, 1, StackedPhaseKind::Result, true, bounds(0.0)),
             (None, false)
         );
 
         // Starting a new enhancement generation clears manual override and reveals right_column.
         assert_eq!(
-            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, max_y),
+            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, bounds(0.0)),
             (Some(-STACKED_LEFT_HEIGHT), false)
         );
 
         // User manually scrolls up while busy, then enhancement fails -> reveals failure_view.
         assert_eq!(
-            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, max_y),
+            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, bounds(0.0)),
             (None, false)
         );
         assert_eq!(
-            tracker.reconcile(true, 2, StackedPhaseKind::Failed, false, 0.0, max_y),
+            tracker.reconcile(true, 2, StackedPhaseKind::Failed, false, bounds(0.0)),
             (Some(-STACKED_LEFT_HEIGHT), false)
         );
 
         // Jump to composer returns to 0.0 and prevents snap-back until next run.
         assert_eq!(tracker.mark_jump_to_composer(), 0.0);
         assert_eq!(
-            tracker.reconcile(true, 2, StackedPhaseKind::Failed, false, 0.0, max_y),
+            tracker.reconcile(true, 2, StackedPhaseKind::Failed, false, bounds(0.0)),
             (None, false)
         );
 
         // Jump to result scrolls back to right_column.
         assert_eq!(
-            tracker.mark_jump_to_result(max_y),
+            tracker.mark_jump_to_result(max_y, STACKED_LEFT_HEIGHT),
             (-STACKED_LEFT_HEIGHT, false)
         );
     }
@@ -1412,19 +1653,49 @@ mod tests {
 
         // Two-column mode never triggers stacked scrolling.
         assert_eq!(
-            tracker.reconcile(false, 1, StackedPhaseKind::Busy, false, 0.0, 440.0),
+            tracker.reconcile(
+                false,
+                1,
+                StackedPhaseKind::Busy,
+                false,
+                StackedScrollBounds {
+                    offset_y: 0.0,
+                    max_offset_y: 440.0,
+                    target_height: STACKED_LEFT_HEIGHT,
+                },
+            ),
             (None, false)
         );
 
         // In stacked mode with max_offset_y == 0 (pre-layout), defers reveal to next frame.
         assert_eq!(
-            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, 0.0),
+            tracker.reconcile(
+                true,
+                2,
+                StackedPhaseKind::Busy,
+                false,
+                StackedScrollBounds {
+                    offset_y: 0.0,
+                    max_offset_y: 0.0,
+                    target_height: STACKED_LEFT_HEIGHT,
+                },
+            ),
             (None, true)
         );
 
         // Next frame once layout computes max_offset_y, applies clamped reveal offset.
         assert_eq!(
-            tracker.reconcile(true, 2, StackedPhaseKind::Busy, false, 0.0, 320.0),
+            tracker.reconcile(
+                true,
+                2,
+                StackedPhaseKind::Busy,
+                false,
+                StackedScrollBounds {
+                    offset_y: 0.0,
+                    max_offset_y: 320.0,
+                    target_height: STACKED_LEFT_HEIGHT,
+                },
+            ),
             (Some(-320.0), false)
         );
 
@@ -1452,18 +1723,88 @@ mod tests {
     }
 
     #[test]
+    fn ab_disclosure_predicates_hide_single_model_and_reveal_on_toggle_or_active_compare() {
+        // No enabled models and no active A/B compare: hide both toggle and pair bar.
+        assert!(!show_ab_toggle(false, false));
+        assert!(!show_ab_pair_bar(false, false, false));
+        assert!(!show_ab_pair_bar(false, true, false));
+
+        // Available A/B models: show toggle; pair bar follows ab_panel_open by default.
+        assert!(show_ab_toggle(true, false));
+        assert!(!show_ab_pair_bar(true, false, false));
+        assert!(show_ab_pair_bar(true, true, false));
+
+        // Active A/B comparison keeps pair bar visible even if ab_panel_open is false.
+        assert!(show_ab_toggle(true, true));
+        assert!(show_ab_pair_bar(true, false, true));
+        assert!(show_ab_toggle(false, true));
+        assert!(show_ab_pair_bar(false, false, true));
+    }
+
+    #[test]
+    fn stacked_tracker_aligns_with_collapsed_and_expanded_ab_left_column_targets() {
+        let collapsed_h = stacked_left_target_height(false);
+        let expanded_h = stacked_left_target_height(true);
+        assert_eq!(collapsed_h, STACKED_LEFT_HEIGHT);
+        assert_eq!(
+            expanded_h,
+            STACKED_LEFT_HEIGHT + STACKED_AB_BAR_EXTRA_HEIGHT
+        );
+        const { assert!(STACKED_CONTEXT_CHECKLIST_MIN_H >= 140.0) };
+
+        let mut tracker = StackedScrollTracker::default();
+        let max_y = 620.0;
+
+        // Auto-reveal with expanded A/B pair bar targets the expanded left_column height.
+        assert_eq!(
+            tracker.reconcile(
+                true,
+                1,
+                StackedPhaseKind::Busy,
+                false,
+                StackedScrollBounds {
+                    offset_y: 0.0,
+                    max_offset_y: max_y,
+                    target_height: expanded_h,
+                },
+            ),
+            (Some(-expanded_h), false)
+        );
+
+        // Jump to result uses expanded target when A/B bar is open and collapsed target when closed.
+        assert_eq!(
+            tracker.mark_jump_to_result(max_y, expanded_h),
+            (-expanded_h, false)
+        );
+        assert_eq!(
+            tracker.mark_jump_to_result(max_y, collapsed_h),
+            (-collapsed_h, false)
+        );
+
+        // Clamps to max_offset_y when scrollable range is smaller than expanded target.
+        assert_eq!(
+            tracker.mark_jump_to_result(480.0, expanded_h),
+            (-480.0, false)
+        );
+    }
+
+    #[test]
     fn stacked_phase_kind_classifies_ab_compare_states() {
-        use crate::state::{AbCompareState, AbSlot, AbSlotId, AbSlotPhase, Enhanced, QuickSel};
+        use crate::state::{
+            AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, Enhanced, QuickSel,
+        };
         use promptlens_core::context::CancellationToken;
 
         let make_ab = |phase_a: AbSlotPhase, phase_b: AbSlotPhase| AbCompareState {
             generation: 1,
+            mode: AbCompareMode::Models,
             original_prompt: "Original".into(),
             sent_prompt: "Original".into(),
             slot_a: AbSlot {
                 slot: AbSlotId::A,
                 profile_id: "a".into(),
                 label: "Model A".into(),
+                variant_label: "Balanced".into(),
                 phase: phase_a,
                 cancel: CancellationToken::new(),
             },
@@ -1471,6 +1812,7 @@ mod tests {
                 slot: AbSlotId::B,
                 profile_id: "b".into(),
                 label: "Model B".into(),
+                variant_label: "Balanced".into(),
                 phase: phase_b,
                 cancel: CancellationToken::new(),
             },
@@ -1485,8 +1827,8 @@ mod tests {
             quick: QuickSel::Auto,
         };
 
-        let done_slot = || {
-            AbSlotPhase::Done(Box::new(Enhanced {
+        let done_slot = || AbSlotPhase::Done {
+            enhanced: Box::new(Enhanced {
                 text: "Improved".into(),
                 original: "Original".into(),
                 model: "Model A".into(),
@@ -1502,7 +1844,8 @@ mod tests {
                 notes: vec![],
                 redacted_files: vec![],
                 dropped_attachments: vec![],
-            }))
+            }),
+            raw_model: Some("model-a".into()),
         };
 
         let ab_busy = make_ab(AbSlotPhase::Gathering, done_slot());

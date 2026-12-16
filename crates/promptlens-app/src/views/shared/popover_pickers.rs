@@ -858,18 +858,32 @@ pub fn menu_popover(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let items = if pop == Pop::Style {
+    let items: Vec<(String, bool, Option<CustomStyleColor>)> = if pop == Pop::Style {
         matching_styles(ui, s, &this.style_query)
             .into_iter()
-            .map(|st| {
+            .map(|choice| {
                 (
-                    ui.l.t(style_key(st)).to_string(),
-                    s.settings.style == st.as_str(),
+                    choice.label(ui),
+                    choice.is_selected(&s.settings.style),
+                    choice.color(),
                 )
             })
             .collect()
     } else {
         menu_items(ui, s, pop)
+            .into_iter()
+            .map(|(label, selected)| (label, selected, None))
+            .collect()
+    };
+    let first_custom_index = if pop == Pop::Style {
+        let has_builtin = items.iter().any(|(_, _, color)| color.is_none());
+        if has_builtin {
+            items.iter().position(|(_, _, color)| color.is_some())
+        } else {
+            None
+        }
+    } else {
+        None
     };
     ui.popover_surface()
         .w(px(width))
@@ -905,29 +919,55 @@ pub fn menu_popover(
                         ),
                     )
                 })
-                .children(items.into_iter().enumerate().map(|(i, (label, selected))| {
-                    ui.menu_row(
-                        ("menu", i),
-                        this.pop_sel == i,
-                        this.focus.get(format!("pop-menu:{i}"), cx),
-                    )
-                    .justify_between()
-                    .child(ui.label(label.clone()).text_color(
-                        if pop == Pop::Style && label == ui.l.t("style.custom") {
-                            p.warning()
-                        } else if selected {
-                            p.primary()
-                        } else {
-                            p.text()
-                        },
-                    ))
-                    .when(selected, |d| {
-                        d.child(div().text_color(p.primary()).child("✓"))
-                    })
-                    .on_activate(cx, move |this, window, cx| {
-                        pop_apply(this, pop, i, window, cx)
-                    })
-                })),
+                .children(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (label, selected, color))| {
+                            let show_divider = first_custom_index == Some(i);
+                            let row = ui
+                                .menu_row(
+                                    ("menu", i),
+                                    this.pop_sel == i,
+                                    this.focus.get(format!("pop-menu:{i}"), cx),
+                                )
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w_0()
+                                        .when_some(color, |d, c| {
+                                            d.child(
+                                                div()
+                                                    .w(px(8.))
+                                                    .h(px(8.))
+                                                    .rounded_full()
+                                                    .flex_none()
+                                                    .bg(p.custom_style_color(c)),
+                                            )
+                                        })
+                                        .child(ui.label(label).min_w_0().truncate().text_color(
+                                            if selected { p.primary() } else { p.text() },
+                                        )),
+                                )
+                                .when(selected, |d| {
+                                    d.child(div().text_color(p.primary()).flex_none().child("✓"))
+                                })
+                                .on_activate(cx, move |this, window, cx| {
+                                    pop_apply(this, pop, i, window, cx)
+                                });
+                            div()
+                                .when(show_divider, |d| {
+                                    d.mt(px(4.))
+                                        .pt(px(4.))
+                                        .border_t_1()
+                                        .border_color(p.border())
+                                })
+                                .child(row)
+                        }),
+                ),
         )
         .into_any_element()
 }

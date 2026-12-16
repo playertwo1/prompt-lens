@@ -731,33 +731,73 @@ pub struct InlineTriggerLookup<'a> {
     pub matches: Vec<InlineTriggerMatch<'a>>,
 }
 
+/// Extrai o token de gatilho terminado em `cursor_byte` quando ele começa no início do texto ou
+/// logo após espaço em branco e `cursor_byte` está no fim de `draft` ou logo antes de espaço em
+/// branco, retornando `(token, faixa_em_bytes)`.
+///
+/// Offsets fora de fronteira UTF-8 ou além de `draft.len()` são ajustados com segurança para baixo
+/// até uma fronteira válida. Retorna `None` quando o cursor está no início do texto, logo após
+/// espaço em branco ou no meio de uma palavra.
+pub fn extract_trigger_token_at_cursor(
+    draft: &str,
+    cursor_byte: usize,
+) -> Option<(&str, Range<usize>)> {
+    let mut end = cursor_byte.min(draft.len());
+    while end > 0 && !draft.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let suffix = &draft[end..];
+    if !suffix.is_empty() && !suffix.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let prefix = &draft[..end];
+    if prefix.chars().last().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let start = prefix.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + prefix[idx..].chars().next().map_or(1, char::len_utf8)
+    });
+    let token = &prefix[start..];
+    (!token.is_empty()).then_some((token, start..end))
+}
+
 /// Extrai o token final do rascunho quando ele começa no início do texto ou logo após espaço em
 /// branco, retornando `(token, faixa_em_bytes)`. Retorna `None` se o rascunho estiver vazio ou
 /// terminar com espaço em branco.
 pub fn extract_trailing_trigger_token(draft: &str) -> Option<(&str, Range<usize>)> {
-    if draft.is_empty() || draft.chars().last().is_some_and(char::is_whitespace) {
-        return None;
-    }
-    let start = draft.rfind(char::is_whitespace).map_or(0, |idx| {
-        idx + draft[idx..].chars().next().map_or(1, char::len_utf8)
-    });
-    let token = &draft[start..];
-    (!token.is_empty()).then_some((token, start..draft.len()))
+    extract_trigger_token_at_cursor(draft, draft.len())
 }
 
 /// Busca pura e local de gatilhos inline a partir do token final de `draft`.
+///
+/// Delega para [`match_inline_triggers_at`] com `cursor_byte = draft.len()`.
+pub fn match_inline_triggers<'a>(
+    prompts: &'a [QuickPrompt],
+    project_key: Option<&str>,
+    draft: &'a str,
+) -> Option<InlineTriggerLookup<'a>> {
+    match_inline_triggers_at(prompts, project_key, draft, draft.len())
+}
+
+/// Busca pura e local de gatilhos inline a partir do token terminado em `cursor_byte`.
 ///
 /// - Só considera prompts aplicáveis a `project_key` que tenham `trigger`.
 /// - Gatilhos do projeto ativo têm prioridade sobre gatilhos globais e sobrepõem gatilhos globais
 ///   com o mesmo texto (insensível a maiúsculas).
 /// - Tokens iniciados por símbolo (como `:f` ou `/rev`) casam desde o 1º caractere; tokens
 ///   alfanuméricos exigem ao menos 2 caracteres (ou correspondência exata) para evitar ruído.
-pub fn match_inline_triggers<'a>(
+/// - Exige que `cursor_byte` esteja no fim de `draft` ou imediatamente antes de espaço em branco
+///   para evitar disparos falsos durante edições no meio de uma palavra.
+pub fn match_inline_triggers_at<'a>(
     prompts: &'a [QuickPrompt],
     project_key: Option<&str>,
     draft: &'a str,
+    cursor_byte: usize,
 ) -> Option<InlineTriggerLookup<'a>> {
-    let (token, range) = extract_trailing_trigger_token(draft)?;
+    let (token, range) = extract_trigger_token_at_cursor(draft, cursor_byte)?;
     let token_lower = token.to_lowercase();
     let token_chars = token.chars().count();
     let starts_with_symbol = token.chars().next().is_some_and(|c| !c.is_alphanumeric());
@@ -1086,41 +1126,236 @@ fn yaml_double_quoted(raw: &str) -> String {
     out
 }
 
-fn espanso_trigger_slug(prompt: &QuickPrompt, used: &mut HashSet<String>) -> String {
-    let source = if prompt.title.trim().is_empty() {
-        prompt.id.as_str()
-    } else {
-        prompt.title.as_str()
-    };
-    let mut base = String::new();
-    let mut prev_dash = false;
-    for ch in source.chars() {
-        if ch.is_ascii_alphanumeric() {
-            base.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !base.is_empty() {
-            base.push('-');
-            prev_dash = true;
-        }
-        if base.len() >= 32 {
-            break;
-        }
-    }
-    while base.ends_with('-') {
-        base.pop();
-    }
-    if base.is_empty() {
-        base.push_str("snippet");
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct EspansoFormField {
+    field_type: Option<String>,
+    multiline: bool,
+    default: Option<String>,
+    values: Vec<String>,
+}
+
+impl EspansoFormField {
+    fn is_choice(&self) -> bool {
+        self.field_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("choice") || t.eq_ignore_ascii_case("list"))
+            || !self.values.is_empty()
     }
 
-    let mut candidate = format!(":{base}");
-    if used.insert(candidate.clone()) {
-        return candidate;
+    fn is_unknown_type(&self) -> bool {
+        self.field_type.as_deref().is_some_and(|t| {
+            !t.is_empty()
+                && !t.eq_ignore_ascii_case("text")
+                && !t.eq_ignore_ascii_case("choice")
+                && !t.eq_ignore_ascii_case("list")
+        })
+    }
+
+    fn needs_yaml_entry(&self) -> bool {
+        self.multiline || self.default.is_some() || (self.is_choice() && !self.values.is_empty())
+    }
+}
+
+struct EspansoTranslatedBody {
+    text: String,
+    is_form: bool,
+    fields: Vec<(String, EspansoFormField)>,
+}
+
+fn parse_promptlens_input_token(token: &str) -> Option<(&str, Option<&str>, bool)> {
+    let (multiline, body) = if let Some(rest) = token.strip_prefix("input:") {
+        (false, rest)
+    } else if let Some(rest) = token.strip_prefix("input?:") {
+        (false, rest)
+    } else if let Some(rest) = token.strip_prefix("textarea:") {
+        (true, rest)
+    } else {
+        let rest = token.strip_prefix("textarea?:")?;
+        (true, rest)
+    };
+
+    let (raw_name, raw_default) = match body.split_once('=') {
+        Some((name, default)) => (name, Some(default)),
+        None => (body, None),
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let default = raw_default.map(str::trim).filter(|d| !d.is_empty());
+    Some((name, default, multiline))
+}
+
+fn parse_promptlens_select_token(token: &str) -> Option<(Option<&str>, Vec<String>)> {
+    let raw = token.strip_prefix("select:")?;
+    let (label, options_raw) = match raw.split_once('=') {
+        Some((lhs, rhs)) if !lhs.contains(',') && !lhs.trim().is_empty() => (Some(lhs.trim()), rhs),
+        _ => (None, raw),
+    };
+    let options: Vec<String> = options_raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if options.is_empty() {
+        return None;
+    }
+    Some((label, options))
+}
+
+fn sanitize_espanso_field_key(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        fallback.to_string()
+    } else {
+        out
+    }
+}
+
+fn register_espanso_field(
+    fields: &mut Vec<(String, EspansoFormField)>,
+    base_key: String,
+    def: EspansoFormField,
+) -> String {
+    if let Some((existing_key, existing_def)) = fields.iter().find(|(k, _)| k == &base_key)
+        && existing_def == &def
+    {
+        return existing_key.clone();
+    }
+    if !fields.iter().any(|(k, _)| k == &base_key) {
+        fields.push((base_key.clone(), def));
+        return base_key;
     }
     let mut suffix = 2usize;
     loop {
-        candidate = format!(":{base}-{suffix}");
-        if used.insert(candidate.clone()) {
+        let candidate = format!("{base_key}_{suffix}");
+        if let Some((existing_key, existing_def)) = fields.iter().find(|(k, _)| k == &candidate) {
+            if existing_def == &def {
+                return existing_key.clone();
+            }
+            suffix += 1;
+            continue;
+        }
+        fields.push((candidate.clone(), def));
+        return candidate;
+    }
+}
+
+fn translate_prompt_to_espanso(text: &str) -> EspansoTranslatedBody {
+    let mut out = String::with_capacity(text.len());
+    let mut fields: Vec<(String, EspansoFormField)> = Vec::new();
+    let mut is_form = false;
+    let mut rest = text;
+
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let token = after[..end].trim();
+        if token.eq_ignore_ascii_case("cursor") {
+            out.push_str("$|$");
+        } else if let Some((name, default, multiline)) = parse_promptlens_input_token(token) {
+            is_form = true;
+            let base_key = sanitize_espanso_field_key(name, "field");
+            let def = EspansoFormField {
+                field_type: None,
+                multiline,
+                default: default.map(str::to_string),
+                values: Vec::new(),
+            };
+            let key = register_espanso_field(&mut fields, base_key, def);
+            out.push_str("[[");
+            out.push_str(&key);
+            out.push_str("]]");
+        } else if let Some((label, options)) = parse_promptlens_select_token(token) {
+            is_form = true;
+            let base_key = label.map_or_else(
+                || "choice".to_string(),
+                |l| sanitize_espanso_field_key(l, "choice"),
+            );
+            let def = EspansoFormField {
+                field_type: Some("choice".to_string()),
+                multiline: false,
+                default: None,
+                values: options,
+            };
+            let key = register_espanso_field(&mut fields, base_key, def);
+            out.push_str("[[");
+            out.push_str(&key);
+            out.push_str("]]");
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 2]);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+
+    EspansoTranslatedBody {
+        text: out,
+        is_form,
+        fields,
+    }
+}
+
+fn espanso_trigger_slug(prompt: &QuickPrompt, used: &mut HashSet<String>) -> String {
+    let base_trigger = prompt
+        .trigger
+        .as_deref()
+        .and_then(sanitize_trigger)
+        .unwrap_or_else(|| {
+            let source = if prompt.title.trim().is_empty() {
+                prompt.id.as_str()
+            } else {
+                prompt.title.as_str()
+            };
+            let mut base = String::new();
+            let mut prev_dash = false;
+            for ch in source.chars() {
+                if ch.is_ascii_alphanumeric() {
+                    base.push(ch.to_ascii_lowercase());
+                    prev_dash = false;
+                } else if !prev_dash && !base.is_empty() {
+                    base.push('-');
+                    prev_dash = true;
+                }
+                if base.len() >= 32 {
+                    break;
+                }
+            }
+            while base.ends_with('-') {
+                base.pop();
+            }
+            if base.is_empty() {
+                base.push_str("snippet");
+            }
+            format!(":{base}")
+        });
+
+    if used.insert(base_trigger.to_lowercase()) {
+        return base_trigger;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base_trigger}-{suffix}");
+        if used.insert(candidate.to_lowercase()) {
             return candidate;
         }
         suffix += 1;
@@ -1132,6 +1367,29 @@ fn can_use_yaml_block_scalar(text: &str) -> bool {
         && !text.contains('\r')
         && !text.ends_with('\n')
         && !text.starts_with([' ', '\t', '\n'])
+}
+
+fn write_yaml_text_field(out: &mut String, key: &str, text: &str) {
+    if can_use_yaml_block_scalar(text) {
+        out.push_str("    ");
+        out.push_str(key);
+        out.push_str(": |-\n");
+        for line in text.split('\n') {
+            if line.is_empty() {
+                out.push('\n');
+            } else {
+                out.push_str("      ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    } else {
+        out.push_str("    ");
+        out.push_str(key);
+        out.push_str(": ");
+        out.push_str(&yaml_double_quoted(text));
+        out.push('\n');
+    }
 }
 
 /// Serializa a biblioteca de Quick Prompts no formato Espanso (`matches:`), compatível com
@@ -1148,6 +1406,10 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
         }
         if crate::context::secrets::contains_secret(&prompt.title)
             || crate::context::secrets::contains_secret(&prompt.text)
+            || prompt
+                .trigger
+                .as_deref()
+                .is_some_and(crate::context::secrets::contains_secret)
         {
             skipped_secrets += 1;
             continue;
@@ -1165,21 +1427,40 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
             out.push('\n');
         }
 
-        if can_use_yaml_block_scalar(&prompt.text) {
-            out.push_str("    replace: |-\n");
-            for line in prompt.text.split('\n') {
-                if line.is_empty() {
-                    out.push('\n');
-                } else {
+        let translated = translate_prompt_to_espanso(&prompt.text);
+        if translated.is_form {
+            write_yaml_text_field(&mut out, "form", &translated.text);
+            if translated.fields.iter().any(|(_, f)| f.needs_yaml_entry()) {
+                out.push_str("    form_fields:\n");
+                for (key, field) in &translated.fields {
+                    if !field.needs_yaml_entry() {
+                        continue;
+                    }
                     out.push_str("      ");
-                    out.push_str(line);
-                    out.push('\n');
+                    out.push_str(key);
+                    out.push_str(":\n");
+                    if field.is_choice() && !field.values.is_empty() {
+                        out.push_str("        type: choice\n");
+                        out.push_str("        values:\n");
+                        for val in &field.values {
+                            out.push_str("          - ");
+                            out.push_str(&yaml_double_quoted(val));
+                            out.push('\n');
+                        }
+                    } else {
+                        if field.multiline {
+                            out.push_str("        multiline: true\n");
+                        }
+                        if let Some(default) = &field.default {
+                            out.push_str("        default: ");
+                            out.push_str(&yaml_double_quoted(default));
+                            out.push('\n');
+                        }
+                    }
                 }
             }
         } else {
-            out.push_str("    replace: ");
-            out.push_str(&yaml_double_quoted(&prompt.text));
-            out.push('\n');
+            write_yaml_text_field(&mut out, "replace", &translated.text);
         }
 
         exported += 1;
@@ -1336,12 +1617,388 @@ fn unquote_yaml_scalar(raw: &str) -> String {
     }
 }
 
-fn parse_inline_yaml_list_first(raw: &str) -> Option<String> {
+fn parse_inline_yaml_list(raw: &str) -> Option<Vec<String>> {
     let s = raw.trim();
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
-    let first = inner.split(',').next()?.trim();
-    let val = unquote_yaml_scalar(first);
-    (!val.is_empty()).then_some(val)
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in inner.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_double && ch == '\\' {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            current.push(ch);
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            current.push(ch);
+            continue;
+        }
+        if ch == ',' && !in_single && !in_double {
+            let val = unquote_yaml_scalar(&current);
+            if !val.is_empty() {
+                items.push(val);
+            }
+            current.clear();
+            continue;
+        }
+        current.push(ch);
+    }
+    let val = unquote_yaml_scalar(&current);
+    if !val.is_empty() {
+        items.push(val);
+    }
+    Some(items)
+}
+
+fn parse_inline_yaml_list_first(raw: &str) -> Option<String> {
+    parse_inline_yaml_list(raw)?.into_iter().next()
+}
+
+fn is_yaml_block_indicator(val: &str) -> Option<&str> {
+    let clean = val
+        .split_once(" #")
+        .map_or(val.trim(), |(head, _)| head.trim());
+    matches!(clean, "|" | "|-" | "|+" | ">" | ">-" | ">+").then_some(clean)
+}
+
+fn parse_yaml_block_scalar(
+    lines: &[&str],
+    i: &mut usize,
+    indicator: &str,
+    field_indent: usize,
+) -> Option<String> {
+    let folded = indicator.starts_with('>');
+    let mut block_lines: Vec<String> = Vec::new();
+    let mut block_indent: Option<usize> = None;
+    *i += 1;
+    while *i < lines.len() {
+        let bline = lines[*i];
+        if bline.trim().is_empty() {
+            block_lines.push(String::new());
+            *i += 1;
+            continue;
+        }
+        let bindent = bline.len() - bline.trim_start_matches(' ').len();
+        if bindent <= field_indent {
+            break;
+        }
+        let base = *block_indent.get_or_insert(bindent);
+        // Nunca corta além do recuo real da linha: um recuo menor que o da
+        // primeira linha cairia no meio de um caractere UTF-8.
+        let cut = base.min(bindent);
+        block_lines.push(bline[cut..].to_string());
+        *i += 1;
+    }
+    while block_lines.last().is_some_and(|l| l.is_empty()) {
+        block_lines.pop();
+    }
+    let joined = if folded {
+        block_lines.join(" ")
+    } else {
+        block_lines.join("\n")
+    };
+    (!joined.trim().is_empty()).then_some(joined)
+}
+
+fn parse_yaml_scalar_or_block(
+    lines: &[&str],
+    i: &mut usize,
+    val: &str,
+    field_indent: usize,
+) -> (Option<String>, bool) {
+    if let Some(indicator) = is_yaml_block_indicator(val) {
+        (
+            parse_yaml_block_scalar(lines, i, indicator, field_indent),
+            true,
+        )
+    } else {
+        let v = unquote_yaml_scalar(val);
+        ((!v.is_empty()).then_some(v), false)
+    }
+}
+
+fn skip_yaml_nested_block(lines: &[&str], i: &mut usize, key_indent: usize, item_indent: usize) {
+    *i += 1;
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent > key_indent
+            || (indent == key_indent && indent > item_indent && trimmed.starts_with('-'))
+        {
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn parse_yaml_multiline_list(
+    lines: &[&str],
+    i: &mut usize,
+    key_indent: usize,
+    item_indent: usize,
+) -> Vec<String> {
+    let mut values = Vec::new();
+    *i += 1;
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent > key_indent
+            || (indent == key_indent && indent > item_indent && trimmed.starts_with('-'))
+        {
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                let v = unquote_yaml_scalar(rest);
+                if !v.is_empty() {
+                    values.push(v);
+                }
+            }
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+    values
+}
+
+fn parse_espanso_form_fields_block(
+    lines: &[&str],
+    i: &mut usize,
+    form_fields_indent: usize,
+) -> HashMap<String, EspansoFormField> {
+    let mut fields: HashMap<String, EspansoFormField> = HashMap::new();
+    let mut field_entry_indent: Option<usize> = None;
+    let mut current_field_name: Option<String> = None;
+
+    *i += 1;
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent <= form_fields_indent {
+            break;
+        }
+        let entry_indent = *field_entry_indent.get_or_insert(indent);
+        if indent == entry_indent {
+            if let Some((raw_name, _)) = trimmed.split_once(':') {
+                let name = unquote_yaml_scalar(raw_name);
+                if !name.is_empty() {
+                    fields.entry(name.clone()).or_default();
+                    current_field_name = Some(name);
+                } else {
+                    current_field_name = None;
+                }
+            }
+            *i += 1;
+            continue;
+        }
+
+        if let Some(field_name) = current_field_name.as_ref()
+            && let Some((prop_key, prop_rest)) = trimmed.split_once(':')
+        {
+            let prop_key = prop_key.trim();
+            let prop_val = prop_rest.trim();
+            let prop_indent = indent;
+            if let Some(field) = fields.get_mut(field_name) {
+                match prop_key {
+                    "type" => {
+                        let v = unquote_yaml_scalar(prop_val);
+                        if !v.is_empty() {
+                            field.field_type = Some(v);
+                        }
+                    }
+                    "multiline" => {
+                        let v = unquote_yaml_scalar(prop_val);
+                        field.multiline = v.eq_ignore_ascii_case("true");
+                    }
+                    "default" => {
+                        let (parsed, consumed_block) =
+                            parse_yaml_scalar_or_block(lines, i, prop_val, prop_indent);
+                        if let Some(v) = parsed {
+                            field.default = Some(v);
+                        }
+                        if consumed_block {
+                            continue;
+                        }
+                    }
+                    "values" => {
+                        if let Some(list) = parse_inline_yaml_list(prop_val) {
+                            field.values = list;
+                        } else if let Some(indicator) = is_yaml_block_indicator(prop_val) {
+                            if let Some(block) =
+                                parse_yaml_block_scalar(lines, i, indicator, prop_indent)
+                            {
+                                field.values = block
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                            }
+                            continue;
+                        } else if prop_val.is_empty() {
+                            field.values =
+                                parse_yaml_multiline_list(lines, i, prop_indent, entry_indent);
+                            continue;
+                        } else {
+                            let v = unquote_yaml_scalar(prop_val);
+                            field.values = v
+                                .lines()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .collect();
+                        }
+                    }
+                    _ => {
+                        if prop_val.is_empty() {
+                            skip_yaml_nested_block(lines, i, prop_indent, entry_indent);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        *i += 1;
+    }
+
+    fields
+}
+
+fn sanitize_imported_form_part(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let replace_with_space = matches!(ch, ',' | '=' | '{' | '}' | '\r' | '\n');
+        if replace_with_space || ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn sanitize_imported_default(raw: &str) -> String {
+    raw.replace(['{', '}', '\r', '\n'], " ").trim().to_string()
+}
+
+fn translate_espanso_cursor(text: &str) -> String {
+    text.replace("$|$", "{{cursor}}")
+}
+
+fn translate_espanso_form_to_promptlens(
+    form: &str,
+    fields: &HashMap<String, EspansoFormField>,
+) -> String {
+    let mut out = String::with_capacity(form.len());
+    let mut rest = form;
+
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let raw_token = &rest[start..start + 2 + end + 2];
+        let raw_name = after[..end].trim();
+
+        let valid_placeholder =
+            !raw_name.is_empty() && !raw_name.contains(['[', ']', '{', '}', '\r', '\n']);
+        if !valid_placeholder {
+            out.push_str(raw_token);
+            rest = &after[end + 2..];
+            continue;
+        }
+
+        let field_def = fields.get(raw_name);
+        if field_def.is_some_and(EspansoFormField::is_unknown_type) {
+            out.push_str(raw_token);
+            rest = &after[end + 2..];
+            continue;
+        }
+
+        let clean_name = sanitize_imported_form_part(raw_name);
+        if clean_name.is_empty() {
+            out.push_str(raw_token);
+            rest = &after[end + 2..];
+            continue;
+        }
+
+        match field_def {
+            Some(def) if def.is_choice() => {
+                let options: Vec<String> = def
+                    .values
+                    .iter()
+                    .map(|v| sanitize_imported_form_part(v))
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                if options.is_empty() {
+                    out.push_str(&format!("{{{{input:{clean_name}}}}}"));
+                } else {
+                    out.push_str(&format!(
+                        "{{{{select:{clean_name}={}}}}}",
+                        options.join(",")
+                    ));
+                }
+            }
+            Some(def) => {
+                let kind = if def.multiline { "textarea" } else { "input" };
+                let clean_default = def
+                    .default
+                    .as_deref()
+                    .map(sanitize_imported_default)
+                    .filter(|d| !d.is_empty());
+                if let Some(default) = clean_default {
+                    out.push_str(&format!("{{{{{kind}:{clean_name}={default}}}}}"));
+                } else {
+                    out.push_str(&format!("{{{{{kind}:{clean_name}}}}}"));
+                }
+            }
+            None => {
+                out.push_str(&format!("{{{{input:{clean_name}}}}}"));
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    translate_espanso_cursor(&out)
 }
 
 #[derive(Default)]
@@ -1349,12 +2006,15 @@ struct EspansoMatch {
     trigger: Option<String>,
     label: Option<String>,
     replace: Option<String>,
+    form: Option<String>,
+    form_fields: HashMap<String, EspansoFormField>,
 }
 
 fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
     let lines: Vec<&str> = raw.lines().collect();
     let mut in_matches = false;
     let mut matches_indent = 0usize;
+    let mut match_item_indent: Option<usize> = None;
     let mut items: Vec<EspansoMatch> = Vec::new();
     let mut current: Option<EspansoMatch> = None;
 
@@ -1383,21 +2043,27 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
             break;
         }
 
-        let field_line = if let Some(rest) = trimmed.strip_prefix("- ") {
-            if let Some(prev) = current.take() {
-                items.push(prev);
-            }
-            current = Some(EspansoMatch::default());
-            rest.trim_start()
-        } else if trimmed == "-" {
-            if let Some(prev) = current.take() {
-                items.push(prev);
-            }
-            current = Some(EspansoMatch::default());
-            i += 1;
-            continue;
+        let is_list_item = trimmed.starts_with("- ") || trimmed == "-";
+        let item_indent = if is_list_item {
+            *match_item_indent.get_or_insert(indent)
         } else {
-            trimmed
+            match_item_indent.unwrap_or(matches_indent)
+        };
+
+        let (field_line, key_indent) = if is_list_item && indent == item_indent {
+            if let Some(prev) = current.take() {
+                items.push(prev);
+            }
+            current = Some(EspansoMatch::default());
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                let extra = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+                (rest.trim_start(), indent + 2 + extra)
+            } else {
+                i += 1;
+                continue;
+            }
+        } else {
+            (trimmed, indent)
         };
 
         let Some(entry) = current.as_mut() else {
@@ -1418,6 +2084,15 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
                 "triggers" => {
                     if let Some(v) = parse_inline_yaml_list_first(val) {
                         entry.trigger = Some(v);
+                    } else if val.is_empty() {
+                        let list =
+                            parse_yaml_multiline_list(&lines, &mut i, key_indent, item_indent);
+                        if entry.trigger.is_none()
+                            && let Some(first) = list.into_iter().next()
+                        {
+                            entry.trigger = Some(first);
+                        }
+                        continue;
                     }
                 }
                 "label" => {
@@ -1427,50 +2102,38 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
                     }
                 }
                 "replace" => {
-                    if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
-                        let folded = val.starts_with('>');
-                        let field_indent = indent;
-                        let mut block_lines: Vec<String> = Vec::new();
-                        let mut block_indent: Option<usize> = None;
-                        i += 1;
-                        while i < lines.len() {
-                            let bline = lines[i];
-                            if bline.trim().is_empty() {
-                                block_lines.push(String::new());
-                                i += 1;
-                                continue;
-                            }
-                            let bindent = bline.len() - bline.trim_start_matches(' ').len();
-                            if bindent <= field_indent {
-                                break;
-                            }
-                            let base = *block_indent.get_or_insert(bindent);
-                            // Nunca corta além do recuo real da linha: um recuo menor que o da
-                            // primeira linha cairia no meio de um caractere UTF-8.
-                            let cut = base.min(bindent);
-                            block_lines.push(bline[cut..].to_string());
-                            i += 1;
-                        }
-                        while block_lines.last().is_some_and(|l| l.is_empty()) {
-                            block_lines.pop();
-                        }
-                        let joined = if folded {
-                            block_lines.join(" ")
-                        } else {
-                            block_lines.join("\n")
-                        };
-                        if !joined.trim().is_empty() {
-                            entry.replace = Some(joined);
-                        }
+                    let (parsed, consumed_block) =
+                        parse_yaml_scalar_or_block(&lines, &mut i, val, key_indent);
+                    if let Some(v) = parsed {
+                        entry.replace = Some(v);
+                    }
+                    if consumed_block {
                         continue;
-                    } else {
-                        let v = unquote_yaml_scalar(val);
-                        if !v.is_empty() {
-                            entry.replace = Some(v);
-                        }
                     }
                 }
-                _ => {}
+                "form" => {
+                    let (parsed, consumed_block) =
+                        parse_yaml_scalar_or_block(&lines, &mut i, val, key_indent);
+                    if let Some(v) = parsed {
+                        entry.form = Some(v);
+                    }
+                    if consumed_block {
+                        continue;
+                    }
+                }
+                "form_fields" => {
+                    if val.is_empty() {
+                        let parsed = parse_espanso_form_fields_block(&lines, &mut i, key_indent);
+                        entry.form_fields.extend(parsed);
+                        continue;
+                    }
+                }
+                _ => {
+                    if val.is_empty() {
+                        skip_yaml_nested_block(&lines, &mut i, key_indent, item_indent);
+                        continue;
+                    }
+                }
             }
         }
         i += 1;
@@ -1484,7 +2147,12 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
         .into_iter()
         .enumerate()
         .filter_map(|(idx, m)| {
-            let text = m.replace?;
+            let text = if let Some(form) = m.form {
+                translate_espanso_form_to_promptlens(&form, &m.form_fields)
+            } else {
+                let replace = m.replace?;
+                translate_espanso_cursor(&replace)
+            };
             if text.trim().is_empty() {
                 return None;
             }
@@ -2339,6 +3007,155 @@ matches:
     }
 
     #[test]
+    fn export_espanso_yaml_preserves_saved_triggers_deduplicates_and_skips_secret_triggers() {
+        let secret = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        let mut p_custom = QuickPrompt::new("p1", "Code Review", "Review diff", 10);
+        p_custom.trigger = Some(":Rev".into());
+
+        let mut p_dup = QuickPrompt::new("p2", "Another Review", "Review tests", 10);
+        p_dup.trigger = Some(":rev".into());
+
+        let mut p_dup2 = QuickPrompt::new("p3", "Third Review", "Review docs", 10);
+        p_dup2.trigger = Some(":Rev".into());
+
+        let p_fallback = QuickPrompt::new("p4", "Bug Triage", "Check logs", 10);
+
+        let mut p_secret_trig = QuickPrompt::new("p5", "Safe Title", "Safe body", 10);
+        p_secret_trig.trigger = Some(secret.into());
+
+        let lib = QuickLibrary {
+            folders: vec![],
+            prompts: vec![p_custom, p_dup, p_dup2, p_fallback, p_secret_trig],
+        };
+
+        let exported = export_espanso_yaml(&lib);
+        assert_eq!(exported.exported, 4);
+        assert_eq!(exported.skipped_secrets, 1);
+        assert!(!exported.content.contains("sk-proj"));
+        assert!(exported.content.contains("trigger: \":Rev\""));
+        assert!(exported.content.contains("trigger: \":rev-2\""));
+        assert!(exported.content.contains("trigger: \":Rev-3\""));
+        assert!(exported.content.contains("trigger: \":bug-triage\""));
+
+        let parsed = parse_imported_snippets(&exported.content, Some("triggers.yml"), 20).unwrap();
+        assert_eq!(parsed.prompts.len(), 4);
+        assert_eq!(parsed.prompts[0].trigger.as_deref(), Some(":Rev"));
+        assert_eq!(parsed.prompts[1].trigger.as_deref(), Some(":rev-2"));
+        assert_eq!(parsed.prompts[2].trigger.as_deref(), Some(":Rev-3"));
+        assert_eq!(parsed.prompts[3].trigger.as_deref(), Some(":bug-triage"));
+    }
+
+    #[test]
+    fn export_espanso_yaml_round_trips_cursor_and_forms() {
+        let mut p_cursor_plain =
+            QuickPrompt::new("p1", "Quick Reply", "Hello {{cursor}} on {{branch}}", 10);
+        p_cursor_plain.trigger = Some(":reply".into());
+
+        let mut p_form = QuickPrompt::new(
+            "p2",
+            "PR Template",
+            "Branch: {{branch}}\nAuthor: {{input:author}}\nTarget: {{input?:target=main}}\nPriority: {{select:priority=Low,Medium,High}}\nCategory: {{select:Bug,Feat}}\nNotes:\n{{textarea:notes}}\nExtra:\n{{textarea?:extra=None}}\n{{cursor}}",
+            10,
+        );
+        p_form.trigger = Some(":pr".into());
+
+        let lib = QuickLibrary {
+            folders: vec![],
+            prompts: vec![p_cursor_plain, p_form],
+        };
+
+        let exported = export_espanso_yaml(&lib);
+        assert_eq!(exported.exported, 2);
+        assert_eq!(exported.skipped_secrets, 0);
+
+        // Plain prompt with {{cursor}} stays on replace: and emits $|$.
+        assert!(
+            exported
+                .content
+                .contains("replace: \"Hello $|$ on {{branch}}\"")
+        );
+        // Form prompt emits form:, form_fields:, $|$, multiline: true, default, and type: choice.
+        assert!(exported.content.contains("form: |-\n"));
+        assert!(exported.content.contains("form_fields:\n"));
+        assert!(exported.content.contains("Author: [[author]]"));
+        assert!(exported.content.contains("Target: [[target]]"));
+        assert!(exported.content.contains("Priority: [[priority]]"));
+        assert!(exported.content.contains("Category: [[choice]]"));
+        assert!(exported.content.contains("multiline: true"));
+        assert!(exported.content.contains("default: \"main\""));
+        assert!(exported.content.contains("default: \"None\""));
+        assert!(exported.content.contains("type: choice"));
+
+        let parsed = parse_imported_snippets(&exported.content, Some("forms.yaml"), 20).unwrap();
+        assert_eq!(parsed.prompts.len(), 2);
+        assert_eq!(parsed.prompts[0].trigger.as_deref(), Some(":reply"));
+        assert_eq!(parsed.prompts[0].text, "Hello {{cursor}} on {{branch}}");
+
+        assert_eq!(parsed.prompts[1].trigger.as_deref(), Some(":pr"));
+        assert_eq!(
+            parsed.prompts[1].text,
+            "Branch: {{branch}}\nAuthor: {{input:author}}\nTarget: {{input:target=main}}\nPriority: {{select:priority=Low,Medium,High}}\nCategory: {{select:choice=Bug,Feat}}\nNotes:\n{{textarea:notes}}\nExtra:\n{{textarea:extra=None}}\n{{cursor}}"
+        );
+    }
+
+    #[test]
+    fn parse_espanso_yaml_handles_nested_lists_vars_and_form_edge_cases() {
+        let yaml = r#"
+matches:
+  - triggers:
+      - ":daily"
+      - ":standup"
+    label: "Daily Standup"
+    vars:
+      - name: today
+        type: date
+        params:
+          format: "%Y-%m-%d"
+    replace: "Date: {{today}} — [[keep_literal]] $|$"
+  - trigger: ":triage"
+    label: "Triage Form"
+    form: |
+      Owner: [[owner=lead,ops]]
+      Env: [[env]]
+      Empty: [[]]
+      Custom: [[custom_widget]]
+      Cursor: $|$
+    form_fields:
+      "owner=lead,ops":
+        default: "alice"
+      env:
+        type: list
+        values: ["prod, us-east", "stage=1", "dev"]
+      custom_widget:
+        type: date
+  - trigger: ":after"
+    replace: "Still parsed cleanly"
+"#;
+        let lib = parse_imported_snippets(yaml, Some("complex.yml"), 42).unwrap();
+        assert_eq!(lib.prompts.len(), 3);
+
+        // Multi-line triggers and vars block do not split the match; [[...]] in replace stays literal.
+        assert_eq!(lib.prompts[0].trigger.as_deref(), Some(":daily"));
+        assert_eq!(lib.prompts[0].title, "Daily Standup");
+        assert_eq!(
+            lib.prompts[0].text,
+            "Date: {{today}} — [[keep_literal]] {{cursor}}"
+        );
+
+        // Form fields sanitize `,` and `=` in names/values and preserve unknown [[...]] tokens.
+        assert_eq!(lib.prompts[1].trigger.as_deref(), Some(":triage"));
+        assert_eq!(lib.prompts[1].title, "Triage Form");
+        assert_eq!(
+            lib.prompts[1].text,
+            "Owner: {{input:owner lead ops=alice}}\nEnv: {{select:env=prod us-east,stage 1,dev}}\nEmpty: [[]]\nCustom: [[custom_widget]]\nCursor: {{cursor}}"
+        );
+
+        // Subsequent match is still parsed after nested form_fields.
+        assert_eq!(lib.prompts[2].trigger.as_deref(), Some(":after"));
+        assert_eq!(lib.prompts[2].text, "Still parsed cleanly");
+    }
+
+    #[test]
     fn export_snippets_handles_empty_and_all_secret_libraries() {
         let empty = QuickLibrary::default();
         let json_empty = export_quick_library_json(&empty);
@@ -2473,5 +3290,84 @@ matches:
         let (out2, cursor2) = replace_trigger_token("prefix :f suffix", 7..9, "FIXED");
         assert_eq!(out2, "prefix FIXED suffix");
         assert_eq!(cursor2, Some(7 + "FIXED".len()));
+
+        // Mid-draft replacement with {{cursor}} preserves trailing text and places cursor inside replacement.
+        let mid_draft = "Check :rev before merge";
+        let (out3, cursor3) =
+            replace_trigger_token(mid_draft, 6..10, "review {{cursor}} carefully");
+        assert_eq!(out3, "Check review  carefully before merge");
+        assert_eq!(cursor3, Some(6 + "review ".len()));
+    }
+
+    #[test]
+    fn extract_and_match_inline_triggers_at_mid_draft_cursor() {
+        let mut rev = QuickPrompt::new("rev", "Review Diff", "Review changes", 10);
+        rev.trigger = Some(":review".into());
+        let mut rev_sec = QuickPrompt::new("rev-sec", "Security Review", "Audit auth", 5);
+        rev_sec.trigger = Some(":rev-sec".into());
+        let prompts = vec![rev, rev_sec];
+
+        let draft = "Check :rev before merge";
+        let caret = "Check :rev".len();
+
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, caret),
+            Some((":rev", 6..10))
+        );
+        let lookup = match_inline_triggers_at(&prompts, None, draft, caret).unwrap();
+        assert_eq!(lookup.token, ":rev");
+        assert_eq!(lookup.range, 6..10);
+        let ids: Vec<&str> = lookup
+            .matches
+            .iter()
+            .map(|m| m.prompt.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["rev", "rev-sec"]);
+
+        // Caret right before a newline also counts as a whitespace boundary.
+        let multiline = "Check :rev\nbefore merge";
+        let lookup_nl =
+            match_inline_triggers_at(&prompts, None, multiline, "Check :rev".len()).unwrap();
+        assert_eq!(lookup_nl.token, ":rev");
+        assert_eq!(lookup_nl.range, 6..10);
+
+        // Mid-word caret (followed by non-whitespace) must NOT match.
+        assert!(extract_trigger_token_at_cursor("Check :review before", 10).is_none());
+        assert!(match_inline_triggers_at(&prompts, None, "Check :review before", 10).is_none());
+        assert!(extract_trigger_token_at_cursor("Check :rev before", 8).is_none());
+
+        // Caret right after whitespace or at index 0 must NOT match.
+        assert!(extract_trigger_token_at_cursor(draft, 0).is_none());
+        assert!(extract_trigger_token_at_cursor(draft, 6).is_none());
+        assert!(extract_trigger_token_at_cursor(draft, 11).is_none());
+    }
+
+    #[test]
+    fn extract_trigger_token_at_cursor_clamps_utf8_boundaries() {
+        // Multi-byte UTF-8 characters before and after the trigger token.
+        let draft = "ação :rev\u{00A0}fim";
+        let token_start = "ação ".len();
+        let token_end = "ação :rev".len();
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, token_end),
+            Some((":rev", token_start..token_end))
+        );
+
+        // Non-boundary offset inside the 2-byte NBSP after ":rev" clamps down to token_end.
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, token_end + 1),
+            Some((":rev", token_start..token_end))
+        );
+
+        // Non-boundary offset inside multi-byte char 'ç' (mid-word) clamps without panicking and returns None.
+        let inside_cedilla = "a".len() + 1;
+        assert!(!draft.is_char_boundary(inside_cedilla));
+        assert!(extract_trigger_token_at_cursor(draft, inside_cedilla).is_none());
+
+        // Offset past draft.len() clamps safely to draft.len().
+        assert_eq!(
+            extract_trigger_token_at_cursor("Check :rev", usize::MAX),
+            Some((":rev", 6..10))
+        );
     }
 }

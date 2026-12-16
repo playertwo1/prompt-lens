@@ -1328,6 +1328,7 @@ mod tests {
             created_ms: id,
             project: Some("/workspace/demo".into()),
             model: "gpt-4o".into(),
+            style: "balanced".into(),
             original_preview: format!("Prompt #{id} {}", "alpha ".repeat(50)),
             pinned: false,
         };
