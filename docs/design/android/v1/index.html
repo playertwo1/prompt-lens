@@ -1,0 +1,2020 @@
+<!doctype html>
+<html lang="pt-BR">
+    <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+        PromptLens · Caderno Android</title
+    ><style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            margin: 0;
+            font:
+                14px Inter,
+                system-ui,
+                sans-serif;
+            background: #e9e8e5;
+            color: #262529;
+        }
+        button,
+        select {
+            color: inherit;
+            font: inherit;
+            background: none;
+            cursor: pointer;
+            border: 0;
+            padding: 0;
+        }
+        button:hover {
+            filter: brightness(1.15);
+            text-decoration: underline;
+        }
+        button:focus-visible,
+        select:focus-visible {
+            outline: 3px solid #ee883c;
+            outline-offset: 2px;
+        }
+        svg {
+            width: 21px;
+            height: 21px;
+            flex: none;
+            vertical-align: middle;
+        }
+        header,
+        .line,
+        .controls,
+        .row,
+        .foot,
+        .brand,
+        .top,
+        .bar,
+        .nav,
+        .spread {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .spread,
+        header,
+        .bar {
+            justify-content: space-between;
+        }
+        header {
+            padding: 17px 3%;
+            border-bottom: 1px solid #cccac5;
+            flex-wrap: wrap;
+        }
+        .brand {
+            font-weight: 650;
+            font-size: 17px;
+            letter-spacing: -0.6px;
+        }
+        .brand img,
+        .top img {
+            width: 32px;
+            height: 32px;
+            border-radius: 9px;
+            object-fit: contain;
+        }
+        .controls {
+            flex-wrap: wrap;
+        }
+        .controls > * {
+            padding: 9px 12px;
+            background: #fafafa;
+            border-radius: 8px;
+            border: 1px solid #cbc9c4;
+            max-width: 100%;
+        }
+        main {
+            display: flex;
+            gap: 34px;
+            justify-content: center;
+            align-items: flex-start;
+            padding: 24px 14px;
+            flex-wrap: wrap;
+        }
+        aside {
+            width: 238px;
+        }
+        aside small {
+            font:
+                12px "JetBrains Mono",
+                monospace;
+        }
+        aside h1 {
+            font-size: 26px;
+            letter-spacing: -1px;
+            margin: 10px 0;
+        }
+        aside p {
+            line-height: 1.6;
+            color: #56545b;
+        }
+        aside select {
+            width: 100%;
+            background: white;
+            border-radius: 8px;
+            padding: 11px 8px;
+        }
+        aside a {
+            display: block;
+            padding: 9px 0;
+            color: inherit;
+            text-decoration: none;
+            border-bottom: 1px solid #ccc;
+        }
+        aside a:hover,
+        aside a.active {
+            color: #973509;
+            font-weight: 600;
+        }
+        .phone {
+            --bg: #0b0b0d;
+            --panel: #17171c;
+            --edge: #27272f;
+            --fg: #f4f4f5;
+            --sub: #a1a1aa;
+            --a: #fb923c;
+            --on: #0b0b0d;
+            --ok: #34d399;
+            --err: #f87171;
+            --wait: #fbbf24;
+            --alt: #111114;
+            --blue: #70b9ff;
+            color-scheme: dark;
+        }
+        .light {
+            --bg: #fafafa;
+            --panel: white;
+            --edge: #e4e4e7;
+            --fg: #18181b;
+            --sub: #52525b;
+            --a: #9a3412;
+            --on: white;
+            --ok: #065f46;
+            --err: #b91c1c;
+            --wait: #92400e;
+            --alt: #f4f4f5;
+            --blue: #205cad;
+            color-scheme: light;
+        }
+        .phone {
+            color: var(--fg);
+            background: var(--bg);
+            width: min(390px, 100%);
+            height: 830px;
+            border-radius: 30px;
+            overflow: hidden;
+            position: relative;
+            box-shadow:
+                0 0 0 1px #80808055,
+                0 16px 36px #1112;
+            display: flex;
+            flex-direction: column;
+            font-size: 14px;
+            line-height: 1.45;
+            --tint: color-mix(in srgb, var(--a) 13%, transparent);
+            animation: enter 0.22s ease-out;
+        }
+        .phone > * {
+            flex-shrink: 0;
+        }
+        .bar {
+            padding: 12px 23px 9px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .bar svg {
+            width: 17px;
+            height: 16px;
+        }
+        .bar i {
+            display: inline-block;
+            width: 20px;
+            height: 10px;
+            background: linear-gradient(90deg, currentColor 78%, transparent 78%);
+            border: 1px solid;
+            border-radius: 3px;
+            vertical-align: middle;
+        }
+        .top {
+            padding: 7px 18px 12px;
+            font-size: 19px;
+            font-weight: 650;
+            letter-spacing: -0.6px;
+        }
+        .top .push {
+            margin-left: auto;
+        }
+        .top button,
+        .icon {
+            width: 38px;
+            height: 40px;
+            display: grid;
+            place-items: center;
+        }
+        .content {
+            padding: 8px 19px 18px;
+            flex: 1;
+            overflow: auto;
+            scrollbar-width: thin;
+            min-height: 0;
+        }
+        .phone h2 {
+            font-size: 26px;
+            line-height: 1.2;
+            letter-spacing: -1px;
+            margin: 10px 0 17px;
+        }
+        .phone p {
+            margin: 7px 0 12px;
+            line-height: 1.55;
+        }
+        .sub,
+        .phone small {
+            color: var(--sub);
+            font-size: 12px;
+        }
+        .mono,
+        code,
+        .tag {
+            font:
+                12px "JetBrains Mono",
+                monospace;
+        }
+        .tag {
+            font-size: 11px;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: var(--sub);
+            margin: 21px 0 8px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .accent,
+        .tag b {
+            color: var(--a);
+        }
+        .pill,
+        .tile {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            font-weight: 550;
+            padding: 7px 10px;
+            border-radius: 9px;
+            border: 1px solid var(--edge);
+            background: var(--panel);
+        }
+        .pill svg {
+            width: 16px;
+            height: 16px;
+        }
+        .chosen,
+        .activeIcon {
+            background: var(--tint);
+            color: var(--a);
+            border-color: transparent;
+        }
+        .line {
+            flex-wrap: wrap;
+            gap: 7px;
+        }
+        .box,
+        .composer {
+            border: 1px solid var(--edge);
+            border-radius: 16px;
+            background: var(--panel);
+            padding: 15px;
+            margin: 12px 0;
+        }
+        .composer {
+            border-color: color-mix(in srgb, var(--a) 60%, var(--edge));
+            padding: 15px 15px 10px;
+        }
+        .input {
+            font-size: 17px;
+            line-height: 1.55;
+            min-height: 126px;
+            letter-spacing: -0.25px;
+        }
+        .caret {
+            display: inline-block;
+            width: 2px;
+            background: var(--a);
+            height: 19px;
+            vertical-align: middle;
+            animation: blink 1s steps(2) infinite;
+        }
+        .foot {
+            border-top: 1px solid var(--edge);
+            margin-top: 15px;
+            padding-top: 9px;
+            color: var(--sub);
+        }
+        .foot small {
+            margin-left: auto;
+        }
+        .action,
+        .ghost {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 9px;
+            font-weight: 650;
+            min-height: 49px;
+            border-radius: 13px;
+            width: 100%;
+            background: var(--a);
+            color: var(--on);
+            margin-top: 13px;
+        }
+        .ghost {
+            background: var(--panel);
+            color: var(--fg);
+            border: 1px solid var(--edge);
+        }
+        .row {
+            text-align: left;
+            width: 100%;
+            min-height: 63px;
+            padding: 11px 0;
+            border-bottom: 1px solid var(--edge);
+            gap: 12px;
+        }
+        .row > span:nth-child(2) {
+            flex: 1;
+            min-width: 0;
+        }
+        .row b {
+            font-weight: 570;
+            display: block;
+        }
+        .row small {
+            display: block;
+            margin-top: 3px;
+        }
+        .row > svg {
+            color: var(--sub);
+            width: 16px;
+        }
+        .tile {
+            border: 0;
+            border-radius: 11px;
+            width: 38px;
+            height: 38px;
+            justify-content: center;
+            color: var(--sub);
+            padding: 0;
+        }
+        .row .tile svg {
+            width: 19px;
+        }
+        .nav {
+            margin-top: auto;
+            justify-content: space-around;
+            border-top: 1px solid var(--edge);
+            background: var(--alt);
+            padding: 10px 3px 5px;
+            gap: 0;
+        }
+        .nav button {
+            display: grid;
+            justify-items: center;
+            gap: 3px;
+            font-size: 10.5px;
+            color: var(--sub);
+            flex: 1;
+        }
+        .nav span {
+            padding: 5px 13px;
+            border-radius: 20px;
+        }
+        .nav .here {
+            color: var(--a);
+            font-weight: 600;
+        }
+        .here span {
+            background: var(--tint);
+        }
+        .handle {
+            background: var(--alt);
+            padding: 9px;
+        }
+        .handle:before,
+        .grip {
+            display: block;
+            content: "";
+            width: 100px;
+            height: 4px;
+            margin: auto;
+            background: var(--fg);
+            border-radius: 8px;
+        }
+        .grip {
+            width: 38px;
+            background: var(--sub);
+            margin-bottom: 13px;
+        }
+        .ok {
+            color: var(--ok);
+        }
+        .err {
+            color: var(--err);
+        }
+        .wait {
+            color: var(--wait);
+        }
+        .blue {
+            color: var(--blue);
+        }
+        .meter {
+            height: 7px;
+            background: var(--edge);
+            border-radius: 8px;
+            overflow: hidden;
+            margin: 10px 0 5px;
+        }
+        .meter i {
+            display: block;
+            height: 100%;
+            background: currentColor;
+            border-radius: 8px;
+            animation: grow 0.55s ease-out;
+            transform-origin: left;
+        }
+        .note {
+            padding: 12px;
+            background: var(--tint);
+            border-radius: 10px;
+            margin: 13px 0;
+        }
+        .msg {
+            background: var(--panel);
+            margin: 14px 0 20px 30px;
+            padding: 14px;
+            border-radius: 16px 16px 4px 16px;
+        }
+        .code {
+            padding: 13px 10px;
+            background: var(--alt);
+            border-radius: 10px;
+            font:
+                12px/1.85 "JetBrains Mono",
+                monospace;
+            overflow-wrap: anywhere;
+        }
+        .code div {
+            padding-left: 6px;
+        }
+        .code .ok {
+            background: color-mix(in srgb, var(--ok) 10%, transparent);
+        }
+        .code .err {
+            background: color-mix(in srgb, var(--err) 10%, transparent);
+        }
+        .paper {
+            background: #f4f0e9;
+            color: #383533;
+            flex: 1;
+            padding: 18px 23px;
+        }
+        .paper h2 {
+            font:
+                32px/1.1 Georgia,
+                serif;
+        }
+        .paper p {
+            font:
+                18px/1.65 Georgia,
+                serif;
+        }
+        .paper mark {
+            background: #f6d498;
+            color: #282522;
+        }
+        .paper .mono {
+            color: #756a5c;
+        }
+        .mock .bar {
+            background: #f4f0e9;
+            color: #332d2a;
+        }
+        .mock .handle {
+            background: #f4f0e9;
+            color: #332d2a;
+        }
+        .orb {
+            position: absolute;
+            right: 9px;
+            top: 43%;
+            width: 58px;
+            height: 58px;
+            border-radius: 50%;
+            background: #111114;
+            box-shadow: 0 4px 16px #0004;
+            border: 2px solid var(--state, var(--a));
+            display: grid;
+            place-items: center;
+            color: var(--state, var(--a));
+            z-index: 4;
+            animation: pop 0.24s ease-out;
+        }
+        .orb img {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+        }
+        .orb b {
+            background: var(--state, var(--a));
+            color: var(--on);
+            border-radius: 20px;
+            min-width: 21px;
+            padding: 2px;
+            position: absolute;
+            top: -6px;
+            right: -3px;
+            font-size: 12px;
+        }
+        .busy:after {
+            content: "";
+            position: absolute;
+            inset: -3px;
+            border-radius: 50%;
+            border: 2px solid;
+            animation: pulse 1.6s infinite;
+        }
+        .shade {
+            position: absolute;
+            inset: 0;
+            background: #11111665;
+        }
+        .rad {
+            position: absolute;
+            right: 17px;
+            top: calc(43% + 28px);
+            z-index: 3;
+        }
+        .rad button {
+            position: absolute;
+            right: 0;
+            top: 0;
+            transform: translate(var(--x), var(--y));
+            animation: fan 0.25s ease-out;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--fg);
+            background: var(--panel);
+            border-radius: 28px;
+            padding: 12px 14px;
+            min-height: 48px;
+            font-weight: 550;
+            box-shadow: 0 2px 8px #1112;
+        }
+        .rad svg {
+            color: var(--a);
+        }
+        .sheet {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            border-radius: 25px 25px 0 0;
+            background: var(--bg);
+            padding: 12px 18px 27px;
+            animation: slide 0.28s ease-out;
+            box-shadow: 0 -4px 34px #1113;
+            max-height: 90%;
+            overflow: auto;
+        }
+        .float {
+            left: 10px;
+            right: 10px;
+            bottom: 65px;
+            border-radius: 23px;
+            padding-bottom: 16px;
+        }
+        .sheet .input {
+            min-height: 85px;
+        }
+        .keys {
+            margin: 15px -12px 0;
+            padding: 10px 0;
+            background: var(--alt);
+        }
+        .keys div {
+            display: flex;
+            gap: 4px;
+            justify-content: center;
+            margin: 5px 0;
+        }
+        .keys span {
+            background: var(--panel);
+            padding: 9px 0;
+            border-radius: 5px;
+            min-width: 8.3%;
+            text-align: center;
+            box-shadow: 0 1px 0 var(--edge);
+        }
+        .crop {
+            outline: 2px solid var(--a);
+            outline-offset: 5px;
+            margin: 22px 5px;
+            position: relative;
+        }
+        .crop:after {
+            position: absolute;
+            bottom: -10px;
+            right: -10px;
+            width: 11px;
+            height: 11px;
+            background: var(--a);
+            content: "";
+        }
+        @keyframes blink {
+            50% {
+                opacity: 0.15;
+            }
+        }
+        @keyframes grow {
+            from {
+                transform: scaleX(0);
+            }
+        }
+        @keyframes enter {
+            from {
+                opacity: 0.6;
+            }
+        }
+        @keyframes pop {
+            from {
+                transform: scale(0.7);
+            }
+        }
+        @keyframes slide {
+            from {
+                transform: translateY(36px);
+                opacity: 0.25;
+            }
+        }
+        @keyframes fan {
+            from {
+                transform: translate(0, 0);
+                opacity: 0;
+            }
+        }
+        @keyframes pulse {
+            to {
+                transform: scale(1.36);
+                opacity: 0;
+            }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            *,
+            :after {
+                animation: none !important;
+            }
+        }
+        .still *,
+        .still *:after {
+            animation: none !important;
+        }
+        @media (max-width: 700px) {
+            aside {
+                width: 100%;
+            }
+            aside a,
+            aside p {
+                display: none;
+            }
+            aside h1 {
+                margin: 3px 0 8px;
+                font-size: 20px;
+            }
+            main {
+                gap: 10px;
+                padding: 12px 5px;
+            }
+            .controls {
+                gap: 4px;
+            }
+            .controls > * {
+                padding: 7px;
+                font-size: 12px;
+            }
+        }
+        .export main {
+            padding: 0;
+            gap: 0;
+        }
+        .export header,
+        .export aside {
+            display: none;
+        }
+        .export .phone {
+            border-radius: 0;
+            box-shadow: none;
+        }
+        .export {
+            background: transparent;
+        }
+        .phone .input {
+            min-height: 100px;
+        }
+        .phone .row {
+            min-height: 58px;
+            padding: 9px 0;
+        }
+        .loading {
+            height: 5px;
+            border-radius: 4px;
+            background: var(--edge);
+            overflow: hidden;
+        }
+        .loading:after {
+            content: "";
+            display: block;
+            width: 43%;
+            height: 100%;
+            background: var(--a);
+            animation: loader 1.4s infinite alternate ease-in-out;
+        }
+        @keyframes loader {
+            to {
+                transform: translateX(135%);
+            }
+        }
+        .edgeOrb {
+            right: -17px;
+        }
+        .dragOrb {
+            top: auto;
+            bottom: 95px;
+            right: calc(50% - 29px);
+            animation: drag 1s ease-in-out;
+        }
+        @keyframes drag {
+            from {
+                transform: translate(130px, -260px);
+            }
+        }
+        .drop {
+            background: #282528;
+            color: white;
+            position: absolute;
+            bottom: 26px;
+            align-self: center;
+            padding: 13px 22px;
+            border-radius: 25px;
+        }
+        .grow {
+            bottom: 18px;
+            animation: resize 0.3s ease-out;
+            transform-origin: bottom;
+        }
+        .grow:after {
+            content: "◢";
+            color: var(--sub);
+            position: absolute;
+            bottom: 5px;
+            right: 10px;
+        }
+        @keyframes resize {
+            from {
+                transform: scale(0.89, 0.68);
+            }
+        }
+        .grow .input {
+            min-height: 60px;
+        }
+        .grow p {
+            margin: 3px 0 6px;
+        }
+        .wide {
+            width: 960px;
+            height: 710px;
+        }
+        .panes {
+            display: grid;
+            grid-template-columns: 112px 1fr 1fr;
+            flex: 1;
+            min-height: 0;
+        }
+        .panes .content {
+            border-left: 1px solid var(--edge);
+        }
+        .panes .nav {
+            flex-direction: column;
+            height: 100%;
+            padding-top: 25px;
+        }
+        .panes .nav button {
+            flex: none;
+            height: 74px;
+            font-size: 12px;
+        }
+        .big .content {
+            font-size: 28px;
+        }
+        .big .action,
+        .big .ghost {
+            min-height: 70px;
+        }
+        .big h2 {
+            font-size: 42px;
+        }
+        .big .nav button {
+            font-size: 14px;
+        }
+        .big .nav {
+            flex-wrap: wrap;
+        }
+        .big .nav button {
+            min-width: 90px;
+        }
+        .big .top {
+            font-size: 25px;
+        }
+        .widewrap {
+            max-width: 100%;
+            overflow: auto;
+        }
+        @media (max-width: 700px) {
+            aside a {
+                display: none;
+            }
+            aside .mobileFlow {
+                display: block;
+                margin-top: 5px;
+            }
+        }
+        @media (min-width: 701px) {
+            .mobileFlow {
+                display: none;
+            }
+        }
+        .export .widewrap {
+            overflow: visible;
+        }
+        .wide .input {
+            min-height: 68px;
+        }
+        .wide .tag {
+            margin-top: 10px;
+        }
+        .wide .content h2 {
+            margin: 5px 0 10px;
+        }
+        .wide .row {
+            min-height: 50px;
+        }
+        .big .content {
+            font-size: 27px;
+        }
+        .big .box {
+            overflow-wrap: anywhere;
+        }
+        .phone .edgeOrb {
+            right: 0;
+            border-radius: 30px 0 0 30px;
+            width: 48px;
+            overflow: hidden;
+        }
+        .edgeOrb img {
+            transform: translateX(8px);
+        }
+        .wide .top {
+            padding-bottom: 4px;
+        }
+    </style>
+    <header>
+        <div class="brand">
+            <img src="../../../../assets/promptlens-icon.png" />PromptLens
+            <span style="font-weight: 400"> / Android</span>
+        </div>
+        <div class="controls">
+            <button onclick="move(-1)">← Anterior</button><button onclick="move(1)">Próxima →</button
+            ><button onclick="theme()">Tema</button><button onclick="play()">Reproduzir fluxo</button
+            ><button onclick="stopFlow()">Pausar</button>
+        </div>
+    </header>
+    <main>
+        <aside></aside>
+        <div id="stage" style="width: min(390px, 100%)"></div>
+    </main>
+    <script>
+        const logo = '<img src="../../../../assets/promptlens-icon.png" alt="PromptLens">',
+            paths = {
+                home: "M3 10 12 3 21 10V21H15V14H9V21H3Z",
+                chat: "M3 4H21V17H9L3 21Z M8 9H16M8 13H13",
+                folder: "M2 5H9L12 8H22V20H2Z",
+                book: "M4 3V21M9 3V21M14 4L20 20",
+                settings: "M4 6H20M4 12H20M4 18H20M8 4V8M16 10V14M10 16V20",
+                arrow: "M9 6 15 12 9 18",
+                back: "M15 6 9 12 15 18",
+                plus: "M12 4V20M4 12H20",
+                bolt: "M14 2 4 14H11L10 22 20 9H13Z",
+                spark: "M10 4Q10 12 2 13Q10 13 10 22Q10 13 18 13Q10 12 10 4ZM19 2V8M16 5H22",
+                copy: "M8 8H20V21H8ZM4 16V3H15",
+                clock: "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 7V12L16 15",
+                code: "M7 7 2 12 7 17M17 7 22 12 17 17M14 4 10 20",
+                branch: "M6 3V16M9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18M18 8A3 3 0 1 1 18 2A3 3 0 1 1 18 8M18 8Q18 14 8 16",
+                scan: "M3 8V3H8M16 3H21V8M21 16V21H16M8 21H3V16M3 12H21",
+                grid: "M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+                check: "M4 12 10 18 20 6",
+                send: "M4 12H20M13 5 20 12 13 19",
+                user: "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21Q4 14 12 14T20 21",
+                lock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10",
+                search: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15 21 21",
+                file: "M5 3H14L19 8V21H5ZM9 12H15M9 16H15",
+                close: "M6 6 18 18M6 18 18 6",
+                expand: "M14 3H21V10M21 3 14 10M3 14V21H10M3 21 10 14",
+                wifi: "M2 8Q12 0 22 8M6 12Q12 7 18 12M10 16Q12 14 14 16M12 20H12.2",
+                db: "M4 6C4 1 20 1 20 6V18C20 23 4 23 4 18ZM4 6C4 11 20 11 20 6M4 12C4 17 20 17 20 12",
+                play: "M6 3 21 12 6 21Z",
+                minus: "M5 12H19",
+                eye: "M2 12Q12 -2 22 12Q12 26 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12",
+                meter: "M3 20V12M9 20V4M15 20V9M21 20V6",
+            };
+        const I = (k) =>
+                '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+                paths[k] +
+                '"/></svg>',
+            jump = (n) => ' onclick="go(' + n + ')"',
+            btn = (t, n, k = "send", g = "action") =>
+                '<button class="' + g + '"' + jump(n) + ">" + I(k) + t + "</button>",
+            icon = (k, n, t) =>
+                '<button class="icon" aria-label="' + t + '"' + jump(n) + ">" + I(k) + "</button>",
+            p = (t, n, k = "", on = false) =>
+                '<button class="pill ' +
+                (on ? "chosen" : "") +
+                '"' +
+                jump(n) +
+                ">" +
+                (k ? I(k) : "") +
+                t +
+                "</button>",
+            tag = (t, r = "") => '<div class="tag">' + t + "<b>" + r + "</b></div>",
+            row = (k, t, d, n, end = "") =>
+                '<button class="row"' +
+                jump(n) +
+                '><span class="tile">' +
+                I(k) +
+                "</span><span><b>" +
+                t +
+                "</b><small>" +
+                d +
+                "</small></span>" +
+                (end || I("arrow")) +
+                "</button>",
+            box = (t) => '<div class="box">' + t + "</div>",
+            line = (...a) => '<div class="line">' + a.join("") + "</div>",
+            spread = (a, b) => '<div class="spread">' + a + b + "</div>",
+            note = (t) => '<div class="note">' + t + "</div>",
+            meter = (t, w, c = "accent") =>
+                spread("<b>" + t + "</b>", '<span class="mono ' + c + '">' + w + "%</span>") +
+                '<div class="meter ' +
+                c +
+                '"><i style="width:' +
+                w +
+                '%"></i></div>',
+            title = (t) => "<h2>" + t + "</h2>",
+            code = (t) => '<div class="code">' + t + "</div>",
+            msg = (t) => '<div class="msg">' + t + "</div>",
+            ok = '<b class="ok">✓</b>',
+            wait = '<b class="wait">!</b>',
+            pill = (a, b) => line(p(a, 0, "", true), p(b, 4)),
+            project = () => spread(p("Atlas", 13, "folder"), p("Contexto 3/5", 2, "settings")),
+            modes = () => line(p("Auto", 3, "spark", true), p("Bug fix", 3), p("Spec", 3), p("Refatorar", 3)),
+            draft = "Corrija a busca que perde os filtros ao voltar da tela de detalhes.",
+            input = (t = draft) =>
+                '<div class="composer"><div class="input">' +
+                (t || "Escreva ou cole seu prompt…") +
+                '<i class="caret"></i></div>' +
+                spread(p("Search.kt", 2, "code"), '<small class="mono">' + t.length + " / 8k</small>") +
+                '<div class="foot">' +
+                icon("plus", 30, "Anexar") +
+                icon("scan", 30, "Capturar") +
+                icon("bolt", 21, "Skills") +
+                "<small>Codex · Médio</small>" +
+                icon("settings", 25, "Destino") +
+                "</div></div>",
+            diff = code(
+                'Search.kt &nbsp; · &nbsp; 42–43<div class="err">− filters = emptyList()</div><div class="ok">+ filters = state.filters</div>',
+            ),
+            review = box(
+                "<b>Objetivo</b><p>Preservar os filtros de busca ao voltar dos detalhes.</p><b>Requisitos</b><p>Restaure o estado sem repetir a consulta. Mantenha a posição da lista.</p><b>Critérios de aceite</b><p>Selecione dois filtros, abra um item e volte. Os dois filtros devem continuar ativos.</p>",
+            ),
+            account = (t, w) =>
+                box(
+                    meter(t, w, w < 20 ? "wait" : "accent") +
+                        spread("<small>Cota semanal restante</small>", "<small>Renova sexta</small>"),
+                );
+        const pages = [],
+            add = (group, name, nav, body, flow) => pages.push({ group, name, nav, body, flow });
+        const e = (...a) => add("Editor", ...a),
+            a = (...args) => add("Agentes", ...args),
+            g = (...args) => add("Projetos", ...args),
+            l = (...args) => add("Biblioteca", ...args),
+            c = (...args) => add("Configurações", ...args);
+        e(
+            "Início",
+            0,
+            project() +
+                title("Melhorar prompt") +
+                modes() +
+                input() +
+                btn("Melhorar prompt", 1, "spark") +
+                tag("Ações rápidas") +
+                line(p("Capturar", 30, "scan"), p("Skills", 21, "bolt"), p("Enxame", 7, "grid")) +
+                tag("Continuar trabalho", "ATLAS") +
+                row("branch", "Preservar filtros", "PR #42 · Revisão pendente", 14),
+            "Toque em Melhorar prompt para revisar a proposta. Os chips abrem contexto, modos e ferramentas.",
+        );
+        e(
+            "Resultado",
+            0,
+            project() +
+                title("Prompt melhorado") +
+                line(p("Resultado", 1, "", true), p("Original", 0), p("Editar", 0, "code")) +
+                review +
+                btn("Enviar ao agente", 5) +
+                btn("Copiar e voltar", 0, "copy", "ghost"),
+            "Compare o original e o resultado antes de escolher o destino.",
+        );
+        e(
+            "Contexto",
+            0,
+            title("Contexto do projeto") +
+                spread("Profundidade", '<b class="accent">3 de 5</b>') +
+                line(...[1, 2, 3, 4, 5].map((i) => p("0" + i, 2, "", i === 3))) +
+                tag("Fontes selecionadas") +
+                row("file", "AGENTS.md", "Regras do projeto", 0, ok) +
+                row("code", "Search.kt", "82 linhas · Kotlin", 13, ok) +
+                row("branch", "Alterações locais", "2 arquivos", 15, ok) +
+                note("1 segredo mascarado · [REDACTED]") +
+                box(meter("Orçamento de contexto", 36) + "<small>2.880 de 8.000 tokens estimados</small>") +
+                btn("Aplicar contexto", 0, "check"),
+            "Inspecione as fontes e o orçamento. A prévia deve refletir o conteúdo sanitizado.",
+        );
+        e(
+            "Modos e estruturas",
+            0,
+            title("Como melhorar?") +
+                row("spark", "Auto", "Escolher conforme o rascunho", 0, ok) +
+                row("code", "Bug fix", "Sintoma, reprodução e teste", 0) +
+                row("file", "Especificação", "Objetivos, requisitos e aceite", 0) +
+                row("branch", "Refatoração", "Restrições e comportamento atual", 0) +
+                tag("Estrutura") +
+                box(
+                    '<b>Objetivo → Contexto → Aceite</b><p class="sub">Padrão para Atlas</p>' +
+                        line(p("Regras", 19), p("Prompts salvos", 20)),
+                ) +
+                btn("Usar estrutura", 0, "check"),
+            "Escolha a transformação e volte ao editor sem perder o texto.",
+        );
+        a(
+            "Conversas",
+            1,
+            title("Agentes") +
+                line(p("Conversas", 4, "", true), p("Enxames", 7), p("Tarefas", 8)) +
+                tag("Hoje") +
+                row("chat", "Busca no Android", "Codex · Atlas · 09:41", 5) +
+                row("grid", "Revisão do Atlas", "2 ativos · 1 aprovação", 8, wait) +
+                tag("Esta semana") +
+                row("chat", "Revisão do cadastro", "Claude · 3 mensagens", 5) +
+                row("clock", "Planejamento da busca", "Resumo disponível", 18) +
+                btn("Nova conversa", 5, "plus") +
+                btn("Sessão privada", 11, "lock", "ghost"),
+            "Retome uma conversa, acompanhe tarefas ou abra uma sessão privada.",
+        );
+        a(
+            "Conversa",
+            1,
+            spread(p("Codex · Médio", 25, "spark"), p("Moderado", 6, "lock")) +
+                msg(draft) +
+                spread("<b>Atlas / Busca</b>", '<small class="ok">Análise pronta</small>') +
+                "<p>Encontrei a redefinição dos filtros em Search.kt. A proposta mantém o estado da busca ao voltar.</p>" +
+                diff +
+                row("file", "Ver alteração", "1 arquivo · +1 −1", 15) +
+                btn("Revisar antes de aplicar", 9, "eye") +
+                tag("Continuar") +
+                box(spread("Pergunte ao agente…", icon("send", 5, "Enviar"))),
+            "O seletor de autonomia vale para a sessão atual. A alteração é uma proposta.",
+        );
+        a(
+            "Autonomia",
+            1,
+            title("Autonomia da sessão") +
+                row("lock", "Supervisionado", "Confirmar alterações e comandos", 5) +
+                row("settings", "Moderado", "Editar e testar no projeto autorizado", 5, ok) +
+                row("bolt", "Avançado", "Publicar alterações quando solicitado", 5) +
+                note("Exclusões e ampliação de acesso sempre exigem confirmação.") +
+                tag("Preferências") +
+                row("folder", "Usar como padrão em Atlas", "Somente para novas sessões", 5) +
+                btn("Usar nesta sessão", 5, "check"),
+            "O modo de ferramentas não concede acesso a novas contas ou anexos.",
+        );
+        a(
+            "Planejar enxame",
+            1,
+            title("Novo enxame") +
+                project() +
+                box(
+                    "<b>Preservar filtros da busca</b><p>Corrigir a navegação, criar um teste e auditar a alteração.</p>",
+                ) +
+                tag("Etapas", "4 PAPÉIS") +
+                row("search", "01 · Diagnóstico", "Leitura do projeto", 8) +
+                row("code", "02 · Código e testes", "Duas tarefas em paralelo", 8) +
+                row("eye", "03 · Auditoria", "Revisão independente", 10) +
+                btn("Iniciar enxame", 8, "play"),
+            "A execução começa após revisão do plano e dos destinos.",
+        );
+        a(
+            "Enxame ativo",
+            1,
+            spread(p("Atlas", 13, "folder"), p("Moderado", 6, "lock")) +
+                title("Busca no Android") +
+                box(
+                    meter("2 de 5 tarefas concluídas", 40) +
+                        "<small>2 em execução · 1 aguarda decisão</small>",
+                ) +
+                row("check", "Arquitetura", "Diagnóstico concluído", 10, ok) +
+                row("check", "Planejamento", "Escopo aprovado", 7, ok) +
+                row("code", "Implementação", "Codex · 01:24", 15, '<b class="blue">•••</b>') +
+                row("play", "Testes", "Execução local · 00:48", 16, '<b class="blue">•••</b>') +
+                row("eye", "Auditoria", "Revisar acesso a Search.kt", 9, wait) +
+                btn("Ver solicitação", 9, "lock"),
+            "Os números refletem o estado das tarefas. Abra a pendência para autorizar apenas uma operação.",
+        );
+        a(
+            "Aprovação",
+            1,
+            p("Aguardando decisão", 8, "lock", true) +
+                title("Permitir leitura?") +
+                "<p>O auditor precisa consultar a implementação da busca para revisar a correção.</p>" +
+                box(
+                    tag("Projeto") +
+                        "Atlas · revisão 7ac12de" +
+                        tag("Arquivo") +
+                        code("app/src/main/Search.kt") +
+                        tag("Permissão") +
+                        "Leitura única · sem alterações",
+                ) +
+                note("A autorização expira se o arquivo ou a conta mudar.") +
+                btn("Permitir uma vez", 10, "check") +
+                btn("Recusar", 8, "close", "ghost"),
+            "A recusa não autoriza tentativas alternativas. A demonstração condensa as etapas de execução.",
+        );
+        a(
+            "Auditoria",
+            1,
+            title("Relatório do enxame") +
+                box(
+                    meter("5 de 5 tarefas concluídas", 100, "ok") +
+                        "<p>Filtros preservados na revisão <code>7ac12de</code>.</p>",
+                ) +
+                row("code", "Código integrado", "2 arquivos · +18 −4", 15, ok) +
+                row("play", "Testes locais", "12 passaram · 0 falharam", 16, ok) +
+                row("eye", "Revisão independente", "Sem bloqueios nesta simulação", 14, ok) +
+                row("clock", "Salvar resumo", "Decisão e próximos passos", 18) +
+                btn("Revisar pull request", 14, "branch"),
+            "Evidências demonstrativas. Revisão aprovada não executa o merge.",
+        );
+        a(
+            "Modo privado",
+            1,
+            title("Conversa privada") +
+                box(
+                    I("lock") +
+                        "<h3>Só nesta sessão</h3><p>Sem histórico local, favoritos ou memória persistente. O provedor pode manter dados já enviados.</p>",
+                ) +
+                input("Descreva a dúvida sem anexar dados pessoais.") +
+                btn("Encerrar sessão", 4, "close", "ghost"),
+            "Recolher mantém o estado volátil. Encerrar descarta os temporários.",
+        );
+        g(
+            "Projetos",
+            2,
+            title("Projetos") +
+                line(p("Recentes", 12, "", true), p("Locais", 13), p("GitHub", 14, "branch")) +
+                tag("Fixados") +
+                row("folder", "Atlas", "Android · main · Há 2 min", 13) +
+                row("folder", "Caderno", "Arquivos locais · Ontem", 13) +
+                tag("Ferramentas") +
+                row("branch", "Central GitHub", "2 repositórios · 1 PR aberta", 14) +
+                row("book", "Memória do projeto", "Regras, decisões e tarefas", 18) +
+                btn("Abrir pasta", 13, "plus"),
+            "Pastas e contas ficam separadas. Selecionar uma pasta não envia arquivos.",
+        );
+        g(
+            "Arquivos",
+            2,
+            title("Atlas") +
+                spread(p("main", 14, "branch"), p("Memória", 18, "book")) +
+                tag("app / src / main") +
+                row("folder", "ui", "14 arquivos", 15) +
+                row("folder", "data", "8 arquivos", 15) +
+                row("code", "Search.kt", "Alterado · 82 linhas", 15) +
+                row("code", "SearchTest.kt", "Novo · 17 linhas", 15) +
+                row("file", "AGENTS.md", "Regras do projeto", 18) +
+                btn("Abrir alterações", 15, "branch"),
+            "A árvore mostra o escopo autorizado. Abra o diff para revisar as mudanças.",
+        );
+        g(
+            "GitHub",
+            2,
+            title("GitHub") +
+                spread(p("pessoal / atlas", 12, "branch"), p("main", 13)) +
+                box(
+                    "<small>PR #42 · feature/search → main</small><h3>Preservar filtros na busca</h3>" +
+                        spread('<span class="ok">✓ Checks concluídos</span>', "<code>7ac12de</code>") +
+                        btn("Revisar alterações", 15, "eye"),
+                ) +
+                row("file", "Issues", "3 abertas · 1 atribuída", 44) +
+                row("branch", "Branches", "main protegida · 2 ativas", 44) +
+                row("play", "Actions", "Execução #184", 16) +
+                row("grid", "Releases", "Preparar versão 1.4.0", 17),
+            "Acompanhe o trabalho a partir de uma revisão identificada.",
+        );
+        g(
+            "Diferenças",
+            2,
+            title("Revisar alterações") +
+                spread(p("PR #42", 14, "branch"), "<code>7ac12de</code>") +
+                tag("Arquivo 1 de 2", "+1 −1") +
+                diff +
+                tag("Arquivo 2 de 2", "+17") +
+                code(
+                    'SearchTest.kt<div class="ok">+ @Test fun keepsFilters() {</div><div class="ok">+   openAndReturn()</div><div class="ok">+   assertFilters(active)</div><div class="ok">+ }</div>',
+                ) +
+                row("eye", "Auditoria independente", "Conferir evidências", 10) +
+                btn("Abrir revisão", 43, "check"),
+            "A revisão é vinculada ao SHA. Mudanças posteriores invalidam o parecer.",
+        );
+        g(
+            "Actions",
+            2,
+            title("Execução #184") +
+                p("CI · feature/search", 14, "branch") +
+                box(meter("Concluída em 2 min 14 s", 100, "ok")) +
+                row("check", "Compilação", "48 s", 14, ok) +
+                row("check", "Testes", "12 passaram · 72 s", 10, ok) +
+                row("check", "Lint", "14 s", 14, ok) +
+                tag("Saída filtrada") +
+                code("BUILD SUCCESSFUL<br>12 tests completed") +
+                btn("Ver pull request", 14, "branch"),
+            "Exemplo de execução concluída. O painel diferencia CI remoto dos testes locais.",
+        );
+        g(
+            "Release",
+            2,
+            title("Preparar release") +
+                line(p("v1.4.0", 14, "branch"), p("Rascunho", 17, "file", true)) +
+                box(
+                    "<b>Notas da versão</b><p>Filtros e posição da lista agora são preservados ao voltar da tela de detalhes.</p><code>#42 · 7ac12de</code>",
+                ) +
+                row("file", "atlas.apk", "18 MB · Origem verificada", 16) +
+                note("Criar a tag pode acionar um workflow. Publicar exige uma decisão separada.") +
+                btn("Revisar rascunho", 14, "eye"),
+            "A prévia local não publica a versão.",
+        );
+        g(
+            "Memória",
+            2,
+            title("Memória de Atlas") +
+                line(p("Resumo", 18, "", true), p("Decisões", 18), p("Tarefas", 8)) +
+                box(
+                    "<small>Última sessão · 09:41</small><h3>Busca no Android</h3><p>Manter os filtros ao voltar e testar com duas seleções. Falta validar a rotação.</p><code>Search.kt · 7ac12de</code>",
+                ) +
+                row("clock", "Histórico", "4 sessões · 2 favoritas", 4) +
+                row("lock", "Revisar contexto", "Sem anexos selecionados", 2) +
+                btn("Continuar com outro agente", 25, "send"),
+            "O resumo pode ser corrigido. A troca de conta exige nova revisão do conteúdo.",
+        );
+        l(
+            "Biblioteca",
+            3,
+            title("Biblioteca") +
+                box(spread("Buscar na biblioteca", I("search"))) +
+                row("file", "Prompts salvos", "8 atalhos · 3 favoritos", 20) +
+                row("bolt", "Skills", "12 disponíveis · 1 atualização", 21) +
+                row("user", "Agentes personalizados", "4 perfis", 22) +
+                row("grid", "Servidores MCP", "2 conectados", 23) +
+                row("book", "Memória global", "Regras e preferências", 18) +
+                btn("Importar do GitHub", 45, "plus"),
+            "A biblioteca guarda recursos reutilizáveis. Os perfis são editados aqui.",
+        );
+        l(
+            "Prompts rápidos",
+            3,
+            title("Prompts salvos") +
+                line(p("Favoritos", 20, "", true), p("Todos", 19)) +
+                tag("Atalhos") +
+                [
+                    "Revisar alterações",
+                    "Investigar erro",
+                    "Criar plano",
+                    "Explicar código",
+                    "Resumir conversa",
+                    "Escrever testes",
+                    "Revisar interface",
+                    "Gerar changelog",
+                ]
+                    .map((t, i) => row("bolt", t, "Slot 0" + (i + 1), 0))
+                    .join(""),
+            "Os oito slots continuam disponíveis no celular.",
+        );
+        l(
+            "Skills",
+            3,
+            title("Skills") +
+                line(p("Instaladas", 21, "", true), p("Importar", 45, "plus")) +
+                tag("Disponíveis") +
+                row("eye", "/review", "Revisar alterações", 15) +
+                row("search", "/bug", "Diagnosticar problema", 5) +
+                row("grid", "/swarm", "Planejar enxame", 7) +
+                row("file", "/plan", "Estruturar tarefas", 3) +
+                row("play", "/test", "Testes locais compatíveis", 16) +
+                tag("Precisa de atenção") +
+                row("lock", "/desktop", "Exige CLI indisponível", 45, wait),
+            "Comandos abrem o fluxo correspondente. Importar uma skill não executa scripts.",
+        );
+        l(
+            "Perfil de agente",
+            3,
+            title("Auditor Android") +
+                p("Somente leitura", 6, "lock", true) +
+                tag("Instruções") +
+                box("Revise o diff, identifique regressões e informe quais testes foram reproduzidos.") +
+                row("spark", "Codex", "Esforço médio", 25) +
+                row("bolt", "Skills vinculadas", "/review · /audit", 21) +
+                row("grid", "Ferramentas", "Leitura do projeto", 23) +
+                btn("Usar no enxame", 7, "grid"),
+            "O perfil define limites adicionais, sem ampliar permissões.",
+        );
+        l(
+            "MCP",
+            3,
+            title("Servidores MCP") +
+                line(p("Servidores", 23, "", true), p("Ferramentas", 46), p("Atividade", 46)) +
+                tag("Remotos") +
+                row("branch", "GitHub", "HTTPS · Leitura", 46, ok) +
+                row("book", "Documentação", "HTTPS · 3 ferramentas", 46, ok) +
+                tag("Locais") +
+                row("code", "Análise local", "Runtime indisponível", 46, wait) +
+                btn("Revisar configuração", 46, "settings"),
+            "Estados simulados. Diferenciar conexão, descoberta e permissão para agir.",
+        );
+        c(
+            "Configurações",
+            4,
+            title("Configurações") +
+                row("user", "Contas e modelos", "Codex, Claude e Antigravity", 25) +
+                row("meter", "Consumo e roteamento", "Prioridades e reservas", 26) +
+                row("settings", "Aparência", "Tema, fontes e movimento", 47) +
+                row("spark", "Balão flutuante", "Gestos, tamanho e atalhos", 27) +
+                row("code", "Teclado e compartilhamento", "Ativação opcional", 33) +
+                row("db", "Armazenamento", "Retenção e limpeza", 28) +
+                row("lock", "Privacidade", "Histórico e modo privado", 29),
+            "Cada permissão é solicitada ao ativar o recurso correspondente.",
+        );
+        c(
+            "Contas e modelos",
+            4,
+            title("Contas e modelos") +
+                line(p("Agente", 25, "", true), p("Melhorar", 0)) +
+                account("Codex · Pessoal", 62) +
+                row("user", "Codex · Trabalho", "Disponível · esforço médio", 26) +
+                row("lock", "Claude", "Compatibilidade em análise", 42) +
+                row("user", "Antigravity", "Conexão não validada", 42) +
+                btn("Ver roteamento", 26, "meter") +
+                note("Cotas ilustrativas. O saldo real depende do provedor."),
+            "Escolher uma identidade não comprova autorização para executar o agente.",
+        );
+        c(
+            "Roteamento",
+            4,
+            title("Roteamento") +
+                project() +
+                account("Pessoal", 12) +
+                account("Trabalho", 68) +
+                spread("Reserva semanal", "<b>15% · exemplo</b>") +
+                note("A conta Pessoal está abaixo da reserva. A próxima opção elegível é Trabalho.") +
+                row("lock", "Outro provedor", "Confirmar transferência", 57) +
+                btn("Revisar destino", 25, "eye"),
+            "Prévia sem consumir cota. A regra exibida é um exemplo configurável.",
+        );
+        c(
+            "Ajustes do balão",
+            4,
+            title("Balão flutuante") +
+                box(
+                    spread(
+                        "<b>Prévia</b>",
+                        logo.replace("<img", '<img style="width:56px;border-radius:50%"'),
+                    ) +
+                        meter("Opacidade", 90) +
+                        spread("Tamanho", "<code>56 dp</code>"),
+                ) +
+                row("spark", "Toque simples", "Abrir editor compacto", 36) +
+                row("chat", "Toque duplo", "Última conversa", 37) +
+                row("grid", "Pressão longa", "Menu radial", 35) +
+                row("settings", "Ocultar temporariamente", "Controles de visibilidade", 34) +
+                btn("Ver balão", 34, "play"),
+            "Os gestos têm alternativas por botões. A ocultação por app depende do dispositivo.",
+        );
+        c(
+            "Armazenamento",
+            4,
+            title("Armazenamento") +
+                box(meter("320 MB de 1 GB", 32) + "<small>Limite ilustrativo · 680 MB disponíveis</small>") +
+                row("chat", "Conversas", "Até excluir · 48 MB", 4) +
+                row("scan", "Capturas e OCR", "Prazo personalizado · 93 MB", 31) +
+                row("file", "Documentos", "Cópias locais · 147 MB", 31) +
+                row("db", "Cache", "32 MB recuperáveis", 48) +
+                row("lock", "Preservar favoritos", "Proteção ativada", 29, ok) +
+                btn("Revisar limpeza", 48, "eye"),
+            "Vínculos externos não contam como cópias internas.",
+        );
+        c(
+            "Privacidade",
+            4,
+            title("Privacidade") +
+                row("lock", "Sessão privada", "Sem histórico persistente", 11) +
+                row("eye", "Revisar antes de enviar", "Texto, imagem e destino", 31, ok) +
+                row("check", "Mascarar segredos", "Filtro local ativo", 2, ok) +
+                row("db", "Retenção", "Por categoria", 28) +
+                note("Excluir dados do celular não remove conteúdo já enviado a outros serviços.") +
+                btn("Abrir conversa privada", 11, "lock"),
+            "Memória e histórico são controlados separadamente da autorização do provedor.",
+        );
+        const other = (t, b, f) => add("Contexto", t, 0, b, f);
+        other(
+            "Recortar captura",
+            title("Recortar imagem") +
+                line(p("Recortar", 30, "scan", true), p("Ocultar", 30, "eye"), p("Desfazer", 30, "back")) +
+                box(
+                    '<small>Captura 1 · Atlas</small><div class="crop">' +
+                        code(
+                            '09:34 · SearchView<br><span class="err">State restoration failed</span><br>at Search.kt:42<br>user: ████████████',
+                        ) +
+                        '</div><p class="sub">Somente o recorte confirmado será usado.</p>',
+                ) +
+                note("Revise se todos os dados sensíveis foram ocultados.") +
+                btn("Extrair texto", 31, "scan") +
+                btn("Cancelar", 0, "close", "ghost"),
+            "Exemplo após autorização do sistema. A projeção deve ser encerrada antes da edição.",
+        );
+        other(
+            "OCR e documentos",
+            title("Revisar contexto") +
+                line(p("Só texto", 31, "", true), p("Imagem", 30), p("Ambos", 30)) +
+                tag("01 · Captura") +
+                code("State restoration failed<br>at Search.kt:42") +
+                tag("02 · Documento") +
+                row("file", "Busca.pdf", "Página 3 de 8 · texto selecionado", 30) +
+                box("<b>Pergunta</b><p>Por que o filtro desaparece ao voltar?</p>") +
+                spread("Destino", "Codex · Pessoal") +
+                btn("Perguntar ao agente", 5, "send"),
+            "No modo Só texto nenhum arquivo de imagem é enviado.",
+        );
+        const paper =
+                '<section class="paper"><div class="spread mono">NOTAS &nbsp; / &nbsp; ATLAS ' +
+                I("book") +
+                '</div><hr style="margin:22px 0 28px;border:0;border-top:1px solid #d3cbc1"><div class="mono">15 DE DEZEMBRO</div><h2>Uma busca que lembra</h2><p>Ao voltar dos detalhes, a lista deveria permanecer no ponto em que foi deixada.</p><p><mark>' +
+                draft +
+                "</mark></p><p>Precisamos validar a rotação e o retorno pelo gesto de navegação.</p></section>",
+            sheet = (t, f = "") =>
+                '<div class="shade"></div><div class="sheet ' +
+                f +
+                '"><span class="grip"></span>' +
+                t +
+                "</div>",
+            keys =
+                '<div class="keys">' +
+                ["QWERTYUIOP", "ASDFGHJKL", "⇧ZXCVBNM⌫"]
+                    .map(
+                        (s) =>
+                            "<div>" +
+                            s
+                                .split("")
+                                .map((k) => "<span>" + k + "</span>")
+                                .join("") +
+                            "</div>",
+                    )
+                    .join("") +
+                '<div><span>123</span><span style="width:58%">espaço</span><span>↵</span></div></div>',
+            ov = (t, b, f) => add("Balão e teclado", t, -1, paper + b, f),
+            st = (t, n) => spread('<div class="brand">' + logo + t + "</div>", icon("close", n, "Recolher"));
+        ov(
+            "Menu de seleção",
+            sheet(
+                st("Texto selecionado", 34) +
+                    box(draft) +
+                    btn("Melhorar seleção", 33, "spark") +
+                    btn("Copiar texto", 34, "copy", "ghost"),
+            ),
+            "O aplicativo de origem controla a disponibilidade da seleção editável.",
+        );
+        ov(
+            "Teclado opcional",
+            sheet(
+                st("PromptLens", 34) +
+                    box(
+                        "Preserve os filtros ao retornar da tela de detalhes e valide o comportamento após rotação.",
+                    ) +
+                    btn("Substituir seleção", 34, "check") +
+                    keys,
+            ),
+            "O teclado ilustrado só aplica a substituição se a seleção continuar válida.",
+        );
+        const orb = (n = 35, color = "a", badge = "", cls = "") =>
+            '<button aria-label="Abrir balão" class="orb ' +
+            cls +
+            '" style="--state:var(--' +
+            color +
+            ')"' +
+            jump(n) +
+            ">" +
+            logo +
+            (badge ? "<b>" + badge + "</b>" : "") +
+            "</button>";
+        ov(
+            "Balão recolhido",
+            orb(),
+            "Toque na lente para explorar o menu radial nesta demonstração. No produto, o gesto previsto é pressão longa.",
+        );
+        ov(
+            "Menu radial",
+            '<div class="shade"></div><div class="rad">' +
+                [
+                    ["Melhorar", "spark", 36, -30, -164],
+                    ["Conversar", "chat", 37, -82, -101],
+                    ["Capturar", "scan", 30, -108, -24],
+                    ["Biblioteca", "book", 19, -82, 53],
+                    ["Enxame", "grid", 7, -30, 116],
+                ]
+                    .map(
+                        ([t, k, n, x, y]) =>
+                            '<button style="--x:' +
+                            x +
+                            "px;--y:" +
+                            y +
+                            'px"' +
+                            jump(n) +
+                            ">" +
+                            I(k) +
+                            t +
+                            "</button>",
+                    )
+                    .join("") +
+                "</div>" +
+                orb(34),
+            "O arco abre para o interior da tela. Se faltar espaço, oferecer lista acessível.",
+        );
+        ov(
+            "Editor flutuante",
+            sheet(
+                st("PromptLens", 34) +
+                    line(
+                        p("Melhorar", 36, "spark", true),
+                        p("Agente", 37, "chat"),
+                        p("Expandir", 0, "expand"),
+                    ) +
+                    input() +
+                    btn("Melhorar prompt", 1, "spark"),
+                "float",
+            ),
+            "O painel compartilha o rascunho com Início. O ícone de expansão abre a tela completa.",
+        );
+        ov(
+            "Agente flutuante",
+            sheet(
+                st("Atlas", 34) +
+                    line(
+                        p("Melhorar", 36, "spark"),
+                        p("Agente", 37, "chat", true),
+                        p("Expandir", 5, "expand"),
+                    ) +
+                    msg("Como está a correção?") +
+                    "<p>O teste de navegação está em andamento. A auditoria aguarda sua decisão.</p>" +
+                    meter("2 de 5 concluídas", 40) +
+                    btn("Ver enxame", 8, "grid"),
+                "float",
+            ),
+            "O painel mostra um resumo e leva ao detalhe da tarefa correta.",
+        );
+        ov(
+            "Agentes ativos",
+            orb(8, "blue", "2", "busy"),
+            "O contador mostra tarefas ativas. O pulso pode ser desativado.",
+        );
+        ov(
+            "Aprovação pendente",
+            orb(9, "wait", "!"),
+            "A aprovação tem precedência sobre o contador. Toque para revisar.",
+        );
+        ov(
+            "Tarefa concluída",
+            orb(10, "ok", "✓"),
+            "Abra o relatório sem exibir dados da tarefa sobre o app de origem.",
+        );
+        ov("Erro no balão", orb(42, "err", "×"), "A falha leva ao diagnóstico e mantém o rascunho.");
+        c(
+            "Destino indisponível",
+            4,
+            title("Envio pausado") +
+                box(
+                    '<b class="err">Sem conexão com a conta</b><p>O rascunho continua no celular. Nenhum conteúdo foi enviado a outra conta.</p>',
+                ) +
+                row("user", "Verificar conta", "Diagnóstico de conexão", 25) +
+                row("meter", "Rever alternativas", "Escolher outro destino", 26) +
+                btn("Voltar ao rascunho", 0, "back"),
+            "Não repetir automaticamente ações cujo resultado seja incerto.",
+        );
+        g(
+            "Revisão antes do merge",
+            2,
+            title("Revisar PR #42") +
+                code("feature/search → main<br>7ac12de") +
+                row("eye", "Auditoria independente", "Revisão atual", 10, ok) +
+                row("play", "Checks obrigatórios", "Concluídos", 16, ok) +
+                row("user", "Aprovação humana", "Ainda pendente", 14, wait) +
+                note("A mesclagem fica bloqueada até todos os requisitos serem atendidos.") +
+                btn("Voltar à PR", 14, "back"),
+            "O exemplo evita confundir parecer de IA com aprovação humana.",
+        );
+        g(
+            "Issues e branches",
+            2,
+            title("Trabalho no Atlas") +
+                tag("Issues abertas") +
+                row("file", "#38 · Filtros perdidos", "Vinculada à PR #42", 14) +
+                row("file", "#39 · Rotação", "Aguardando diagnóstico", 7) +
+                tag("Branches") +
+                row("lock", "main", "Protegida", 14) +
+                row("branch", "feature/search", "2 commits à frente", 15) +
+                btn("Planejar correção", 7, "grid"),
+            "A referência da branch acompanha a tarefa.",
+        );
+        l(
+            "Importar skill",
+            3,
+            title("Revisar atualização") +
+                p("GitHub · Atlas", 14, "branch") +
+                tag("SKILL.md · /review") +
+                diff
+                    .replace("Search.kt", "SKILL.md")
+                    .replace("filters = emptyList()", "Ler o diff")
+                    .replace("filters = state.filters", "Ler o diff e os testes") +
+                note("A versão atual continuará nas tarefas em andamento.") +
+                btn("Ver permissões", 22, "lock") +
+                btn("Manter versão atual", 21, "back", "ghost"),
+            "Nenhum script é executado ao importar ou visualizar diferenças.",
+        );
+        l(
+            "Permissões MCP",
+            3,
+            title("Ferramentas MCP") +
+                p("GitHub · HTTPS", 23, "branch") +
+                tag("Auditor Android") +
+                row("eye", "Consultar PR", "Permitido neste projeto", 14, ok) +
+                row("code", "Ler diferenças", "Permitido neste projeto", 15, ok) +
+                row("lock", "Criar comentário", "Bloqueado para o auditor", 22) +
+                row("clock", "Última atividade", "Consulta · 09:41", 23) +
+                btn("Voltar aos servidores", 23, "back"),
+            "A permissão efetiva é a interseção entre perfil, projeto e sessão.",
+        );
+        c(
+            "Aparência",
+            4,
+            title("Aparência") +
+                row("spark", "Tema", "Usar o botão Tema da galeria", 24) +
+                tag("Tokens da interface") +
+                box(
+                    ["a", "ok", "wait", "err", "blue"]
+                        .map(
+                            (v, i) =>
+                                '<div class="row"><span style="background:var(--' +
+                                v +
+                                ');width:30px;height:30px;border-radius:9px"></span>' +
+                                ["Tangerina · Ação", "Sucesso", "Aprovação", "Erro", "Atividade"][i] +
+                                "</div>",
+                        )
+                        .join(""),
+                ) +
+                line(p("Inter · Interface", 24), p("JetBrains Mono", 24, "code")),
+            "Os sinais semânticos combinam texto, forma e cor.",
+        );
+        c(
+            "Limpeza seletiva",
+            4,
+            title("Revisar limpeza") +
+                row("db", "Cache", "32 MB", 28, ok) +
+                row("scan", "Capturas vencidas", "18 MB", 28, ok) +
+                row("lock", "Favoritos", "Protegidos", 28) +
+                note("50 MB estimados. Os documentos originais serão mantidos.") +
+                btn("Cancelar limpeza", 28, "back"),
+            "A galeria não apaga arquivos.",
+        );
+        e(
+            "Primeiro acesso",
+            0,
+            title("Qual é a sua ideia?") +
+                input("") +
+                btn("Conectar uma conta", 25, "user") +
+                tag("Comece por aqui") +
+                row("file", "Abrir um exemplo", "Veja como funciona a melhoria", 0) +
+                row("folder", "Selecionar projeto", "Opcional · arquivos locais", 12) +
+                row("spark", "Ativar balão", "Continuar sobre outro app", 27),
+            "O editor permanece disponível sem conta e sem permissão de sobreposição.",
+        );
+        e(
+            "Melhoria em andamento",
+            0,
+            project() +
+                title("Melhorando prompt") +
+                box(draft) +
+                tag("Preparando resultado") +
+                '<div class="loading"></div><p>Organizando os requisitos de busca…</p>' +
+                btn("Cancelar", 0, "close", "ghost"),
+            "O indicador é indeterminado. Interromper preserva o texto original.",
+        );
+        c(
+            "Permissão negada",
+            4,
+            title("Balão desativado") +
+                box(
+                    I("lock") +
+                        "<h3>Mostrar sobre outros apps</h3><p>A permissão não foi concedida. Você ainda pode usar o editor, a seleção de texto e o compartilhamento.</p>",
+                ) +
+                btn("Ver opções do balão", 27, "settings") +
+                btn("Continuar sem balão", 0, "back", "ghost"),
+            "Nenhuma permissão é solicitada de verdade nesta referência.",
+        );
+        ov(
+            "Atalhos em lista",
+            sheet(
+                st("Ações rápidas", 34) +
+                    row("spark", "Melhorar", "Abrir editor compacto", 36) +
+                    row("chat", "Conversar", "Retomar última sessão", 37) +
+                    row("scan", "Capturar", "Revisar antes de enviar", 30) +
+                    row("grid", "Enxame", "Acompanhar agentes", 8),
+            ),
+            "Alternativa para fonte ampliada, TalkBack e cantos estreitos.",
+        );
+        ov(
+            "Redimensionar",
+            sheet(
+                st("Editar no balão", 34) + input() + review + btn("Voltar ao compacto", 36, "minus"),
+                "float grow",
+            ),
+            "A transição de tamanho mantém seleção e rascunho. O canto sinaliza a alça de tamanho.",
+        );
+        ov(
+            "Recolhido na borda",
+            orb(34, "a", "", "edgeOrb"),
+            "A lente se recolhe parcialmente. Uma área de toque acessível permite restaurá-la.",
+        );
+        ov(
+            "Desligar balão",
+            orb(34, "a", "", "dragOrb") + '<div class="drop">× &nbsp; Solte para desligar</div>',
+            "Somente soltar dentro do alvo encerra a sobreposição. As tarefas continuam.",
+        );
+        other(
+            "Compartilhar texto",
+            title("Texto recebido") +
+                box(draft) +
+                note("Você já tem um rascunho. Escolha onde inserir o texto recebido.") +
+                btn("Criar outro rascunho", 0, "plus") +
+                btn("Inserir no atual", 36, "file", "ghost") +
+                btn("Cancelar", 34, "close", "ghost"),
+            "Receber um texto não dispara uma chamada de IA.",
+        );
+        a(
+            "Retomar com outro agente",
+            1,
+            title("Revisar transferência") +
+                spread(p("Codex · Pessoal", 25), I("send") + p("Outra conta", 25)) +
+                box(
+                    "<b>Resumo editável</b><p>Preservar filtros ao voltar da busca. Validar a rotação com duas seleções.</p><small>Sem anexos ou histórico completo.</small>",
+                ) +
+                note("A conversa original continuará disponível. A nova conta receberá somente o resumo.") +
+                btn("Confirmar e continuar", 5, "check") +
+                btn("Recusar troca", 18, "close", "ghost"),
+            "Exemplo de prévia obrigatória. A galeria não transmite conteúdo.",
+        );
+        c(
+            "Sem rede",
+            4,
+            title("Você está offline") +
+                box(
+                    "<b>Rascunho salvo no celular</b><p>A última solicitação ainda não foi confirmada. Verifique o estado antes de repetir.</p>",
+                ) +
+                row("file", "Editar localmente", "Sem envio de dados", 0) +
+                row("clock", "Consultar atividade", "Última atualização às 09:41", 8) +
+                btn("Voltar ao editor", 0, "back"),
+            "Não reproduzir automaticamente operações com resultado incerto.",
+        );
+        e(
+            "Janela ampla",
+            0,
+            "",
+            "Referência de duas colunas. Em largura insuficiente a galeria permite rolar horizontalmente.",
+        );
+        e(
+            "Texto ampliado",
+            0,
+            title("Melhorar prompt") +
+                box(draft) +
+                btn("Melhorar", 1, "spark") +
+                btn("Anexar", 30, "plus", "ghost") +
+                btn("Ver contexto", 2, "folder", "ghost"),
+            "Estudo de hierarquia com texto ampliado. A escala real de fontes do Android requer teste em aparelho.",
+        );
+        const routes = [
+                [0, 50, 1, 5, 9, 10],
+                [34, 35, 36, 37, 38, 39, 40],
+                [30, 31, 5],
+                [7, 8, 9, 10, 14, 15, 43],
+                [32, 33, 34],
+                [19, 21, 45, 22, 23, 46],
+                [24, 25, 26, 42, 0],
+                [12, 44, 14, 16, 17],
+                [29, 28, 48],
+                [34, 52, 36, 53, 54, 34, 55],
+                [49, 56, 51, 58, 57],
+                [0, 59, 60],
+            ],
+            labels = [
+                "Editar e enviar",
+                "Ciclo do balão",
+                "Captura e OCR",
+                "Enxame e revisão",
+                "Seleção e teclado",
+                "Skills e MCP",
+                "Contas e falhas",
+                "GitHub e CI",
+                "Privacidade",
+                "Gestos e janela",
+                "Estados alternativos",
+                "Adaptação",
+            ];
+        let cur = 0,
+            light = false,
+            timer,
+            route = 0;
+        const navs = [
+            ["home", "Início", 0],
+            ["chat", "Agentes", 4],
+            ["folder", "Projetos", 12],
+            ["book", "Biblioteca", 19],
+            ["settings", "Ajustes", 24],
+        ];
+        function render(n, L) {
+            if (n === 59) {
+                let ui = render(0, L);
+                return (
+                    ui
+                        .slice(0, ui.indexOf('<div class="content">'))
+                        .replace('class="phone ', 'class="phone wide ') +
+                    '<div class="panes">' +
+                    ui.slice(ui.indexOf('<div class="nav">'), ui.indexOf('<div class="handle">')) +
+                    '<div class="content">' +
+                    pages[0].body +
+                    '</div><div class="content">' +
+                    pages[1].body +
+                    '</div></div><div class="handle"></div></article>'
+                );
+            }
+            const x = pages[n],
+                mock = x.nav < 0;
+            return (
+                '<article class="phone ' +
+                (L ? "light " : "") +
+                (mock ? "mock" : "") +
+                '"><div class="bar"><span>9:41</span><span>' +
+                I("wifi") +
+                " &nbsp; <i></i></span></div>" +
+                (mock
+                    ? x.body
+                    : '<div class="top">' +
+                      (n === 0 ? logo : icon("back", navs[x.nav][2] === n ? 0 : navs[x.nav][2], "Voltar")) +
+                      (n === 0 ? "PromptLens" : x.group) +
+                      '<span class="push"></span>' +
+                      icon("clock", 18, "Histórico") +
+                      icon("settings", 24, "Configurações") +
+                      '</div><div class="content">' +
+                      x.body +
+                      '</div><div class="nav">' +
+                      navs
+                          .map(
+                              ([i, t, k], j) =>
+                                  '<button class="' +
+                                  (j === x.nav ? "here" : "") +
+                                  '"' +
+                                  jump(k) +
+                                  "><span>" +
+                                  I(i) +
+                                  "</span>" +
+                                  t +
+                                  "</button>",
+                          )
+                          .join("") +
+                      "</div>") +
+                '<div class="handle"></div></article>'
+            );
+        }
+        function show(n) {
+            cur = n;
+            let stage = document.querySelector("#stage");
+            stage.style.width = n === 59 ? "min(960px,100%)" : "min(390px,100%)";
+            stage.className = n === 59 ? "widewrap" : "";
+            document.querySelector("#stage").innerHTML = render(n, light);
+            if (n === 60) stage.firstChild.classList.add("big");
+            let x = pages[n];
+            document.querySelector("aside").innerHTML =
+                "<small>PROPOSTA · " +
+                String(n + 1).padStart(2, "0") +
+                " / " +
+                pages.length +
+                "</small><h1>" +
+                x.name +
+                '</h1><select aria-label="Tela" onchange="go(+this.value)">' +
+                pages
+                    .map(
+                        (o, i) =>
+                            '<option value="' +
+                            i +
+                            '" ' +
+                            (i === n ? "selected" : "") +
+                            ">" +
+                            (i + 1) +
+                            " · " +
+                            o.name +
+                            "</option>",
+                    )
+                    .join("") +
+                "</select><p>" +
+                x.flow +
+                '</p><small>FLUXOS · DADOS FICTÍCIOS</small><select class="mobileFlow" aria-label="Fluxo" onchange="route=+this.value;go(routes[route][0])">' +
+                labels
+                    .map(
+                        (t, i) =>
+                            '<option value="' +
+                            i +
+                            '" ' +
+                            (i === route ? "selected" : "") +
+                            ">" +
+                            t +
+                            "</option>",
+                    )
+                    .join("") +
+                "</select>" +
+                routes
+                    .map(
+                        (r, i) =>
+                            '<a href="#" class="' +
+                            (i === route ? "active" : "") +
+                            '" onclick="route=' +
+                            i +
+                            ";go(" +
+                            r[0] +
+                            ');return false">' +
+                            labels[i] +
+                            " ↗</a>",
+                    )
+                    .join("") +
+                "<p>Protótipo visual. Os atalhos navegam entre exemplos. Não há acesso a contas, câmera ou arquivos.</p>";
+        }
+        function stopFlow() {
+            clearInterval(timer);
+        }
+        function go(n) {
+            stopFlow();
+            show(n);
+        }
+        function move(d) {
+            go((cur + d + pages.length) % pages.length);
+        }
+        function theme() {
+            light = !light;
+            show(cur);
+        }
+        function play() {
+            stopFlow();
+            let r = routes[route],
+                i = 0;
+            show(r[0]);
+            timer = setInterval(() => {
+                if (++i >= r.length) return stopFlow();
+                show(r[i]);
+            }, 2100);
+        }
+        show(0);
+    </script>
+</html>
