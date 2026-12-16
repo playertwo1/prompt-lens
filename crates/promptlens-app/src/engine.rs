@@ -276,6 +276,65 @@ enum PrepareOutcome {
     Cancelled(PreparedInputs),
 }
 
+fn redact_structure(st: &Structure) -> (Structure, usize, Vec<RedactionEntry>) {
+    let mut struct_entries = Vec::new();
+    let mut total_secrets = 0usize;
+    let label_rep = redact_secrets_detailed(&st.label);
+    total_secrets += label_rep.count;
+    merge_entries(&mut struct_entries, label_rep.entries);
+    let mut sections = Vec::with_capacity(st.sections.len());
+    for sec in &st.sections {
+        let sec_rep = redact_secrets_detailed(sec);
+        total_secrets += sec_rep.count;
+        merge_entries(&mut struct_entries, sec_rep.entries);
+        sections.push(sec_rep.text);
+    }
+    (
+        Structure {
+            label: label_rep.text,
+            sections,
+            ..st.clone()
+        },
+        total_secrets,
+        struct_entries,
+    )
+}
+
+fn redact_ab_structures(
+    structure_a: Option<Structure>,
+    structure_b: Option<Structure>,
+    mask_secrets: bool,
+) -> (
+    Option<Structure>,
+    Option<Structure>,
+    usize,
+    Vec<RedactionEntry>,
+) {
+    if !mask_secrets {
+        return (structure_a, structure_b, 0, Vec::new());
+    }
+    let mut total = 0usize;
+    let mut entries = Vec::new();
+    let same_structure = structure_a.is_some() && structure_a == structure_b;
+    let redacted_a = structure_a.map(|st| {
+        let (redacted, count, st_entries) = redact_structure(&st);
+        total += count;
+        merge_entries(&mut entries, st_entries);
+        redacted
+    });
+    let redacted_b = if same_structure {
+        redacted_a.clone()
+    } else {
+        structure_b.map(|st| {
+            let (redacted, count, st_entries) = redact_structure(&st);
+            total += count;
+            merge_entries(&mut entries, st_entries);
+            redacted
+        })
+    };
+    (redacted_a, redacted_b, total, entries)
+}
+
 fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
     let mut redactions = Vec::new();
     let mut total_secrets = 0usize;
@@ -329,28 +388,15 @@ fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
     }
 
     let sent_structure = inputs.structure.as_ref().map(|st| {
-        let mut struct_entries = Vec::new();
-        let label_rep = redact_secrets_detailed(&st.label);
-        total_secrets += label_rep.count;
-        merge_entries(&mut struct_entries, label_rep.entries);
-        let mut sections = Vec::with_capacity(st.sections.len());
-        for sec in &st.sections {
-            let sec_rep = redact_secrets_detailed(sec);
-            total_secrets += sec_rep.count;
-            merge_entries(&mut struct_entries, sec_rep.entries);
-            sections.push(sec_rep.text);
-        }
+        let (redacted, count, struct_entries) = redact_structure(st);
+        total_secrets += count;
         if !struct_entries.is_empty() {
             redactions.push(RedactionGroup {
                 source: RedactionSource::Structure,
                 entries: struct_entries,
             });
         }
-        Structure {
-            label: label_rep.text,
-            sections,
-            ..st.clone()
-        }
+        redacted
     });
 
     let instr_rep = redact_secrets_detailed(&inputs.custom_instructions);
@@ -903,14 +949,22 @@ pub struct ConnectionTestResult {
     pub online_models_skipped: bool,
 }
 
+/// Especificação individual de um slot na comparação A/B (modelo, estilo e estrutura).
+#[derive(Debug, Clone)]
+pub struct AbSlotSpec {
+    pub profile_id: String,
+    pub style: Style,
+    pub structure: Option<Structure>,
+}
+
 /// Trabalho compartilhado para comparação A/B: coleta/mascara entradas uma única vez antes de
-/// disparar Modelo A e Modelo B em paralelo.
+/// disparar Slot A e Slot B em paralelo.
 pub struct AbRunJob {
     pub backend: Arc<Backend>,
     pub prompt: String,
     pub context: ContextBlock,
-    pub style: Style,
-    pub structure: Option<Structure>,
+    pub slot_a: AbSlotSpec,
+    pub slot_b: AbSlotSpec,
     pub agent: Option<String>,
     pub output_language: String,
     pub custom_instructions: String,
@@ -919,8 +973,6 @@ pub struct AbRunJob {
     pub mask_secrets: bool,
     pub profiles: Vec<Profile>,
     pub clis: Vec<DetectedCli>,
-    pub model_a: String,
-    pub model_b: String,
     pub fallback_on: FallbackOn,
     pub timeout_s: u64,
     pub allow_env: bool,
@@ -929,7 +981,8 @@ pub struct AbRunJob {
 /// Entradas preparadas uma única vez para os dois slots A/B.
 pub struct PreparedAbJob {
     pub backend: Arc<Backend>,
-    pub input: EnhanceInput,
+    pub input_a: EnhanceInput,
+    pub input_b: EnhanceInput,
     pub attached: Attachments,
     pub chain_a: Vec<ChainProfile>,
     pub chain_b: Vec<ChainProfile>,
@@ -967,7 +1020,7 @@ pub async fn prepare_ab_job(
         prior_result: None,
         refinement: None,
         rules: job.rules,
-        structure: job.structure,
+        structure: None,
         custom_instructions: job.custom_instructions,
     };
     let attachments_for_inputs = job.attachments.clone();
@@ -983,8 +1036,8 @@ pub async fn prepare_ab_job(
         .await
     });
 
-    let model_a = job.model_a;
-    let model_b = job.model_b;
+    let profile_a = job.slot_a.profile_id;
+    let profile_b = job.slot_b.profile_id;
     let backend_for_keys = job.backend.clone();
     let allow_env = job.allow_env;
     let cancel_for_keys = cancel.clone();
@@ -1010,7 +1063,13 @@ pub async fn prepare_ab_job(
             .key;
             vec![ChainProfile { profile, key }]
         };
-        (build_single(&model_a), build_single(&model_b))
+        let chain_a = build_single(&profile_a);
+        let chain_b = if profile_b == profile_a {
+            chain_a.clone()
+        } else {
+            build_single(&profile_b)
+        };
+        (chain_a, chain_b)
     });
 
     let (chain_a, chain_b) = keys_task.await.unwrap_or_default();
@@ -1054,16 +1113,30 @@ pub async fn prepare_ab_job(
         return Err(Box::new(cancelled_outcome(labels, prepared).await));
     }
 
-    let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
-    params.style = job.style;
-    params.structure = prepared.structure.clone();
-    params.agent = job.agent.as_deref();
-    params.output_language = &job.output_language;
-    params.custom_instructions = &prepared.custom_instructions;
-    params.rules = prepared.rules.clone();
-    params.images = &images;
-    params.other_files = &prepared.other_files;
-    let input = build_enhance_input(&params);
+    let (structure_a, structure_b, struct_secrets, struct_entries) =
+        redact_ab_structures(job.slot_a.structure, job.slot_b.structure, mask_secrets);
+    if !struct_entries.is_empty() {
+        prepared.total_secrets += struct_secrets;
+        prepared.redactions.push(RedactionGroup {
+            source: RedactionSource::Structure,
+            entries: struct_entries,
+        });
+    }
+
+    let build_slot_input = |style: Style, structure: Option<Structure>| {
+        let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
+        params.style = style;
+        params.structure = structure;
+        params.agent = job.agent.as_deref();
+        params.output_language = &job.output_language;
+        params.custom_instructions = &prepared.custom_instructions;
+        params.rules = prepared.rules.clone();
+        params.images = &images;
+        params.other_files = &prepared.other_files;
+        build_enhance_input(&params)
+    };
+    let input_a = build_slot_input(job.slot_a.style, structure_a);
+    let input_b = build_slot_input(job.slot_b.style, structure_b);
 
     let redacted_files = prepared
         .redacted_files
@@ -1074,7 +1147,8 @@ pub async fn prepare_ab_job(
 
     Ok(PreparedAbJob {
         backend: job.backend,
-        input,
+        input_a,
+        input_b,
         attached,
         chain_a,
         chain_b,
@@ -1089,7 +1163,7 @@ pub async fn prepare_ab_job(
     })
 }
 
-/// Executa um único slot (Modelo A ou Modelo B) usando o [`PreparedAbJob`] compartilhado.
+/// Executa um único slot (Slot A ou Slot B) usando o [`PreparedAbJob`] compartilhado.
 pub async fn run_ab_slot(
     prepared: Arc<PreparedAbJob>,
     use_slot_b: bool,
@@ -1097,10 +1171,10 @@ pub async fn run_ab_slot(
     stream: Option<StreamSender>,
 ) -> RunOutcome {
     let runtime = promptlens_core::runtime::shared();
-    let chain = if use_slot_b {
-        &prepared.chain_b
+    let (input, chain) = if use_slot_b {
+        (&prepared.input_b, &prepared.chain_b)
     } else {
-        &prepared.chain_a
+        (&prepared.input_a, &prepared.chain_a)
     };
     let (result, updated_telemetry) = if cancel.is_cancelled() {
         (
@@ -1124,7 +1198,7 @@ pub async fn run_ab_slot(
                     fallback_on: prepared.fallback_on,
                 };
                 let result = run_enhance(
-                    &prepared.input,
+                    input,
                     chain,
                     &completer,
                     &prepared.attached,
@@ -2478,8 +2552,16 @@ mod tests {
             backend,
             prompt: "Improve this prompt".into(),
             context: ContextBlock::default(),
-            style: Style::Balanced,
-            structure: None,
+            slot_a: AbSlotSpec {
+                profile_id: "p-disabled".into(),
+                style: Style::Balanced,
+                structure: None,
+            },
+            slot_b: AbSlotSpec {
+                profile_id: "p-enabled".into(),
+                style: Style::Balanced,
+                structure: None,
+            },
             agent: None,
             output_language: "auto".into(),
             custom_instructions: String::new(),
@@ -2488,8 +2570,6 @@ mod tests {
             mask_secrets: false,
             profiles: vec![enabled_first, disabled_target],
             clis: Vec::new(),
-            model_a: "p-disabled".into(),
-            model_b: "p-enabled".into(),
             fallback_on: FallbackOn::default(),
             timeout_s: 30,
             allow_env: false,
@@ -2505,6 +2585,109 @@ mod tests {
         );
         assert_eq!(prepared.chain_b.len(), 1);
         assert_eq!(prepared.chain_b[0].profile.id, "p-enabled");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_ab_job_builds_distinct_slot_inputs_and_merges_structure_redactions_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-variants-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        let profile = Profile::from_preset("single-model", "openai");
+        let struct_a = Structure {
+            id: "custom-a".into(),
+            label: "Alpha Spec".into(),
+            sections: vec![
+                "Diagnosis".into(),
+                "Token sk-proj-12345678901234567890123456789012".into(),
+            ],
+        };
+        let struct_b = Structure {
+            id: "custom-b".into(),
+            label: "Beta Spec".into(),
+            sections: vec![
+                "Contract".into(),
+                "Auth ghp_123456789012345678901234567890123456".into(),
+            ],
+        };
+
+        let job = AbRunJob {
+            backend,
+            prompt: "Use key sk-ant-api03-1234567890123456789012345678901234567890".into(),
+            context: ContextBlock::default(),
+            slot_a: AbSlotSpec {
+                profile_id: "single-model".into(),
+                style: Style::Bugfix,
+                structure: Some(struct_a),
+            },
+            slot_b: AbSlotSpec {
+                profile_id: "single-model".into(),
+                style: Style::Detailed,
+                structure: Some(struct_b),
+            },
+            agent: None,
+            output_language: "en".into(),
+            custom_instructions: String::new(),
+            rules: Vec::new(),
+            attachments: Vec::new(),
+            mask_secrets: true,
+            profiles: vec![profile],
+            clis: Vec::new(),
+            fallback_on: FallbackOn::Transient,
+            timeout_s: 30,
+            allow_env: false,
+        };
+
+        let prepared = rt
+            .block_on(prepare_ab_job(job, CancellationToken::new()))
+            .unwrap_or_else(|_| panic!("prepare_ab_job should succeed"));
+
+        // Same single model profile resolved for both slots.
+        assert_eq!(prepared.chain_a.len(), 1);
+        assert_eq!(prepared.chain_b.len(), 1);
+        assert_eq!(prepared.chain_a[0].profile.id, "single-model");
+        assert_eq!(prepared.chain_b[0].profile.id, "single-model");
+
+        // Distinct per-slot inputs reflecting each slot's style and redacted structure.
+        assert_ne!(prepared.input_a.system, prepared.input_b.system);
+        assert!(prepared.input_a.system.contains("Diagnosis"));
+        assert!(
+            !prepared
+                .input_a
+                .system
+                .contains("sk-proj-12345678901234567890123456789012")
+        );
+        assert!(prepared.input_b.system.contains("Contract"));
+        assert!(
+            !prepared
+                .input_b
+                .system
+                .contains("ghp_123456789012345678901234567890123456")
+        );
+
+        // Prompt redacted once (1) + Slot A structure (1) + Slot B structure (1) = 3 total secrets.
+        assert!(!prepared.sent_prompt.contains("sk-ant-api03-"));
+        assert_eq!(prepared.prompt_secrets, 3);
+        let prompt_groups = prepared
+            .redactions
+            .iter()
+            .filter(|g| g.source == RedactionSource::Prompt)
+            .count();
+        let struct_groups = prepared
+            .redactions
+            .iter()
+            .filter(|g| g.source == RedactionSource::Structure)
+            .count();
+        assert_eq!(prompt_groups, 1);
+        assert_eq!(struct_groups, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

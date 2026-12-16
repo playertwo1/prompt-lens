@@ -302,6 +302,26 @@ fn other_popovers_focus_order_matches_visible_controls() {
                 .collect::<Vec<_>>()
         );
     }
+
+    s.ab_mode = crate::state::AbCompareMode::Style;
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelA).len(),
+        available_styles(&s).len()
+    );
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelB).len(),
+        available_styles(&s).len()
+    );
+
+    s.ab_mode = crate::state::AbCompareMode::Structure;
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelA).len(),
+        s.all_structures().len()
+    );
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelB).len(),
+        s.all_structures().len()
+    );
 }
 
 #[test]

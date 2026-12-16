@@ -2,8 +2,8 @@
 //! esquerda; resultado, progresso, desfazer e entrega à direita.
 
 use crate::app::{Pop, PromptLens};
-use crate::state::{AppState, Phase};
-use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
+use crate::state::{AbCompareMode, AppState, Phase};
+use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
     format_ctx_budget_chars, level_summary, omitted_context_strip, packed_context_preview_panel,
@@ -834,15 +834,102 @@ fn ab_model_pair_bar(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let mode = s.ab_mode;
     let (model_a_id, model_b_id) = s.effective_ab_models();
-    let label_a = s
-        .ab_model_label(model_a_id.as_deref())
-        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
-    let label_b = s
-        .ab_model_label(model_b_id.as_deref())
-        .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
-    let has_two = model_a_id.is_some() && model_b_id.is_some();
+    let single_model_id = s.effective_ab_single_model();
+    let (label_a, label_b, blocker_key) = match mode {
+        AbCompareMode::Models => {
+            let a = s
+                .ab_model_label(model_a_id.as_deref())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+            let b = s
+                .ab_model_label(model_b_id.as_deref())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+            let blocker = (!(model_a_id.is_some() && model_b_id.is_some()))
+                .then_some("improve.ab_need_two_models");
+            (a, b, blocker)
+        }
+        AbCompareMode::Style => {
+            let (style_a, style_b) = s.effective_ab_styles();
+            let a = style_a
+                .map(|st| ui.l.t(style_key(st)).to_string())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_style").to_string());
+            let b = style_b
+                .map(|st| ui.l.t(style_key(st)).to_string())
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_style").to_string());
+            let blocker = single_model_id
+                .is_none()
+                .then_some("improve.ab_need_one_model");
+            (a, b, blocker)
+        }
+        AbCompareMode::Structure => {
+            let (struct_a, struct_b) = s.effective_ab_structures();
+            let a = struct_a
+                .map(|st| structure_label(ui.l.lang(), &st.id, &st.label))
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_structure").to_string());
+            let b = struct_b
+                .map(|st| structure_label(ui.l.lang(), &st.id, &st.label))
+                .unwrap_or_else(|| ui.l.t("improve.ab_select_structure").to_string());
+            let blocker = single_model_id
+                .is_none()
+                .then_some("improve.ab_need_one_model");
+            (a, b, blocker)
+        }
+    };
     let can_compare = s.can_start_ab_compare();
+    let active_model_pill = (mode != AbCompareMode::Models).then(|| {
+        let model_name = s
+            .ab_model_label(single_model_id.as_deref())
+            .unwrap_or_else(|| ui.l.t("improve.ab_select_model").to_string());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .min_w_0()
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded(px(RADIUS_FULL))
+                    .bg(p.primary())
+                    .flex_none(),
+            )
+            .child(
+                ui.mono(model_name, TEXT_MICRO)
+                    .text_color(p.text2())
+                    .min_w_0()
+                    .truncate(),
+            )
+    });
+
+    let axis_btn = |id: &'static str, label_key: &'static str, target: AbCompareMode| {
+        let active = mode == target;
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .focusable_ring(this.focus.get(id, cx), p)
+            .when(active, |d| d.bg(p.primary()).text_color(p.on_primary()))
+            .when(!active, |d| {
+                d.text_color(p.text2())
+                    .hover(move |h| h.bg(p.hover()).text_color(p.text()))
+            })
+            .child(ui.micro(ui.l.t(label_key)).text_color(if active {
+                p.on_primary()
+            } else {
+                p.text2()
+            }))
+            .on_activate(cx, move |this, _window, cx| {
+                this.st.update(cx, |s, cx| s.set_ab_mode(target, cx));
+            })
+    };
 
     let slot_btn = |id: &'static str, prefix_key: &'static str, value: String, pop: Pop| {
         div()
@@ -887,18 +974,53 @@ fn ab_model_pair_bar(
         .child(
             div()
                 .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border())
+                        .bg(p.surface())
+                        .child(axis_btn(
+                            "ab-axis-models",
+                            "improve.ab_mode_models",
+                            AbCompareMode::Models,
+                        ))
+                        .child(axis_btn(
+                            "ab-axis-style",
+                            "improve.ab_mode_style",
+                            AbCompareMode::Style,
+                        ))
+                        .child(axis_btn(
+                            "ab-axis-structure",
+                            "improve.ab_mode_structure",
+                            AbCompareMode::Structure,
+                        )),
+                )
+                .children(active_model_pill),
+        )
+        .child(
+            div()
+                .flex()
                 .items_center()
                 .gap(px(6.))
                 .child(slot_btn(
                     "ab-model-a",
-                    "improve.ab_model_a",
+                    "improve.ab_slot_a",
                     label_a,
                     Pop::AbModelA,
                 ))
                 .child(ui.micro("vs").text_color(p.muted()).flex_none())
                 .child(slot_btn(
                     "ab-model-b",
-                    "improve.ab_model_b",
+                    "improve.ab_slot_b",
                     label_b,
                     Pop::AbModelB,
                 )),
@@ -909,12 +1031,8 @@ fn ab_model_pair_bar(
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .when(!has_two, |d| {
-                    d.child(
-                        ui.micro(ui.l.t("improve.ab_need_two_models"))
-                            .text_color(p.muted())
-                            .min_w_0(),
-                    )
+                .when_some(blocker_key, |d, key| {
+                    d.child(ui.micro(ui.l.t(key)).text_color(p.muted()).min_w_0())
                 })
                 .child(
                     ui.btn_secondary_state(
@@ -923,7 +1041,7 @@ fn ab_model_pair_bar(
                         can_compare,
                         this.focus.get("ab-compare-run", cx),
                     )
-                    .when(has_two, |b| b.w_full().justify_center())
+                    .when(blocker_key.is_none(), |b| b.w_full().justify_center())
                     .when(can_compare, |b| {
                         b.border_color(p.primary())
                             .text_color(p.primary())

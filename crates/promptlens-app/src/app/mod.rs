@@ -31,7 +31,7 @@ use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
-use crate::views::improve::comparison::{self, DiffResult};
+use crate::views::improve::comparison::{self, AbDiffMode, DiffResult};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
@@ -84,7 +84,6 @@ const DIFF_CACHE_CAPACITY: usize = 4;
 
 type MarkdownCache = RefCell<IncrementalMarkdown>;
 type DiffCache = RefCell<VecDeque<(String, String, Rc<DiffResult>)>>;
-
 fn cached_diff_in(cache: &DiffCache, base: &str, text: &str) -> Rc<DiffResult> {
     let mut cache = cache.borrow_mut();
     if let Some(pos) = cache
@@ -115,7 +114,7 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub inline_triggers: InlineTriggerState,
     pub comparing: bool,
-    pub ab_show_diff: bool,
+    pub ab_diff_mode: AbDiffMode,
     pub history_diff: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,

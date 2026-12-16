@@ -186,24 +186,49 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
             }
             items
         }
-        Pop::AbModelA | Pop::AbModelB => {
-            let (eff_a, eff_b) = s.effective_ab_models();
-            let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
-            s.profiles
-                .iter()
-                .filter(|p| p.enabled)
-                .map(|profile| {
-                    let model = promptlens_core::presets::effective_model(profile);
-                    let name = profile.label.split(" (").next().unwrap_or(&profile.label);
-                    let display = if model.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{name} · {model}")
-                    };
-                    (display, active_id.as_deref() == Some(profile.id.as_str()))
-                })
-                .collect()
-        }
+        Pop::AbModelA | Pop::AbModelB => match s.ab_mode {
+            crate::state::AbCompareMode::Models => {
+                let (eff_a, eff_b) = s.effective_ab_models();
+                let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
+                s.profiles
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|profile| {
+                        let model = promptlens_core::presets::effective_model(profile);
+                        let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+                        let display = if model.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{name} · {model}")
+                        };
+                        (display, active_id.as_deref() == Some(profile.id.as_str()))
+                    })
+                    .collect()
+            }
+            crate::state::AbCompareMode::Style => {
+                let (eff_a, eff_b) = s.effective_ab_styles();
+                let active = if pop == Pop::AbModelA { eff_a } else { eff_b };
+                s.ab_available_styles()
+                    .into_iter()
+                    .map(|st| (ui.l.t(style_key(st)).to_string(), active == Some(st)))
+                    .collect()
+            }
+            crate::state::AbCompareMode::Structure => {
+                let (eff_a, eff_b) = s.effective_ab_structures();
+                let active_id = if pop == Pop::AbModelA {
+                    eff_a.map(|x| x.id)
+                } else {
+                    eff_b.map(|x| x.id)
+                };
+                s.all_structures()
+                    .into_iter()
+                    .map(|st| {
+                        let label = structure_label(ui.l.lang(), &st.id, &st.label);
+                        (label, active_id.as_deref() == Some(st.id.as_str()))
+                    })
+                    .collect()
+            }
+        },
         Pop::CompareBase => crate::views::improve::comparison::compare_base_choices(ui, s)
             .into_iter()
             .map(|c| (c.menu_label, c.base == s.compare_base))
@@ -429,8 +454,35 @@ pub fn pop_apply_with_shift(
             } else {
                 crate::state::AbSlotId::B
             };
-            if let Some(pid) = ab_model_profile_id_at(this.st.read(cx), index) {
-                this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
+            let mode = this.st.read(cx).ab_mode;
+            match mode {
+                crate::state::AbCompareMode::Models => {
+                    if let Some(pid) = ab_model_profile_id_at(this.st.read(cx), index) {
+                        this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
+                    }
+                }
+                crate::state::AbCompareMode::Style => {
+                    let chosen = this
+                        .st
+                        .read(cx)
+                        .ab_available_styles()
+                        .get(index)
+                        .copied();
+                    if let Some(style) = chosen {
+                        this.st.update(cx, |s, cx| s.set_ab_style(slot, style, cx));
+                    }
+                }
+                crate::state::AbCompareMode::Structure => {
+                    let chosen = this
+                        .st
+                        .read(cx)
+                        .all_structures()
+                        .get(index)
+                        .map(|st| st.id.clone());
+                    if let Some(id) = chosen {
+                        this.st.update(cx, |s, cx| s.set_ab_structure(slot, id, cx));
+                    }
+                }
             }
             this.close_pop(window, cx);
             return;
