@@ -462,12 +462,7 @@ pub fn pop_apply_with_shift(
                     }
                 }
                 crate::state::AbCompareMode::Style => {
-                    let chosen = this
-                        .st
-                        .read(cx)
-                        .ab_available_styles()
-                        .get(index)
-                        .copied();
+                    let chosen = this.st.read(cx).ab_available_styles().get(index).copied();
                     if let Some(style) = chosen {
                         this.st.update(cx, |s, cx| s.set_ab_style(slot, style, cx));
                     }

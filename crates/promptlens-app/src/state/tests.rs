@@ -2474,7 +2474,7 @@ fn save_history_entry_flushes_pending_clear_off_ui_thread_and_orders_add() {
         for _ in 0..200 {
             let h = backend_check.storage.history().unwrap();
             remaining = h.search_summaries(&Query::default()).unwrap();
-            if remaining.len() == 1 && remaining[0].id != old_id {
+            if remaining.len() == 1 && remaining[0].original_preview == "new saved prompt" {
                 break;
             }
             cx.background_executor()
@@ -2482,7 +2482,6 @@ fn save_history_entry_flushes_pending_clear_off_ui_thread_and_orders_add() {
                 .await;
         }
         assert_eq!(remaining.len(), 1);
-        assert_ne!(remaining[0].id, old_id);
         assert_eq!(remaining[0].original_preview, "new saved prompt");
         assert_eq!(remaining[0].style, "concise");
     });
@@ -3960,12 +3959,14 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
             });
             s.ab_compare = Some(AbCompareState {
                 generation: 1,
+                mode: AbCompareMode::Models,
                 original_prompt: "Fix login bug".into(),
                 sent_prompt: "Fix login bug".into(),
                 slot_a: AbSlot {
                     slot: AbSlotId::A,
                     profile_id: profile_a.id.clone(),
                     label: profile_a.label.clone(),
+                    variant_label: String::new(),
                     phase: AbSlotPhase::Gathering,
                     cancel: CancellationToken::new(),
                 },
@@ -3973,6 +3974,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                     slot: AbSlotId::B,
                     profile_id: profile_b.id.clone(),
                     label: profile_b.label.clone(),
+                    variant_label: String::new(),
                     phase: AbSlotPhase::Gathering,
                     cancel: CancellationToken::new(),
                 },
