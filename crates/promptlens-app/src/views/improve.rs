@@ -6,13 +6,15 @@ use crate::state::{AppState, Phase};
 use crate::theme::{RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
-    format_ctx_budget_chars, level_summary, packed_context_preview_panel, paste_recovery_banner,
-    pre_send_redactions_panel, progress_view, quick_pills, redacted_code_preview, result_badge,
-    result_card, secrets_banner, secrets_banner_for_ab, setup_card, streaming_badge,
-    structure_label, style_key, truncation_banner,
+    format_ctx_budget_chars, level_summary, omitted_context_strip, packed_context_preview_panel,
+    paste_recovery_banner, pre_send_redactions_panel, progress_view, quick_pills,
+    redacted_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
+    setup_card, streaming_badge, structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*, px,
+};
 use gpui_component::input::Input;
 use promptlens_core::rules::find_structure;
 
@@ -380,6 +382,8 @@ fn context_checklist(
     let secrets = s.active_context_secrets();
     let has_project = s.project.is_some();
     let has_payload = !s.context.is_empty() && !s.context_busy;
+    let has_active_payload = !s.context_busy && s.active_context_count() > 0;
+    let has_omitted = !s.omitted_context.is_empty();
     div()
         .flex()
         .flex_col()
@@ -505,6 +509,32 @@ fn context_checklist(
                                     }),
                             )
                         })
+                        .when(has_active_payload, |d| {
+                            d.child(
+                                div()
+                                    .id("workbench-copy-context-btn")
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.primary())
+                                    .bg(p.primary())
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.9))
+                                    .focusable_primary_ring(
+                                        this.focus.get("workbench-copy-context-btn", cx),
+                                        p,
+                                    )
+                                    .child(
+                                        ui.micro(ui.l.t("ui.copy_context"))
+                                            .text_color(p.on_primary())
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .on_activate(cx, |this, _window, cx| {
+                                        this.copy_packed_context(cx);
+                                    }),
+                            )
+                        })
                         .when(secrets > 0, |d| {
                             let label = format!(
                                 "⚠ {} ({})",
@@ -580,12 +610,17 @@ fn context_checklist(
                     .border_b_1()
                     .border_color(p.border())
                     .child(packed_context_preview_panel(
+                        this,
                         ui,
                         s,
                         "workbench-payload-preview",
                         200.0,
+                        cx,
                     )),
             )
+        })
+        .when(has_omitted, |d| {
+            d.child(omitted_context_strip(this, ui, s, cx))
         })
         .child(
             div()

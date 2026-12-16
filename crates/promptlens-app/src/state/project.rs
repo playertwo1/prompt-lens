@@ -6,6 +6,7 @@ impl AppState {
         self.live_vars = Variables::default();
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project;
+        self.omitted_context.clear();
         self.excluded.clear();
         self.project_files.clear();
         self.ignore_files = IgnoreFilesInfo::default();
@@ -113,6 +114,9 @@ impl AppState {
 
     pub fn set_level(&mut self, level: Level, prompt: String, cx: &mut Context<Self>) {
         self.level = level;
+        if level == Level::Off {
+            self.omitted_context.clear();
+        }
         self.settings.context_level = level.as_str().to_string();
         self.save_settings(cx);
         self.refresh_context(prompt, cx);

@@ -568,6 +568,9 @@ impl PromptLens {
             if s.context.is_empty() {
                 this.preview_context_payload = false;
             }
+            if s.omitted_context.is_empty() {
+                this.show_omitted_context = false;
+            }
             cx.notify();
         }));
         subs.push(cx.subscribe_in(
@@ -828,6 +831,7 @@ impl PromptLens {
             context_strip_expanded: false,
             preview_context_id: None,
             preview_context_payload: false,
+            show_omitted_context: false,
             inspect_pre_send_secrets: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),

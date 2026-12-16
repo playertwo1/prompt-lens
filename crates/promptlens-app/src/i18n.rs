@@ -569,6 +569,40 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.inspect", "Inspecionar", "Inspect"),
     ("ui.view_payload", "Ver payload", "View payload"),
     ("ui.hide_payload", "Ocultar payload", "Hide payload"),
+    ("ui.copy_context", "Copiar contexto", "Copy context"),
+    ("ui.copy_full_xml", "Copiar XML completo", "Copy full XML"),
+    (
+        "ui.payload_bar_meta",
+        "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
+        "XML · {lines} lines · ~{tokens} tokens (copy includes full payload)",
+    ),
+    (
+        "ui.context_copied_toast",
+        "Contexto copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
+        "Context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
+    ),
+    (
+        "ui.omitted_by_budget",
+        "Omitidos pelo orçamento ({count})",
+        "Omitted by budget ({count})",
+    ),
+    ("ui.omitted_chip", "Omitidos ({count})", "Omitted ({count})"),
+    (
+        "ui.omitted_chars_total",
+        "{chars} chars omitidos",
+        "{chars} chars omitted",
+    ),
+    ("ui.omitted_chars", "{chars} chars", "{chars} chars"),
+    (
+        "ui.omission_budget_exhausted",
+        "orçamento cheio",
+        "budget exhausted",
+    ),
+    (
+        "ui.omission_insufficient_room",
+        "espaço insuficiente",
+        "insufficient room",
+    ),
     (
         "ui.preview_context",
         "Pré-visualizar conteúdo redigido",
@@ -2912,4 +2946,56 @@ fn ctx_budget_badges_format_without_unreplaced_placeholders() {
         assert_eq!(compact, "~2.40k / 7.00k tokens");
         assert!(!compact.contains('{') && !compact.contains('}'));
     }
+}
+
+#[test]
+fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() {
+    use promptlens_core::context::OmissionReason;
+
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.copy_context",
+            "ui.copy_full_xml",
+            "ui.omission_budget_exhausted",
+            "ui.omission_insufficient_room",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key}");
+            assert!(!val.is_empty());
+        }
+
+        let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
+        assert!(toast.contains('4') && toast.contains("3.0k") && toast.contains('2'));
+        assert!(!toast.contains('{') && !toast.contains('}'));
+
+        let bar_meta = l.f(
+            "ui.payload_bar_meta",
+            &[("lines", "342"), ("tokens", "3.0k")],
+        );
+        assert!(bar_meta.contains("342") && bar_meta.contains("3.0k"));
+        assert!(!bar_meta.contains('{') && !bar_meta.contains('}'));
+
+        let omitted_header = l.f("ui.omitted_by_budget", &[("count", "3")]);
+        assert!(omitted_header.contains('3'));
+        assert!(!omitted_header.contains('{') && !omitted_header.contains('}'));
+
+        let omitted_chip = l.f("ui.omitted_chip", &[("count", "3")]);
+        assert!(omitted_chip.contains('3'));
+        assert!(!omitted_chip.contains('{') && !omitted_chip.contains('}'));
+
+        let omitted_total = l.f("ui.omitted_chars_total", &[("chars", "10.1k")]);
+        assert!(omitted_total.contains("10.1k"));
+        assert!(!omitted_total.contains('{') && !omitted_total.contains('}'));
+
+        assert_ne!(
+            crate::views::shared::omission_reason_label(l, OmissionReason::BudgetExhausted),
+            crate::views::shared::omission_reason_label(
+                l,
+                OmissionReason::InsufficientRemainingRoom
+            )
+        );
+    }
+    assert_eq!(crate::views::shared::format_compact_count(850), "850");
+    assert_eq!(crate::views::shared::format_compact_count(4_200), "4.2k");
 }

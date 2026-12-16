@@ -100,6 +100,7 @@ pub struct PromptLens {
     pub context_strip_expanded: bool,
     pub preview_context_id: Option<String>,
     pub preview_context_payload: bool,
+    pub show_omitted_context: bool,
     pub inspect_pre_send_secrets: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
