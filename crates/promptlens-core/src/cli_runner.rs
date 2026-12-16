@@ -87,9 +87,117 @@ pub fn is_safe_token(s: &str) -> bool {
         })
 }
 
-/// `cliArgs`: argumentos do modo one-shot. `model` e argumentos custom fora do `SAFE_TOKEN` são
-/// descartados. `out_file` e `images` só valem para o Codex. `effort` (`low|medium|high`) vale para
-/// Claude Code (`--effort`), Codex (`-c model_reasoning_effort=`) e Agy CLI (`--effort`).
+/// Erros de sintaxe ou segurança ao analisar `custom_args` de uma CLI personalizada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomArgsError {
+    /// Aspas simples ou duplas abertas sem fechamento.
+    UnclosedQuote,
+    /// Byte NUL (`\0`) ou quebra de linha (`\r`, `\n`) não permitidos em argumentos.
+    ControlChar,
+    /// Argumento com metacaractere recusado por `cmd_quote` ao executar shim `.cmd`/`.bat`.
+    UnsafeCmdShimArg(String),
+}
+
+impl CustomArgsError {
+    /// Chave i18n para exibir o erro inline no modal de provedor.
+    pub fn i18n_key(&self) -> &'static str {
+        match self {
+            CustomArgsError::UnclosedQuote => "ui.custom_args_unclosed_quote",
+            CustomArgsError::ControlChar => "ui.custom_args_control_char",
+            CustomArgsError::UnsafeCmdShimArg(_) => "ui.custom_args_unsafe_cmd_shim",
+        }
+    }
+
+    /// Converte o erro de análise para [`LlmError`] usado em tempo de execução.
+    pub fn to_llm_error(&self) -> LlmError {
+        match self {
+            CustomArgsError::UnclosedQuote => {
+                LlmError::new(ErrorCode::InvalidParams, "error.cli_unclosed_quote")
+            }
+            CustomArgsError::ControlChar => {
+                LlmError::new(ErrorCode::InvalidParams, "error.cli_unsafe_arg")
+            }
+            CustomArgsError::UnsafeCmdShimArg(arg) => {
+                LlmError::new(ErrorCode::InvalidParams, "error.cli_unsafe_arg")
+                    .with_detail(arg.chars().take(60).collect::<String>())
+            }
+        }
+    }
+}
+
+/// Analisador determinístico de argumentos extras para `custom-cli`.
+///
+/// Suporta aspas simples (`'...'`), aspas duplas (`"..."`), espaços dentro de aspas e barras
+/// invertidas literais do Windows (`\`). Recusa aspas não fechadas, bytes NUL e quebras de linha.
+pub fn parse_custom_args(input: &str) -> Result<Vec<String>, CustomArgsError> {
+    if input.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
+        return Err(CustomArgsError::ControlChar);
+    }
+
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+
+    for ch in input.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    in_token = true;
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                c => {
+                    current.push(c);
+                    in_token = true;
+                }
+            },
+        }
+    }
+
+    if quote.is_some() {
+        return Err(CustomArgsError::UnclosedQuote);
+    }
+    if in_token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// Analisa `custom_args` e aplica as checagens de [`cmd_quote`] quando `command` aponta para um
+/// shim `.cmd` ou `.bat`.
+pub fn parse_custom_args_for_command(
+    command: &str,
+    input: &str,
+) -> Result<Vec<String>, CustomArgsError> {
+    let args = parse_custom_args(input)?;
+    let cmd_trimmed = command.trim().trim_matches('"');
+    if is_cmd_shim(Path::new(cmd_trimmed)) {
+        for arg in &args {
+            if cmd_quote(arg).is_err() {
+                return Err(CustomArgsError::UnsafeCmdShimArg(arg.clone()));
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// `cliArgs`: argumentos do modo one-shot. `model` fora do `SAFE_TOKEN` é descartado para CLIs de
+/// assinatura; `custom-cli` usa [`parse_custom_args`] com erro explícito. `out_file` e `images` só
+/// valem para o Codex. `effort` (`low|medium|high`) vale para Claude Code (`--effort`), Codex
+/// (`-c model_reasoning_effort=`) e Agy CLI (`--effort`).
 pub fn cli_args(
     kind: CliKind,
     model: &str,
@@ -97,7 +205,7 @@ pub fn cli_args(
     out_file: Option<&str>,
     images: &[String],
     custom_args: &str,
-) -> Vec<String> {
+) -> Result<Vec<String>, LlmError> {
     let s = |v: &str| v.to_string();
     let model_ok = is_safe_token(model);
     let effort = effort.filter(|e| matches!(*e, "low" | "medium" | "high"));
@@ -124,7 +232,7 @@ pub fn cli_args(
             if let Some(e) = effort {
                 a.extend([s("--effort"), s(e)]);
             }
-            a
+            Ok(a)
         }
         CliKind::Codex => {
             let mut a: Vec<String> = [
@@ -153,7 +261,7 @@ pub fn cli_args(
                 a.extend([s("-i"), s(img)]);
             }
             a.push(s("-"));
-            a
+            Ok(a)
         }
         CliKind::AgyCli => {
             let mut a: Vec<String> = ["-p", "--output-format", "text", "--disable-slash-commands"]
@@ -166,13 +274,9 @@ pub fn cli_args(
             if let Some(e) = effort {
                 a.extend([s("--effort"), s(e)]);
             }
-            a
+            Ok(a)
         }
-        CliKind::CustomCli => custom_args
-            .split_whitespace()
-            .filter(|t| is_safe_token(t))
-            .map(s)
-            .collect(),
+        CliKind::CustomCli => parse_custom_args(custom_args).map_err(|e| e.to_llm_error()),
     }
 }
 
@@ -546,7 +650,7 @@ pub fn cmd_quote(arg: &str) -> Result<String, LlmError> {
     Ok(format!("\"{arg}\""))
 }
 
-fn is_cmd_shim(path: &Path) -> bool {
+pub fn is_cmd_shim(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
@@ -933,7 +1037,7 @@ pub async fn run_cli_streaming(
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
     let out_file = (cfg.kind == CliKind::Codex).then(|| scratch.path().join("last-message.txt"));
-    let args = cli_args(
+    let args = match cli_args(
         cfg.kind,
         &cfg.model,
         cfg.effort.as_deref(),
@@ -943,7 +1047,21 @@ pub async fn run_cli_streaming(
             .as_deref(),
         &cfg.image_paths,
         &cfg.custom_args,
-    );
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            scratch.cleanup().await;
+            return Err(e);
+        }
+    };
+    if cfg.kind == CliKind::CustomCli && is_cmd_shim(&cfg.executable) {
+        for arg in &args {
+            if let Err(e) = cmd_quote(arg) {
+                scratch.cleanup().await;
+                return Err(e);
+            }
+        }
+    }
     let mut command = match build_command(&cfg.executable, &args, scratch.path(), &path_env) {
         Ok(c) => c,
         Err(e) => {
@@ -1082,7 +1200,7 @@ mod tests {
     #[test]
     fn cli_args_fixture_cases() {
         assert_eq!(
-            cli_args(CliKind::ClaudeCode, "haiku", None, None, &[], ""),
+            cli_args(CliKind::ClaudeCode, "haiku", None, None, &[], "").unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -1098,7 +1216,8 @@ mod tests {
                 "haiku"
             ])
         );
-        let unsafe_model = cli_args(CliKind::ClaudeCode, "x; rm -rf /", None, None, &[], "");
+        let unsafe_model =
+            cli_args(CliKind::ClaudeCode, "x; rm -rf /", None, None, &[], "").unwrap();
         assert!(!unsafe_model.contains(&"--model".to_string()));
         assert_eq!(
             cli_args(
@@ -1108,7 +1227,8 @@ mod tests {
                 Some("/tmp/last-message.txt"),
                 &v(&["/tmp/a.png"]),
                 ""
-            ),
+            )
+            .unwrap(),
             v(&[
                 "exec",
                 "--skip-git-repo-check",
@@ -1128,11 +1248,11 @@ mod tests {
             ])
         );
         assert_eq!(
-            cli_args(CliKind::AgyCli, "", None, None, &[], ""),
+            cli_args(CliKind::AgyCli, "", None, None, &[], "").unwrap(),
             v(&["-p", "--output-format", "text", "--disable-slash-commands"])
         );
         assert_eq!(
-            cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], ""),
+            cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "").unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -1144,24 +1264,108 @@ mod tests {
         );
         assert!(
             !cli_args(CliKind::AgyCli, "x; rm -rf /", None, None, &[], "")
+                .unwrap()
                 .contains(&"--model".to_string())
         );
         assert_eq!(
             cli_args(
                 CliKind::CustomCli,
-                "",
+                "ignored-model",
                 None,
                 None,
                 &[],
-                "run --quiet $(evil) \"x\""
-            ),
-            v(&["run", "--quiet"])
+                r#"--config "C:\Program Files\App\cfg.json" --flag"#
+            )
+            .unwrap(),
+            v(&["--config", r"C:\Program Files\App\cfg.json", "--flag"])
+        );
+    }
+
+    #[test]
+    fn parse_custom_args_supports_quotes_spaces_and_windows_backslashes() {
+        assert_eq!(parse_custom_args("").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_custom_args("   \t  ").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_custom_args(r#"--config "C:\Program Files\App\cfg.json" --flag"#).unwrap(),
+            v(&["--config", r"C:\Program Files\App\cfg.json", "--flag"])
+        );
+        assert_eq!(
+            parse_custom_args(r#"--dir "C:\Program Files\App\" --out 'C:\Users\My Dir\out.txt'"#)
+                .unwrap(),
+            v(&[
+                "--dir",
+                r"C:\Program Files\App\",
+                "--out",
+                r"C:\Users\My Dir\out.txt",
+            ])
+        );
+        assert_eq!(
+            parse_custom_args(r#"--prompt="hello world" '--msg="quoted"' --empty "" ''"#).unwrap(),
+            v(&[
+                "--prompt=hello world",
+                r#"--msg="quoted""#,
+                "--empty",
+                "",
+                "",
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_custom_args_rejects_unclosed_quotes_control_chars_and_unsafe_cmd_shims() {
+        assert_eq!(
+            parse_custom_args(r#"--config "C:\Program Files\App\cfg.json"#),
+            Err(CustomArgsError::UnclosedQuote)
+        );
+        assert_eq!(
+            parse_custom_args("--flag 'unterminated"),
+            Err(CustomArgsError::UnclosedQuote)
+        );
+        assert_eq!(
+            parse_custom_args("--flag\0value"),
+            Err(CustomArgsError::ControlChar)
+        );
+        assert_eq!(
+            parse_custom_args("--flag\nvalue"),
+            Err(CustomArgsError::ControlChar)
+        );
+        assert_eq!(
+            parse_custom_args("--flag\rvalue"),
+            Err(CustomArgsError::ControlChar)
+        );
+
+        let err =
+            cli_args(CliKind::CustomCli, "", None, None, &[], "--flag \"unclosed").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert_eq!(err.message, "error.cli_unclosed_quote");
+
+        // `.cmd` and `.bat` shims enforce `cmd_quote` safety checks.
+        assert_eq!(
+            parse_custom_args_for_command(
+                r"C:\Tools\my-cli.cmd",
+                r#"--config "C:\Program Files\App\cfg.json" --quiet"#
+            )
+            .unwrap(),
+            v(&["--config", r"C:\Program Files\App\cfg.json", "--quiet"])
+        );
+        assert_eq!(
+            parse_custom_args_for_command(r"C:\Tools\my-cli.bat", "--flag a&b"),
+            Err(CustomArgsError::UnsafeCmdShimArg("a&b".to_string()))
+        );
+        assert_eq!(
+            parse_custom_args_for_command(r"C:\Tools\my-cli.CMD", "'say \"hi\"'"),
+            Err(CustomArgsError::UnsafeCmdShimArg("say \"hi\"".to_string()))
+        );
+        // Native executables do not go through `cmd.exe`, so literal metacharacters are allowed.
+        assert_eq!(
+            parse_custom_args_for_command(r"C:\Tools\my-cli.exe", "'a&b' '%PATH%'").unwrap(),
+            v(&["a&b", "%PATH%"])
         );
     }
 
     #[test]
     fn effort_maps_to_each_cli_flag() {
-        let cc = cli_args(CliKind::ClaudeCode, "sonnet", Some("high"), None, &[], "");
+        let cc = cli_args(CliKind::ClaudeCode, "sonnet", Some("high"), None, &[], "").unwrap();
         assert_eq!(
             &cc[cc.len() - 4..],
             ["--model", "sonnet", "--effort", "high"]
@@ -1169,10 +1373,12 @@ mod tests {
         // Auto (None) e valores fora da lista não emitem a flag.
         assert!(
             !cli_args(CliKind::ClaudeCode, "sonnet", None, None, &[], "")
+                .unwrap()
                 .contains(&"--effort".to_string())
         );
         assert!(
             !cli_args(CliKind::ClaudeCode, "sonnet", Some("max; x"), None, &[], "")
+                .unwrap()
                 .contains(&"--effort".to_string())
         );
 
@@ -1183,7 +1389,8 @@ mod tests {
             Some("/tmp/o.txt"),
             &[],
             "",
-        );
+        )
+        .unwrap();
         assert_eq!(
             cx,
             v(&[
@@ -1206,6 +1413,7 @@ mod tests {
         );
         assert!(
             !cli_args(CliKind::Codex, "", None, None, &[], "")
+                .unwrap()
                 .iter()
                 .any(|a| a == "-c")
         );
@@ -1219,7 +1427,8 @@ mod tests {
                 None,
                 &[],
                 ""
-            ),
+            )
+            .unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -1232,7 +1441,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            cli_args(CliKind::AgyCli, "", Some("high"), None, &[], ""),
+            cli_args(CliKind::AgyCli, "", Some("high"), None, &[], "").unwrap(),
             v(&[
                 "-p",
                 "--output-format",
@@ -1244,6 +1453,7 @@ mod tests {
         );
         assert!(
             !cli_args(CliKind::AgyCli, "gemini-4-neon", None, None, &[], "")
+                .unwrap()
                 .contains(&"--effort".to_string())
         );
         assert!(
@@ -1255,17 +1465,18 @@ mod tests {
                 &[],
                 ""
             )
+            .unwrap()
             .contains(&"--effort".to_string())
         );
         assert_eq!(
-            cli_args(CliKind::CustomCli, "", Some("high"), None, &[], "run"),
+            cli_args(CliKind::CustomCli, "", Some("high"), None, &[], "run").unwrap(),
             v(&["run"])
         );
     }
 
     #[test]
     fn claude_code_args_match_the_spec_command_line() {
-        let a = cli_args(CliKind::ClaudeCode, "", None, None, &[], "");
+        let a = cli_args(CliKind::ClaudeCode, "", None, None, &[], "").unwrap();
         assert_eq!(a.len(), 10);
         assert_eq!(a[4], "");
         assert_eq!(a[7], "");
@@ -1732,15 +1943,38 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn custom_cli_uses_safe_custom_args() {
+        async fn custom_cli_passes_quoted_args_and_rejects_unsafe_cmd_shim_args() {
             let dir = tempfile::tempdir().unwrap();
-            let exe = script(dir.path(), "mytool", "more > nul\r\necho args=%~1 %~2 %~3");
-            let mut c = cfg(CliKind::CustomCli, exe);
-            c.custom_args = "run --quiet $(evil)".into();
+            let exe = script(
+                dir.path(),
+                "mytool",
+                "more > nul\r\necho args=[%~1][%~2][%~3]",
+            );
+            let mut c = cfg(CliKind::CustomCli, exe.clone());
+            c.custom_args = r#"--config "C:\Program Files\App\cfg.json" --quiet"#.into();
             let out = run_cli(&c, "S", "U", &CancellationToken::new())
                 .await
                 .unwrap();
-            assert_eq!(out, "args=run --quiet");
+            assert_eq!(
+                out,
+                r"args=[--config][C:\Program Files\App\cfg.json][--quiet]"
+            );
+
+            let mut bad_quote = cfg(CliKind::CustomCli, exe.clone());
+            bad_quote.custom_args = r#"--config "unclosed"#.into();
+            let err = run_cli(&bad_quote, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unclosed_quote");
+
+            let mut unsafe_cmd = cfg(CliKind::CustomCli, exe);
+            unsafe_cmd.custom_args = "--flag a&b".into();
+            let err = run_cli(&unsafe_cmd, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unsafe_arg");
         }
 
         #[tokio::test]
@@ -2050,6 +2284,38 @@ mod tests {
             }
             assert_eq!(deltas, "streaming progress...");
             assert_eq!(final_text, "Reconciled final prompt");
+        }
+
+        #[tokio::test]
+        async fn custom_cli_passes_quoted_windows_path_args_verbatim_and_rejects_errors() {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = script(
+                dir.path(),
+                "custom-echo",
+                "cat >/dev/null\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\"\n",
+            );
+            let mut c = cfg(CliKind::CustomCli, exe.clone());
+            c.custom_args = r#"--config "C:\Program Files\App\cfg.json" --flag"#.into();
+            let out = run_cli(&c, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(out, r"--config|C:\Program Files\App\cfg.json|--flag");
+
+            let mut bad_quote = cfg(CliKind::CustomCli, exe);
+            bad_quote.custom_args = r#"--config "C:\Program Files\App\cfg.json"#.into();
+            let err = run_cli(&bad_quote, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unclosed_quote");
+
+            let mut unsafe_shim = cfg(CliKind::CustomCli, dir.path().join("runner.cmd"));
+            unsafe_shim.custom_args = "--flag a&b".into();
+            let err = run_cli(&unsafe_shim, "S", "U", &CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams);
+            assert_eq!(err.message, "error.cli_unsafe_arg");
         }
 
         #[tokio::test]

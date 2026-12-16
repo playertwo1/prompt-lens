@@ -1,0 +1,692 @@
+//! View raiz do PromptLens: uma janela, um `AppState`, dois layouts (flutuante e completo).
+//!
+//! Alternar o modo só redimensiona a janela e troca a função de desenho: o composer, os anexos,
+//! o contexto marcado, o desfazer e o resultado vivem em `AppState`/`Inputs` e não são recriados.
+
+mod appearance;
+mod composer;
+mod confirm_lock;
+mod focus_mode;
+mod mini_mode;
+mod platform;
+mod popover_keys;
+mod types;
+mod window;
+
+pub use platform::*;
+#[cfg(test)]
+use popover_keys::sync_result_list_state;
+use popover_keys::{reconcile_stream_follow, should_notify_followup_change};
+pub use types::*;
+pub use window::*;
+
+use crate::i18n::{L, Lang, trx, tx};
+use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
+use crate::prefs::MiniCorner;
+use crate::state::{
+    AppState, CompareBase, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, RulesTab,
+    StateEvent, Tab, UndoEntry,
+};
+use crate::theme::{
+    self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
+    WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
+};
+use crate::views::improve::comparison::{self, DiffResult};
+use crate::widgets::Ui;
+use crate::windows::{floating, mini, workbench};
+use gpui::{
+    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths,
+    FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent, ListAlignment, ListState,
+    ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size,
+    Styled, Subscription, Task, Window, actions, div, point, prelude::*, px, size,
+};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
+use promptlens_core::cli_runner::CliKind;
+use promptlens_core::context::Level;
+use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers};
+use promptlens_core::storage::{
+    Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
+    load_session_draft, save_session_draft,
+};
+use promptlens_platform::geometry::point_in_rect;
+use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
+use promptlens_platform::traits::{
+    HotkeyError, HotkeyParseError, HotkeySpec, Notifier as _, PasteError, PasteMode,
+    TerminalLauncher as _,
+};
+use promptlens_platform::windows::{
+    ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsNotifier, WindowsPasteBack,
+    WindowsTerminalLauncher, activate_editor, active_monitor, capture_clipboard_snapshot,
+    center_window, clipboard_sequence_number, copy_to_clipboard, cursor_pos,
+    logical_to_physical_size, paste_keys_released, position_window_corner,
+    restore_clipboard_snapshot_if_unchanged, set_window_min_size, should_restore_clipboard,
+    trim_working_set, window_rect,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const STREAM_LIST_OVERDRAW: f32 = 240.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamListSync {
+    enhance_gen: u64,
+    block_count: usize,
+    text_len: usize,
+}
+
+type MarkdownCache = RefCell<IncrementalMarkdown>;
+type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
+
+pub struct PromptLens {
+    pub st: Entity<AppState>,
+    pub inp: Inputs,
+    pub previous: WindowsPasteBack,
+    pub pop: Option<Pop>,
+    pub pop_anchor: Option<Point<Pixels>>,
+    pub style_query: String,
+    pub quick_pop_scope: QuickScopeFilter,
+    pub quick_form: Option<crate::views::quick::PendingForm>,
+    pub inline_triggers: InlineTriggerState,
+    pub comparing: bool,
+    pub ab_show_diff: bool,
+    pub history_diff: bool,
+    pub filters_open: bool,
+    pub context_strip_expanded: bool,
+    pub preview_context_id: Option<String>,
+    pub preview_context_payload: bool,
+    pub inspect_pre_send_secrets: bool,
+    pub pop_sel: usize,
+    pub overlay_focus: FocusHandle,
+    pub root_focus: FocusHandle,
+    pub focus: FocusRegistry,
+    pub editing_draft: bool,
+    pub inspect: bool,
+    pub inspect_dropped: bool,
+    pub rule_edit: Option<RuleEdit>,
+    pub struct_edit: Option<StructEdit>,
+    pub show_prompt_preview: bool,
+    pub quick_edit: Option<QuickEdit>,
+    pub folder_edit: Option<FolderEdit>,
+    pub rules_scroll: ScrollHandle,
+    pub quick_scroll: ScrollHandle,
+    pub settings_scroll: ScrollHandle,
+    /// Chave i18n do erro inline do campo de timeout nas Configurações (`None` = válido).
+    pub timeout_error: Option<&'static str>,
+    pub improve_scroll: ScrollHandle,
+    improve_scroll_tracker: crate::views::improve::StackedScrollTracker,
+    /// Resultado da última tentativa de trocar o atalho global (`None` = mostra o que está ativo).
+    pub hotkey_status: Option<HotkeyStatus>,
+    /// Enquanto existe, o gravador de atalho consome as teclas (ver `views::settings`).
+    pub hotkey_rec: Option<Subscription>,
+    /// Ação de alto impacto "armada" pelo 1º clique (trava de 2 cliques, D13).
+    pub armed: Option<String>,
+    /// Modo Mini: último `is_window_hovered` visto no desenho (detecta entrada e saída do cursor).
+    mini_hovered: bool,
+    /// Modo Mini: timer único (one-shot) agendado quando o cursor sai da janela; zero polling em repouso.
+    mini_collapse_task: Option<Task<()>>,
+    /// Última digitação no composer (o auto-ocultar espera ~1,5 s de silêncio).
+    last_typed: Option<Instant>,
+    /// Última altura aplicada ao Modo Flutuante (evita redimensionamentos repetidos).
+    last_floating_height: f32,
+    /// Evita colagens concorrentes enquanto leitura/escrita de clipboard roda em background.
+    paste_in_flight: bool,
+    /// Marca quando o prompt atual já foi entregue (copiado/disparado), evitando regravar o rascunho ao fechar.
+    draft_delivered: bool,
+    /// Cache do markdown já analisado do resultado atual (independe de tema).
+    markdown_cache: MarkdownCache,
+    /// Lista virtualizada dos blocos de markdown durante o streaming ativo.
+    pub stream_list: ListState,
+    /// Último estado sincronizado em `stream_list` para splices incrementais ou reset.
+    stream_list_sync: Cell<Option<StreamListSync>>,
+    /// Lista virtualizada dos blocos de markdown do resultado concluído.
+    pub result_list: ListState,
+    /// Última contagem de blocos sincronizada em `result_list`.
+    result_list_sync: Cell<Option<usize>>,
+    /// Último estado não vazio do campo de refinamento para evitar redesenhos redundantes.
+    followup_has_text: bool,
+    /// Cache do diff LCS do painel de comparação.
+    diff_cache: DiffCache,
+    /// Handle persistente do `result-scroll` para medir overflow real do preview.
+    pub result_scroll: ScrollHandle,
+    /// Último texto de resultado renderizado (reseta rolagem quando muda).
+    last_result_text: Option<String>,
+    /// Último contexto de layout do `result-scroll` para atualizar o indicador após o prepaint.
+    result_scroll_layout_key: Option<(Mode, bool, i32, i32)>,
+    /// Handle persistente do streaming (`#stream-scroll` / `#mini-status`).
+    pub stream_scroll: ScrollHandle,
+    /// Segue automaticamente novos tokens enquanto o usuário não rolar para cima.
+    pub stream_auto_follow: bool,
+    /// Geração do último streaming acompanhado (reseta rolagem ao iniciar novo pedido).
+    last_stream_gen: u64,
+    /// Tamanho do último texto de streaming renderizado (detecta novos deltas e `Reset`).
+    last_stream_len: usize,
+    /// Último `offset().y` observado no `stream_scroll` para distinguir rolagem do usuário.
+    last_stream_scroll_y: f32,
+    pub fonts: Fonts,
+    _subs: Vec<Subscription>,
+}
+
+fn input(
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+    placeholder: &str,
+) -> Entity<InputState> {
+    let placeholder: SharedString = placeholder.to_string().into();
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+fn textarea(
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+    placeholder: &str,
+    rows: (usize, usize),
+) -> Entity<TextareaState> {
+    let placeholder: SharedString = placeholder.to_string().into();
+    cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(rows.0, rows.1)
+            .placeholder(placeholder)
+    })
+}
+
+impl PromptLens {
+    pub fn cached_markdown(&self, text: &str) -> Rc<ParsedMarkdown> {
+        self.markdown_cache.borrow_mut().update(text)
+    }
+
+    /// Sincroniza `stream_list` com os blocos atuais do streaming (`block_count` + barra do cursor).
+    ///
+    /// Faz `splice` incremental quando o streaming cresce dentro da mesma geração e `reset` quando
+    /// `enhance_gen` muda, o texto é reiniciado (`StreamEvent::Reset`) ou o número de blocos diminui.
+    pub fn sync_stream_list(&self, enhance_gen: u64, block_count: usize, text_len: usize) {
+        let expected_items = block_count + 1;
+        let next = StreamListSync {
+            enhance_gen,
+            block_count,
+            text_len,
+        };
+        let current_items = self.stream_list.item_count();
+        if let Some(prev) = self.stream_list_sync.get() {
+            if prev == next && current_items == expected_items {
+                return;
+            }
+            if prev.enhance_gen == enhance_gen
+                && block_count >= prev.block_count
+                && text_len >= prev.text_len
+                && current_items == prev.block_count + 1
+            {
+                let old_start = prev.block_count.saturating_sub(1);
+                self.stream_list
+                    .splice(old_start..current_items, expected_items - old_start);
+                self.stream_list_sync.set(Some(next));
+                return;
+            }
+        }
+        self.stream_list.reset(expected_items);
+        self.stream_list_sync.set(Some(next));
+    }
+
+    /// Indica se o contêiner de streaming tem conteúdo abaixo da dobra visível.
+    pub fn stream_has_scroll_more(&self) -> bool {
+        let max_y = f32::from(self.stream_scroll.max_offset().y);
+        let offset_y = f32::from(self.stream_scroll.offset().y);
+        markdown::has_vertical_scroll_more(max_y, offset_y)
+    }
+
+    /// Volta ao final do streaming e retoma o acompanhamento automático de novos tokens.
+    pub fn jump_stream_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.stream_auto_follow = true;
+        let max_y = f32::from(self.stream_scroll.max_offset().y);
+        if max_y > 0.0 {
+            self.stream_scroll.set_offset(point(px(0.), px(-max_y)));
+            self.last_stream_scroll_y = -max_y;
+        } else {
+            self.last_stream_scroll_y = f32::from(self.stream_scroll.offset().y);
+        }
+        cx.notify();
+    }
+
+    pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
+        if let Some((cached_base, cached_text, diff)) = self.diff_cache.borrow().as_ref()
+            && cached_base == base
+            && cached_text == text
+        {
+            return diff.clone();
+        }
+        let diff = Rc::new(comparison::changes(base, text));
+        *self.diff_cache.borrow_mut() = Some((base.to_string(), text.to_string(), diff.clone()));
+        diff
+    }
+
+    /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.
+    pub fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let l = self.st.read(cx).l();
+        self.inp.composer.update(cx, |i, cx| {
+            i.set_placeholder(l.t("improve.placeholder"), window, cx)
+        });
+        self.inp.followup.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.refine_placeholder"), window, cx)
+        });
+        self.inp.project_filter.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.projects_search"), window, cx)
+        });
+        self.inp.pin_file_query.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.pin_file_placeholder"), window, cx)
+        });
+        self.inp.exclude_glob.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.exclude_glob_placeholder"), window, cx)
+        });
+        self.inp.quick_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
+        });
+        self.inp.quick_library_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
+        });
+        self.inp.history_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.search_history"), window, cx)
+        });
+        self.inp.rule_body.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.placeholder"), window, cx)
+        });
+        self.inp.struct_label.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.struct_name"), window, cx)
+        });
+        self.inp.quick_title.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
+        });
+        self.inp.quick_trigger.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_trigger_placeholder"), window, cx)
+        });
+        self.inp.quick_folder.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.prov_label.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)
+        });
+        self.inp.prov_model_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.model_search_placeholder"), window, cx)
+        });
+        self.inp.sync_path.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Tema
+}
+
+impl Focusable for PromptLens {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.root_focus.clone()
+    }
+}
+
+impl Render for PromptLens {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus.begin_frame();
+        let ui = self.ui(window, cx);
+        let (
+            mode,
+            tab,
+            enhance_gen,
+            stacked_kind,
+            notice,
+            target_floating_h,
+            result_changed,
+            stream_info,
+        ) = {
+            let s = self.st.read(cx);
+            let current_result = s.result.as_ref().map(|r| r.text.as_str());
+            let changed = if current_result != self.last_result_text.as_deref() {
+                self.last_result_text = current_result.map(str::to_string);
+                self.result_scroll.set_offset(point(px(0.), px(0.)));
+                self.result_list.reset(0);
+                self.result_list_sync.set(None);
+                true
+            } else {
+                false
+            };
+            let stream_info = (s.phase == Phase::Calling)
+                .then(|| s.stream.as_ref().map(|st| (s.enhance_gen, st.text.len())))
+                .flatten();
+            let stacked_kind = crate::views::improve::StackedPhaseKind::from_state(
+                &s.phase,
+                s.has_visible_result(),
+            );
+            (
+                s.mode,
+                s.tab,
+                s.enhance_gen,
+                stacked_kind,
+                s.notice.clone(),
+                (s.mode == Mode::Floating).then(|| {
+                    let base = floating_height(s, self.composer_lines(cx));
+                    if self.has_active_inline_triggers(cx) {
+                        (base + 140.0).min(FLOATING_MAX_HEIGHT)
+                    } else {
+                        base
+                    }
+                }),
+                changed,
+                stream_info,
+            )
+        };
+        let mut schedule_next_frame = false;
+        let is_stacked_improve = mode == Mode::Workbench
+            && tab == Tab::Improve
+            && f32::from(window.viewport_size().width) < crate::views::improve::STACKED_BREAKPOINT;
+        let improve_offset_y = f32::from(self.improve_scroll.offset().y);
+        let improve_max_y = f32::from(self.improve_scroll.max_offset().y);
+        let (improve_target_y, improve_next_frame) = self.improve_scroll_tracker.reconcile(
+            is_stacked_improve,
+            enhance_gen,
+            stacked_kind,
+            result_changed,
+            improve_offset_y,
+            improve_max_y,
+        );
+        if let Some(y) = improve_target_y {
+            self.improve_scroll.set_offset(point(px(0.), px(y)));
+        }
+        if improve_next_frame {
+            schedule_next_frame = true;
+        }
+        if let Some((stream_gen, stream_len)) = stream_info {
+            if stream_gen != self.last_stream_gen || stream_len < self.last_stream_len {
+                self.last_stream_gen = stream_gen;
+                self.last_stream_len = stream_len;
+                self.stream_auto_follow = true;
+                self.stream_scroll.set_offset(point(px(0.), px(0.)));
+                self.last_stream_scroll_y = 0.0;
+                if stream_len > 0 {
+                    schedule_next_frame = true;
+                }
+            } else {
+                let text_grew = stream_len > self.last_stream_len;
+                self.last_stream_len = stream_len;
+                let max_y = f32::from(self.stream_scroll.max_offset().y);
+                let offset_y = f32::from(self.stream_scroll.offset().y);
+                let (next_follow, target_y) = reconcile_stream_follow(
+                    self.stream_auto_follow,
+                    max_y,
+                    offset_y,
+                    self.last_stream_scroll_y,
+                );
+                self.stream_auto_follow = next_follow;
+                if let Some(y) = target_y {
+                    self.stream_scroll.set_offset(point(px(0.), px(y)));
+                    self.last_stream_scroll_y = y;
+                } else {
+                    self.last_stream_scroll_y = offset_y;
+                }
+                if text_grew && self.stream_auto_follow {
+                    schedule_next_frame = true;
+                }
+            }
+        } else {
+            self.stream_auto_follow = true;
+            self.last_stream_len = 0;
+            self.last_stream_scroll_y = 0.0;
+        }
+        let bounds = window.bounds().size;
+        let layout_key = (
+            mode,
+            self.editing_draft,
+            f32::from(bounds.width).round() as i32,
+            f32::from(bounds.height).round() as i32,
+        );
+        if result_changed
+            || schedule_next_frame
+            || self.result_scroll_layout_key != Some(layout_key)
+        {
+            self.result_scroll_layout_key = Some(layout_key);
+            let view_id = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view_id));
+        }
+        if let Some(h) = target_floating_h
+            && (h - self.last_floating_height).abs() >= 1.0
+        {
+            self.last_floating_height = h;
+            window.resize(size(px(FLOATING_SIZE.0), px(h)));
+        }
+        // No Windows o GPUI não emite `MouseExited` ao sair da janela, então `on_hover(false)` não
+        // dispara; `WM_MOUSELEAVE` só atualiza `is_window_hovered` e redesenha.
+        if mode == Mode::Mini {
+            let hovered = window.is_window_hovered();
+            if hovered != self.mini_hovered {
+                self.on_mini_hover(hovered, window, cx);
+            }
+        }
+        let p = ui.p;
+        let body: AnyElement = match mode {
+            Mode::Floating => floating::render(self, &ui, window, cx),
+            Mode::Workbench => workbench::render(self, &ui, window, cx),
+            Mode::Mini => mini::render(self, &ui, window, cx),
+        };
+        let quick_form = crate::views::quick::form_overlay(self, &ui, window.viewport_size(), cx);
+        self.focus.prune();
+        div()
+            .id("promptlens-root")
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(p.surface())
+            .text_color(p.text())
+            .font_family(self.fonts.ui.clone())
+            .text_size(px(theme::TEXT_BODY))
+            .key_context("PromptLens")
+            .track_focus(&self.root_focus)
+            .capture_action(cx.listener(|this, _: &CloseToTray, window, cx| {
+                if this.focus_scope(cx) != FocusScope::HotkeyRecorder {
+                    this.on_escape(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &PasteToPrevious, window, cx| {
+                let (mode, tab) = {
+                    let s = this.st.read(cx);
+                    (s.mode, s.tab)
+                };
+                if can_paste_to_previous(this.focus_scope(cx), mode, tab) {
+                    this.paste_back(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleSkills, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Skills, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleProjects, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Projects, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleQuickPrompts, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    if this.st.read(cx).mini_collapsed {
+                        this.mini_expand(window, cx);
+                    }
+                    this.open_pop(Pop::QuickPrompts, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleStyles, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Style, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleLevel, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Level, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &AddFolder, window, cx| {
+                if this.focus_scope(cx).allows_window_shortcuts() {
+                    this.pick_folder(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OpenTerminal, _window, cx| {
+                if !this.focus_scope(cx).allows_window_shortcuts() {
+                    return;
+                }
+                if this.confirm_click("cli-key", cx) {
+                    this.launch_cli(None, cx);
+                } else {
+                    let text = L(this.st.read(cx).lang)
+                        .t("ui.confirm_launch_key")
+                        .to_string();
+                    this.st.update(cx, |s, cx| s.notify_user(text, cx));
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ToggleMode, window, cx| {
+                if this.focus_scope(cx).allows_window_shortcuts() {
+                    this.toggle_mode(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &RetryEnhance, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    let s = this.st.read(cx);
+                    if s.phase.busy() {
+                        return;
+                    }
+                    let has_visible = s.has_visible_result();
+                    if has_visible {
+                        this.regenerate(cx);
+                    } else {
+                        this.enhance(window, cx);
+                    }
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &SwitchModel, window, cx| {
+                if !matches!(
+                    this.focus_scope(cx),
+                    FocusScope::HotkeyRecorder | FocusScope::QuickForm | FocusScope::ProviderModal
+                ) {
+                    this.open_pop(Pop::Model, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Slot1, window, cx| {
+                this.run_slot_shortcut(1, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot2, window, cx| {
+                this.run_slot_shortcut(2, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot3, window, cx| {
+                this.run_slot_shortcut(3, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot4, window, cx| {
+                this.run_slot_shortcut(4, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot5, window, cx| {
+                this.run_slot_shortcut(5, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot6, window, cx| {
+                this.run_slot_shortcut(6, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot7, window, cx| {
+                this.run_slot_shortcut(7, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Slot8, window, cx| {
+                this.run_slot_shortcut(8, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend1, window, cx| {
+                this.run_slot_shortcut(1, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend2, window, cx| {
+                this.run_slot_shortcut(2, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend3, window, cx| {
+                this.run_slot_shortcut(3, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend4, window, cx| {
+                this.run_slot_shortcut(4, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend5, window, cx| {
+                this.run_slot_shortcut(5, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend6, window, cx| {
+                this.run_slot_shortcut(6, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend7, window, cx| {
+                this.run_slot_shortcut(7, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &SlotAppend8, window, cx| {
+                this.run_slot_shortcut(8, true, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab1, window, cx| {
+                this.switch_workbench_tab(Tab::Improve, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab2, window, cx| {
+                this.switch_workbench_tab(Tab::Quick, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab3, window, cx| {
+                this.switch_workbench_tab(Tab::Models, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab4, window, cx| {
+                this.switch_workbench_tab(Tab::Rules, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab5, window, cx| {
+                this.switch_workbench_tab(Tab::History, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab6, window, cx| {
+                this.switch_workbench_tab(Tab::Settings, window, cx)
+            }))
+            .child(body)
+            .children(quick_form)
+            .when_some(notice, |root, text| {
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(14.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(560.))
+                                .px(px(12.))
+                                .py(px(7.))
+                                .rounded(px(theme::RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.card())
+                                .shadow_lg()
+                                .text_size(px(theme::TEXT_SMALL))
+                                .text_color(p.text())
+                                .child(text),
+                        ),
+                )
+            })
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Janela: foco, fechar e colar de volta (P0, preservado)
+// -------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests;
