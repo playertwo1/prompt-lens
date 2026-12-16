@@ -54,17 +54,53 @@ impl StructEdit {
     }
 }
 
+/// Editor inline de preset de estilo personalizado na aba Configurações.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomStyleEdit {
+    pub id: Option<String>,
+    pub color: promptlens_core::storage::CustomStyleColor,
+    pub name_error: Option<&'static str>,
+    pub instructions_error: Option<&'static str>,
+}
+
+/// Estado do editor inline de caso de teste na avaliação de estruturas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalCaseEdit {
+    pub id: Option<String>,
+    pub name: String,
+    pub enabled: bool,
+    pub request_error: Option<&'static str>,
+    pub regex_error: Option<String>,
+    pub max_chars_error: Option<&'static str>,
+}
+
 /// Estado do autocomplete inline de gatilhos no composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InlineTriggerState {
-    /// Token ativo detectado no final do rascunho (ex.: `":rev"`), ou `None` quando fechado.
+    /// Token ativo detectado no cursor do rascunho (ex.: `":rev"`), ou `None` quando fechado.
     pub token: Option<String>,
     /// Faixa de bytes no composer correspondente ao token ativo.
     pub range: Option<std::ops::Range<usize>>,
     /// Índice selecionado na lista de correspondências.
     pub selected: usize,
-    /// Rascunho para o qual o usuário dispensou o popover com `Esc` (evita reabrir sem editar).
-    pub dismissed_draft: Option<String>,
+    /// Rascunho e posição do cursor para os quais o usuário dispensou o popover com `Esc`
+    /// (mover o cursor ou editar o texto reabilita o autocomplete).
+    pub dismissed: Option<(String, usize)>,
+}
+
+impl InlineTriggerState {
+    pub fn is_dismissed(&self, draft: &str, cursor: usize) -> bool {
+        self.dismissed
+            .as_ref()
+            .is_some_and(|(d, c)| d == draft && *c == cursor)
+    }
+
+    pub fn dismiss(&mut self, draft: String, cursor: usize) {
+        self.dismissed = Some((draft, cursor));
+        self.token = None;
+        self.range = None;
+        self.selected = 0;
+    }
 }
 
 /// Snapshot inicial dos campos de `QuickEdit` para detectar alterações não salvas.
@@ -156,6 +192,12 @@ pub struct Inputs {
     pub rule_body: Entity<TextareaState>,
     pub struct_label: Entity<InputState>,
     pub struct_sections: Entity<TextareaState>,
+    pub eval_case_request: Entity<InputState>,
+    pub eval_case_must_keep: Entity<InputState>,
+    pub eval_case_forbidden: Entity<InputState>,
+    pub eval_case_lead_cmd: Entity<InputState>,
+    pub eval_case_language: Entity<InputState>,
+    pub eval_case_max_chars: Entity<InputState>,
     pub quick_title: Entity<InputState>,
     pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
@@ -173,6 +215,8 @@ pub struct Inputs {
     pub sync_path: Entity<InputState>,
     pub cli_template: Entity<InputState>,
     pub timeout_secs: Entity<InputState>,
+    pub custom_style_name: Entity<InputState>,
+    pub custom_style_instructions: Entity<TextareaState>,
 }
 
 /// Campo inicial focado ao abrir o modal de provedor via ações de recuperação inline.

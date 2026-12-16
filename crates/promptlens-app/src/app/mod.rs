@@ -33,7 +33,7 @@ use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
-use crate::views::improve::comparison::{self, DiffResult};
+use crate::views::improve::comparison::{self, AbDiffMode, DiffResult};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
@@ -46,7 +46,7 @@ use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
-use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers};
+use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers_at};
 use promptlens_core::storage::{
     Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
     load_session_draft, save_session_draft,
@@ -82,8 +82,28 @@ struct StreamListSync {
     text_len: usize,
 }
 
+const DIFF_CACHE_CAPACITY: usize = 4;
+
 type MarkdownCache = RefCell<IncrementalMarkdown>;
-type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
+type DiffCache = RefCell<VecDeque<(String, String, Rc<DiffResult>)>>;
+fn cached_diff_in(cache: &DiffCache, base: &str, text: &str) -> Rc<DiffResult> {
+    let mut cache = cache.borrow_mut();
+    if let Some(pos) = cache
+        .iter()
+        .position(|(cached_base, cached_text, _)| cached_base == base && cached_text == text)
+        && let Some(entry) = cache.remove(pos)
+    {
+        let diff = entry.2.clone();
+        cache.push_back(entry);
+        return diff;
+    }
+    let diff = Rc::new(comparison::changes(base, text));
+    if cache.len() >= DIFF_CACHE_CAPACITY {
+        cache.pop_front();
+    }
+    cache.push_back((base.to_string(), text.to_string(), diff.clone()));
+    diff
+}
 
 pub struct PromptLens {
     pub st: Entity<AppState>,
@@ -96,12 +116,14 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub inline_triggers: InlineTriggerState,
     pub comparing: bool,
-    pub ab_show_diff: bool,
+    pub ab_panel_open: bool,
+    pub ab_diff_mode: AbDiffMode,
     pub history_diff: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,
     pub preview_context_id: Option<String>,
     pub preview_context_payload: bool,
+    pub show_omitted_context: bool,
     pub inspect_pre_send_secrets: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,
@@ -112,9 +134,11 @@ pub struct PromptLens {
     pub inspect_dropped: bool,
     pub rule_edit: Option<RuleEdit>,
     pub struct_edit: Option<StructEdit>,
+    pub eval_case_edit: Option<EvalCaseEdit>,
     pub show_prompt_preview: bool,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
+    pub custom_style_edit: Option<CustomStyleEdit>,
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
@@ -255,15 +279,7 @@ impl PromptLens {
     }
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
-        if let Some((cached_base, cached_text, diff)) = self.diff_cache.borrow().as_ref()
-            && cached_base == base
-            && cached_text == text
-        {
-            return diff.clone();
-        }
-        let diff = Rc::new(comparison::changes(base, text));
-        *self.diff_cache.borrow_mut() = Some((base.to_string(), text.to_string(), diff.clone()));
-        diff
+        cached_diff_in(&self.diff_cache, base, text)
     }
 
     /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.
@@ -299,6 +315,24 @@ impl PromptLens {
         self.inp.struct_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.struct_name"), window, cx)
         });
+        self.inp.eval_case_request.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_request_ph"), window, cx)
+        });
+        self.inp.eval_case_must_keep.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_terms_ph"), window, cx)
+        });
+        self.inp.eval_case_forbidden.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_regex_ph"), window, cx)
+        });
+        self.inp.eval_case_lead_cmd.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_cmd_ph"), window, cx)
+        });
+        self.inp.eval_case_language.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_lang_ph"), window, cx)
+        });
+        self.inp.eval_case_max_chars.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_max_ph"), window, cx)
+        });
         self.inp.quick_title.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
         });
@@ -316,6 +350,12 @@ impl PromptLens {
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
+        });
+        self.inp.custom_style_name.update(cx, |i, cx| {
+            i.set_placeholder(l.t("style.custom_name_placeholder"), window, cx)
+        });
+        self.inp.custom_style_instructions.update(cx, |i, cx| {
+            i.set_placeholder(l.t("style.custom_instructions_placeholder"), window, cx)
         });
     }
 
@@ -338,6 +378,7 @@ impl Render for PromptLens {
             tab,
             enhance_gen,
             stacked_kind,
+            stacked_target_h,
             notice,
             target_floating_h,
             result_changed,
@@ -357,15 +398,20 @@ impl Render for PromptLens {
             let stream_info = (s.phase == Phase::Calling)
                 .then(|| s.stream.as_ref().map(|st| (s.enhance_gen, st.text.len())))
                 .flatten();
-            let stacked_kind = crate::views::improve::StackedPhaseKind::from_state(
-                &s.phase,
-                s.has_visible_result(),
+            let stacked_kind = s.stacked_phase_kind();
+            let ab_bar_visible = crate::views::improve::show_ab_pair_bar(
+                crate::views::improve::has_ab_models(s),
+                self.ab_panel_open,
+                s.ab_compare.is_some(),
             );
+            let stacked_target_h =
+                crate::views::improve::stacked_left_target_height(ab_bar_visible);
             (
                 s.mode,
                 s.tab,
                 s.enhance_gen,
                 stacked_kind,
+                stacked_target_h,
                 s.notice.clone(),
                 (s.mode == Mode::Floating).then(|| {
                     let base = floating_height(s, self.composer_lines(cx));
@@ -390,8 +436,11 @@ impl Render for PromptLens {
             enhance_gen,
             stacked_kind,
             result_changed,
-            improve_offset_y,
-            improve_max_y,
+            crate::views::improve::StackedScrollBounds {
+                offset_y: improve_offset_y,
+                max_offset_y: improve_max_y,
+                target_height: stacked_target_h,
+            },
         );
         if let Some(y) = improve_target_y {
             self.improve_scroll.set_offset(point(px(0.), px(y)));

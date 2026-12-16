@@ -5,6 +5,13 @@ impl PromptLens {
         self.inp.composer.read(cx).value().to_string()
     }
 
+    /// Offset em bytes do cursor ativo no composer quando não há faixa selecionada (`None` quando
+    /// o usuário está com texto selecionado).
+    pub fn composer_caret_offset(&self, cx: &App) -> Option<usize> {
+        let input = self.inp.composer.read(cx);
+        input.selected_range().is_empty().then(|| input.cursor())
+    }
+
     pub fn composer_lines(&self, cx: &App) -> usize {
         self.inp.composer.read(cx).value().split('\n').count()
     }
@@ -267,27 +274,58 @@ impl PromptLens {
     // Trava de 2 cliques (D13): o 1º clique arma (destaque vermelho), o 2º executa
 
     pub fn sync_inline_triggers(&mut self, cx: &mut Context<Self>) {
-        let mode = self.st.read(cx).mode;
-        if !inline_triggers_allowed(mode, self.pop.is_some(), self.quick_form.is_some()) {
+        let prev = (
+            self.inline_triggers.token.clone(),
+            self.inline_triggers.range.clone(),
+            self.inline_triggers.selected,
+        );
+        let (mode, mini_collapsed) = {
+            let s = self.st.read(cx);
+            (s.mode, s.mini_collapsed)
+        };
+        if !inline_triggers_allowed(
+            mode,
+            mini_collapsed,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             self.clear_inline_triggers();
+            if prev != (None, None, 0) {
+                cx.notify();
+            }
             return;
         }
+        let Some(cursor) = self.composer_caret_offset(cx) else {
+            self.inline_triggers.dismissed = None;
+            self.clear_inline_triggers();
+            if prev != (None, None, 0) {
+                cx.notify();
+            }
+            return;
+        };
         let text = self.composer_text(cx);
-        if self.inline_triggers.dismissed_draft.as_deref() == Some(text.as_str()) {
-            self.inline_triggers.token = None;
-            self.inline_triggers.range = None;
-            self.inline_triggers.selected = 0;
+        if self.inline_triggers.is_dismissed(&text, cursor) {
+            self.clear_inline_triggers();
+            if prev != (None, None, 0) {
+                cx.notify();
+            }
             return;
         }
-        self.inline_triggers.dismissed_draft = None;
+        self.inline_triggers.dismissed = None;
         let matched = {
             let s = self.st.read(cx);
-            match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text)
-                .map(|lookup| (lookup.token.to_string(), lookup.range, lookup.matches.len()))
+            match_inline_triggers_at(
+                &s.quick_lib.prompts,
+                s.project_key().as_deref(),
+                &text,
+                cursor,
+            )
+            .map(|lookup| (lookup.token.to_string(), lookup.range, lookup.matches.len()))
         };
         match matched {
             Some((token, range, count)) => {
                 if self.inline_triggers.token.as_deref() != Some(token.as_str())
+                    || self.inline_triggers.range.as_ref() != Some(&range)
                     || self.inline_triggers.selected >= count
                 {
                     self.inline_triggers.selected = 0;
@@ -296,12 +334,17 @@ impl PromptLens {
                 self.inline_triggers.range = Some(range);
             }
             None => {
-                self.inline_triggers.token = None;
-                self.inline_triggers.range = None;
-                self.inline_triggers.selected = 0;
+                self.clear_inline_triggers();
             }
         }
-        cx.notify();
+        if (
+            self.inline_triggers.token.as_ref(),
+            self.inline_triggers.range.as_ref(),
+            self.inline_triggers.selected,
+        ) != (prev.0.as_ref(), prev.1.as_ref(), prev.2)
+        {
+            cx.notify();
+        }
     }
 
     pub fn inline_trigger_count(&self, cx: &App) -> usize {
@@ -309,15 +352,28 @@ impl PromptLens {
             return 0;
         }
         let s = self.st.read(cx);
-        if !inline_triggers_allowed(s.mode, self.pop.is_some(), self.quick_form.is_some()) {
+        if !inline_triggers_allowed(
+            s.mode,
+            s.mini_collapsed,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             return 0;
         }
+        let Some(cursor) = self.composer_caret_offset(cx) else {
+            return 0;
+        };
         let text = self.composer_text(cx);
-        if self.inline_triggers.dismissed_draft.as_deref() == Some(text.as_str()) {
+        if self.inline_triggers.is_dismissed(&text, cursor) {
             return 0;
         }
-        match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text)
-            .map_or(0, |lookup| lookup.matches.len())
+        match_inline_triggers_at(
+            &s.quick_lib.prompts,
+            s.project_key().as_deref(),
+            &text,
+            cursor,
+        )
+        .map_or(0, |lookup| lookup.matches.len())
     }
 
     pub fn has_active_inline_triggers(&self, cx: &App) -> bool {
@@ -325,10 +381,11 @@ impl PromptLens {
     }
 
     pub fn dismiss_inline_triggers(&mut self, cx: &mut Context<Self>) {
-        self.inline_triggers.dismissed_draft = Some(self.composer_text(cx));
-        self.inline_triggers.token = None;
-        self.inline_triggers.range = None;
-        self.inline_triggers.selected = 0;
+        if let Some(cursor) = self.composer_caret_offset(cx) {
+            self.inline_triggers.dismiss(self.composer_text(cx), cursor);
+        } else {
+            self.clear_inline_triggers();
+        }
         cx.notify();
     }
 
@@ -354,21 +411,38 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mode = self.st.read(cx).mode;
-        if !inline_triggers_allowed(mode, self.pop.is_some(), self.quick_form.is_some()) {
+        let (mode, mini_collapsed) = {
+            let s = self.st.read(cx);
+            (s.mode, s.mini_collapsed)
+        };
+        if !inline_triggers_allowed(
+            mode,
+            mini_collapsed,
+            self.pop.is_some(),
+            self.quick_form.is_some(),
+        ) {
             self.clear_inline_triggers();
             cx.notify();
             return;
         }
+        let Some(cursor) = self.composer_caret_offset(cx) else {
+            self.clear_inline_triggers();
+            cx.notify();
+            return;
+        };
         let text = self.composer_text(cx);
         let picked = {
             let s = self.st.read(cx);
-            match_inline_triggers(&s.quick_lib.prompts, s.project_key().as_deref(), &text).and_then(
-                |lookup| {
-                    let chosen = lookup.matches.get(index)?;
-                    Some((chosen.prompt.id.clone(), lookup.range))
-                },
+            match_inline_triggers_at(
+                &s.quick_lib.prompts,
+                s.project_key().as_deref(),
+                &text,
+                cursor,
             )
+            .and_then(|lookup| {
+                let chosen = lookup.matches.get(index)?;
+                Some((chosen.prompt.id.clone(), lookup.range))
+            })
         };
         let Some((id, range)) = picked else {
             self.clear_inline_triggers();
@@ -389,8 +463,13 @@ impl PromptLens {
     }
 }
 
-/// `true` quando o autocomplete inline de gatilhos pode operar (desabilitado no Modo Mini e
-/// enquanto um popover ou formulário dinâmico estiver aberto).
-pub(super) fn inline_triggers_allowed(mode: Mode, pop_open: bool, quick_form_open: bool) -> bool {
-    mode != Mode::Mini && !pop_open && !quick_form_open
+/// `true` quando o autocomplete inline de gatilhos pode operar (desabilitado enquanto o Modo Mini
+/// estiver recolhido ou enquanto um popover/formulário dinâmico estiver aberto).
+pub(super) fn inline_triggers_allowed(
+    mode: Mode,
+    mini_collapsed: bool,
+    pop_open: bool,
+    quick_form_open: bool,
+) -> bool {
+    !(mode == Mode::Mini && mini_collapsed) && !pop_open && !quick_form_open
 }

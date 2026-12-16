@@ -8,6 +8,7 @@ use promptlens_core::attachments::{AttachmentStore, RedactedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
 use promptlens_core::error::LlmError;
+use promptlens_core::eval_structure::EvalCase;
 use promptlens_core::fallback::Telemetry;
 use promptlens_core::presets::{
     EnvKeyFallback, KeySource, Profile, detect_present_env_vars, resolve_key,
@@ -98,6 +99,7 @@ pub struct StorageFileStamps {
     pub profiles: Option<FileStamp>,
     pub rules: Option<FileStamp>,
     pub structures: Option<FileStamp>,
+    pub eval_cases: Option<FileStamp>,
     pub quick: Option<FileStamp>,
     pub telemetry: Option<FileStamp>,
 }
@@ -112,6 +114,7 @@ impl StorageFileStamps {
             profiles: FileStamp::read(&dir.join("profiles.json")),
             rules: FileStamp::read(&dir.join("rules.json")),
             structures: FileStamp::read(&dir.join("structures.json")),
+            eval_cases: FileStamp::read(&dir.join("eval_cases.json")),
             quick: FileStamp::read(&dir.join("quick.json")),
             telemetry: FileStamp::read(&dir.join("telemetry.json")),
         }
@@ -134,6 +137,7 @@ pub enum StorageDomain {
     ProjectFilters,
     Rules,
     Structures,
+    EvalCases,
     Quick,
     Telemetry,
     History,
@@ -180,6 +184,7 @@ pub struct Snapshot {
     pub profiles: Vec<Profile>,
     pub rules: Vec<Rule>,
     pub structures: Vec<Structure>,
+    pub eval_cases: Vec<EvalCase>,
     pub quick: QuickLibrary,
     pub clis: Vec<DetectedCli>,
     pub telemetry: Telemetry,
@@ -202,6 +207,7 @@ pub struct RevalidationDelta {
     pub detected_env_vars: Option<Vec<&'static str>>,
     pub rules: Option<Vec<Rule>>,
     pub structures: Option<Vec<Structure>>,
+    pub eval_cases: Option<Vec<EvalCase>>,
     pub quick: Option<QuickLibrary>,
     pub telemetry: Option<Telemetry>,
     pub clis: Vec<DetectedCli>,
@@ -339,6 +345,14 @@ impl Backend {
                 Some("structures.json"),
                 StorageDomain::Structures,
                 || self.storage.structures(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.eval_cases != prev_stamps.eval_cases {
+            delta.eval_cases = Some(self.load_store(
+                Some("eval_cases.json"),
+                StorageDomain::EvalCases,
+                || self.storage.eval_cases(),
                 &mut delta.warnings,
             ));
         }
@@ -502,6 +516,12 @@ impl Backend {
         backfill_project_keys(&mut projects);
         let synced = self.synced_domains();
         warnings.extend(synced.warnings);
+        let eval_cases = self.load_store(
+            Some("eval_cases.json"),
+            StorageDomain::EvalCases,
+            || self.storage.eval_cases(),
+            &mut warnings,
+        );
         let telemetry = self.load_store(
             Some("telemetry.json"),
             StorageDomain::Telemetry,
@@ -520,6 +540,7 @@ impl Backend {
             project_filters: synced.project_filters.unwrap_or_default(),
             rules: synced.rules.unwrap_or_default(),
             structures: synced.structures.unwrap_or_default(),
+            eval_cases,
             quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,

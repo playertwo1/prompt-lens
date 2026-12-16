@@ -7,10 +7,10 @@ use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, dropped_attachments_banner, fallback_log_compact, jump_to_latest_button,
-    level_label_key, level_summary, model_indicator, paste_recovery_banner, quick_prompts_trigger,
-    render_mini_primary_recovery_action, secrets_banner_compact, setup_card_compact,
-    truncation_banner, window_close,
+    drag_region, dropped_attachments_banner, fallback_log_compact, handle_inline_trigger_key_down,
+    inline_trigger_popover, jump_to_latest_button, level_label_key, level_summary, model_indicator,
+    paste_recovery_banner, quick_prompts_trigger, render_mini_primary_recovery_action,
+    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -31,6 +31,8 @@ const MINI_BODY_PY: f32 = 6.0;
 const MINI_BODY_GAP: f32 = 4.0;
 const MINI_COMPOSER_IDLE_MAX_H: f32 = 150.0;
 const MINI_COMPOSER_COMPACT_MAX_H: f32 = 58.0;
+const MINI_TRIGGER_POPOVER_MAX_H: f32 = 112.0;
+const MINI_TRIGGER_POPOVER_COMPACT_MAX_H: f32 = 88.0;
 const MINI_STATUS_MIN_H: f32 = 72.0;
 const MINI_BANNERS_MAX_H: f32 = 48.0;
 const MINI_RESULT_MIN_H: f32 = 48.0;
@@ -386,6 +388,8 @@ fn body(
     } else {
         Vec::new()
     };
+    let trigger_popover = inline_trigger_popover(this, ui, s, true, cx);
+    let has_trigger_popover = trigger_popover.is_some();
     div()
         .flex()
         .flex_col()
@@ -406,18 +410,34 @@ fn body(
                 .bg(p.card())
                 .px(px(10.))
                 .py(px(6.))
-                .max_h(px(if has_result || failed {
+                .max_h(px(if has_result || failed || has_trigger_popover {
                     MINI_COMPOSER_COMPACT_MAX_H
                 } else {
                     MINI_COMPOSER_IDLE_MAX_H
                 }))
                 .overflow_y_scroll()
+                .capture_key_down(cx.listener(handle_inline_trigger_key_down))
                 .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(p.primary_tint()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                     this.on_drop_paths(paths, cx)
                 }))
                 .child(composer),
         )
+        .children(trigger_popover.map(|popover| {
+            div()
+                .id("mini-trigger-popover")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .min_h_0()
+                .max_h(px(if has_result || failed {
+                    MINI_TRIGGER_POPOVER_COMPACT_MAX_H
+                } else {
+                    MINI_TRIGGER_POPOVER_MAX_H
+                }))
+                .overflow_hidden()
+                .child(popover)
+        }))
         .child(
             div()
                 .flex()
@@ -867,7 +887,7 @@ mod tests {
         MINI_CORNER_GROUP_GAP, MINI_DELIVERY_FOOTER_H, MINI_FAILURE_FOOTER_MAX_H,
         MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H, MINI_HEADER_PL,
         MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H, MINI_STATUS_MIN_H,
-        MINI_TO_FLOATING_SIZE,
+        MINI_TO_FLOATING_SIZE, MINI_TRIGGER_POPOVER_COMPACT_MAX_H, MINI_TRIGGER_POPOVER_MAX_H,
     };
     use crate::prefs::MiniCorner;
     use crate::theme::MINI_SIZE;
@@ -936,6 +956,38 @@ mod tests {
         assert!(
             total_header_w <= inner_width,
             "mini header width {total_header_w}px exceeds inner width {inner_width}px"
+        );
+    }
+
+    #[test]
+    fn mini_trigger_popover_budget_fits_380x320_with_header_composer_and_footer() {
+        // 4 body children (context bar, compact composer, trigger popover, model indicator) -> 3 gaps.
+        let body_gaps = MINI_BODY_GAP * 3.0;
+        let base_chrome = MINI_OUTER_BORDER_PX
+            + (MINI_HEADER_H + MINI_HEADER_BORDER_B)
+            + (MINI_BODY_PY * 2.0)
+            + MINI_CONTEXT_BAR_H
+            + MINI_MODEL_INDICATOR_H
+            + body_gaps;
+
+        let idle_total = base_chrome
+            + MINI_COMPOSER_COMPACT_MAX_H
+            + MINI_TRIGGER_POPOVER_MAX_H
+            + MINI_DELIVERY_FOOTER_H;
+        assert!(
+            idle_total <= MINI_SIZE.1,
+            "mini idle trigger popover height {idle_total}px exceeds viewport {}px",
+            MINI_SIZE.1
+        );
+
+        let failure_total = base_chrome
+            + MINI_COMPOSER_COMPACT_MAX_H
+            + MINI_TRIGGER_POPOVER_COMPACT_MAX_H
+            + MINI_FAILURE_FOOTER_MAX_H;
+        assert!(
+            failure_total <= MINI_SIZE.1,
+            "mini failure trigger popover height {failure_total}px exceeds viewport {}px",
+            MINI_SIZE.1
         );
     }
 }

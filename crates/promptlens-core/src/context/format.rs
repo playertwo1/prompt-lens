@@ -20,16 +20,47 @@ pub fn priority(kind: &str) -> u8 {
 
 const TRIMMED: &str = "…(trimmed to fit)";
 
-/// Ordena (estável) por prioridade e aplica o orçamento de caracteres.
-pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
+/// Motivo pelo qual um item foi omitido ao aplicar o orçamento de caracteres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmissionReason {
+    /// O orçamento de caracteres já havia sido esgotado por itens anteriores.
+    BudgetExhausted,
+    /// O item excedia o espaço restante e não havia margem mínima (> 400 chars) para apará-lo.
+    InsufficientRemainingRoom,
+}
+
+/// Registro de item descartado por `fit_budget_with_report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OmittedItem {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub chars: usize,
+    pub reason: OmissionReason,
+}
+
+/// Ordena (estável) por prioridade, aplica o orçamento de caracteres e retorna
+/// tanto os itens incluídos quanto o relatório dos itens omitidos.
+pub fn fit_budget_with_report(
+    mut items: Vec<Item>,
+    budget: usize,
+) -> (Vec<Item>, Vec<OmittedItem>) {
     items.sort_by_key(|i| priority(&i.kind));
     let mut out = Vec::new();
+    let mut omitted = Vec::new();
     let mut used = 0usize;
     for mut item in items {
-        if used >= budget {
-            break;
-        }
         let chars = item.content.chars().count();
+        if used >= budget {
+            omitted.push(OmittedItem {
+                id: item.id,
+                kind: item.kind,
+                label: item.label,
+                chars,
+                reason: OmissionReason::BudgetExhausted,
+            });
+            continue;
+        }
         if used + chars <= budget {
             used += chars;
             item.chars = chars;
@@ -43,9 +74,22 @@ pub fn fit_budget(mut items: Vec<Item>, budget: usize) -> Vec<Item> {
             item.note = Some("trimmed".to_string());
             out.push(item);
             used = budget;
+        } else {
+            omitted.push(OmittedItem {
+                id: item.id,
+                kind: item.kind,
+                label: item.label,
+                chars,
+                reason: OmissionReason::InsufficientRemainingRoom,
+            });
         }
     }
-    out
+    (out, omitted)
+}
+
+/// Ordena (estável) por prioridade e aplica o orçamento de caracteres.
+pub fn fit_budget(items: Vec<Item>, budget: usize) -> Vec<Item> {
+    fit_budget_with_report(items, budget).0
 }
 
 /// Escapa um valor de atributo XML.

@@ -51,6 +51,7 @@ pub enum RulesTab {
 pub enum QuickSel {
     Auto,
     Style(Style),
+    CustomStyle(String),
     Structure(String),
 }
 
@@ -70,6 +71,7 @@ impl QuickSel {
         match self {
             QuickSel::Auto => "auto".to_string(),
             QuickSel::Style(style) => format!("style:{}", style.as_str()),
+            QuickSel::CustomStyle(id) => format!("custom_style:{id}"),
             QuickSel::Structure(id) => format!("structure:{id}"),
         }
     }
@@ -78,6 +80,10 @@ impl QuickSel {
         let trimmed = raw.trim();
         if let Some(style) = trimmed.strip_prefix("style:") {
             Style::parse(style).map_or(QuickSel::Auto, QuickSel::Style)
+        } else if let Some(id) = trimmed.strip_prefix("custom_style:")
+            && !id.is_empty()
+        {
+            QuickSel::CustomStyle(id.to_string())
         } else if let Some(id) = trimmed.strip_prefix("structure:")
             && !id.is_empty()
         {

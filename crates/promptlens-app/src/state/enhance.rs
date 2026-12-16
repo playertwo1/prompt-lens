@@ -421,10 +421,7 @@ impl AppState {
             QuickSel::Structure(id) => find_structure(id, &self.structures),
             _ => None,
         };
-        let style = match &quick {
-            QuickSel::Style(s) => *s,
-            _ => Style::parse(&self.settings.style).unwrap_or(Style::Balanced),
-        };
+        let (style, custom_instructions) = self.resolve_active_style_and_custom();
         let project_key = self.project_key();
         let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -525,7 +522,7 @@ impl AppState {
                 structure,
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
-                custom_instructions: settings.custom_instructions.clone(),
+                custom_instructions,
                 rules,
                 attachments,
                 mask_secrets: prefs.mask_secrets,
@@ -786,21 +783,43 @@ impl AppState {
         )
     }
 
+    pub(super) fn history_style_for_quick(&self, quick: &QuickSel) -> String {
+        match quick {
+            QuickSel::Style(style) => style.as_str().to_string(),
+            QuickSel::CustomStyle(id) => format!("custom:{id}"),
+            QuickSel::Structure(id) => format!("structure:{id}"),
+            QuickSel::Auto => self.settings.style.clone(),
+        }
+    }
+
     pub(super) fn save_history_entry(
         &mut self,
         out: &EnhanceOutput,
         sent_prompt: &str,
         cx: &mut Context<Self>,
     ) {
+        let style = self.settings.style.clone();
+        self.save_history_entry_with_style(out, sent_prompt, style, cx);
+    }
+
+    pub(super) fn save_history_entry_with_style(
+        &mut self,
+        out: &EnhanceOutput,
+        sent_prompt: &str,
+        style: String,
+        cx: &mut Context<Self>,
+    ) {
         if !self.prefs.save_history || out.bypassed {
             return;
         }
-        self.flush_pending_history_clear_and_sync(cx);
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
+        }
         let entry = NewEntry {
             project: self.project_key(),
             model: out.model.clone().unwrap_or_default(),
             profile_id: out.profile_id.clone().unwrap_or_default(),
-            style: self.settings.style.clone(),
+            style,
             original: sent_prompt.to_string(),
             enhanced: out.text.clone(),
             duration_ms: i64::try_from(out.ms).unwrap_or(i64::MAX),
@@ -808,10 +827,16 @@ impl AppState {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        let wait_clear = self.inflight_history_clear.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { backend.storage.history().and_then(|h| h.add(&entry)) })
+                .spawn(async move {
+                    if let Some(barrier) = wait_clear {
+                        let _ = barrier.wait();
+                    }
+                    backend.storage.history().and_then(|h| h.add(&entry))
+                })
                 .await;
             let added = result.is_ok();
             let updated = this.update(cx, |state, cx| match result {

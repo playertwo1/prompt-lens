@@ -63,6 +63,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CancelEnhance
@@ -77,6 +79,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Mini
         ),
         EscapeAction::CancelEnhance
@@ -89,6 +93,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
+            false,
             false,
             false,
             Mode::Workbench
@@ -105,6 +111,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseWindow
@@ -119,12 +127,16 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Mini
         ),
         EscapeAction::CloseWindow
     );
     assert_eq!(
         escape_action(
+            false,
+            false,
             false,
             false,
             false,
@@ -148,6 +160,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseQuickForm
@@ -160,6 +174,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
+            false,
             false,
             false,
             Mode::Floating
@@ -176,6 +192,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseDraft
@@ -188,6 +206,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             true,
+            false,
+            false,
             false,
             false,
             Mode::Floating
@@ -204,9 +224,66 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
+            false,
+            false,
             Mode::Workbench
         ),
         EscapeAction::CloseInlineEdit
+    );
+}
+
+#[test]
+fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
+    // Open popover dismisses before cancelling or closing A/B compare.
+    assert_eq!(
+        escape_action(
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
+            Mode::Workbench,
+        ),
+        EscapeAction::ClosePop
+    );
+    // First Escape while A/B streams run cancels both slots without closing the panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            Mode::Workbench,
+        ),
+        EscapeAction::CancelAbCompare
+    );
+    // Second Escape once A/B is idle dismisses the A/B comparison panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            true,
+            Mode::Workbench,
+        ),
+        EscapeAction::DismissAbCompare
     );
 }
 
@@ -414,6 +491,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 true,
                 false,
                 false,
+                false,
+                false,
                 mode,
             ),
             EscapeAction::CancelEnhance
@@ -425,6 +504,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 visible_draft,
                 visible_edit.is_some(),
+                false,
+                false,
                 false,
                 false,
                 false,
@@ -442,6 +523,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             mini_draft,
+            false,
+            false,
             false,
             false,
             false,
@@ -466,6 +549,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 true,
                 false,
                 false,
+                false,
+                false,
                 Mode::Workbench,
             ),
             EscapeAction::CancelEnhance
@@ -477,6 +562,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 visible_draft,
                 visible_edit.is_some(),
+                false,
+                false,
                 false,
                 false,
                 false,
@@ -507,6 +594,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Workbench,
         ),
         EscapeAction::None
@@ -521,6 +610,8 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             visible_improve_draft,
+            false,
+            false,
             false,
             false,
             false,
@@ -639,6 +730,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             true,
             true,
             Mode::Floating
@@ -647,6 +740,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
     );
     assert_eq!(
         escape_action(
+            false,
+            false,
             false,
             false,
             false,
@@ -669,12 +764,16 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Floating
         ),
         EscapeAction::CloseWindow
     );
     assert_eq!(
         escape_action(
+            false,
+            false,
             false,
             false,
             false,
@@ -1544,6 +1643,26 @@ fn quick_and_folder_edit_dirty_checks() {
         false, false, false
     ));
 
+    let mut trigger_state = InlineTriggerState {
+        token: Some(":rev".into()),
+        range: Some(6..10),
+        selected: 1,
+        dismissed: None,
+    };
+    trigger_state.dismiss("Check :rev before merge".into(), 10);
+    assert_eq!(trigger_state.token, None);
+    assert_eq!(trigger_state.range, None);
+    assert_eq!(trigger_state.selected, 0);
+    assert!(trigger_state.is_dismissed("Check :rev before merge", 10));
+    assert!(
+        !trigger_state.is_dismissed("Check :rev before merge", 11),
+        "moving the caret should re-enable inline trigger matching"
+    );
+    assert!(
+        !trigger_state.is_dismissed("Check :review before merge", 10),
+        "editing the draft should re-enable inline trigger matching"
+    );
+
     let folder_initial = FolderEditSnapshot {
         name: "Daily".into(),
         icon: "▣".into(),
@@ -1640,7 +1759,9 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
         );
         let scope = resolve_focus_scope(false, false, false, false, active, false);
         assert_eq!(scope, FocusScope::Main);
-        let esc = escape_action(false, false, false, active, false, false, true, false, mode);
+        let esc = escape_action(
+            false, false, false, active, false, false, false, false, true, false, mode,
+        );
         assert_eq!(esc, expected_escape);
         assert_eq!(
             resolve_delivery_source(active, "stale draft", None, "composer prompt"),
@@ -1675,6 +1796,8 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
             false,
             false,
             is_draft_editing_active(true, Mode::Workbench, tab, true),
+            false,
+            false,
             false,
             false,
             false,
@@ -2156,17 +2279,71 @@ fn followup_change_notifies_only_when_non_empty_state_toggles() {
 }
 
 #[test]
+fn cached_diff_retains_alternating_ab_pairs_and_bounds_capacity_to_four() {
+    let cache: DiffCache = RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY));
+    let base = "Original prompt text for comparison";
+    let slot_a = "Enhanced prompt text from model A";
+    let slot_b = "Enhanced prompt text from model B";
+
+    // Alternating slot A and slot B hits must reuse the exact same Rc<DiffResult> pointers.
+    let a1 = cached_diff_in(&cache, base, slot_a);
+    let b1 = cached_diff_in(&cache, base, slot_b);
+    let a2 = cached_diff_in(&cache, base, slot_a);
+    let b2 = cached_diff_in(&cache, base, slot_b);
+    assert!(Rc::ptr_eq(&a1, &a2));
+    assert!(Rc::ptr_eq(&b1, &b2));
+    assert_eq!(cache.borrow().len(), 2);
+
+    // Filling to 4 entries keeps all 4 resident.
+    let c1 = cached_diff_in(&cache, base, "Variant C");
+    let d1 = cached_diff_in(&cache, base, "Variant D");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+
+    // Adding a 5th entry evicts the least-recently-used entry ("Variant C"), keeping A, B, D, E.
+    let e1 = cached_diff_in(&cache, base, "Variant E");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+    assert!(Rc::ptr_eq(&d1, &cached_diff_in(&cache, base, "Variant D")));
+    assert!(Rc::ptr_eq(&e1, &cached_diff_in(&cache, base, "Variant E")));
+    assert!(!Rc::ptr_eq(&c1, &cached_diff_in(&cache, base, "Variant C")));
+}
+
+#[test]
 fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
-    // Mini Mode never allows invisible inline trigger matching or confirmation.
-    assert!(!inline_triggers_allowed(Mode::Mini, false, false));
-    assert!(!inline_triggers_allowed(Mode::Mini, true, false));
-    assert!(!inline_triggers_allowed(Mode::Mini, false, true));
+    // Collapsed Mini Mode never allows invisible inline trigger matching or confirmation.
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, true));
+
+    // Expanded Mini Mode renders the inline trigger popover (#151), so triggers are allowed
+    // only while no popover (e.g. Pop::Attachments) or dynamic form is open.
+    assert!(inline_triggers_allowed(Mode::Mini, false, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, false, true));
 
     // Floating and Workbench allow inline triggers only when no popover or form is open.
-    assert!(inline_triggers_allowed(Mode::Floating, false, false));
-    assert!(inline_triggers_allowed(Mode::Workbench, false, false));
-    assert!(!inline_triggers_allowed(Mode::Floating, true, false));
-    assert!(!inline_triggers_allowed(Mode::Floating, false, true));
-    assert!(!inline_triggers_allowed(Mode::Workbench, true, false));
-    assert!(!inline_triggers_allowed(Mode::Workbench, false, true));
+    assert!(inline_triggers_allowed(Mode::Floating, false, false, false));
+    assert!(inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        false
+    ));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, false, true));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        true,
+        false
+    ));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        true
+    ));
 }

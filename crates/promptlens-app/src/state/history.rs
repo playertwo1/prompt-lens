@@ -661,11 +661,20 @@ impl AppState {
 
     pub fn delete_history(&mut self, id: i64, cx: &mut Context<Self>) {
         let pending_clear = self.pending_history_clear.take();
-        let pending_query = pending_clear.as_ref().map(|p| p.query.clone());
+        let pending_clear_spec = pending_clear.as_ref().map(|p| (p.query.clone(), p.max_id));
         let had_pending_clear = pending_clear.is_some();
         let removed = self.remove_history_entry(id);
         let prev_selected = self.history_selected;
         let prev_detail = self.history_detail.clone();
+        let backend = self.backend.clone();
+        let prev_barrier = self.inflight_history_clear.clone();
+        let new_barrier = if backend.is_some() && had_pending_clear {
+            let barrier = HistoryClearBarrier::new();
+            self.inflight_history_clear = Some(barrier.clone());
+            Some(barrier)
+        } else {
+            None
+        };
         if self.history_selected == Some(id) {
             let next = self.history.first().map(|e| e.id);
             self.select_history(next, cx);
@@ -680,31 +689,43 @@ impl AppState {
         {
             self.history_detail_error = None;
         }
-        let Some(backend) = self.backend.clone() else {
+        let Some(backend) = backend else {
             cx.notify();
             return;
         };
+        let bg_barrier = new_barrier.clone();
         let task = cx.spawn(async move |this, cx| {
             let (clear_result, delete_result, total_after) = cx
                 .background_executor()
                 .spawn(async move {
+                    let guard = bg_barrier.map(HistoryClearGuard::new);
+                    if let Some(prev) = prev_barrier {
+                        let _ = prev.wait();
+                    }
                     let history = match backend.storage.history() {
                         Ok(h) => h,
                         Err(error) => {
-                            let clear_err = pending_query.map(|_| {
+                            if let Some(guard) = guard {
+                                guard.complete(false);
+                            }
+                            let clear_err = pending_clear_spec.map(|_| {
                                 Err(StorageError::Io(std::io::Error::other(error.to_string())))
                             });
                             return (clear_err, Err(error), None);
                         }
                     };
-                    let clear_result =
-                        pending_query.map(|query| history.clear_matching(&query).map(|_| ()));
+                    let clear_result = pending_clear_spec.map(|(query, max_id)| {
+                        history.clear_matching_up_to(&query, max_id).map(|_| ())
+                    });
                     let delete_result = history.delete(id);
                     let total_after = if clear_result.as_ref().is_some_and(Result::is_ok) {
                         history.count().ok()
                     } else {
                         None
                     };
+                    if let Some(guard) = guard {
+                        guard.complete(clear_result.as_ref().is_none_or(Result::is_ok));
+                    }
                     (clear_result, delete_result, total_after)
                 })
                 .await;
@@ -715,6 +736,14 @@ impl AppState {
                 .and_then(|r| r.as_ref().err())
                 .map(ToString::to_string);
             let updated = this.update(cx, |state, cx| {
+                if let Some(barrier) = &new_barrier
+                    && state
+                        .inflight_history_clear
+                        .as_ref()
+                        .is_some_and(|cur| cur.ptr_eq(barrier))
+                {
+                    state.inflight_history_clear = None;
+                }
                 let mut rolled_back_clear = false;
                 if let Some(Err(error)) = clear_result {
                     if let Some(pending) = pending_clear
@@ -815,8 +844,8 @@ impl AppState {
         let max_id = self
             .backend
             .as_ref()
-            .and_then(|b| b.storage.history().ok())
-            .and_then(|h| h.max_id().ok().flatten())
+            .and_then(|b| b.storage.cached_history())
+            .and_then(|h| h.max_id_watermark())
             .or_else(|| self.history.iter().map(|e| e.id).max());
         self.history_clear_gen = self.history_clear_gen.wrapping_add(1);
         let clear_id = self.history_clear_gen;

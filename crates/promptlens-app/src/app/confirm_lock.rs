@@ -234,6 +234,26 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
     }
 
+    pub fn copy_packed_context(&mut self, cx: &mut Context<Self>) {
+        let (xml, items, tokens, secrets) = {
+            let s = self.st.read(cx);
+            let xml = s.packed_context_preview();
+            let items = s.active_context_count();
+            let tokens = s.context_chars().div_ceil(4);
+            let secrets = s.active_context_secrets();
+            (xml, items, tokens, secrets)
+        };
+        if xml.trim().is_empty() {
+            return;
+        }
+        self.copy_text(xml, cx);
+        let msg = {
+            let s = self.st.read(cx);
+            crate::views::shared::format_packed_context_copied_toast(s.l(), items, tokens, secrets)
+        };
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+    }
+
     pub fn copy_delivery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.st.update(cx, |s, _| s.mini_review_pending = false);
         self.commit_draft(cx);

@@ -534,9 +534,8 @@ pub fn overlay(
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
         Pop::Cli => (320.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
-        Pop::Model | Pop::AbModelA | Pop::AbModelB => {
-            (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 })
-        }
+        Pop::Model => (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 }),
+        Pop::AbModelA | Pop::AbModelB => (320.0, if mode == Mode::Mini { 240.0 } else { 300.0 }),
         Pop::CompareBase => (340.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
         Pop::EvalStructureA | Pop::EvalStructureB => {
             (320.0, if mode == Mode::Mini { 258.0 } else { 300.0 })
@@ -551,7 +550,7 @@ pub fn overlay(
             (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
             (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
             (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
-            (_, Pop::Model) if this.pop_anchor.is_some() => {
+            (_, Pop::Model | Pop::AbModelA | Pop::AbModelB) if this.pop_anchor.is_some() => {
                 let anchor = this.pop_anchor.unwrap_or_default();
                 (
                     Some(anchor.x.as_f32() - 20.),
@@ -567,8 +566,8 @@ pub fn overlay(
                 Some(52.),
             ),
             (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
-            (Mode::Workbench, Pop::AbModelA) => (Some(240.), Some(220.), None, None),
-            (Mode::Workbench, Pop::AbModelB) => (Some(380.), Some(220.), None, None),
+            (Mode::Workbench, Pop::AbModelA) => (Some(240.), Some(244.), None, None),
+            (Mode::Workbench, Pop::AbModelB) => (Some(380.), Some(244.), None, None),
             (Mode::Workbench, Pop::CompareBase) => (None, Some(120.), Some(24.), None),
             (Mode::Workbench, Pop::EvalStructureA) => (Some(280.), Some(220.), None, None),
             (Mode::Workbench, Pop::EvalStructureB) => (Some(460.), Some(220.), None, None),

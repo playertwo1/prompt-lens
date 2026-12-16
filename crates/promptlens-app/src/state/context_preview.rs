@@ -325,6 +325,11 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
+        if self.project.is_none() || self.level == Level::Off || block.level == Some(Level::Off) {
+            self.omitted_context.clear();
+        } else {
+            self.omitted_context = block.omitted.clone();
+        }
         self.capabilities = block.capabilities.clone();
         self.ignore_files = block.ignore_files.clone();
         if !block.files.is_empty() || self.project.is_none() {
@@ -357,6 +362,10 @@ impl AppState {
             .iter()
             .filter(|c| !self.excluded.contains(&c.id))
             .count()
+    }
+
+    pub fn omitted_context_chars(&self) -> usize {
+        self.omitted_context.iter().map(|o| o.chars).sum()
     }
 
     // ------------------------------------------------------------------------------------

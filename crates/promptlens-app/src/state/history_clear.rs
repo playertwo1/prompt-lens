@@ -27,6 +27,12 @@ impl AppState {
         pending: &PendingHistoryClear,
         prev_ids: &HashSet<i64>,
     ) -> bool {
+        if entry.pinned
+            || pending.query.pinned_only
+            || pending.max_id.is_some_and(|max_id| entry.id > max_id)
+        {
+            return false;
+        }
         if !pending.scoped || prev_ids.contains(&entry.id) {
             return true;
         }
@@ -43,7 +49,12 @@ impl AppState {
             .model
             .as_deref()
             .is_none_or(|m| entry.model == m);
-        project_ok && model_ok
+        let style_ok = pending
+            .query
+            .style
+            .as_deref()
+            .is_none_or(|s| entry.style == s);
+        project_ok && model_ok && style_ok
     }
 
     pub(super) fn apply_committed_history_clear(

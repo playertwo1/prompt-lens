@@ -38,10 +38,10 @@ use promptlens_core::context::Level;
 use promptlens_core::fallback::ErrorClass;
 use promptlens_core::prompts::Style;
 use promptlens_core::quick::{
-    DeliveryMode, QuickPromptMatch, QuickScopeFilter, match_inline_triggers,
+    DeliveryMode, QuickPromptMatch, QuickScopeFilter, match_inline_triggers_at,
 };
 use promptlens_core::rules::built_in_structures;
-use promptlens_core::storage::Project;
+use promptlens_core::storage::{CustomStyle, CustomStyleColor, Project, custom_style_tag};
 use promptlens_platform::geometry::{OVERLAY_MARGIN, OverlayAnchor, VerticalEdge, clamp_overlay};
 
 pub use crate::backend::LEVELS;

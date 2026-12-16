@@ -29,6 +29,22 @@ impl AppState {
         (struct_a, struct_b)
     }
 
+    /// Monta o contexto ativo (regras globais/do projeto, instruções extras, estilo, agente e idioma)
+    /// seguindo exatamente a mesma lógica de `build_rules_prompt_preview`.
+    pub fn build_eval_context(&self) -> EvalContext {
+        let (style, custom_instructions) = self.resolve_active_style_and_custom();
+        let workspace_name = self.project.as_ref().map_or("", |p| p.name.as_str());
+        let project_key = self.project_key();
+        let rules = applicable_rules(&self.rules, workspace_name, project_key.as_deref());
+        EvalContext {
+            rules,
+            custom_instructions,
+            agent: self.settings.agent.clone(),
+            style,
+            output_language: self.settings.output_language.clone(),
+        }
+    }
+
     /// Executa a avaliação determinística offline (zero chamadas de rede) para as duas estruturas escolhidas.
     pub fn run_structure_eval(&mut self, cx: &mut Context<Self>) {
         let (Some(a), Some(b)) = self.effective_eval_structures() else {
@@ -36,8 +52,196 @@ impl AppState {
             cx.notify();
             return;
         };
-        self.eval_report = Some(compare_structures(&a, &b));
+        let eval_ctx = self.build_eval_context();
+        self.eval_report = Some(compare_structures(&a, &b, &self.eval_cases, &eval_ctx));
         cx.notify();
+    }
+
+    /// Persiste a lista de casos de avaliação em segundo plano sem bloquear a thread de UI.
+    fn persist_eval_cases(&mut self, cases: Vec<EvalCase>, cx: &mut Context<Self>) {
+        self.eval_cases = cases.clone();
+        self.eval_cases_gen += 1;
+        self.eval_report = None;
+        self.sync_process_cache(cx);
+        cx.notify();
+        self.run_bg(
+            cx,
+            move |b| {
+                b.storage.save_eval_cases(cases)?;
+                Ok::<_, StorageError>(FileStamp::read(&b.storage.dir().join("eval_cases.json")))
+            },
+            move |state, result, cx| match result {
+                Ok(stamp) => {
+                    mutate_cached_stamps(cx, |s| s.eval_cases = stamp);
+                }
+                Err(error) => {
+                    eprintln!("PromptLens: failed to save eval cases: {error}");
+                    let text = crate::i18n::format_sync_error(state.lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Salva (cria ou atualiza) um caso de teste personalizado para a avaliação offline.
+    pub fn save_eval_case(&mut self, mut case: EvalCase, cx: &mut Context<Self>) {
+        let mut list = self.eval_cases.clone();
+        if case.id.trim().is_empty() {
+            case.id = format!("eval-{}", new_id());
+        }
+        match list.iter_mut().find(|c| c.id == case.id) {
+            Some(slot) => *slot = case,
+            None => list.push(case),
+        }
+        self.persist_eval_cases(list, cx);
+    }
+
+    /// Alterna se um caso de teste está habilitado na próxima avaliação.
+    pub fn toggle_eval_case(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut list = self.eval_cases.clone();
+        if let Some(case) = list.iter_mut().find(|c| c.id == id) {
+            case.enabled = !case.enabled;
+            self.persist_eval_cases(list, cx);
+        }
+    }
+
+    /// Remove um caso de teste da suíte local.
+    pub fn delete_eval_case(&mut self, id: &str, cx: &mut Context<Self>) {
+        let list: Vec<EvalCase> = self
+            .eval_cases
+            .iter()
+            .filter(|c| c.id != id)
+            .cloned()
+            .collect();
+        self.persist_eval_cases(list, cx);
+    }
+
+    /// Carrega os 8 casos de referência de `fixtures-eval.json` sem duplicar IDs existentes.
+    pub fn load_starter_eval_cases(&mut self, cx: &mut Context<Self>) {
+        let (merged, added) = merge_eval_cases(&self.eval_cases, reference_eval_cases());
+        let lang = self.lang;
+        if added == 0 {
+            let text = tx(lang, "rules.eval_starters_already_loaded").to_string();
+            self.notify_user(text, cx);
+            return;
+        }
+        self.persist_eval_cases(merged, cx);
+        let count = added.to_string();
+        let text = trx(lang, "rules.eval_starters_loaded", &[("count", &count)]);
+        self.notify_user(text, cx);
+    }
+
+    /// Exporta os casos de avaliação para um arquivo JSON em segundo plano (com varredura de segredos).
+    pub fn export_eval_cases_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        let file_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("promptlens-eval-cases.json")
+            .to_string();
+        self.run_bg(
+            cx,
+            move |b| b.storage.export_eval_cases_json(&path),
+            move |state, result, cx| match result {
+                Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
+                    let skipped = report.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "rules.eval_export_all_secrets",
+                        &[("skipped", &skipped)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(report) if report.pushed == 0 => {
+                    let text = tx(lang, "rules.eval_export_empty").to_string();
+                    state.notify_user(text, cx);
+                }
+                Ok(report) if report.skipped_secrets > 0 => {
+                    let count = report.pushed.to_string();
+                    let skipped = report.skipped_secrets.to_string();
+                    let text = trx(
+                        lang,
+                        "rules.eval_exported_skipped",
+                        &[
+                            ("count", &count),
+                            ("file", &file_label),
+                            ("skipped", &skipped),
+                        ],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Ok(report) => {
+                    let count = report.pushed.to_string();
+                    let text = trx(
+                        lang,
+                        "rules.eval_exported",
+                        &[("count", &count), ("file", &file_label)],
+                    );
+                    state.notify_user(text, cx);
+                }
+                Err(error) => {
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
+    }
+
+    /// Importa casos de avaliação de um arquivo JSON em segundo plano (com varredura de segredos).
+    pub fn import_eval_cases_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lang = self.lang;
+        self.eval_cases_gen += 1;
+        let generation = self.eval_cases_gen;
+        self.run_bg(
+            cx,
+            move |b| {
+                let report = b.storage.import_eval_cases_json(&path)?;
+                let cases = (report.pulled > 0)
+                    .then(|| b.storage.eval_cases())
+                    .transpose()?;
+                let stamp = FileStamp::read(&b.storage.dir().join("eval_cases.json"));
+                Ok::<_, StorageError>((report, cases, stamp))
+            },
+            move |state, result, cx| match result {
+                Ok((report, cases, stamp)) => {
+                    if state.eval_cases_gen == generation
+                        && let Some(cases) = cases
+                    {
+                        state.eval_cases = cases;
+                        state.eval_report = None;
+                        state.sync_process_cache(cx);
+                        mutate_cached_stamps(cx, |s| s.eval_cases = stamp);
+                    }
+                    let text = if report.pulled == 0 && report.skipped_secrets > 0 {
+                        let skipped = report.skipped_secrets.to_string();
+                        trx(
+                            lang,
+                            "rules.eval_import_all_secrets",
+                            &[("skipped", &skipped)],
+                        )
+                    } else if report.pulled == 0 {
+                        tx(lang, "rules.eval_import_empty").to_string()
+                    } else if report.skipped_secrets > 0 {
+                        let count = report.pulled.to_string();
+                        let skipped = report.skipped_secrets.to_string();
+                        trx(
+                            lang,
+                            "rules.eval_imported_skipped",
+                            &[("count", &count), ("skipped", &skipped)],
+                        )
+                    } else {
+                        let count = report.pulled.to_string();
+                        trx(lang, "rules.eval_imported", &[("count", &count)])
+                    };
+                    state.notify_user(text, cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    let text = crate::i18n::format_sync_error(lang, &error);
+                    state.notify_user(text, cx);
+                }
+            },
+        );
     }
 
     /// Grava uma regra (nova ou existente). `project_only` vale só para o projeto atual.
