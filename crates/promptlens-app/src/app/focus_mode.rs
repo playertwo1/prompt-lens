@@ -277,7 +277,18 @@ impl PromptLens {
 
     pub fn scroll_improve_to_result(&mut self, cx: &mut Context<Self>) {
         let max_y = f32::from(self.improve_scroll.max_offset().y);
-        let (y, _pending) = self.improve_scroll_tracker.mark_jump_to_result(max_y);
+        let ab_bar_visible = {
+            let s = self.st.read(cx);
+            crate::views::improve::show_ab_pair_bar(
+                crate::views::improve::has_ab_models(s),
+                self.ab_panel_open,
+                s.ab_compare.is_some(),
+            )
+        };
+        let target_h = crate::views::improve::stacked_left_target_height(ab_bar_visible);
+        let (y, _pending) = self
+            .improve_scroll_tracker
+            .mark_jump_to_result(max_y, target_h);
         self.improve_scroll.set_offset(point(px(0.), px(y)));
         cx.notify();
     }

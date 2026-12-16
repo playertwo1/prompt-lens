@@ -94,6 +94,7 @@ pub struct PromptLens {
     pub quick_form: Option<crate::views::quick::PendingForm>,
     pub inline_triggers: InlineTriggerState,
     pub comparing: bool,
+    pub ab_panel_open: bool,
     pub ab_show_diff: bool,
     pub history_diff: bool,
     pub filters_open: bool,
@@ -336,6 +337,7 @@ impl Render for PromptLens {
             tab,
             enhance_gen,
             stacked_kind,
+            stacked_target_h,
             notice,
             target_floating_h,
             result_changed,
@@ -359,11 +361,19 @@ impl Render for PromptLens {
                 &s.phase,
                 s.has_visible_result(),
             );
+            let ab_bar_visible = crate::views::improve::show_ab_pair_bar(
+                crate::views::improve::has_ab_models(s),
+                self.ab_panel_open,
+                s.ab_compare.is_some(),
+            );
+            let stacked_target_h =
+                crate::views::improve::stacked_left_target_height(ab_bar_visible);
             (
                 s.mode,
                 s.tab,
                 s.enhance_gen,
                 stacked_kind,
+                stacked_target_h,
                 s.notice.clone(),
                 (s.mode == Mode::Floating).then(|| {
                     let base = floating_height(s, self.composer_lines(cx));
@@ -388,8 +398,11 @@ impl Render for PromptLens {
             enhance_gen,
             stacked_kind,
             result_changed,
-            improve_offset_y,
-            improve_max_y,
+            crate::views::improve::StackedScrollBounds {
+                offset_y: improve_offset_y,
+                max_offset_y: improve_max_y,
+                target_height: stacked_target_h,
+            },
         );
         if let Some(y) = improve_target_y {
             self.improve_scroll.set_offset(point(px(0.), px(y)));
