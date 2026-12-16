@@ -44,7 +44,7 @@ use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::Level;
-use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers};
+use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers_at};
 use promptlens_core::storage::{
     Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
     load_session_draft, save_session_draft,

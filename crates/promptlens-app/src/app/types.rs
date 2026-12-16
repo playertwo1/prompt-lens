@@ -634,6 +634,9 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        subs.push(cx.observe(&inp.composer, |this, _, cx| {
+            this.sync_inline_triggers(cx);
+        }));
         subs.push(cx.subscribe_in(
             &inp.followup,
             window,

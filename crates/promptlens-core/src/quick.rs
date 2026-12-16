@@ -731,33 +731,73 @@ pub struct InlineTriggerLookup<'a> {
     pub matches: Vec<InlineTriggerMatch<'a>>,
 }
 
+/// Extrai o token de gatilho terminado em `cursor_byte` quando ele começa no início do texto ou
+/// logo após espaço em branco e `cursor_byte` está no fim de `draft` ou logo antes de espaço em
+/// branco, retornando `(token, faixa_em_bytes)`.
+///
+/// Offsets fora de fronteira UTF-8 ou além de `draft.len()` são ajustados com segurança para baixo
+/// até uma fronteira válida. Retorna `None` quando o cursor está no início do texto, logo após
+/// espaço em branco ou no meio de uma palavra.
+pub fn extract_trigger_token_at_cursor(
+    draft: &str,
+    cursor_byte: usize,
+) -> Option<(&str, Range<usize>)> {
+    let mut end = cursor_byte.min(draft.len());
+    while end > 0 && !draft.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let suffix = &draft[end..];
+    if !suffix.is_empty() && !suffix.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let prefix = &draft[..end];
+    if prefix.chars().last().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let start = prefix.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + prefix[idx..].chars().next().map_or(1, char::len_utf8)
+    });
+    let token = &prefix[start..];
+    (!token.is_empty()).then_some((token, start..end))
+}
+
 /// Extrai o token final do rascunho quando ele começa no início do texto ou logo após espaço em
 /// branco, retornando `(token, faixa_em_bytes)`. Retorna `None` se o rascunho estiver vazio ou
 /// terminar com espaço em branco.
 pub fn extract_trailing_trigger_token(draft: &str) -> Option<(&str, Range<usize>)> {
-    if draft.is_empty() || draft.chars().last().is_some_and(char::is_whitespace) {
-        return None;
-    }
-    let start = draft.rfind(char::is_whitespace).map_or(0, |idx| {
-        idx + draft[idx..].chars().next().map_or(1, char::len_utf8)
-    });
-    let token = &draft[start..];
-    (!token.is_empty()).then_some((token, start..draft.len()))
+    extract_trigger_token_at_cursor(draft, draft.len())
 }
 
 /// Busca pura e local de gatilhos inline a partir do token final de `draft`.
+///
+/// Delega para [`match_inline_triggers_at`] com `cursor_byte = draft.len()`.
+pub fn match_inline_triggers<'a>(
+    prompts: &'a [QuickPrompt],
+    project_key: Option<&str>,
+    draft: &'a str,
+) -> Option<InlineTriggerLookup<'a>> {
+    match_inline_triggers_at(prompts, project_key, draft, draft.len())
+}
+
+/// Busca pura e local de gatilhos inline a partir do token terminado em `cursor_byte`.
 ///
 /// - Só considera prompts aplicáveis a `project_key` que tenham `trigger`.
 /// - Gatilhos do projeto ativo têm prioridade sobre gatilhos globais e sobrepõem gatilhos globais
 ///   com o mesmo texto (insensível a maiúsculas).
 /// - Tokens iniciados por símbolo (como `:f` ou `/rev`) casam desde o 1º caractere; tokens
 ///   alfanuméricos exigem ao menos 2 caracteres (ou correspondência exata) para evitar ruído.
-pub fn match_inline_triggers<'a>(
+/// - Exige que `cursor_byte` esteja no fim de `draft` ou imediatamente antes de espaço em branco
+///   para evitar disparos falsos durante edições no meio de uma palavra.
+pub fn match_inline_triggers_at<'a>(
     prompts: &'a [QuickPrompt],
     project_key: Option<&str>,
     draft: &'a str,
+    cursor_byte: usize,
 ) -> Option<InlineTriggerLookup<'a>> {
-    let (token, range) = extract_trailing_trigger_token(draft)?;
+    let (token, range) = extract_trigger_token_at_cursor(draft, cursor_byte)?;
     let token_lower = token.to_lowercase();
     let token_chars = token.chars().count();
     let starts_with_symbol = token.chars().next().is_some_and(|c| !c.is_alphanumeric());
@@ -3250,5 +3290,84 @@ matches:
         let (out2, cursor2) = replace_trigger_token("prefix :f suffix", 7..9, "FIXED");
         assert_eq!(out2, "prefix FIXED suffix");
         assert_eq!(cursor2, Some(7 + "FIXED".len()));
+
+        // Mid-draft replacement with {{cursor}} preserves trailing text and places cursor inside replacement.
+        let mid_draft = "Check :rev before merge";
+        let (out3, cursor3) =
+            replace_trigger_token(mid_draft, 6..10, "review {{cursor}} carefully");
+        assert_eq!(out3, "Check review  carefully before merge");
+        assert_eq!(cursor3, Some(6 + "review ".len()));
+    }
+
+    #[test]
+    fn extract_and_match_inline_triggers_at_mid_draft_cursor() {
+        let mut rev = QuickPrompt::new("rev", "Review Diff", "Review changes", 10);
+        rev.trigger = Some(":review".into());
+        let mut rev_sec = QuickPrompt::new("rev-sec", "Security Review", "Audit auth", 5);
+        rev_sec.trigger = Some(":rev-sec".into());
+        let prompts = vec![rev, rev_sec];
+
+        let draft = "Check :rev before merge";
+        let caret = "Check :rev".len();
+
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, caret),
+            Some((":rev", 6..10))
+        );
+        let lookup = match_inline_triggers_at(&prompts, None, draft, caret).unwrap();
+        assert_eq!(lookup.token, ":rev");
+        assert_eq!(lookup.range, 6..10);
+        let ids: Vec<&str> = lookup
+            .matches
+            .iter()
+            .map(|m| m.prompt.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["rev", "rev-sec"]);
+
+        // Caret right before a newline also counts as a whitespace boundary.
+        let multiline = "Check :rev\nbefore merge";
+        let lookup_nl =
+            match_inline_triggers_at(&prompts, None, multiline, "Check :rev".len()).unwrap();
+        assert_eq!(lookup_nl.token, ":rev");
+        assert_eq!(lookup_nl.range, 6..10);
+
+        // Mid-word caret (followed by non-whitespace) must NOT match.
+        assert!(extract_trigger_token_at_cursor("Check :review before", 10).is_none());
+        assert!(match_inline_triggers_at(&prompts, None, "Check :review before", 10).is_none());
+        assert!(extract_trigger_token_at_cursor("Check :rev before", 8).is_none());
+
+        // Caret right after whitespace or at index 0 must NOT match.
+        assert!(extract_trigger_token_at_cursor(draft, 0).is_none());
+        assert!(extract_trigger_token_at_cursor(draft, 6).is_none());
+        assert!(extract_trigger_token_at_cursor(draft, 11).is_none());
+    }
+
+    #[test]
+    fn extract_trigger_token_at_cursor_clamps_utf8_boundaries() {
+        // Multi-byte UTF-8 characters before and after the trigger token.
+        let draft = "ação :rev\u{00A0}fim";
+        let token_start = "ação ".len();
+        let token_end = "ação :rev".len();
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, token_end),
+            Some((":rev", token_start..token_end))
+        );
+
+        // Non-boundary offset inside the 2-byte NBSP after ":rev" clamps down to token_end.
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, token_end + 1),
+            Some((":rev", token_start..token_end))
+        );
+
+        // Non-boundary offset inside multi-byte char 'ç' (mid-word) clamps without panicking and returns None.
+        let inside_cedilla = "a".len() + 1;
+        assert!(!draft.is_char_boundary(inside_cedilla));
+        assert!(extract_trigger_token_at_cursor(draft, inside_cedilla).is_none());
+
+        // Offset past draft.len() clamps safely to draft.len().
+        assert_eq!(
+            extract_trigger_token_at_cursor("Check :rev", usize::MAX),
+            Some((":rev", 6..10))
+        );
     }
 }
