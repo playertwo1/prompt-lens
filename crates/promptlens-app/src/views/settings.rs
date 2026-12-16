@@ -23,10 +23,12 @@ fn custom_style_color_key(color: CustomStyleColor) -> &'static str {
     }
 }
 
+pub(crate) type CustomStyleFieldErrors = (Option<&'static str>, Option<&'static str>);
+
 pub(crate) fn validate_custom_style_input(
     name: &str,
     instructions: &str,
-) -> Result<(String, String), (Option<&'static str>, Option<&'static str>)> {
+) -> Result<(String, String), CustomStyleFieldErrors> {
     let trimmed_name = name.trim();
     let trimmed_instructions = instructions.trim();
     let name_error = trimmed_name
