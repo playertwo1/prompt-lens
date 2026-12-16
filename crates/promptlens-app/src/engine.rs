@@ -1171,7 +1171,7 @@ pub async fn run_ab_slot(
     }
 }
 
-/// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 10 s); APIs listam
+/// `Testar conexão`: CLIs executam uma sonda real de autenticação (timeout de 45 s); APIs listam
 /// os modelos do provedor quando `online_models` está ativo ou a URL é local (`is_local_url`).
 pub async fn test_connection(
     backend: Arc<Backend>,
