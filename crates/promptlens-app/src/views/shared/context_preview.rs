@@ -634,7 +634,7 @@ pub fn format_packed_context_copied_toast(
 pub fn omission_reason_label(
     l: L,
     reason: promptlens_core::context::OmissionReason,
-) -> &'static str {
+) -> SharedString {
     match reason {
         promptlens_core::context::OmissionReason::BudgetExhausted => {
             l.t("ui.omission_budget_exhausted")
