@@ -1,21 +1,25 @@
 //! Aba **Modelos & Fallback** (T4) e modal **Adicionar Provedor de IA** (T13).
 
-use crate::app::{PromptLens, framed_input, framed_input_state};
+use crate::app::{ModalFocusTarget, PromptLens, framed_input, framed_input_state};
+use crate::i18n::L;
 use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot};
 use crate::theme::{RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
-use crate::views::shared::conn_label;
+use crate::views::shared::{conn_label, editor_action_buttons};
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::Input;
-use promptlens_core::cli_runner::{CliKind, DetectedCli};
+use promptlens_core::cli_runner::{
+    CliKind, CustomArgsError, DetectedCli, parse_custom_args_for_command,
+};
 use promptlens_core::fallback::FallbackOn;
 use promptlens_core::presets::{
-    KeySource, Profile, ProviderKind, effective_base_url, effective_model, preset_or_custom,
+    DEFAULT_MAX_TOKENS, KeySource, MAX_MAX_TOKENS, MIN_MAX_TOKENS, Profile, ProviderKind,
+    effective_base_url, effective_model, preset_or_custom,
 };
-use promptlens_core::providers::is_local_url;
+use promptlens_core::providers::{ModelInfo, is_local_url};
 use promptlens_core::storage::new_id;
 
 /// Provedores oferecidos no modal (ordem do Stitch + os que o núcleo já suporta).
@@ -225,6 +229,92 @@ fn cli_section(
         )
 }
 
+/// Limite de linhas renderizadas por frame no seletor inline de modelos.
+pub const MODEL_PICKER_MAX_VISIBLE: usize = 50;
+
+/// Resultado filtrado e ranqueado do seletor inline de modelos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankedModels<'a> {
+    pub visible: Vec<&'a ModelInfo>,
+    pub matched_count: usize,
+    pub total_count: usize,
+    pub remaining_count: usize,
+}
+
+/// Filtra `models` por substring case-insensitive em `id` ou `name` e ranqueia colocando:
+/// 1) modelo ativo (`active_model`),
+/// 2) padrão do preset (`preset_default`),
+/// 3) correspondências por prefixo (quando há busca),
+/// 4) correspondências por substring em ordem alfabética.
+///
+/// Limita as linhas visíveis a `MODEL_PICKER_MAX_VISIBLE` para manter a UI leve.
+pub fn filter_and_rank_models<'a>(
+    models: &'a [ModelInfo],
+    query: &str,
+    active_model: &str,
+    preset_default: &str,
+) -> RankedModels<'a> {
+    let total_count = models.len();
+    let q = query.trim().to_lowercase();
+    let active = active_model.trim();
+    let default_id = preset_default.trim();
+
+    let mut ranked: Vec<(u8, String, &'a ModelInfo)> = models
+        .iter()
+        .filter_map(|m| {
+            let id_lower = m.id.to_lowercase();
+            let name_lower = m.name.to_lowercase();
+            if !q.is_empty() && !id_lower.contains(&q) && !name_lower.contains(&q) {
+                return None;
+            }
+            let tier = if !active.is_empty() && m.id == active {
+                0
+            } else if !default_id.is_empty() && m.id == default_id {
+                1
+            } else if !q.is_empty() && (id_lower.starts_with(&q) || name_lower.starts_with(&q)) {
+                2
+            } else {
+                3
+            };
+            Some((tier, id_lower, m))
+        })
+        .collect();
+
+    let matched_count = ranked.len();
+    let cmp_key = |a: &(u8, String, &ModelInfo), b: &(u8, String, &ModelInfo)| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    };
+    if ranked.len() > MODEL_PICKER_MAX_VISIBLE {
+        ranked.select_nth_unstable_by(MODEL_PICKER_MAX_VISIBLE, cmp_key);
+        ranked.truncate(MODEL_PICKER_MAX_VISIBLE);
+    }
+    ranked.sort_by(cmp_key);
+
+    let visible: Vec<&'a ModelInfo> = ranked.into_iter().map(|(_, _, m)| m).collect();
+    let remaining_count = matched_count.saturating_sub(visible.len());
+    RankedModels {
+        visible,
+        matched_count,
+        total_count,
+        remaining_count,
+    }
+}
+
+/// Move o índice destacado no seletor inline de modelos com wrap-around.
+pub fn step_model_highlight(current: usize, len: usize, down: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let idx = current.min(len - 1);
+    if down {
+        (idx + 1) % len
+    } else {
+        (idx + len - 1) % len
+    }
+}
+
 /// Modelos sugeridos por CLI de assinatura (chips); o campo livre fica em "Outro…" (Editar).
 fn suggested_models(preset: &str) -> &'static [&'static str] {
     match preset {
@@ -361,13 +451,48 @@ fn model_controls(
     col.into_any_element()
 }
 
-fn key_text(ui: &Ui, profile: &Profile, source: Option<KeySource>) -> String {
+fn key_text(l: L, profile: &Profile, source: Option<KeySource>) -> String {
     match (profile.provider, source) {
-        (ProviderKind::Cli, _) => ui.l.t("ui.subscription").to_string(),
-        (_, Some(KeySource::Secret)) => ui.l.t("ui.key_ok").to_string(),
-        (_, Some(KeySource::Env)) => ui.l.t("ui.key_env").to_string(),
-        (_, Some(KeySource::NotNeeded)) => ui.l.t("ui.key_local").to_string(),
-        _ => ui.l.t("ui.key_none").to_string(),
+        (ProviderKind::Cli, _) if profile.preset == "custom-cli" => {
+            l.t("ui.custom_cli").to_string()
+        }
+        (ProviderKind::Cli, _) => l.t("ui.subscription").to_string(),
+        (_, Some(KeySource::Secret)) => l.t("ui.key_ok").to_string(),
+        (_, Some(KeySource::Env)) => l.t("ui.key_env").to_string(),
+        (_, Some(KeySource::NotNeeded)) => l.t("ui.key_local").to_string(),
+        _ => l.t("ui.key_none").to_string(),
+    }
+}
+
+fn chain_row_detail(l: L, profile: &Profile, source: Option<KeySource>) -> String {
+    let key = key_text(l, profile, source);
+    if profile.provider == ProviderKind::Cli {
+        if profile.preset == "custom-cli" {
+            let cmd = profile.command.trim();
+            if cmd.is_empty() {
+                key
+            } else {
+                format!("{key} · {cmd}")
+            }
+        } else {
+            key
+        }
+    } else {
+        let model = effective_model(profile);
+        let model_text = if model.is_empty() {
+            "—".to_string()
+        } else {
+            model
+        };
+        let url = effective_base_url(profile);
+        if url.is_empty() {
+            format!("{model_text} · {key}")
+        } else {
+            format!(
+                "{model_text} · {key} · {}",
+                url.trim_start_matches("https://")
+            )
+        }
     }
 }
 
@@ -458,25 +583,7 @@ fn chain_section(
                     let edit_profile = profile.clone();
                     let test_profile = profile.clone();
                     let source = s.key_sources.get(&profile.id).copied();
-                    let model = effective_model(profile);
-                    let model_text = if model.is_empty() {
-                        "—".to_string()
-                    } else {
-                        model
-                    };
-                    let url = effective_base_url(profile);
-                    let detail = if profile.provider == ProviderKind::Cli {
-                        key_text(ui, profile, source)
-                    } else if url.is_empty() {
-                        format!("{} · {}", model_text, key_text(ui, profile, source))
-                    } else {
-                        format!(
-                            "{} · {} · {}",
-                            model_text,
-                            key_text(ui, profile, source),
-                            url.trim_start_matches("https://")
-                        )
-                    };
+                    let detail = chain_row_detail(ui.l, profile, source);
                     let latency = s
                         .average_ms(&profile.id)
                         .map(|ms| ui.l.f("models.latency", &[("ms", &ms.to_string())]));
@@ -747,6 +854,10 @@ fn show_api_key(preset_id: &str, kind: ProviderKind) -> bool {
     kind != ProviderKind::Cli && !matches!(preset_id, "ollama" | "lmstudio")
 }
 
+fn show_model_field(preset_id: &str) -> bool {
+    preset_id != "custom-cli"
+}
+
 fn is_subscription_cli(preset_id: &str) -> bool {
     matches!(preset_id, "claude-code" | "codex" | "agy-cli")
 }
@@ -819,7 +930,27 @@ fn draft_uses_saved_secret(draft: &ProviderDraft, source: Option<KeySource>) -> 
     draft.keeps_original_preset() && source == Some(KeySource::Secret)
 }
 
-/// Campos obrigatórios vazios como chaves i18n: `(URL base, chave de API, modelo, comando)`.
+/// Mapeia erro de parsing de argumentos extras para a chave i18n da UI.
+fn custom_args_error_key(err: &CustomArgsError) -> &'static str {
+    match err {
+        CustomArgsError::UnclosedQuote => "ui.custom_args_unclosed_quote",
+        CustomArgsError::ControlChar => "ui.custom_args_control_char",
+        CustomArgsError::UnsafeCmdShimArg(_) => "ui.custom_args_unsafe_cmd_shim",
+    }
+}
+
+/// Erros de validação por campo do modal de provedor como chaves i18n:
+/// `(URL base, chave de API, modelo, comando, argumentos extras)`.
+type ProviderFieldErrors = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+/// Campos obrigatórios/inválidos como chaves i18n:
+/// `(URL base, chave de API, modelo, comando, argumentos extras)`.
 #[expect(
     clippy::too_many_arguments,
     reason = "pure validation helper keeps all provider modal checks in one place"
@@ -833,12 +964,8 @@ fn validate_provider_fields(
     has_active_env_key: bool,
     model: &str,
     cmd: &str,
-) -> (
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-) {
+    custom_args: &str,
+) -> ProviderFieldErrors {
     let api = kind != ProviderKind::Cli;
     let trimmed_url = url.trim();
     let effective_url = if trimmed_url.is_empty() {
@@ -852,12 +979,53 @@ fn validate_provider_fields(
         && api_key.trim().is_empty()
         && !has_saved_secret
         && !has_active_env_key;
+    let args_error = (preset_id == "custom-cli")
+        .then(|| {
+            parse_custom_args_for_command(cmd, custom_args)
+                .err()
+                .map(|e| custom_args_error_key(&e))
+        })
+        .flatten();
     (
         (preset_id == "custom" && trimmed_url.is_empty()).then_some("ui.base_url_required"),
         key_missing.then_some("ui.api_key_required"),
         (api && model.trim().is_empty()).then_some("ui.model_required"),
         (preset_id == "custom-cli" && cmd.trim().is_empty()).then_some("ui.command_required"),
+        args_error,
     )
+}
+
+const MAX_TOKENS_PRESETS: [u32; 4] = [2048, 8000, 16000, 32000];
+
+fn show_max_tokens(kind: ProviderKind) -> bool {
+    kind != ProviderKind::Cli
+}
+
+pub(crate) fn parse_max_tokens(raw: &str) -> Result<u32, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_MAX_TOKENS);
+    }
+    trimmed
+        .parse::<u64>()
+        .map(|v| v.clamp(MIN_MAX_TOKENS as u64, MAX_MAX_TOKENS as u64) as u32)
+        .map_err(|_| "ui.max_tokens_invalid")
+}
+
+fn validate_max_tokens(kind: ProviderKind, raw: &str) -> Result<Option<u32>, &'static str> {
+    if !show_max_tokens(kind) {
+        return Ok(None);
+    }
+    parse_max_tokens(raw).map(Some)
+}
+
+fn resolve_profile_max_tokens(kind: ProviderKind, raw: &str, existing: u32) -> u32 {
+    if !show_max_tokens(kind) {
+        return existing;
+    }
+    parse_max_tokens(raw)
+        .unwrap_or(existing)
+        .clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
 }
 
 impl PromptLens {
@@ -868,7 +1036,18 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (preset, label, model, url, cmd, custom_args, effort) = match &editing {
+        self.open_provider_modal_focused(editing, ModalFocusTarget::Default, window, cx);
+    }
+
+    /// Abre o modal (novo ou edição) focando o campo solicitado (`ApiKey`, `MaxTokens` ou padrão).
+    pub fn open_provider_modal_focused(
+        &mut self,
+        editing: Option<Profile>,
+        focus: ModalFocusTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (preset, label, model, url, cmd, custom_args, max_tokens, effort) = match &editing {
             Some(p) => (
                 p.preset.clone(),
                 p.label.clone(),
@@ -876,6 +1055,9 @@ impl PromptLens {
                 p.base_url.clone(),
                 p.command.clone(),
                 p.custom_args.clone(),
+                p.max_tokens
+                    .clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
+                    .to_string(),
                 p.effort.clone(),
             ),
             None => {
@@ -887,6 +1069,7 @@ impl PromptLens {
                     String::new(),
                     String::new(),
                     String::new(),
+                    DEFAULT_MAX_TOKENS.to_string(),
                     None,
                 )
             }
@@ -898,23 +1081,39 @@ impl PromptLens {
             base_url: url.clone(),
             command: cmd.clone(),
             custom_args: custom_args.clone(),
+            max_tokens: max_tokens.clone(),
             effort: effort.clone(),
         };
         let kind = preset_or_custom(&preset).provider;
         let preset_id = preset.clone();
+        let effective_url = if url.trim().is_empty() {
+            preset_or_custom(&preset).base_url.to_string()
+        } else {
+            url.clone()
+        };
+        let target_is_local = is_local_url(&effective_url);
         self.st.update(cx, |s, cx| {
             s.cancel_draft_test();
+            let cached = if kind != ProviderKind::Cli && (s.prefs.online_models || target_is_local)
+            {
+                s.cached_models(&preset, &url)
+            } else {
+                Vec::new()
+            };
             s.draft = Some(ProviderDraft {
                 editing: editing.as_ref().map(|p| p.id.clone()),
                 original_preset: editing.as_ref().map(|p| p.preset.clone()),
                 preset,
                 effort,
                 conn: None,
-                models: Vec::new(),
+                models: cached,
+                model_highlight: 0,
                 url_error: None,
                 key_error: None,
                 model_error: None,
                 command_error: None,
+                args_error: None,
+                max_tokens_error: None,
                 initial,
             });
             cx.notify();
@@ -930,6 +1129,9 @@ impl PromptLens {
             .prov_model
             .update(cx, |i, cx| i.set_value(model, window, cx));
         self.inp
+            .prov_model_search
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp
             .prov_url
             .update(cx, |i, cx| i.set_value(url, window, cx));
         self.inp
@@ -938,15 +1140,33 @@ impl PromptLens {
         self.inp
             .prov_args
             .update(cx, |i, cx| i.set_value(custom_args, window, cx));
+        self.inp
+            .prov_max_tokens
+            .update(cx, |i, cx| i.set_value(max_tokens, window, cx));
         self.pop = None;
-        if preset_id == "custom-cli" {
-            self.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx));
-        } else if kind == ProviderKind::Cli {
-            self.inp.prov_model.update(cx, |i, cx| i.focus(window, cx));
-        } else if show_api_key(&preset_id, kind) {
-            self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
-        } else {
-            self.inp.prov_url.update(cx, |i, cx| i.focus(window, cx));
+        match focus {
+            ModalFocusTarget::MaxTokens if show_max_tokens(kind) => {
+                self.inp
+                    .prov_max_tokens
+                    .update(cx, |i, cx| i.focus(window, cx));
+            }
+            ModalFocusTarget::ApiKey
+                if kind != ProviderKind::Cli && show_api_key(&preset_id, kind) =>
+            {
+                self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ if preset_id == "custom-cli" => {
+                self.inp.prov_cmd.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ if kind == ProviderKind::Cli => {
+                self.inp.prov_model.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ if show_api_key(&preset_id, kind) => {
+                self.inp.prov_key.update(cx, |i, cx| i.focus(window, cx));
+            }
+            _ => {
+                self.inp.prov_url.update(cx, |i, cx| i.focus(window, cx));
+            }
         }
         cx.notify();
     }
@@ -983,17 +1203,33 @@ impl PromptLens {
             return;
         };
         let id = preset_id.to_string();
+        let next_preset = preset_or_custom(&id);
+        let next_effective_url = if reset.url.trim().is_empty() {
+            next_preset.base_url
+        } else {
+            reset.url.as_str()
+        };
+        let next_is_local = is_local_url(next_effective_url);
+        let next_is_cli = next_preset.provider == ProviderKind::Cli;
         self.st.update(cx, |s, cx| {
             s.cancel_draft_test();
+            let cached = if !next_is_cli && (s.prefs.online_models || next_is_local) {
+                s.cached_models(&id, &reset.url)
+            } else {
+                Vec::new()
+            };
             if let Some(d) = &mut s.draft {
                 d.preset = id;
                 d.effort = None;
                 d.conn = None;
-                d.models.clear();
+                d.models = cached;
+                d.model_highlight = 0;
                 d.url_error = None;
                 d.key_error = None;
                 d.model_error = None;
                 d.command_error = None;
+                d.args_error = None;
+                d.max_tokens_error = None;
             }
             cx.notify();
         });
@@ -1016,6 +1252,9 @@ impl PromptLens {
             .prov_model
             .update(cx, |i, cx| i.set_value(reset.model, window, cx));
         self.inp
+            .prov_model_search
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp
             .prov_url
             .update(cx, |i, cx| i.set_value(reset.url, window, cx));
     }
@@ -1035,10 +1274,19 @@ impl PromptLens {
         profile.provider = preset_or_custom(&draft.preset).provider;
         profile.label =
             resolved_profile_label(&self.inp.prov_label.read(cx).value(), &draft.preset);
-        profile.model = self.inp.prov_model.read(cx).value().trim().to_string();
+        profile.model = if show_model_field(&draft.preset) {
+            self.inp.prov_model.read(cx).value().trim().to_string()
+        } else {
+            String::new()
+        };
         profile.base_url = self.inp.prov_url.read(cx).value().trim().to_string();
         profile.command = self.inp.prov_cmd.read(cx).value().trim().to_string();
         profile.custom_args = self.inp.prov_args.read(cx).value().trim().to_string();
+        profile.max_tokens = resolve_profile_max_tokens(
+            profile.provider,
+            &self.inp.prov_max_tokens.read(cx).value(),
+            profile.max_tokens,
+        );
         profile.effort = draft.effort.clone();
         Some(profile)
     }
@@ -1067,20 +1315,26 @@ impl PromptLens {
                 && (s.detected_env_vars.contains(&env_var) || editing_env);
             (saved, active_env, !same_preset && had_saved_secret)
         };
-        let (url_error, key_error, model_error, command_error) = validate_provider_fields(
-            &profile.preset,
-            profile.provider,
-            &profile.base_url,
-            &api_key,
-            has_saved_secret,
-            has_active_env_key,
-            &profile.model,
-            &profile.command,
-        );
+        let (url_error, key_error, model_error, command_error, args_error) =
+            validate_provider_fields(
+                &profile.preset,
+                profile.provider,
+                &profile.base_url,
+                &api_key,
+                has_saved_secret,
+                has_active_env_key,
+                &profile.model,
+                &profile.command,
+                &profile.custom_args,
+            );
+        let max_tokens_error =
+            validate_max_tokens(profile.provider, &self.inp.prov_max_tokens.read(cx).value()).err();
         if url_error
             .or(key_error)
             .or(model_error)
             .or(command_error)
+            .or(args_error)
+            .or(max_tokens_error)
             .is_some()
         {
             self.st.update(cx, |s, cx| {
@@ -1089,27 +1343,30 @@ impl PromptLens {
                     d.key_error = key_error;
                     d.model_error = model_error;
                     d.command_error = command_error;
+                    d.args_error = args_error;
+                    d.max_tokens_error = max_tokens_error;
                 }
                 cx.notify();
             });
             let first = if command_error.is_some() {
                 &self.inp.prov_cmd
+            } else if args_error.is_some() {
+                &self.inp.prov_args
             } else if url_error.is_some() {
                 &self.inp.prov_url
             } else if key_error.is_some() {
                 &self.inp.prov_key
-            } else {
+            } else if model_error.is_some() {
                 &self.inp.prov_model
+            } else {
+                &self.inp.prov_max_tokens
             };
             first.update(cx, |i, cx| i.focus(window, cx));
             return None;
         }
         self.st.update(cx, |s, cx| {
             if let Some(d) = &mut s.draft {
-                d.url_error = None;
-                d.key_error = None;
-                d.model_error = None;
-                d.command_error = None;
+                clear_draft_errors(d);
             }
             cx.notify();
         });
@@ -1146,6 +1403,38 @@ impl PromptLens {
     }
 }
 
+pub(crate) fn clear_draft_errors(draft: &mut ProviderDraft) {
+    draft.url_error = None;
+    draft.key_error = None;
+    draft.model_error = None;
+    draft.command_error = None;
+    draft.args_error = None;
+    draft.max_tokens_error = None;
+}
+
+pub(crate) fn clear_provider_field_error(
+    draft: &mut ProviderDraft,
+    field: &str,
+) -> Option<&'static str> {
+    match field {
+        "prov_url" => draft.url_error.take(),
+        "prov_key" => draft.key_error.take(),
+        "prov_model" => draft.model_error.take(),
+        "prov_cmd" => {
+            let cmd_err = draft.command_error.take();
+            let args_err = draft.args_error.take();
+            cmd_err.or(args_err)
+        }
+        "prov_args" => draft.args_error.take(),
+        "prov_max_tokens" => draft.max_tokens_error.take(),
+        _ => None,
+    }
+}
+
+pub(crate) fn should_notify_on_field_change(field: &str) -> bool {
+    matches!(field, "prov_max_tokens" | "prov_model")
+}
+
 pub fn provider_modal(
     this: &PromptLens,
     ui: &Ui,
@@ -1157,6 +1446,8 @@ pub fn provider_modal(
     let p = ui.p;
     let preset = preset_or_custom(&draft.preset);
     let is_cli = preset.provider == ProviderKind::Cli;
+    let is_custom_cli = preset.id == "custom-cli";
+    let show_model = show_model_field(preset.id);
     let show_chips = show_preset_chips(draft.editing.as_deref(), preset.id);
     let show_url = show_base_url(preset.provider);
     let has_api_key = show_api_key(preset.id, preset.provider);
@@ -1204,22 +1495,55 @@ pub fn provider_modal(
                 })
             }));
 
+    let current_model = this.inp.prov_model.read(cx).value().trim().to_string();
+    let current_url = this.inp.prov_url.read(cx).value().trim().to_string();
+    let effective_url = if current_url.is_empty() {
+        preset.base_url.to_string()
+    } else {
+        current_url
+    };
+    let target_is_local = is_local_url(&effective_url);
+    let online_models_disabled_for_target = !is_cli && !s.prefs.online_models && !target_is_local;
+    let has_live_models = !is_cli && !draft.models.is_empty();
+    let model_search_query = this.inp.prov_model_search.read(cx).value().to_string();
+    let ranked_models = if has_live_models {
+        Some(filter_and_rank_models(
+            &draft.models,
+            &model_search_query,
+            &current_model,
+            preset.model,
+        ))
+    } else {
+        None
+    };
+    let visible_model_ids: Vec<String> = ranked_models
+        .as_ref()
+        .map(|r| r.visible.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default();
+    let highlighted_idx = if visible_model_ids.is_empty() {
+        0
+    } else {
+        draft.model_highlight.min(visible_model_ids.len() - 1)
+    };
+
     let suggestions: Vec<String> = if is_cli {
         suggested_models(preset.id)
             .iter()
             .map(|m| (*m).to_string())
             .collect()
-    } else if draft.models.is_empty() {
+    } else if !has_live_models {
         vec![preset.model.to_string()]
             .into_iter()
             .filter(|m| !m.is_empty())
             .collect()
     } else {
-        draft.models.iter().map(|m| m.id.clone()).collect()
+        Vec::new()
     };
     let suggest_handles: Vec<FocusHandle> = (0..suggestions.len())
         .map(|i| this.focus.get(format!("modal-suggest:{i}"), cx))
         .collect();
+    let model_search_focus = this.inp.prov_model_search.read(cx).focus_handle(cx);
+    let picker_list_focus = this.focus.get_non_tab("modal-model-picker-list", cx);
     let testing = matches!(draft.conn, Some(Conn::Testing));
     let test_focus = this.focus.get("modal-test", cx);
     let cancel_focus = this.focus.get("modal-cancel", cx);
@@ -1231,6 +1555,16 @@ pub fn provider_modal(
     let cmd_focus = this.inp.prov_cmd.read(cx).focus_handle(cx);
     let args_focus = this.inp.prov_args.read(cx).focus_handle(cx);
     let model_focus = this.inp.prov_model.read(cx).focus_handle(cx);
+    let has_max_tokens = show_max_tokens(preset.provider);
+    let max_tokens_focus = this.inp.prov_max_tokens.read(cx).focus_handle(cx);
+    let max_tokens_preset_handles: Vec<FocusHandle> = (0..if has_max_tokens {
+        MAX_TOKENS_PRESETS.len()
+    } else {
+        0
+    })
+        .map(|j| this.focus.get(format!("modal-max-tokens:{j}"), cx))
+        .collect();
+    let current_max_tokens = this.inp.prov_max_tokens.read(cx).value().trim().to_string();
     let has_effort = is_cli && supports_effort(preset.id);
     let effort_handles: Vec<FocusHandle> = (0..if has_effort { 4 } else { 0 })
         .map(|j| this.focus.get(format!("modal-eff:{j}"), cx))
@@ -1253,15 +1587,26 @@ pub fn provider_modal(
             input_handles.push(key_focus.clone());
             tab_order.push(key_focus);
         }
-    } else if preset.id == "custom-cli" {
+    } else if is_custom_cli {
         for focus in [cmd_focus, args_focus] {
             input_handles.push(focus.clone());
             tab_order.push(focus);
         }
     }
-    input_handles.push(model_focus.clone());
-    tab_order.push(model_focus);
-    tab_order.extend(suggest_handles.iter().cloned());
+    if show_model {
+        input_handles.push(model_focus.clone());
+        tab_order.push(model_focus);
+        if has_live_models {
+            tab_order.push(model_search_focus.clone());
+        } else {
+            tab_order.extend(suggest_handles.iter().cloned());
+        }
+    }
+    if has_max_tokens {
+        input_handles.push(max_tokens_focus.clone());
+        tab_order.push(max_tokens_focus);
+        tab_order.extend(max_tokens_preset_handles.iter().cloned());
+    }
     tab_order.extend(effort_handles.iter().cloned());
     if !testing {
         tab_order.push(test_focus.clone());
@@ -1395,7 +1740,75 @@ pub fn provider_modal(
                 )
             })
         })
-        .when(is_cli && preset.id == "custom-cli", |d| {
+        .when(is_cli && is_custom_cli, |d| {
+            let cmd_raw = this.inp.prov_cmd.read(cx).value().to_string();
+            let args_raw = this.inp.prov_args.read(cx).value().to_string();
+            let parsed_args = parse_custom_args_for_command(&cmd_raw, &args_raw);
+            let live_args_error = parsed_args.as_ref().err().map(custom_args_error_key);
+            let active_args_error = draft.args_error.or(live_args_error);
+            let preview_cmd = cmd_raw.trim().to_string();
+            let preview_box = div()
+                .p(px(10.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if parsed_args.is_err() {
+                    p.danger()
+                } else {
+                    p.border()
+                })
+                .bg(p.surface())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.));
+            let preview_content = match parsed_args {
+                Ok(tokens) => {
+                    let cmd_chip = div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(p.border())
+                        .bg(p.hover())
+                        .child(if preview_cmd.is_empty() {
+                            ui.mono(ui.l.t("ui.command_preview_empty_cmd"), TEXT_MICRO)
+                                .text_color(p.muted())
+                        } else {
+                            ui.mono(preview_cmd, TEXT_MICRO).text_color(p.text())
+                        });
+                    preview_box
+                        .child(cmd_chip)
+                        .children(tokens.into_iter().map(|tok| {
+                            let is_flag = tok.starts_with('-');
+                            let display = if tok.is_empty() {
+                                "\"\"".to_string()
+                            } else {
+                                tok
+                            };
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.hover())
+                                .child(ui.mono(display, TEXT_MICRO).text_color(if is_flag {
+                                    p.primary()
+                                } else {
+                                    p.text()
+                                }))
+                        }))
+                        .child(
+                            ui.mono(ui.l.t("ui.command_preview_stdin"), TEXT_MICRO)
+                                .text_color(p.muted())
+                                .ml(px(2.)),
+                        )
+                }
+                Err(err) => preview_box.child(
+                    ui.mono(ui.l.t(custom_args_error_key(&err)), TEXT_MICRO)
+                        .text_color(p.danger()),
+                ),
+            };
             d.child(
                 div()
                     .flex()
@@ -1414,68 +1827,353 @@ pub fn provider_modal(
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(4.))
                     .child(ui.field_label(ui.l.t("ui.custom_args")))
-                    .child(framed_input(ui, &this.inp.prov_args)),
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.prov_args,
+                        active_args_error.is_some(),
+                    ))
+                    .when_some(active_args_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    })
+                    .when(active_args_error.is_none(), |d| {
+                        d.child(
+                            ui.micro(ui.l.t("ui.custom_args_hint"))
+                                .text_color(p.muted()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(ui.field_label(ui.l.t("ui.command_preview")))
+                    .child(preview_content),
             )
         })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(ui.field_label(ui.l.t(if is_cli {
-                    "ui.cli_model_id"
-                } else {
-                    "ui.default_model"
-                })))
-                .child(framed_input_state(
-                    ui,
-                    &this.inp.prov_model,
-                    draft.model_error.is_some(),
-                ))
-                .when_some(draft.model_error, |d, key| {
-                    d.child(ui.field_error(ui.l.t(key)))
-                })
-                .when(!suggestions.is_empty(), |d| {
-                    let current_model = this.inp.prov_model.read(cx).value().trim().to_string();
-                    let has_live_models = !is_cli && !draft.models.is_empty();
-                    d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
-                        suggestions.into_iter().enumerate().map(|(i, m)| {
-                            let value = m.clone();
-                            let active = !current_model.is_empty() && current_model == m;
+        .when(show_model, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.field_label(ui.l.t(if is_cli {
+                        "ui.cli_model_id"
+                    } else {
+                        "ui.default_model"
+                    })))
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.prov_model,
+                        draft.model_error.is_some(),
+                    ))
+                    .when_some(draft.model_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    })
+                    .when_some(ranked_models, |d, ranked| {
+                        let count_label = ui.l.f(
+                            "ui.model_picker_count",
+                            &[
+                                ("shown", &ranked.matched_count.to_string()),
+                                ("total", &ranked.total_count.to_string()),
+                            ],
+                        );
+                        let caption_key = if target_is_local {
+                            "ui.live_models_local"
+                        } else {
+                            "ui.live_models_from_provider"
+                        };
+                        let default_badge = ui.l.t("ui.model_badge_default");
+                        let rows: Vec<AnyElement> = if ranked.visible.is_empty() {
+                            vec![
+                                div()
+                                    .px(px(10.))
+                                    .py(px(12.))
+                                    .child(
+                                        ui.micro(ui.l.t("ui.model_picker_no_matches"))
+                                            .text_color(p.muted()),
+                                    )
+                                    .into_any_element(),
+                            ]
+                        } else {
+                            let mut items: Vec<AnyElement> = ranked
+                                .visible
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, m)| {
+                                    let value = m.id.clone();
+                                    let active = !current_model.is_empty() && current_model == m.id;
+                                    let highlighted = idx == highlighted_idx;
+                                    let is_default =
+                                        !preset.model.is_empty() && m.id == preset.model;
+                                    let show_name = !m.name.is_empty() && m.name != m.id;
+                                    div()
+                                        .id(("modal-model-row", idx))
+                                        .w_full()
+                                        .min_h(px(30.))
+                                        .px(px(10.))
+                                        .py(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.))
+                                        .cursor_pointer()
+                                        .when(idx > 0, |r| r.border_t_1().border_color(p.border()))
+                                        .when(active, |r| {
+                                            r.bg(p.primary_tint())
+                                                .border_l_2()
+                                                .border_color(p.primary())
+                                        })
+                                        .when(!active && highlighted, |r| {
+                                            r.bg(p.hover())
+                                                .border_l_2()
+                                                .border_color(p.border_control())
+                                        })
+                                        .when(!active && !highlighted, |r| {
+                                            r.hover(|r| r.bg(p.hover()))
+                                        })
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    ui.mono(m.id.clone(), TEXT_SMALL)
+                                                        .text_color(if active {
+                                                            p.primary()
+                                                        } else {
+                                                            p.text()
+                                                        })
+                                                        .truncate(),
+                                                )
+                                                .when(show_name, |r| {
+                                                    r.child(
+                                                        ui.micro(m.name.clone())
+                                                            .text_color(p.muted())
+                                                            .truncate(),
+                                                    )
+                                                }),
+                                        )
+                                        .when(is_default, |r| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .px(px(6.))
+                                                    .py(px(1.))
+                                                    .rounded(px(RADIUS_SM))
+                                                    .bg(p.primary_tint())
+                                                    .border_1()
+                                                    .border_color(p.primary())
+                                                    .child(
+                                                        ui.micro(default_badge.clone())
+                                                            .text_color(p.primary()),
+                                                    ),
+                                            )
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                let value = value.clone();
+                                                this.inp.prov_model.update(cx, |i, cx| {
+                                                    i.set_value(value, window, cx)
+                                                });
+                                                this.st.update(cx, |s, cx| {
+                                                    if let Some(d) = &mut s.draft {
+                                                        d.model_highlight = idx;
+                                                        d.model_error = None;
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect();
+                            if ranked.remaining_count > 0 {
+                                items.push(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(6.))
+                                        .border_t_1()
+                                        .border_color(p.border())
+                                        .child(
+                                            ui.micro(ui.l.f(
+                                                "ui.model_picker_more",
+                                                &[("count", &ranked.remaining_count.to_string())],
+                                            ))
+                                            .text_color(p.muted()),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                            items
+                        };
+                        d.child(
                             div()
-                                .id(("suggest", i))
-                                .px(px(8.))
-                                .py(px(3.))
+                                .mt(px(8.))
+                                .h(px(180.))
+                                .flex()
+                                .flex_col()
                                 .rounded(px(RADIUS_SM))
                                 .border_1()
-                                .when(active, |d| d.border_color(p.primary()).bg(p.primary_tint()))
-                                .when(!active, |d| {
-                                    d.border_color(p.border()).hover(|d| d.bg(p.hover()))
-                                })
-                                .cursor_pointer()
-                                .focusable_ring(suggest_handles[i].clone(), p)
-                                .child(ui.mono(m, TEXT_MICRO).text_color(if active {
-                                    p.primary()
-                                } else {
-                                    p.text2()
-                                }))
-                                .on_activate(cx, move |this, window, cx| {
-                                    let value = value.clone();
-                                    this.inp
-                                        .prov_model
-                                        .update(cx, |i, cx| i.set_value(value, window, cx));
-                                })
-                        }),
-                    ))
-                    .when(has_live_models, |d| {
-                        d.child(
-                            ui.micro(ui.l.t("ui.live_models_from_provider"))
-                                .text_color(p.muted())
-                                .pt(px(4.)),
+                                .border_color(p.border())
+                                .bg(p.surface())
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h(px(32.))
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .border_b_1()
+                                        .border_color(p.border())
+                                        .bg(p.card())
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(ui.micro("⌕").text_color(p.muted()))
+                                                .child(
+                                                    div().flex_1().min_w_0().child(
+                                                        Input::new(&this.inp.prov_model_search)
+                                                            .appearance(false)
+                                                            .bordered(false),
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            ui.mono(count_label, TEXT_MICRO)
+                                                .text_color(p.muted())
+                                                .flex_none(),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("modal-model-picker-list")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .track_focus(&picker_list_focus)
+                                        .flex()
+                                        .flex_col()
+                                        .children(rows),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(24.))
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .border_t_1()
+                                        .border_color(p.border())
+                                        .bg(p.card())
+                                        .flex()
+                                        .items_center()
+                                        .child(ui.micro(ui.l.t(caption_key)).text_color(p.muted())),
+                                ),
                         )
                     })
-                }),
-        )
+                    .when(!has_live_models && !suggestions.is_empty(), |d| {
+                        d.child(div().flex().flex_wrap().gap(px(6.)).pt(px(8.)).children(
+                            suggestions.into_iter().enumerate().map(|(i, m)| {
+                                let value = m.clone();
+                                let active = !current_model.is_empty() && current_model == m;
+                                div()
+                                    .id(("suggest", i))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .when(active, |d| {
+                                        d.border_color(p.primary()).bg(p.primary_tint())
+                                    })
+                                    .when(!active, |d| {
+                                        d.border_color(p.border()).hover(|d| d.bg(p.hover()))
+                                    })
+                                    .cursor_pointer()
+                                    .focusable_ring(suggest_handles[i].clone(), p)
+                                    .child(ui.mono(m, TEXT_MICRO).text_color(if active {
+                                        p.primary()
+                                    } else {
+                                        p.text2()
+                                    }))
+                                    .on_activate(cx, move |this, window, cx| {
+                                        let value = value.clone();
+                                        this.inp
+                                            .prov_model
+                                            .update(cx, |i, cx| i.set_value(value, window, cx));
+                                    })
+                            }),
+                        ))
+                    })
+                    .when(online_models_disabled_for_target, |d| {
+                        d.child(
+                            ui.micro(ui.l.t("ui.online_models_disabled_notice"))
+                                .text_color(p.muted())
+                                .pt(px(6.)),
+                        )
+                    }),
+            )
+        })
+        .when(has_max_tokens, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(ui.field_label(ui.l.t("ui.max_tokens_label")))
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.prov_max_tokens,
+                        draft.max_tokens_error.is_some(),
+                    ))
+                    .child(
+                        div().flex().flex_wrap().gap(px(6.)).children(
+                            MAX_TOKENS_PRESETS
+                                .into_iter()
+                                .enumerate()
+                                .map(|(j, value)| {
+                                    let text = value.to_string();
+                                    let active = current_max_tokens == text;
+                                    ui.pill(
+                                        ("modal-max-tokens", j),
+                                        text.clone(),
+                                        active,
+                                        max_tokens_preset_handles[j].clone(),
+                                    )
+                                    .on_activate(
+                                        cx,
+                                        move |this, window, cx| {
+                                            let v = text.clone();
+                                            this.inp
+                                                .prov_max_tokens
+                                                .update(cx, |i, cx| i.set_value(v, window, cx));
+                                            this.st.update(cx, |s, cx| {
+                                                if let Some(d) = &mut s.draft {
+                                                    d.max_tokens_error = None;
+                                                }
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                }),
+                        ),
+                    )
+                    .when_some(draft.max_tokens_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    })
+                    .child(ui.micro(ui.l.t("ui.max_tokens_hint")).text_color(p.muted())),
+            )
+        })
         .children(effort_row)
         .child({
             let live_count = draft.models.len();
@@ -1494,6 +2192,20 @@ pub fn provider_modal(
                                 &[("ms", &ms.to_string()), ("count", &count.to_string())],
                             ))
                             .text_color(p.success()),
+                        )
+                        .into_any_element(),
+                ),
+                (Some(Conn::OnlineModelsDisabled), _) => Some(
+                    div()
+                        .id("modal-conn-status")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(div().size(px(6.)).rounded(px(9999.)).bg(p.warning()))
+                        .child(
+                            ui.micro(ui.l.t("ui.conn_online_models_disabled"))
+                                .text_color(p.warning()),
                         )
                         .into_any_element(),
                 ),
@@ -1535,23 +2247,19 @@ pub fn provider_modal(
                 .child(ui.kbd("Esc"))
                 .child(ui.micro(ui.l.t("ui.cancel"))),
         )
-        .child(
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    if this.is_armed("discard-provider-modal") {
-                        ui.btn_confirm("modal-cancel", ui.l.t("ui.cancel"), true, cancel_focus)
-                    } else {
-                        ui.btn_secondary("modal-cancel", ui.l.t("ui.cancel"), cancel_focus)
-                    }
-                    .on_activate(cx, |this, window, cx| this.close_provider_modal(window, cx)),
-                )
-                .child(
-                    ui.btn_primary("modal-save", ui.l.t("ui.save_provider"), None, save_focus)
-                        .on_activate(cx, |this, window, cx| this.save_provider_modal(window, cx)),
-                ),
-        );
+        .child(editor_action_buttons(
+            this,
+            ui,
+            "discard-provider-modal",
+            "modal-cancel",
+            "modal-save",
+            ui.l.t("ui.save_provider"),
+            cancel_focus,
+            save_focus,
+            |this, window, cx| this.close_provider_modal(window, cx),
+            |this, window, cx| this.save_provider_modal(window, cx),
+            cx,
+        ));
 
     let panel = ui.modal_shell(
         "modal-scroll",
@@ -1576,10 +2284,44 @@ pub fn provider_modal(
                 let no_mods = !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.platform;
+                let picker_focused = has_live_models
+                    && (model_search_focus.is_focused(window)
+                        || picker_list_focus.is_focused(window));
                 match event.keystroke.key.as_str() {
                     "tab" if no_mods => {
                         cx.stop_propagation();
                         trap_modal_tab(&tab_order, event.keystroke.modifiers.shift, window, cx);
+                    }
+                    "down" | "up"
+                        if no_mods
+                            && !event.keystroke.modifiers.shift
+                            && picker_focused
+                            && !visible_model_ids.is_empty() =>
+                    {
+                        let down = event.keystroke.key.as_str() == "down";
+                        let len = visible_model_ids.len();
+                        cx.stop_propagation();
+                        this.st.update(cx, |s, cx| {
+                            if let Some(d) = &mut s.draft {
+                                d.model_highlight =
+                                    step_model_highlight(d.model_highlight, len, down);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    "enter" if no_mods && !event.keystroke.modifiers.shift && picker_focused => {
+                        cx.stop_propagation();
+                        if let Some(model_id) = visible_model_ids.get(highlighted_idx).cloned() {
+                            this.inp
+                                .prov_model
+                                .update(cx, |i, cx| i.set_value(model_id, window, cx));
+                            this.st.update(cx, |s, cx| {
+                                if let Some(d) = &mut s.draft {
+                                    d.model_error = None;
+                                }
+                                cx.notify();
+                            });
+                        }
                     }
                     "enter"
                         if no_mods
@@ -1653,12 +2395,26 @@ mod tests {
         assert!(!show_api_key("lmstudio", ProviderKind::OpenAi));
         assert!(!show_api_key("claude-code", ProviderKind::Cli));
         assert!(show_api_key("custom", ProviderKind::OpenAi));
+        assert!(!show_model_field("custom-cli"));
+        assert!(show_model_field("claude-code"));
+        assert!(show_model_field("openai"));
         assert_eq!(
-            validate_provider_fields("custom", ProviderKind::OpenAi, "", "", false, false, "", ""),
+            validate_provider_fields(
+                "custom",
+                ProviderKind::OpenAi,
+                "",
+                "",
+                false,
+                false,
+                "",
+                "",
+                ""
+            ),
             (
                 Some("ui.base_url_required"),
                 Some("ui.api_key_required"),
                 Some("ui.model_required"),
+                None,
                 None
             )
         );
@@ -1671,9 +2427,10 @@ mod tests {
                 false,
                 false,
                 "gpt-4.1-mini",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1684,9 +2441,10 @@ mod tests {
                 false,
                 false,
                 "claude-haiku-4-5",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1697,9 +2455,10 @@ mod tests {
                 true,
                 false,
                 "gemini-2.5-flash",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1710,9 +2469,10 @@ mod tests {
                 false,
                 true,
                 "gpt-4.1-mini",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1723,9 +2483,78 @@ mod tests {
                 false,
                 false,
                 "",
-                "   "
+                "   ",
+                ""
             ),
-            (None, None, None, Some("ui.command_required"))
+            (None, None, None, Some("ui.command_required"), None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.exe",
+                r#"--config "C:\Program Files\App\cfg.json" --flag"#
+            ),
+            (None, None, None, None, None)
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.exe",
+                r#"--config "C:\Program Files\App\cfg.json"#
+            ),
+            (
+                None,
+                None,
+                None,
+                None,
+                Some("ui.custom_args_unclosed_quote")
+            )
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.exe",
+                "--flag\n--next"
+            ),
+            (None, None, None, None, Some("ui.custom_args_control_char"))
+        );
+        assert_eq!(
+            validate_provider_fields(
+                "custom-cli",
+                ProviderKind::Cli,
+                "",
+                "",
+                false,
+                false,
+                "",
+                r"C:\Tools\my-cli.cmd",
+                "--flag a&b"
+            ),
+            (
+                None,
+                None,
+                None,
+                None,
+                Some("ui.custom_args_unsafe_cmd_shim")
+            )
         );
         assert_eq!(
             validate_provider_fields(
@@ -1736,9 +2565,10 @@ mod tests {
                 false,
                 false,
                 "llama3",
+                "",
                 ""
             ),
-            (None, None, None, None)
+            (None, None, None, None, None)
         );
         for local_url in [
             "http://127.0.0.1:8080/v1",
@@ -1755,9 +2585,10 @@ mod tests {
                     false,
                     false,
                     "local-model",
+                    "",
                     ""
                 ),
-                (None, None, None, None),
+                (None, None, None, None, None),
                 "{local_url}"
             );
         }
@@ -1770,9 +2601,10 @@ mod tests {
                 false,
                 false,
                 "gpt-4o-mini",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1783,9 +2615,10 @@ mod tests {
                 false,
                 false,
                 "local-model",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
         );
         assert_eq!(
             validate_provider_fields(
@@ -1796,9 +2629,40 @@ mod tests {
                 false,
                 false,
                 "claude-haiku-4-5",
+                "",
                 ""
             ),
-            (None, Some("ui.api_key_required"), None, None)
+            (None, Some("ui.api_key_required"), None, None, None)
+        );
+    }
+
+    #[test]
+    fn chain_row_labels_distinguish_custom_cli_from_subscription_clis() {
+        let mut custom = Profile::from_preset("p-custom", "custom-cli");
+        custom.command = r"C:\Tools\my-cli.exe".to_string();
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::En), &custom, None),
+            r"Custom CLI · C:\Tools\my-cli.exe"
+        );
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::PtBr), &custom, None),
+            r"CLI personalizada · C:\Tools\my-cli.exe"
+        );
+
+        custom.command.clear();
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::En), &custom, None),
+            "Custom CLI"
+        );
+
+        let claude = Profile::from_preset("p-claude", "claude-code");
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::En), &claude, None),
+            "Subscription"
+        );
+        assert_eq!(
+            chain_row_detail(L(crate::i18n::Lang::PtBr), &claude, None),
+            "Assinatura"
         );
     }
 
@@ -1887,10 +2751,13 @@ mod tests {
             effort: None,
             conn: None,
             models: Vec::new(),
+            model_highlight: 0,
             url_error: None,
             key_error: None,
             model_error: None,
             command_error: None,
+            args_error: None,
+            max_tokens_error: None,
             initial: ProviderDraftSnapshot {
                 preset: "anthropic".to_string(),
                 label: "Anthropic".to_string(),
@@ -1898,6 +2765,7 @@ mod tests {
                 base_url: String::new(),
                 command: String::new(),
                 custom_args: String::new(),
+                max_tokens: DEFAULT_MAX_TOKENS.to_string(),
                 effort: None,
             },
         };
@@ -1917,5 +2785,213 @@ mod tests {
         draft.editing = None;
         draft.original_preset = None;
         assert!(!draft_uses_saved_secret(&draft, Some(KeySource::Secret)));
+    }
+
+    #[test]
+    fn parse_max_tokens_clamps_and_validates() {
+        assert_eq!(parse_max_tokens(""), Ok(DEFAULT_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("   "), Ok(DEFAULT_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("16"), Ok(MIN_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("128"), Ok(128));
+        assert_eq!(parse_max_tokens("16000"), Ok(16000));
+        assert_eq!(parse_max_tokens("999999"), Ok(MAX_MAX_TOKENS));
+        assert_eq!(parse_max_tokens("abc"), Err("ui.max_tokens_invalid"));
+        assert_eq!(parse_max_tokens("-500"), Err("ui.max_tokens_invalid"));
+    }
+
+    #[test]
+    fn cli_profiles_skip_max_tokens_validation_and_preserve_existing_value() {
+        assert!(!show_max_tokens(ProviderKind::Cli));
+        assert!(show_max_tokens(ProviderKind::OpenAi));
+        assert!(show_max_tokens(ProviderKind::Anthropic));
+
+        // CLI profiles skip max_tokens validation even if stale or invalid input is present.
+        assert_eq!(validate_max_tokens(ProviderKind::Cli, "abc"), Ok(None));
+        assert_eq!(validate_max_tokens(ProviderKind::Cli, "-500"), Ok(None));
+        assert_eq!(validate_max_tokens(ProviderKind::Cli, "16000"), Ok(None));
+        assert_eq!(
+            resolve_profile_max_tokens(ProviderKind::Cli, "abc", 4096),
+            4096
+        );
+        assert_eq!(
+            resolve_profile_max_tokens(ProviderKind::Cli, "32000", 4096),
+            4096
+        );
+
+        // HTTP profiles validate and clamp token limits.
+        for kind in [ProviderKind::OpenAi, ProviderKind::Anthropic] {
+            assert_eq!(validate_max_tokens(kind, ""), Ok(Some(DEFAULT_MAX_TOKENS)));
+            assert_eq!(validate_max_tokens(kind, "16"), Ok(Some(MIN_MAX_TOKENS)));
+            assert_eq!(validate_max_tokens(kind, "16000"), Ok(Some(16000)));
+            assert_eq!(
+                validate_max_tokens(kind, "999999"),
+                Ok(Some(MAX_MAX_TOKENS))
+            );
+            assert_eq!(
+                validate_max_tokens(kind, "abc"),
+                Err("ui.max_tokens_invalid")
+            );
+            assert_eq!(
+                validate_max_tokens(kind, "-500"),
+                Err("ui.max_tokens_invalid")
+            );
+            assert_eq!(
+                resolve_profile_max_tokens(kind, "16", DEFAULT_MAX_TOKENS),
+                MIN_MAX_TOKENS
+            );
+            assert_eq!(
+                resolve_profile_max_tokens(kind, "999999", DEFAULT_MAX_TOKENS),
+                MAX_MAX_TOKENS
+            );
+            assert_eq!(
+                resolve_profile_max_tokens(kind, "16000", DEFAULT_MAX_TOKENS),
+                16000
+            );
+            assert_eq!(resolve_profile_max_tokens(kind, "abc", 4096), 4096);
+        }
+    }
+
+    #[test]
+    fn provider_draft_error_clearing_and_live_notify_rules() {
+        let mut draft = ProviderDraft {
+            editing: None,
+            original_preset: None,
+            preset: "openai".to_string(),
+            effort: None,
+            conn: None,
+            models: Vec::new(),
+            model_highlight: 0,
+            url_error: Some("ui.base_url_required"),
+            key_error: Some("ui.api_key_required"),
+            model_error: Some("ui.model_required"),
+            command_error: Some("ui.command_required"),
+            args_error: Some("ui.custom_args_unclosed_quote"),
+            max_tokens_error: Some("ui.max_tokens_invalid"),
+            initial: ProviderDraftSnapshot {
+                preset: "openai".to_string(),
+                label: "OpenAI".to_string(),
+                model: String::new(),
+                base_url: String::new(),
+                command: String::new(),
+                custom_args: String::new(),
+                max_tokens: DEFAULT_MAX_TOKENS.to_string(),
+                effort: None,
+            },
+        };
+
+        // Clearing a single field error clears only that field, including prov_max_tokens.
+        assert_eq!(
+            clear_provider_field_error(&mut draft, "prov_max_tokens"),
+            Some("ui.max_tokens_invalid")
+        );
+        assert_eq!(draft.max_tokens_error, None);
+        assert_eq!(
+            clear_provider_field_error(&mut draft, "prov_max_tokens"),
+            None
+        );
+        assert_eq!(draft.url_error, Some("ui.base_url_required"));
+
+        // Valid submit clears every error on ProviderDraft, including max_tokens_error.
+        draft.max_tokens_error = Some("ui.max_tokens_invalid");
+        clear_draft_errors(&mut draft);
+        assert_eq!(draft.url_error, None);
+        assert_eq!(draft.key_error, None);
+        assert_eq!(draft.model_error, None);
+        assert_eq!(draft.command_error, None);
+        assert_eq!(draft.args_error, None);
+        assert_eq!(draft.max_tokens_error, None);
+
+        // Live-notify triggers for prov_model and prov_max_tokens so chips/presets refresh.
+        assert!(should_notify_on_field_change("prov_model"));
+        assert!(should_notify_on_field_change("prov_max_tokens"));
+        assert!(!should_notify_on_field_change("prov_url"));
+        assert!(!should_notify_on_field_change("prov_key"));
+        assert!(!should_notify_on_field_change("prov_cmd"));
+    }
+
+    #[test]
+    fn filter_and_rank_models_prioritizes_active_default_prefix_then_substring() {
+        let models = vec![
+            ModelInfo {
+                id: "anthropic/gpt-4.1-proxy".into(),
+                name: "Proxy GPT".into(),
+            },
+            ModelInfo {
+                id: "gpt-4.1".into(),
+                name: "GPT 4.1".into(),
+            },
+            ModelInfo {
+                id: "gpt-4.1-mini".into(),
+                name: "GPT 4.1 Mini".into(),
+            },
+            ModelInfo {
+                id: "gpt-4.1-nano".into(),
+                name: "GPT 4.1 Nano".into(),
+            },
+            ModelInfo {
+                id: "gpt-4o".into(),
+                name: "GPT 4o".into(),
+            },
+            ModelInfo {
+                id: "o3-mini".into(),
+                name: "Reasoning Mini".into(),
+            },
+        ];
+
+        // Active value first, preset default second, prefix matches next (alphabetical), then substring.
+        let ranked = filter_and_rank_models(&models, "GPT-4.1", "gpt-4.1-nano", "gpt-4.1-mini");
+        let ids: Vec<&str> = ranked.visible.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "gpt-4.1-nano",
+                "gpt-4.1-mini",
+                "gpt-4.1",
+                "anthropic/gpt-4.1-proxy",
+            ]
+        );
+        assert_eq!(ranked.matched_count, 4);
+        assert_eq!(ranked.total_count, 6);
+        assert_eq!(ranked.remaining_count, 0);
+
+        // Case-insensitive match against ModelInfo.name as well as id.
+        let by_name = filter_and_rank_models(&models, "reasoning", "", "gpt-4.1-mini");
+        assert_eq!(by_name.visible.len(), 1);
+        assert_eq!(by_name.visible[0].id, "o3-mini");
+
+        // Empty query still places active and preset default at the top.
+        let empty = filter_and_rank_models(&models, "", "gpt-4o", "gpt-4.1-mini");
+        assert_eq!(empty.visible[0].id, "gpt-4o");
+        assert_eq!(empty.visible[1].id, "gpt-4.1-mini");
+        assert_eq!(empty.matched_count, 6);
+    }
+
+    #[test]
+    fn filter_and_rank_models_caps_visible_rows_at_max_visible() {
+        let models: Vec<ModelInfo> = (0..120)
+            .map(|i| ModelInfo {
+                id: format!("openai/model-{i:03}"),
+                name: format!("Model {i:03}"),
+            })
+            .collect();
+
+        let ranked =
+            filter_and_rank_models(&models, "model-", "openai/model-099", "openai/model-050");
+        assert_eq!(ranked.visible.len(), MODEL_PICKER_MAX_VISIBLE);
+        assert_eq!(ranked.matched_count, 120);
+        assert_eq!(ranked.total_count, 120);
+        assert_eq!(ranked.remaining_count, 120 - MODEL_PICKER_MAX_VISIBLE);
+        assert_eq!(ranked.visible[0].id, "openai/model-099");
+        assert_eq!(ranked.visible[1].id, "openai/model-050");
+    }
+
+    #[test]
+    fn step_model_highlight_wraps_both_directions() {
+        assert_eq!(step_model_highlight(0, 0, true), 0);
+        assert_eq!(step_model_highlight(0, 3, true), 1);
+        assert_eq!(step_model_highlight(2, 3, true), 0);
+        assert_eq!(step_model_highlight(0, 3, false), 2);
+        assert_eq!(step_model_highlight(2, 3, false), 1);
+        assert_eq!(step_model_highlight(10, 3, true), 0);
     }
 }

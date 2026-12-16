@@ -7,10 +7,11 @@ use crate::state::{
     ago,
 };
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO};
+use crate::views::improve::comparison;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, IntoElement, KeyDownEvent, ListOffset, ListState, ParentElement,
-    SharedString, Styled, div, list, prelude::*, px,
+    AnyElement, Context, HighlightStyle, IntoElement, KeyDownEvent, ListOffset, ListState,
+    ParentElement, SharedString, Styled, StyledText, div, list, prelude::*, px,
 };
 use gpui_component::input::Input;
 use promptlens_core::storage::history::{Entry, EntrySummary, Query};
@@ -84,10 +85,12 @@ const HISTORY_FILTER_BUTTON_MAX_W: f32 = 180.0;
 
 fn clear_confirm_key(query: &Query, count: i64) -> String {
     format!(
-        "h-clear:{}:{}:{}:{}",
+        "h-clear:{}:{}:{}:{}:{}:{}",
         query.text.as_deref().unwrap_or(""),
         query.project.as_deref().unwrap_or(""),
         query.model.as_deref().unwrap_or(""),
+        query.style.as_deref().unwrap_or(""),
+        u8::from(query.pinned_only),
         count
     )
 }
@@ -96,16 +99,43 @@ fn clear_scope_name(query: &Query, none: &str, filtered_label: &str) -> Option<S
     if !query.has_filters() {
         return None;
     }
-    if query.text.is_none() && query.model.is_none() && query.project.is_some() {
+    if query.text.is_none()
+        && query.model.is_none()
+        && query.style.is_none()
+        && !query.pinned_only
+        && query.project.is_some()
+    {
         return Some(short(&project_name(&query.project, none), 18));
     }
     if query.text.is_none()
         && query.project.is_none()
+        && query.style.is_none()
+        && !query.pinned_only
         && let Some(model) = query.model.as_deref()
     {
         return Some(short(model, 18));
     }
+    if query.text.is_none()
+        && query.project.is_none()
+        && query.model.is_none()
+        && !query.pinned_only
+        && let Some(style) = query.style.as_deref()
+    {
+        return Some(short(style, 18));
+    }
     Some(filtered_label.to_string())
+}
+
+fn export_home_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn detail_pane_width(viewport_w: f32, list_w: f32) -> f32 {
+    // 48px outer padding (24 * 2) + 16px split gap = 64px.
+    (viewport_w - crate::theme::SIDEBAR_WIDTH - list_w - 64.0).max(0.0)
 }
 
 fn clear_armed_label(ui: &Ui, query: &Query, count: i64) -> SharedString {
@@ -216,6 +246,8 @@ fn empty_state(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                         s.history_query.clear();
                         s.history_project = None;
                         s.history_model = None;
+                        s.history_style = None;
+                        s.history_pinned_only = false;
                         s.search_history(cx);
                     });
                 }),
@@ -291,9 +323,8 @@ fn filter_button(
                 .text_color(if active { p.primary() } else { p.muted() })
                 .child("▾"),
         )
-        .on_activate_at(cx, move |this, anchor, window, cx| match anchor {
-            Some(anchor) => this.open_pop_at(pop, anchor, window, cx),
-            None => this.open_pop(pop, window, cx),
+        .on_activate_at(cx, move |this, anchor, window, cx| {
+            this.open_pop_at(pop, anchor, window, cx);
         })
 }
 
@@ -308,16 +339,18 @@ fn row(
     let p = ui.p;
     let selected = s.history_selected == Some(e.id);
     let id = e.id;
-    let (project_label, preview, model) = match s.history_rows.get(i) {
+    let (project_label, preview, model, pinned) = match s.history_rows.get(i) {
         Some(meta) => (
             meta.project_label.clone(),
             meta.preview.clone(),
             meta.model.clone(),
+            meta.pinned,
         ),
         None => (
             SharedString::from(project_name(&e.project, &ui.l.t("ui.no_project_short"))),
             SharedString::from(short(&e.original_preview, HISTORY_PREVIEW_MAX_CHARS)),
             SharedString::from(e.model.clone()),
+            e.pinned,
         ),
     };
     let focus_key = format!("hist:{id}");
@@ -334,16 +367,31 @@ fn row(
         .border_b_1()
         .border_color(p.border())
         .cursor_pointer()
-        .when(selected, |d| d.bg(p.primary_tint()))
+        .when(selected, |d| {
+            d.bg(p.primary_tint())
+                .border_l_2()
+                .border_color(p.primary())
+        })
         .when(!selected, |d| d.hover(|d| d.bg(p.hover())))
         .focusable_ring(focus, p)
         .child(
             div()
                 .flex()
                 .justify_between()
-                .child(ui.micro(project_label).text_color(p.primary()))
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .min_w_0()
+                        .when(pinned, |d| d.child(ui.micro("★").text_color(p.primary())))
+                        .child(ui.micro(project_label).truncate().text_color(p.primary())),
+                )
                 .child(
                     ui.micro(ago(ui.l.lang(), e.created_ms))
+                        .flex_none()
                         .text_color(p.muted()),
                 ),
         )
@@ -481,14 +529,255 @@ fn load_more_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
         .into_any_element()
 }
 
-fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> AnyElement {
+fn detail_error(
+    this: &PromptLens,
+    ui: &Ui,
+    id: i64,
+    error: &str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let detail_msg = (!error.trim().is_empty()).then(|| error.to_string());
+    div()
+        .w_full()
+        .max_w(px(384.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.alpha(p.danger, 0x4D))
+        .bg(p.danger_tint())
+        .px(px(24.))
+        .py(px(20.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            ui.headline_md(ui.l.t("ui.history_detail_error_title"))
+                .text_color(p.danger())
+                .text_center(),
+        )
+        .child(
+            ui.body_sm(ui.l.t("ui.history_detail_error_desc"))
+                .text_color(p.text2())
+                .text_center(),
+        )
+        .when_some(detail_msg, |d, msg| {
+            d.child(ui.micro(msg).text_color(p.muted()).text_center())
+        })
+        .child(
+            div().pt(px(4.)).child(
+                ui.btn_secondary(
+                    "h-detail-retry",
+                    ui.l.t("ui.retry"),
+                    this.focus.get("h-detail-retry", cx),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    this.st.update(cx, |s, cx| s.select_history(Some(id), cx));
+                }),
+            ),
+        )
+        .into_any_element()
+}
+
+fn detail_diff_view(this: &PromptLens, ui: &Ui, e: &Entry, detail_w: f32) -> AnyElement {
+    let p = ui.p;
+    let diff = this.cached_diff(&e.original, &e.enhanced);
+    let edits = &diff.edits;
+    let stack_sides = comparison::should_stack_sides(detail_w);
+
+    let side = |new: bool, value: &str| {
+        let color = if new { p.success() } else { p.danger() };
+        let marks: Vec<_> = edits
+            .iter()
+            .map(|(a, b)| if new { b } else { a })
+            .filter(|r| !r.is_empty())
+            .map(|r| {
+                (
+                    r.clone(),
+                    HighlightStyle {
+                        color: Some(color.into()),
+                        background_color: Some(color.opacity(0.12).into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        ui.card()
+            .when(!stack_sides, |d| d.flex_1())
+            .when(stack_sides, |d| d.w_full())
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(
+                div()
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(
+                        ui.label(if new {
+                            format!("+ {}", ui.l.t("ui.improved"))
+                        } else {
+                            format!("− {}", ui.l.t("ui.original"))
+                        })
+                        .text_color(color),
+                    ),
+            )
+            .child(div().child(StyledText::new(value.to_owned()).with_highlights(marks)))
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .when(diff.truncated_large, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.warning())
+                    .bg(p.warning_tint())
+                    .child(
+                        ui.micro(ui.l.t("ui.large_diff_notice"))
+                            .text_color(p.warning()),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .when(stack_sides, |d| d.flex_col())
+                .gap(px(10.))
+                .child(side(false, &e.original))
+                .child(side(true, &e.enhanced)),
+        )
+        .into_any_element()
+}
+
+fn detail(
+    this: &PromptLens,
+    ui: &Ui,
+    e: &Entry,
+    detail_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
     let id = e.id;
+    let pinned = e.pinned;
+    let style_badge = (!e.style.trim().is_empty()).then(|| e.style.clone());
     let original = e.original.clone();
     let enhanced = e.enhanced.clone();
     let reuse = e.original.clone();
     let copy = e.enhanced.clone();
     let paste = e.enhanced.clone();
+    let quick_text = e.enhanced.clone();
+    let export_entry = e.clone();
+    let diff_mode = this.history_diff;
+
+    let pin_label = if pinned {
+        format!("★ {}", ui.l.t("ui.history_pinned"))
+    } else {
+        format!("★ {}", ui.l.t("ui.history_pin"))
+    };
+
+    let pin_btn = div()
+        .id("h-pin")
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(if pinned { p.primary() } else { p.border() })
+        .bg(if pinned { p.primary_tint() } else { p.card() })
+        .cursor_pointer()
+        .hover(move |d| d.bg(if pinned { p.primary_tint() } else { p.hover() }))
+        .focusable_ring(this.focus.get("h-pin", cx), p)
+        .child(
+            ui.label(pin_label)
+                .text_color(if pinned { p.primary() } else { p.text2() }),
+        )
+        .on_activate(cx, move |this, _w, cx| {
+            this.st
+                .update(cx, |s, cx| s.set_history_pinned(id, !pinned, cx));
+        });
+
+    let view_toggle = div()
+        .flex()
+        .items_center()
+        .p(px(2.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .child(
+            div()
+                .id("h-view-cards")
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .when(!diff_mode, |d| d.bg(p.hover()))
+                .focusable_ring(this.focus.get("h-view-cards", cx), p)
+                .child(
+                    ui.micro(ui.l.t("ui.history_cards"))
+                        .text_color(if !diff_mode { p.text() } else { p.muted() }),
+                )
+                .on_activate(cx, |this, _w, cx| {
+                    if this.history_diff {
+                        this.history_diff = false;
+                        cx.notify();
+                    }
+                }),
+        )
+        .child(
+            div()
+                .id("h-view-diff")
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .when(diff_mode, |d| d.bg(p.hover()))
+                .focusable_ring(this.focus.get("h-view-diff", cx), p)
+                .child(ui.micro(ui.l.t("ui.compare")).text_color(if diff_mode {
+                    p.text()
+                } else {
+                    p.muted()
+                }))
+                .on_activate(cx, |this, _w, cx| {
+                    if !this.history_diff {
+                        this.history_diff = true;
+                        cx.notify();
+                    }
+                }),
+        );
+
+    let body = if diff_mode {
+        detail_diff_view(this, ui, e, detail_w)
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(ui.field_label(ui.l.t("ui.original")))
+            .child(
+                ui.card()
+                    .p(px(12.))
+                    .child(ui.mono(original, 12.).text_color(p.text2())),
+            )
+            .child(ui.field_label(ui.l.t("ui.improved")))
+            .child(
+                ui.card()
+                    .p(px(12.))
+                    .child(ui.mono(enhanced, 12.).text_color(p.text())),
+            )
+            .into_any_element()
+    };
+
     div()
         .flex()
         .flex_col()
@@ -496,35 +785,40 @@ fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> An
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
+                        .items_center()
                         .gap(px(8.))
                         .child(ui.status_badge(p.text2(), p.hover(), e.model.clone()))
+                        .when_some(style_badge, |d, style| {
+                            d.child(ui.status_badge(p.text2(), p.hover(), style))
+                        })
                         .child(
                             ui.micro(format!("{} ms", e.duration_ms))
+                                .text_color(p.muted()),
+                        )
+                        .child(
+                            ui.micro(ago(ui.l.lang(), e.created_ms))
                                 .text_color(p.muted()),
                         ),
                 )
                 .child(
-                    ui.micro(ago(ui.l.lang(), e.created_ms))
-                        .text_color(p.muted()),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(pin_btn)
+                        .child(view_toggle),
                 ),
         )
-        .child(ui.field_label(ui.l.t("ui.original")))
-        .child(
-            ui.card()
-                .p(px(12.))
-                .child(ui.mono(original, 12.).text_color(p.text2())),
-        )
-        .child(ui.field_label(ui.l.t("ui.improved")))
-        .child(
-            ui.card()
-                .p(px(12.))
-                .child(ui.mono(enhanced, 12.).text_color(p.text())),
-        )
+        .child(body)
         .child(
             div()
                 .flex()
@@ -554,6 +848,43 @@ fn detail(this: &PromptLens, ui: &Ui, e: &Entry, cx: &Context<PromptLens>) -> An
                     )
                     .on_activate(cx, move |this, window, cx| {
                         this.paste_text(paste.clone(), window, cx)
+                    }),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "h-save-quick",
+                        ui.l.t("ui.save_quick_prompt"),
+                        this.focus.get("h-save-quick", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        this.set_tab(Tab::Quick, window, cx);
+                        this.edit_quick(None, None, window, cx);
+                        this.inp
+                            .quick_text
+                            .update(cx, |i, cx| i.set_value(quick_text.clone(), window, cx));
+                    }),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "h-export-item",
+                        ui.l.t("ui.history_export_item"),
+                        this.focus.get("h-export-item", cx),
+                    )
+                    .on_activate(cx, move |_this, _w, cx| {
+                        let entry = export_entry.clone();
+                        let suggested = format!("promptlens-prompt-{id}.md");
+                        let home = export_home_dir();
+                        let rx = cx.prompt_for_new_path(&home, Some(&suggested));
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(path))) = rx.await {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        s.export_history_entry(entry, path, cx)
+                                    });
+                                });
+                            }
+                        })
+                        .detach();
                     }),
                 )
                 .child({
@@ -594,16 +925,32 @@ pub fn render(
         .history_model
         .clone()
         .unwrap_or_else(|| ui.l.t("ui.all_models").to_string());
+    let style_label = s
+        .history_style
+        .clone()
+        .unwrap_or_else(|| ui.l.t("ui.all_styles").to_string());
+    let pinned_only = s.history_pinned_only;
+    let detail_w = detail_pane_width(viewport_w, list_w);
     let selected_detail = s
         .history_detail
         .as_ref()
         .filter(|e| Some(e.id) == s.history_selected);
-    let loading_detail = s.history_selected.is_some() && selected_detail.is_none();
+    let selected_detail_error = s
+        .history_detail_error
+        .as_ref()
+        .filter(|(id, _)| Some(*id) == s.history_selected)
+        .map(|(id, msg)| (*id, msg.as_str()));
+    let loading_detail = s.history_selected.is_some()
+        && selected_detail.is_none()
+        && selected_detail_error.is_none();
     let query = s.current_history_query();
     let any_filter = query.has_filters();
     let scoped_count = s.scoped_history_count();
-    let clear_enabled =
+    let export_enabled =
         scoped_count > 0 && !matches!(s.history_error, Some(HistoryError::Search(_)));
+    let clear_enabled = scoped_count > 0
+        && !s.history_pinned_only
+        && !matches!(s.history_error, Some(HistoryError::Search(_)));
     let clear_key = clear_confirm_key(&query, scoped_count);
     let clear_label = if any_filter {
         ui.l.t("ui.clear_filtered")
@@ -641,6 +988,30 @@ pub fn render(
                                 ui.l.f("ui.history_count", &[("n", &scoped_count.to_string())]),
                             )
                             .text_color(p.muted()),
+                        )
+                        .child(
+                            ui.btn_secondary_state(
+                                "h-export",
+                                ui.l.t("ui.history_export"),
+                                export_enabled,
+                                this.focus.get("h-export", cx),
+                            )
+                            .when(export_enabled, |b| {
+                                b.on_activate(cx, |_this, _w, cx| {
+                                    let home = export_home_dir();
+                                    let rx = cx
+                                        .prompt_for_new_path(&home, Some("promptlens-history.md"));
+                                    cx.spawn(async move |this, cx| {
+                                        if let Ok(Ok(Some(path))) = rx.await {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.st
+                                                    .update(cx, |s, cx| s.export_history(path, cx));
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                })
+                            }),
                         )
                         .child(
                             ui.btn_confirm_labeled(
@@ -699,6 +1070,52 @@ pub fn render(
                     Pop::HistoryModel,
                     cx,
                 ))
+                .child(filter_button(
+                    this,
+                    ui,
+                    "f-style",
+                    style_label,
+                    s.history_style.is_some(),
+                    Pop::HistoryStyle,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .id("f-pinned")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(if pinned_only { p.primary() } else { p.border() })
+                        .bg(if pinned_only {
+                            p.primary_tint()
+                        } else {
+                            p.card()
+                        })
+                        .cursor_pointer()
+                        .hover(move |d| {
+                            d.bg(if pinned_only {
+                                p.primary_tint()
+                            } else {
+                                p.hover()
+                            })
+                        })
+                        .focusable_ring(this.focus.get("f-pinned", cx), p)
+                        .child(
+                            ui.label(format!("★ {}", ui.l.t("ui.history_pinned_filter")))
+                                .text_color(if pinned_only { p.primary() } else { p.text2() }),
+                        )
+                        .on_activate(cx, |this, _w, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.history_pinned_only = !s.history_pinned_only;
+                                s.search_history(cx);
+                            });
+                        }),
+                )
                 .when(any_filter, |d| {
                     d.child(
                         ui.btn_ghost(
@@ -715,6 +1132,8 @@ pub fn render(
                                 s.history_query.clear();
                                 s.history_project = None;
                                 s.history_model = None;
+                                s.history_style = None;
+                                s.history_pinned_only = false;
                                 s.search_history(cx);
                             });
                         }),
@@ -786,17 +1205,27 @@ pub fn render(
                         .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .when_some(selected_detail, |d, e| d.child(detail(this, ui, e, cx)))
+                        .when_some(selected_detail, |d, e| {
+                            d.child(detail(this, ui, e, detail_w, cx))
+                        })
                         .when(selected_detail.is_none(), |d| {
-                            let msg = if loading_detail {
-                                ui.l.t("ui.loading")
+                            if let Some((id, err_msg)) = selected_detail_error {
+                                d.flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .p(px(24.))
+                                    .child(detail_error(this, ui, id, err_msg, cx))
                             } else {
-                                ui.l.t("ui.history_pick")
-                            };
-                            d.flex()
-                                .items_center()
-                                .justify_center()
-                                .child(ui.body_sm(msg).text_color(p.muted()))
+                                let msg = if loading_detail {
+                                    ui.l.t("ui.loading")
+                                } else {
+                                    ui.l.t("ui.history_pick")
+                                };
+                                d.flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(ui.body_sm(msg).text_color(p.muted()))
+                            }
                         }),
                 ),
         )
@@ -900,6 +1329,7 @@ mod tests {
             project: Some("/workspace/demo".into()),
             model: "gpt-4o".into(),
             original_preview: format!("Prompt #{id} {}", "alpha ".repeat(50)),
+            pinned: false,
         };
         let mut state = AppState::new();
         let entries: Vec<EntrySummary> = (0..1_000).map(mk).collect();
@@ -924,5 +1354,41 @@ mod tests {
             single_row <= inner_w,
             "toolbar search + 2 capped filters ({single_row}px) exceeds inner width ({inner_w}px)"
         );
+    }
+
+    #[test]
+    fn clear_confirm_key_and_scope_include_style_and_pinned_filters() {
+        let style = Query {
+            style: Some("concise".into()),
+            ..Default::default()
+        };
+        let pinned = Query {
+            pinned_only: true,
+            ..Default::default()
+        };
+        assert_ne!(
+            clear_confirm_key(&Query::default(), 3),
+            clear_confirm_key(&style, 3)
+        );
+        assert_ne!(
+            clear_confirm_key(&Query::default(), 3),
+            clear_confirm_key(&pinned, 3)
+        );
+        assert_eq!(
+            clear_scope_name(&style, "None", "filtered").as_deref(),
+            Some("concise")
+        );
+        assert_eq!(
+            clear_scope_name(&pinned, "None", "filtered").as_deref(),
+            Some("filtered")
+        );
+    }
+
+    #[test]
+    fn detail_pane_width_stacks_diff_below_breakpoint() {
+        let narrow = detail_pane_width(960.0, 360.0);
+        assert!(comparison::should_stack_sides(narrow));
+        let wide = detail_pane_width(1280.0, 360.0);
+        assert!(!comparison::should_stack_sides(wide));
     }
 }

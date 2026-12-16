@@ -433,9 +433,19 @@ pub struct Scored {
     pub score: f64,
 }
 
+struct PrecomputedKeyword<'a> {
+    word: &'a str,
+    factor: f64,
+    has_slash: bool,
+    dir_mid: String,
+    dir_prefix: String,
+}
+
 /// Pontuação do caminho para uma palavra (só a primeira condição que casa vale).
-fn path_score(lower: &str, name: &str, stem: &str, word: &str, k: f64) -> f64 {
-    if word.contains('/') && lower.ends_with(word) {
+fn path_score(lower: &str, name: &str, stem: &str, kw: &PrecomputedKeyword<'_>) -> f64 {
+    let word = kw.word;
+    let k = kw.factor;
+    if kw.has_slash && lower.ends_with(word) {
         12.0
     } else if name == word {
         10.0 * k
@@ -443,7 +453,7 @@ fn path_score(lower: &str, name: &str, stem: &str, word: &str, k: f64) -> f64 {
         8.0 * k
     } else if stem.contains(word) {
         4.0 * k
-    } else if lower.contains(&format!("/{word}/")) || lower.starts_with(&format!("{word}/")) {
+    } else if lower.contains(kw.dir_mid.as_str()) || lower.starts_with(kw.dir_prefix.as_str()) {
         3.0 * k
     } else if lower.contains(word) {
         k
@@ -460,17 +470,47 @@ pub fn score_files(
     changed: &HashSet<String>,
     prompt_mentions_tests: bool,
 ) -> Vec<Scored> {
+    let precomputed: Vec<PrecomputedKeyword<'_>> = keywords
+        .iter()
+        .map(|kw| {
+            let word = kw.word.as_str();
+            PrecomputedKeyword {
+                word,
+                factor: keyword_factor(kw.weight),
+                has_slash: word.contains('/'),
+                dir_mid: format!("/{word}/"),
+                dir_prefix: format!("{word}/"),
+            }
+        })
+        .collect();
+    let mut lower_buf = String::new();
     let mut out = Vec::new();
     for path in files {
-        let lower = path.to_lowercase();
-        let name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
-        let stem = match name.rfind('.') {
-            Some(i) if i > 0 => name[..i].to_string(),
-            _ => name.clone(),
+        let lower: &str = if path
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            path.as_str()
+        } else {
+            lower_buf.clear();
+            if path.is_ascii() {
+                lower_buf.push_str(path);
+                lower_buf.make_ascii_lowercase();
+            } else {
+                for ch in path.chars() {
+                    lower_buf.extend(ch.to_lowercase());
+                }
+            }
+            lower_buf.as_str()
         };
-        let mut score: f64 = keywords
+        let name = lower.rsplit('/').next().unwrap_or(lower);
+        let stem = match name.rfind('.') {
+            Some(i) if i > 0 => &name[..i],
+            _ => name,
+        };
+        let mut score: f64 = precomputed
             .iter()
-            .map(|kw| path_score(&lower, &name, &stem, &kw.word, keyword_factor(kw.weight)))
+            .map(|kw| path_score(lower, name, stem, kw))
             .sum();
         score += content.get(path).copied().unwrap_or(0.0).min(24.0);
         if changed.contains(path) {

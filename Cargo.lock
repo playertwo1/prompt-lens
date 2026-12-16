@@ -5088,6 +5088,7 @@ dependencies = [
  "base64 0.22.1",
  "globset",
  "ignore",
+ "memchr",
  "regex",
  "reqwest",
  "rusqlite",

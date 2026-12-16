@@ -114,11 +114,11 @@ pub fn build_user_message(
     images: &[AttachedImage],
     other_files: &[String],
 ) -> String {
-    build_user_message_with_refinement(context, prompt, images, other_files, None, None)
+    build_user_message_with_refinement(context, prompt, images, other_files, None, None, false)
 }
 
 /// Mensagem final do usuário com suporte opcional a refinamento iterativo
-/// (`<previous_prompt>` e `<refinement_instruction>`).
+/// (`<previous_prompt>` e `<refinement_instruction>`) ou continuação de rascunho truncado.
 pub fn build_user_message_with_refinement(
     context: &[Item],
     prompt: &str,
@@ -126,6 +126,7 @@ pub fn build_user_message_with_refinement(
     other_files: &[String],
     prior_result: Option<&str>,
     refinement: Option<&str>,
+    continuation: bool,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
     let ctx = format_project_context(context);
@@ -135,7 +136,20 @@ pub fn build_user_message_with_refinement(
     sections.push(format!("<request>\n{}\n</request>", prompt.trim()));
     let prior = prior_result.map(str::trim).filter(|s| !s.is_empty());
     let refine = refinement.map(str::trim).filter(|s| !s.is_empty());
-    if let (Some(prior), Some(refine)) = (prior, refine) {
+    if continuation {
+        if let Some(prior) = prior {
+            sections.push(format!(
+                "<previous_prompt>\n{}\n</previous_prompt>",
+                as_material(prior)
+            ));
+            sections.push(
+                "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
+                    .to_string(),
+            );
+        } else {
+            sections.push("Rewrite the request above into the final prompt.".to_string());
+        }
+    } else if let (Some(prior), Some(refine)) = (prior, refine) {
         sections.push(format!(
             "<previous_prompt>\n{}\n</previous_prompt>",
             as_material(prior)

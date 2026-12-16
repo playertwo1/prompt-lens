@@ -1,0 +1,714 @@
+use super::*;
+
+/// Base selecionada no painel "Ver alterações" (Original, versão da sessão ou histórico SQLite).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CompareBase {
+    #[default]
+    Original,
+    Undo(usize),
+    History(i64),
+}
+
+/// Identificador de slot na comparação A/B inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbSlotId {
+    A,
+    B,
+}
+
+/// Fase individual de cada modelo em uma comparação A/B paralela.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AbSlotPhase {
+    Gathering,
+    Streaming(StreamingState),
+    Done(Box<Enhanced>),
+    Failed(String),
+    Cancelled,
+}
+
+impl AbSlotPhase {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Gathering | Self::Streaming(_))
+    }
+}
+
+/// Estado de um dos dois modelos (A ou B) em execução paralela.
+#[derive(Debug, Clone)]
+pub struct AbSlot {
+    pub slot: AbSlotId,
+    pub profile_id: String,
+    pub label: String,
+    pub phase: AbSlotPhase,
+    pub cancel: CancellationToken,
+}
+
+/// Estado completo de uma execução A/B ativa no Workbench (Melhorar).
+#[derive(Debug, Clone)]
+pub struct AbCompareState {
+    pub generation: u64,
+    pub original_prompt: String,
+    pub sent_prompt: String,
+    pub slot_a: AbSlot,
+    pub slot_b: AbSlot,
+    pub adopted: Option<AbSlotId>,
+    pub secrets: usize,
+    pub masked_labels: Vec<String>,
+    pub redactions: Vec<RedactionGroup>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
+    pub gather_cancel: CancellationToken,
+}
+
+impl AbCompareState {
+    pub fn is_busy(&self) -> bool {
+        self.slot_a.phase.busy() || self.slot_b.phase.busy()
+    }
+
+    pub fn slot(&self, id: AbSlotId) -> &AbSlot {
+        match id {
+            AbSlotId::A => &self.slot_a,
+            AbSlotId::B => &self.slot_b,
+        }
+    }
+
+    pub fn slot_mut(&mut self, id: AbSlotId) -> &mut AbSlot {
+        match id {
+            AbSlotId::A => &mut self.slot_a,
+            AbSlotId::B => &mut self.slot_b,
+        }
+    }
+}
+
+impl AppState {
+    /// Resolve o par efetivo `(Modelo A, Modelo B)` para comparação A/B inline.
+    pub fn effective_ab_models(&self) -> (Option<String>, Option<String>) {
+        let valid = |id: &Option<String>| {
+            id.as_deref()
+                .filter(|target| self.profiles.iter().any(|p| p.id == *target))
+                .map(str::to_string)
+        };
+        let model_a = valid(&self.ab_model_a)
+            .or_else(|| {
+                self.active_profile_id()
+                    .filter(|target| self.profiles.iter().any(|p| p.id == *target))
+                    .map(str::to_string)
+            })
+            .or_else(|| self.profiles.first().map(|p| p.id.clone()));
+        let model_b = valid(&self.ab_model_b).or_else(|| {
+            self.profiles
+                .iter()
+                .find(|p| Some(p.id.as_str()) != model_a.as_deref())
+                .map(|p| p.id.clone())
+        });
+        (model_a, model_b)
+    }
+
+    /// Rótulo curto de um perfil pelo ID (para exibir nos seletores de Modelo A / Modelo B).
+    pub fn ab_model_label(&self, profile_id: Option<&str>) -> Option<String> {
+        let id = profile_id?;
+        self.profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.label.split(" (").next().unwrap_or(&p.label).to_string())
+    }
+
+    /// Atualiza o modelo escolhido para o slot A ou B.
+    pub fn set_ab_model(&mut self, slot: AbSlotId, profile_id: String, cx: &mut Context<Self>) {
+        match slot {
+            AbSlotId::A => self.ab_model_a = Some(profile_id),
+            AbSlotId::B => self.ab_model_b = Some(profile_id),
+        }
+        cx.notify();
+    }
+
+    /// `true` quando há uma comparação A/B em execução (coleta ou streaming).
+    pub fn ab_compare_busy(&self) -> bool {
+        self.ab_compare
+            .as_ref()
+            .is_some_and(AbCompareState::is_busy)
+    }
+
+    /// `true` quando dois modelos configurados estão prontos para disparar uma comparação A/B.
+    pub fn can_start_ab_compare(&self) -> bool {
+        if self.phase.busy() || self.ab_compare_busy() {
+            return false;
+        }
+        let (a, b) = self.effective_ab_models();
+        a.is_some() && b.is_some()
+    }
+
+    /// Inicia comparação A/B paralela: coleta contexto e mascara segredos uma única vez,
+    /// depois dispara Modelo A e Modelo B em paralelo no runtime Tokio compartilhado.
+    pub fn start_ab_compare(&mut self, prompt: String, cx: &mut Context<Self>) {
+        if self.phase.busy() || self.ab_compare_busy() {
+            return;
+        }
+        if prompt.trim().is_empty() {
+            let text = tx(self.lang, "ui.empty_prompt").to_string();
+            self.notify_user(text, cx);
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            let text = tx(self.lang, "ui.loading").to_string();
+            self.notify_user(text, cx);
+            return;
+        };
+        let (Some(model_a), Some(model_b)) = self.effective_ab_models() else {
+            let text = tx(self.lang, "improve.ab_need_two_models").to_string();
+            self.notify_user(text, cx);
+            return;
+        };
+
+        let label_a = self
+            .profiles
+            .iter()
+            .find(|p| p.id == model_a)
+            .map_or_else(|| model_a.clone(), |p| p.label.clone());
+        let label_b = self
+            .profiles
+            .iter()
+            .find(|p| p.id == model_b)
+            .map_or_else(|| model_b.clone(), |p| p.label.clone());
+
+        self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        let generation = self.enhance_gen;
+        let gather_cancel = CancellationToken::new();
+        let cancel_a = CancellationToken::new();
+        let cancel_b = CancellationToken::new();
+
+        self.ab_compare = Some(AbCompareState {
+            generation,
+            original_prompt: prompt.clone(),
+            sent_prompt: prompt.clone(),
+            slot_a: AbSlot {
+                slot: AbSlotId::A,
+                profile_id: model_a.clone(),
+                label: label_a,
+                phase: AbSlotPhase::Gathering,
+                cancel: cancel_a.clone(),
+            },
+            slot_b: AbSlot {
+                slot: AbSlotId::B,
+                profile_id: model_b.clone(),
+                label: label_b,
+                phase: AbSlotPhase::Gathering,
+                cancel: cancel_b.clone(),
+            },
+            adopted: None,
+            secrets: 0,
+            masked_labels: Vec::new(),
+            redactions: Vec::new(),
+            dropped_attachments: Vec::new(),
+            gather_cancel: gather_cancel.clone(),
+        });
+
+        let live_vars_gen = self.live_vars_gen;
+        let request = self.context_request(&prompt);
+        let preview = self.cached_preview_for(&prompt, request.root.as_deref(), false);
+        let excluded = self.excluded.clone();
+        let quick = self.quick.clone();
+        let structure = match &quick {
+            QuickSel::Structure(id) => find_structure(id, &self.structures),
+            _ => None,
+        };
+        let style = match &quick {
+            QuickSel::Style(s) => *s,
+            _ => Style::parse(&self.settings.style).unwrap_or(Style::Balanced),
+        };
+        let project_key = self.project_key();
+        let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
+        let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
+        let (settings, prefs, profiles, clis, attachments) = (
+            self.settings.clone(),
+            self.prefs.clone(),
+            self.profiles.clone(),
+            self.clis.clone(),
+            self.attachments.clone(),
+        );
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let gathered = match preview {
+                Some(block) => Ok(block),
+                None => {
+                    backend
+                        .engine
+                        .gather_async(request, gather_cancel.clone())
+                        .await
+                }
+            };
+            let Ok(mut block) = gathered else {
+                let _ = this.update(cx, |state, cx| {
+                    if let Some(ab) = &mut state.ab_compare
+                        && ab.generation == generation
+                    {
+                        if ab.slot_a.phase.busy() {
+                            ab.slot_a.phase = AbSlotPhase::Cancelled;
+                        }
+                        if ab.slot_b.phase.busy() {
+                            ab.slot_b.phase = AbSlotPhase::Cancelled;
+                        }
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+
+            filter_preview(&mut block, &excluded);
+
+            let wants_clipboard = mentions_clipboard(&prompt)
+                || rules.iter().any(|r| mentions_clipboard(r))
+                || structure.as_ref().is_some_and(|s| {
+                    mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
+                });
+            let clipboard = if wants_clipboard {
+                this.update(cx, |_, cx| {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                })
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            let captured_selection = this
+                .update(cx, |state, _| state.captured_selection.clone())
+                .ok()
+                .flatten();
+            let base_vars = cx
+                .background_executor()
+                .spawn(async move {
+                    Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
+                })
+                .await;
+            let live = Variables {
+                clipboard: None,
+                ..base_vars.clone()
+            };
+            let mut vars = base_vars.with_now();
+            vars.selection = captured_selection;
+
+            let still_active = this
+                .update(cx, |state, _| {
+                    let Some(ab) = &state.ab_compare else {
+                        return false;
+                    };
+                    if ab.generation != generation {
+                        return false;
+                    }
+                    state.apply_live_vars(live_vars_gen, live);
+                    true
+                })
+                .unwrap_or(false);
+            if !still_active {
+                return;
+            }
+
+            let rules = expand_all(&rules, &vars);
+            let structure = structure.map(|s| expand_structure(&s, &vars));
+            let ab_job = AbRunJob {
+                backend: backend.clone(),
+                prompt: expand(&prompt, &vars),
+                context: block.clone(),
+                style,
+                structure,
+                agent: settings.agent.clone(),
+                output_language: settings.output_language.clone(),
+                custom_instructions: settings.custom_instructions.clone(),
+                rules,
+                attachments,
+                mask_secrets: prefs.mask_secrets,
+                profiles,
+                clis,
+                model_a: model_a.clone(),
+                model_b: model_b.clone(),
+                fallback_on: settings.fallback_on,
+                timeout_s: settings.timeout_seconds,
+                allow_env: settings.allow_env_keys,
+            };
+
+            let runtime = promptlens_core::runtime::shared();
+            let prepared_res = runtime
+                .spawn(prepare_ab_job(ab_job, gather_cancel.clone()))
+                .await;
+            let prepared = match prepared_res {
+                Ok(Ok(prepared)) => Arc::new(prepared),
+                Ok(Err(_cancelled)) => {
+                    let _ = this.update(cx, |state, cx| {
+                        if let Some(ab) = &mut state.ab_compare
+                            && ab.generation == generation
+                        {
+                            if ab.slot_a.phase.busy() {
+                                ab.slot_a.phase = AbSlotPhase::Cancelled;
+                            }
+                            if ab.slot_b.phase.busy() {
+                                ab.slot_b.phase = AbSlotPhase::Cancelled;
+                            }
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    let _ = this.update(cx, |state, cx| {
+                        if let Some(ab) = &mut state.ab_compare
+                            && ab.generation == generation
+                        {
+                            if ab.slot_a.phase.busy() {
+                                ab.slot_a.phase = AbSlotPhase::Failed(msg.clone());
+                            }
+                            if ab.slot_b.phase.busy() {
+                                ab.slot_b.phase = AbSlotPhase::Failed(msg.clone());
+                            }
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+
+            let (total_secrets, masked_labels, redactions) = AppState::collect_redactions_summary(
+                &block,
+                prepared.prompt_secrets,
+                &prepared.redactions,
+            );
+
+            let should_dispatch = this
+                .update(cx, |state, cx| {
+                    let Some(ab) = &mut state.ab_compare else {
+                        return false;
+                    };
+                    if ab.generation != generation {
+                        return false;
+                    }
+                    ab.sent_prompt = prepared.sent_prompt.clone();
+                    ab.secrets = total_secrets;
+                    ab.masked_labels = masked_labels;
+                    ab.redactions = redactions;
+                    ab.dropped_attachments = prepared.dropped_attachments.clone();
+                    let now = std::time::Instant::now();
+                    if !ab.slot_a.cancel.is_cancelled() {
+                        ab.slot_a.phase = AbSlotPhase::Streaming(StreamingState {
+                            profile_id: ab.slot_a.profile_id.clone(),
+                            model: ab.slot_a.label.clone(),
+                            text: String::new(),
+                            started_at: now,
+                            truncated: false,
+                        });
+                    }
+                    if !ab.slot_b.cancel.is_cancelled() {
+                        ab.slot_b.phase = AbSlotPhase::Streaming(StreamingState {
+                            profile_id: ab.slot_b.profile_id.clone(),
+                            model: ab.slot_b.label.clone(),
+                            text: String::new(),
+                            started_at: now,
+                            truncated: false,
+                        });
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !should_dispatch {
+                return;
+            }
+
+            for (slot_id, use_slot_b, slot_cancel) in [
+                (AbSlotId::A, false, cancel_a),
+                (AbSlotId::B, true, cancel_b),
+            ] {
+                let (stream_tx, stream_rx) = stream_channel();
+                let handle = runtime.spawn(run_ab_slot(
+                    prepared.clone(),
+                    use_slot_b,
+                    slot_cancel.clone(),
+                    Some(stream_tx),
+                ));
+
+                let stream_this = this.clone();
+                let stream_cancel = slot_cancel.clone();
+                cx.spawn(async move |cx| {
+                    let executor = cx.background_executor().clone();
+                    drive_stream_consumer(
+                        stream_rx,
+                        stream_cancel,
+                        |dur| executor.timer(dur),
+                        |action| match action {
+                            StreamConsumerAction::Batch(batch) => stream_this
+                                .update(cx, |state, cx| {
+                                    if state.apply_ab_stream_events(generation, slot_id, &batch) {
+                                        cx.notify();
+                                    }
+                                    state
+                                        .ab_compare
+                                        .as_ref()
+                                        .is_some_and(|ab| ab.generation == generation)
+                                })
+                                .unwrap_or(false),
+                            StreamConsumerAction::IdleTick => stream_this
+                                .update(cx, |state, cx| {
+                                    let active = state.ab_compare.as_ref().is_some_and(|ab| {
+                                        ab.generation == generation
+                                            && matches!(
+                                                ab.slot(slot_id).phase,
+                                                AbSlotPhase::Streaming(_)
+                                            )
+                                    });
+                                    if active {
+                                        cx.notify();
+                                    }
+                                    active
+                                })
+                                .unwrap_or(false),
+                        },
+                    )
+                    .await;
+                })
+                .detach();
+
+                let finish_this = this.clone();
+                let block_for_slot = block.clone();
+                let original_for_slot = prompt.clone();
+                let quick_for_slot = quick.clone();
+                cx.spawn(async move |cx| {
+                    let outcome = handle.await;
+                    let _ = finish_this.update(cx, |state, cx| match outcome {
+                        Ok(outcome) => state.finish_ab_slot(
+                            generation,
+                            slot_id,
+                            outcome,
+                            &block_for_slot,
+                            original_for_slot,
+                            quick_for_slot,
+                            cx,
+                        ),
+                        Err(error) => {
+                            if let Some(ab) = &mut state.ab_compare
+                                && ab.generation == generation
+                            {
+                                ab.slot_mut(slot_id).phase = AbSlotPhase::Failed(error.to_string());
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_ab_stream_events(
+        &mut self,
+        generation: u64,
+        slot_id: AbSlotId,
+        events: &[StreamEvent],
+    ) -> bool {
+        let Some(ab) = &mut self.ab_compare else {
+            return false;
+        };
+        if ab.generation != generation {
+            return false;
+        }
+        let slot = ab.slot_mut(slot_id);
+        let AbSlotPhase::Streaming(st) = &mut slot.phase else {
+            return false;
+        };
+        let mut changed = false;
+        for ev in events {
+            match ev {
+                StreamEvent::Started { profile_id, model } => {
+                    st.profile_id = profile_id.clone();
+                    if !model.is_empty() {
+                        st.model = model.clone();
+                    }
+                    changed = true;
+                }
+                StreamEvent::Delta(chunk) => {
+                    st.text.push_str(chunk);
+                    changed = true;
+                }
+                StreamEvent::Reset => {
+                    st.text.clear();
+                    changed = true;
+                }
+                StreamEvent::Truncated => {
+                    st.truncated = true;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Finaliza um slot A/B com resultado, contexto, prompt original e modo rápido."
+    )]
+    pub(super) fn finish_ab_slot(
+        &mut self,
+        generation: u64,
+        slot_id: AbSlotId,
+        outcome: RunOutcome,
+        block: &ContextBlock,
+        original: String,
+        quick: QuickSel,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(telemetry) = outcome.telemetry.clone() {
+            self.telemetry = telemetry;
+            self.sync_process_cache(cx);
+        }
+        let lang = self.lang;
+        let built = match &outcome.result {
+            Ok(out) => {
+                if let Some(pid) = &out.profile_id {
+                    self.conn.insert(pid.clone(), Conn::Ok(out.ms));
+                }
+                let enhanced = self.build_enhanced(out, block, &outcome, original, quick, lang);
+                AbSlotPhase::Done(Box::new(enhanced))
+            }
+            Err(error) => {
+                if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
+                    AbSlotPhase::Cancelled
+                } else {
+                    let mut text = promptlens_core::i18n::error_text(lang, &error.error);
+                    for a in error.attempts.iter().filter(|a| !a.ok) {
+                        let raw = a.error.as_deref().unwrap_or("");
+                        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
+                            let name = outcome
+                                .labels
+                                .get(&a.profile_id)
+                                .cloned()
+                                .unwrap_or_else(|| a.profile_id.clone());
+                            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
+                        }
+                    }
+                    AbSlotPhase::Failed(text)
+                }
+            }
+        };
+        if let Some(ab) = &mut self.ab_compare
+            && ab.generation == generation
+            && ab.slot(slot_id).phase != AbSlotPhase::Cancelled
+        {
+            ab.slot_mut(slot_id).phase = built;
+            cx.notify();
+        }
+    }
+
+    /// Cancela apenas um dos dois slots A/B sem interromper o outro.
+    pub fn cancel_ab_slot(&mut self, slot_id: AbSlotId, cx: &mut Context<Self>) {
+        if let Some(ab) = &mut self.ab_compare {
+            let slot = ab.slot_mut(slot_id);
+            slot.cancel.cancel();
+            if slot.phase.busy() {
+                slot.phase = AbSlotPhase::Cancelled;
+            }
+            if !ab.is_busy() {
+                ab.gather_cancel.cancel();
+            }
+            cx.notify();
+        }
+    }
+
+    /// Cancela ambos os slots A/B.
+    pub fn cancel_ab_compare(&mut self, cx: &mut Context<Self>) {
+        if let Some(ab) = &mut self.ab_compare {
+            ab.gather_cancel.cancel();
+            ab.slot_a.cancel.cancel();
+            ab.slot_b.cancel.cancel();
+            if ab.slot_a.phase.busy() {
+                ab.slot_a.phase = AbSlotPhase::Cancelled;
+            }
+            if ab.slot_b.phase.busy() {
+                ab.slot_b.phase = AbSlotPhase::Cancelled;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Adota o resultado de um slot A/B como resultado ativo e salva no histórico SQLite.
+    pub fn adopt_ab_slot(&mut self, slot_id: AbSlotId, cx: &mut Context<Self>) -> bool {
+        let Some((enhanced, sent_prompt)) = self.ab_compare.as_ref().and_then(|ab| {
+            if let AbSlotPhase::Done(enhanced) = &ab.slot(slot_id).phase {
+                Some(((**enhanced).clone(), ab.sent_prompt.clone()))
+            } else {
+                None
+            }
+        }) else {
+            return false;
+        };
+        if let Some(current) = self.result.replace(enhanced.clone()) {
+            self.push_undo(UndoEntry {
+                text: current.original.clone(),
+                result: Some(current),
+            });
+        }
+        self.phase = Phase::Done;
+        self.mini_review_pending = true;
+        if let Some(ab) = &mut self.ab_compare {
+            ab.adopted = Some(slot_id);
+        }
+        let out = EnhanceOutput {
+            text: enhanced.text.clone(),
+            truncated: enhanced.truncated,
+            profile_id: enhanced.profile_id.clone(),
+            model: Some(enhanced.model.clone()),
+            bypassed: enhanced.bypassed,
+            attempts: Vec::new(),
+            ms: enhanced.ms,
+        };
+        self.save_history_entry(&out, &sent_prompt, cx);
+        cx.notify();
+        true
+    }
+
+    /// Fecha o painel de comparação A/B, cancelando eventuais slots ainda em execução.
+    pub fn dismiss_ab_compare(&mut self, cx: &mut Context<Self>) {
+        if self.ab_compare.is_some() {
+            self.cancel_ab_compare(cx);
+            self.ab_compare = None;
+            cx.notify();
+        }
+    }
+
+    /// Carrega entradas salvas no SQLite com o mesmo prompt original para o seletor de comparação.
+    pub fn load_compare_history(&mut self, original: String, cx: &mut Context<Self>) {
+        if original.trim().is_empty() {
+            self.compare_history_matches.clear();
+            self.compare_history_for = None;
+            return;
+        }
+        if self.compare_history_for.as_deref() == Some(original.as_str()) {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        self.compare_history_gen = self.compare_history_gen.wrapping_add(1);
+        let generation = self.compare_history_gen;
+        let query_original = original.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    backend
+                        .storage
+                        .history()
+                        .and_then(|h| h.find_by_original(&query_original, 20))
+                })
+                .await;
+            if let Ok(entries) = result {
+                let _ = this.update(cx, |state, cx| {
+                    if state.compare_history_gen != generation {
+                        return;
+                    }
+                    state.compare_history_for = Some(original);
+                    state.compare_history_matches = entries;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}

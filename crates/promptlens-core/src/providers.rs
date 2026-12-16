@@ -103,6 +103,25 @@ fn check_key(cfg: &ApiConfig) -> Result<(), LlmError> {
     Ok(())
 }
 
+fn auth_headers(cfg: &ApiConfig) -> Result<Vec<(String, String)>, LlmError> {
+    match cfg.provider {
+        ProviderKind::Anthropic => Ok(vec![
+            ("x-api-key".into(), cfg.api_key.clone().unwrap_or_default()),
+            ("anthropic-version".into(), ANTHROPIC_VERSION.into()),
+        ]),
+        ProviderKind::OpenAi => Ok(cfg
+            .api_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .map(|key| vec![("authorization".into(), format!("Bearer {key}"))])
+            .unwrap_or_default()),
+        ProviderKind::Cli => Err(LlmError::new(
+            ErrorCode::InvalidParams,
+            "error.not_api_profile",
+        )),
+    }
+}
+
 /// Monta URL, cabeçalhos e corpo da chamada de completar (sem rede).
 pub fn build_request(
     cfg: &ApiConfig,
@@ -112,11 +131,10 @@ pub fn build_request(
 ) -> Result<HttpRequest, LlmError> {
     check_key(cfg)?;
     let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+    headers.extend(auth_headers(cfg)?);
     match cfg.provider {
         ProviderKind::Anthropic => {
             let url = endpoint_url(&cfg.base_url, "/v1/messages")?;
-            headers.push(("x-api-key".into(), cfg.api_key.clone().unwrap_or_default()));
-            headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.into()));
             let content = if images.is_empty() {
                 json!(user)
             } else {
@@ -138,9 +156,6 @@ pub fn build_request(
         }
         ProviderKind::OpenAi => {
             let url = endpoint_url(&cfg.base_url, "/chat/completions")?;
-            if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
-                headers.push(("authorization".into(), format!("Bearer {key}")));
-            }
             let content = if images.is_empty() {
                 json!(user)
             } else {
@@ -934,24 +949,15 @@ pub async fn fetch_models(
     timeout: Duration,
 ) -> Result<Vec<ModelInfo>, LlmError> {
     check_key(cfg)?;
-    let mut headers = Vec::new();
+    let headers = auth_headers(cfg)?;
     let url = match cfg.provider {
-        ProviderKind::Anthropic => {
-            headers.push((
-                "x-api-key".to_string(),
-                cfg.api_key.clone().unwrap_or_default(),
+        ProviderKind::Anthropic => endpoint_url(&cfg.base_url, "/v1/models")?,
+        ProviderKind::OpenAi => endpoint_url(&cfg.base_url, "/models")?,
+        ProviderKind::Cli => {
+            return Err(LlmError::new(
+                ErrorCode::InvalidParams,
+                "error.not_api_profile",
             ));
-            headers.push((
-                "anthropic-version".to_string(),
-                ANTHROPIC_VERSION.to_string(),
-            ));
-            endpoint_url(&cfg.base_url, "/v1/models")?
-        }
-        _ => {
-            if let Some(key) = cfg.api_key.as_deref() {
-                headers.push(("authorization".to_string(), format!("Bearer {key}")));
-            }
-            endpoint_url(&cfg.base_url, "/models")?
         }
     };
     let req = HttpRequest {
@@ -1667,6 +1673,81 @@ mod tests {
             ["llama3", "qwen2.5-coder"]
         );
         assert!(server.requests.lock().unwrap()[0].starts_with("GET /v1/models"));
+    }
+
+    #[tokio::test]
+    async fn fetch_models_sends_anthropic_auth_headers_without_content_type() {
+        let server = serve(vec![Canned::ok(
+            r#"{"data":[{"id":"claude-sonnet-4-5","display_name":"Claude Sonnet 4.5"}]}"#,
+        )]);
+        let c = ApiConfig {
+            provider: ProviderKind::Anthropic,
+            base_url: server.base.clone(),
+            model: String::new(),
+            api_key: Some("k-123".into()),
+            max_tokens: 100,
+        };
+        let models = fetch_models(&build_client().unwrap(), &c, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "claude-sonnet-4-5");
+        let raw_req = server.requests.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(raw_req.starts_with("get /v1/models "));
+        assert!(raw_req.contains("x-api-key: k-123\r\n"));
+        assert!(raw_req.contains(&format!("anthropic-version: {ANTHROPIC_VERSION}\r\n")));
+        assert!(!raw_req.contains("content-type:"));
+    }
+
+    #[tokio::test]
+    async fn fetch_models_skips_authorization_header_for_empty_openai_key() {
+        let server = serve(vec![Canned::ok(r#"{"data":[{"id":"llama3"}]}"#)]);
+        let c = ApiConfig {
+            provider: ProviderKind::OpenAi,
+            base_url: format!("{}/v1", server.base),
+            model: String::new(),
+            api_key: Some(String::new()),
+            max_tokens: 100,
+        };
+        let models = fetch_models(&build_client().unwrap(), &c, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        let raw_req = server.requests.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(raw_req.starts_with("get /v1/models "));
+        assert!(!raw_req.contains("authorization:"));
+        assert!(!raw_req.contains("content-type:"));
+    }
+
+    #[tokio::test]
+    async fn fetch_models_rejects_cli_provider_and_preserves_missing_key_precedence() {
+        let client = build_client().unwrap();
+        let cli_with_key = ApiConfig {
+            provider: ProviderKind::Cli,
+            base_url: "https://example.com".into(),
+            model: String::new(),
+            api_key: Some("k-123".into()),
+            max_tokens: 100,
+        };
+        let err = fetch_models(&client, &cli_with_key, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.code, err.message.as_str()),
+            (ErrorCode::InvalidParams, "error.not_api_profile")
+        );
+
+        let cli_without_key = ApiConfig {
+            api_key: None,
+            ..cli_with_key
+        };
+        let err = fetch_models(&client, &cli_without_key, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.code, err.message.as_str()),
+            (ErrorCode::InvalidParams, "error.no_key")
+        );
     }
 
     #[tokio::test]
