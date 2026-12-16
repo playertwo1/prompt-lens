@@ -28,12 +28,33 @@ impl PromptLens {
                 .struct_edit
                 .as_mut()
                 .and_then(|e| e.sections_error.take()),
+            "eval_case_request" => self
+                .eval_case_edit
+                .as_mut()
+                .and_then(|e| e.request_error.take()),
+            "eval_case_forbidden" => self
+                .eval_case_edit
+                .as_mut()
+                .and_then(|e| e.regex_error.take())
+                .map(|_| "eval_case_forbidden"),
+            "eval_case_max_chars" => self
+                .eval_case_edit
+                .as_mut()
+                .and_then(|e| e.max_chars_error.take()),
             "quick_text" => self.quick_edit.as_mut().and_then(|e| e.error.take()),
             "quick_trigger" => self
                 .quick_edit
                 .as_mut()
                 .and_then(|e| e.trigger_error.take()),
             "quick_folder" => self.folder_edit.as_mut().and_then(|e| e.error.take()),
+            "custom_style_name" => self
+                .custom_style_edit
+                .as_mut()
+                .and_then(|e| e.name_error.take()),
+            "custom_style_instructions" => self
+                .custom_style_edit
+                .as_mut()
+                .and_then(|e| e.instructions_error.take()),
             provider => self.st.update(cx, |s, _| {
                 let draft = s.draft.as_mut()?;
                 crate::views::models::clear_provider_field_error(draft, provider)
@@ -277,7 +298,18 @@ impl PromptLens {
 
     pub fn scroll_improve_to_result(&mut self, cx: &mut Context<Self>) {
         let max_y = f32::from(self.improve_scroll.max_offset().y);
-        let (y, _pending) = self.improve_scroll_tracker.mark_jump_to_result(max_y);
+        let ab_bar_visible = {
+            let s = self.st.read(cx);
+            crate::views::improve::show_ab_pair_bar(
+                crate::views::improve::has_ab_models(s),
+                self.ab_panel_open,
+                s.ab_compare.is_some(),
+            )
+        };
+        let target_h = crate::views::improve::stacked_left_target_height(ab_bar_visible);
+        let (y, _pending) = self
+            .improve_scroll_tracker
+            .mark_jump_to_result(max_y, target_h);
         self.improve_scroll.set_offset(point(px(0.), px(y)));
         cx.notify();
     }

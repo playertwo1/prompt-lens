@@ -85,6 +85,12 @@ pub(super) fn popover_focus_items(
                 "pop-model-configure".into(),
             )))
             .collect(),
+        Pop::Attachments => (0..s.attachments.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-rm-attachment:{i}")))
+            .chain(std::iter::once(PopoverFocusItem::Key(
+                "pop-attach-more".into(),
+            )))
+            .collect(),
         Pop::Style => (0..matching_styles(ui, s, queries.style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
             .collect(),
@@ -420,6 +426,97 @@ pub fn model_popover(
         .into_any_element()
 }
 
+pub fn attachments_popover(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    max_height: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let count = s.attachments.len();
+    let count_str = count.to_string();
+    let title = ui.l.f("ui.attachments_title", &[("count", &count_str)]);
+    ui.popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            title,
+            Some(ui.kbd("Esc").into_any_element()),
+        ))
+        .child(
+            div()
+                .id("attachments-pop-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(s.attachments.iter().enumerate().map(|(i, attachment)| {
+                    let active = this.pop_sel == i;
+                    div()
+                        .id(("pop-attachment-row", i))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(RADIUS_SM))
+                        .when(active, |d| d.bg(p.primary_tint()))
+                        .hover(move |h| h.bg(p.hover()))
+                        .child(
+                            ui.mono(attachment.name.clone(), TEXT_MICRO)
+                                .text_color(p.text())
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(
+                            ui.icon_btn(
+                                ("pop-rm-attachment", i),
+                                "✕",
+                                ui.l.t("ui.remove_attachment"),
+                                true,
+                                this.focus.get(format!("pop-rm-attachment:{i}"), cx),
+                            )
+                            .flex_none()
+                            .hover(move |h| h.bg(p.danger_tint()).text_color(p.danger()))
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    this.remove_attachment_from_pop(i, window, cx);
+                                },
+                            ),
+                        )
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(p.border())
+                .p(px(6.))
+                .child(
+                    ui.btn_secondary(
+                        "pop-attach-more",
+                        format!("+ {}", ui.l.t("ui.attach")),
+                        this.focus.get("pop-attach-more", cx),
+                    )
+                    .w_full()
+                    .justify_center()
+                    .when(this.pop_sel == count, |d| d.border_color(p.primary()))
+                    .on_activate(cx, |this, _window, cx| this.pick_attachments(cx)),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn overlay(
     this: &PromptLens,
     ui: &Ui,
@@ -437,13 +534,13 @@ pub fn overlay(
         Pop::Level => (380.0, if mode == Mode::Mini { 258.0 } else { 360.0 }),
         Pop::Skills => (440.0, if mode == Mode::Mini { 258.0 } else { 300.0 }),
         Pop::Cli => (320.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
-        Pop::Model | Pop::AbModelA | Pop::AbModelB => {
-            (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 })
-        }
+        Pop::Model => (320.0, if mode == Mode::Mini { 240.0 } else { 280.0 }),
+        Pop::AbModelA | Pop::AbModelB => (320.0, if mode == Mode::Mini { 240.0 } else { 300.0 }),
         Pop::CompareBase => (340.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
         Pop::EvalStructureA | Pop::EvalStructureB => {
             (320.0, if mode == Mode::Mini { 258.0 } else { 300.0 })
         }
+        Pop::Attachments => (224.0, if mode == Mode::Mini { 220.0 } else { 280.0 }),
         _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
@@ -453,7 +550,7 @@ pub fn overlay(
             (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
             (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
             (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
-            (_, Pop::Model) if this.pop_anchor.is_some() => {
+            (_, Pop::Model | Pop::AbModelA | Pop::AbModelB) if this.pop_anchor.is_some() => {
                 let anchor = this.pop_anchor.unwrap_or_default();
                 (
                     Some(anchor.x.as_f32() - 20.),
@@ -469,8 +566,8 @@ pub fn overlay(
                 Some(52.),
             ),
             (Mode::Workbench, Pop::Model) => (None, None, Some(48.), Some(70.)),
-            (Mode::Workbench, Pop::AbModelA) => (Some(240.), Some(220.), None, None),
-            (Mode::Workbench, Pop::AbModelB) => (Some(380.), Some(220.), None, None),
+            (Mode::Workbench, Pop::AbModelA) => (Some(240.), Some(244.), None, None),
+            (Mode::Workbench, Pop::AbModelB) => (Some(380.), Some(244.), None, None),
             (Mode::Workbench, Pop::CompareBase) => (None, Some(120.), Some(24.), None),
             (Mode::Workbench, Pop::EvalStructureA) => (Some(280.), Some(220.), None, None),
             (Mode::Workbench, Pop::EvalStructureB) => (Some(460.), Some(220.), None, None),
@@ -498,6 +595,7 @@ pub fn overlay(
             (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
             (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
             (Mode::Mini, Pop::QuickPrompts) => (Some(10.), Some(38.), None, None),
+            (Mode::Mini, Pop::Attachments) => (None, Some(66.), Some(10.), None),
             (Mode::Mini, _) => (Some(10.), Some(44.), None, None),
         };
     let placement = clamp_overlay(
@@ -557,6 +655,9 @@ pub fn overlay(
         Pop::Skills => skills_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Cli => cli_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Model => model_popover(this, ui, s, placement.width, placement.max_height, cx),
+        Pop::Attachments => {
+            attachments_popover(this, ui, s, placement.width, placement.max_height, cx)
+        }
         other => menu_popover(
             this,
             ui,

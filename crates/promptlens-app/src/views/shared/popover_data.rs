@@ -66,13 +66,49 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
     list
 }
 
-/// Estilos disponíveis no seletor: oculta `Style::Custom` quando não há `custom_instructions` configuradas.
-pub fn available_styles(s: &AppState) -> Vec<Style> {
-    let has_custom = !s.settings.custom_instructions.trim().is_empty();
-    Style::ALL
+/// Opção exibida no seletor de estilos (`Ctrl+Shift+S`): estilo nativo ou preset personalizado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StyleChoice {
+    BuiltIn(Style),
+    Custom(CustomStyle),
+}
+
+impl StyleChoice {
+    pub fn is_selected(&self, active_style: &str) -> bool {
+        match self {
+            StyleChoice::BuiltIn(st) => active_style == st.as_str(),
+            StyleChoice::Custom(preset) => active_style == custom_style_tag(&preset.id),
+        }
+    }
+
+    pub fn label(&self, ui: &Ui) -> String {
+        match self {
+            StyleChoice::BuiltIn(st) => ui.l.t(style_key(*st)).to_string(),
+            StyleChoice::Custom(preset) => preset.name.clone(),
+        }
+    }
+
+    pub fn color(&self) -> Option<CustomStyleColor> {
+        match self {
+            StyleChoice::BuiltIn(_) => None,
+            StyleChoice::Custom(preset) => Some(preset.color),
+        }
+    }
+}
+
+/// Estilos disponíveis no seletor: os 8 estilos nativos seguidos pelos presets personalizados.
+pub fn available_styles(s: &AppState) -> Vec<StyleChoice> {
+    Style::BUILT_IN
         .iter()
         .copied()
-        .filter(|st| *st != Style::Custom || has_custom)
+        .map(StyleChoice::BuiltIn)
+        .chain(
+            s.settings
+                .custom_styles
+                .iter()
+                .cloned()
+                .map(StyleChoice::Custom),
+        )
         .collect()
 }
 
@@ -81,12 +117,7 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     match pop {
         Pop::Style => available_styles(s)
             .into_iter()
-            .map(|st| {
-                (
-                    ui.l.t(style_key(st)).to_string(),
-                    s.settings.style == st.as_str(),
-                )
-            })
+            .map(|choice| (choice.label(ui), choice.is_selected(&s.settings.style)))
             .collect(),
         Pop::Output => vec![
             (
@@ -155,23 +186,49 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
             }
             items
         }
-        Pop::AbModelA | Pop::AbModelB => {
-            let (eff_a, eff_b) = s.effective_ab_models();
-            let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
-            s.profiles
-                .iter()
-                .map(|profile| {
-                    let model = promptlens_core::presets::effective_model(profile);
-                    let name = profile.label.split(" (").next().unwrap_or(&profile.label);
-                    let display = if model.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{name} · {model}")
-                    };
-                    (display, active_id.as_deref() == Some(profile.id.as_str()))
-                })
-                .collect()
-        }
+        Pop::AbModelA | Pop::AbModelB => match s.ab_mode {
+            crate::state::AbCompareMode::Models => {
+                let (eff_a, eff_b) = s.effective_ab_models();
+                let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
+                s.profiles
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|profile| {
+                        let model = promptlens_core::presets::effective_model(profile);
+                        let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+                        let display = if model.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{name} · {model}")
+                        };
+                        (display, active_id.as_deref() == Some(profile.id.as_str()))
+                    })
+                    .collect()
+            }
+            crate::state::AbCompareMode::Style => {
+                let (eff_a, eff_b) = s.effective_ab_styles();
+                let active = if pop == Pop::AbModelA { eff_a } else { eff_b };
+                s.ab_available_styles()
+                    .into_iter()
+                    .map(|st| (ui.l.t(style_key(st)).to_string(), active == Some(st)))
+                    .collect()
+            }
+            crate::state::AbCompareMode::Structure => {
+                let (eff_a, eff_b) = s.effective_ab_structures();
+                let active_id = if pop == Pop::AbModelA {
+                    eff_a.map(|x| x.id)
+                } else {
+                    eff_b.map(|x| x.id)
+                };
+                s.all_structures()
+                    .into_iter()
+                    .map(|st| {
+                        let label = structure_label(ui.l.lang(), &st.id, &st.label);
+                        (label, active_id.as_deref() == Some(st.id.as_str()))
+                    })
+                    .collect()
+            }
+        },
         Pop::CompareBase => crate::views::improve::comparison::compare_base_choices(ui, s)
             .into_iter()
             .map(|c| (c.menu_label, c.base == s.compare_base))
@@ -195,11 +252,16 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     }
 }
 
-pub(super) fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<Style> {
-    let q = query.to_lowercase();
+pub(super) fn matching_styles(ui: &Ui, s: &AppState, query: &str) -> Vec<StyleChoice> {
+    let q = query.trim().to_lowercase();
     available_styles(s)
         .into_iter()
-        .filter(|st| ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q))
+        .filter(|choice| match choice {
+            StyleChoice::BuiltIn(st) => {
+                ui.l.t(style_key(*st)).to_lowercase().contains(&q) || st.as_str().contains(&q)
+            }
+            StyleChoice::Custom(preset) => preset.name.to_lowercase().contains(&q),
+        })
         .collect()
 }
 
@@ -250,6 +312,7 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Skills => skill_entries(&ui, s).len(),
         Pop::Cli => s.clis.len() + 1,
         Pop::Model => s.profiles.len() + 1,
+        Pop::Attachments => s.attachments.len() + 1,
         Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
@@ -392,8 +455,43 @@ pub fn pop_apply_with_shift(
             } else {
                 crate::state::AbSlotId::B
             };
-            if let Some(pid) = this.st.read(cx).profiles.get(index).map(|p| p.id.clone()) {
-                this.st.update(cx, |s, cx| s.set_ab_model(slot, pid, cx));
+            let mode = this.st.read(cx).ab_mode;
+            match mode {
+                crate::state::AbCompareMode::Models => {
+                    if let Some(pid) = ab_model_profile_id_at(this.st.read(cx), index) {
+                        this.st.update(cx, |s, cx| {
+                            s.set_ab_model(slot, pid.clone(), cx);
+                            let should_retry_slot = s.ab_compare.as_ref().is_some_and(|ab| {
+                                ab.mode == crate::state::AbCompareMode::Models
+                                    && matches!(
+                                        ab.slot(slot).phase,
+                                        crate::state::AbSlotPhase::Failed { .. }
+                                            | crate::state::AbSlotPhase::Cancelled
+                                    )
+                            });
+                            if should_retry_slot {
+                                s.retry_ab_slot(slot, Some(pid), cx);
+                            }
+                        });
+                    }
+                }
+                crate::state::AbCompareMode::Style => {
+                    let chosen = this.st.read(cx).ab_available_styles().get(index).copied();
+                    if let Some(style) = chosen {
+                        this.st.update(cx, |s, cx| s.set_ab_style(slot, style, cx));
+                    }
+                }
+                crate::state::AbCompareMode::Structure => {
+                    let chosen = this
+                        .st
+                        .read(cx)
+                        .all_structures()
+                        .get(index)
+                        .map(|st| st.id.clone());
+                    if let Some(id) = chosen {
+                        this.st.update(cx, |s, cx| s.set_ab_structure(slot, id, cx));
+                    }
+                }
             }
             this.close_pop(window, cx);
             return;
@@ -434,14 +532,22 @@ pub fn pop_apply_with_shift(
             return;
         }
         Pop::Style => {
-            let style = {
+            let choice = {
                 let s = this.st.read(cx);
                 matching_styles(&items_ui, s, &this.style_query)
-                    .get(index)
-                    .copied()
+                    .into_iter()
+                    .nth(index)
             };
-            if let Some(style) = style {
-                this.st.update(cx, |s, cx| s.set_style(style, cx));
+            if let Some(choice) = choice {
+                match choice {
+                    StyleChoice::BuiltIn(style) => {
+                        this.st.update(cx, |s, cx| s.set_style(style, cx));
+                    }
+                    StyleChoice::Custom(preset) => {
+                        this.st
+                            .update(cx, |s, cx| s.set_custom_style(preset.id, cx));
+                    }
+                }
             }
         }
         Pop::Output => {
@@ -508,8 +614,25 @@ pub fn pop_apply_with_shift(
                     .update(cx, |s, cx| s.pin_context_pattern(pat, prompt, cx));
             }
         }
+        Pop::Attachments => {
+            let count = this.st.read(cx).attachments.len();
+            if index < count {
+                this.remove_attachment_from_pop(index, window, cx);
+            } else {
+                this.pick_attachments(cx);
+            }
+            return;
+        }
     }
     this.close_pop(window, cx);
+}
+
+pub(crate) fn ab_model_profile_id_at(s: &AppState, index: usize) -> Option<String> {
+    s.profiles
+        .iter()
+        .filter(|p| p.enabled)
+        .nth(index)
+        .map(|p| p.id.clone())
 }
 
 pub(super) fn popover_header(
@@ -528,4 +651,65 @@ pub(super) fn popover_header(
         .border_color(ui.p.border())
         .child(ui.label(title).text_color(ui.p.text()))
         .children(right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use promptlens_core::i18n::Lang;
+    use promptlens_core::presets::Profile;
+
+    #[test]
+    fn ab_model_picker_filters_disabled_profiles_and_maps_indices() {
+        let mut state = AppState::new();
+        let mut disabled_first = Profile::from_preset("p-disabled-0", "openai");
+        disabled_first.label = "Disabled First (OpenAI)".into();
+        disabled_first.enabled = false;
+
+        let mut enabled_a = Profile::from_preset("p-enabled-a", "anthropic");
+        enabled_a.label = "Enabled Alpha (Anthropic)".into();
+        enabled_a.enabled = true;
+
+        let mut disabled_mid = Profile::from_preset("p-disabled-1", "gemini");
+        disabled_mid.label = "Disabled Middle (Gemini)".into();
+        disabled_mid.enabled = false;
+
+        let mut enabled_b = Profile::from_preset("p-enabled-b", "openai");
+        enabled_b.label = "Enabled Beta (OpenAI)".into();
+        enabled_b.enabled = true;
+
+        state.profiles = vec![disabled_first, enabled_a, disabled_mid, enabled_b];
+
+        let ui = Ui {
+            p: &crate::theme::DARK,
+            fonts: crate::theme::Fonts {
+                ui: "Inter".into(),
+                mono: "JetBrains Mono".into(),
+            },
+            l: crate::i18n::L(Lang::En),
+        };
+
+        let items_a = menu_items(&ui, &state, Pop::AbModelA);
+        let items_b = menu_items(&ui, &state, Pop::AbModelB);
+        assert_eq!(items_a.len(), 2);
+        assert_eq!(items_b.len(), 2);
+        assert!(items_a[0].0.starts_with("Enabled Alpha"));
+        assert!(items_a[0].1);
+        assert!(items_a[1].0.starts_with("Enabled Beta"));
+        assert!(!items_a[1].1);
+
+        assert!(!items_b[0].1);
+        assert!(items_b[1].1);
+
+        // Click indices must map to the filtered enabled profiles, skipping disabled ones.
+        assert_eq!(
+            ab_model_profile_id_at(&state, 0).as_deref(),
+            Some("p-enabled-a")
+        );
+        assert_eq!(
+            ab_model_profile_id_at(&state, 1).as_deref(),
+            Some("p-enabled-b")
+        );
+        assert_eq!(ab_model_profile_id_at(&state, 2), None);
+    }
 }

@@ -927,10 +927,18 @@ impl PromptLens {
         let (text, cursor_offset) = if let Some(range) = trigger_replace {
             match run.mode {
                 DeliveryMode::Send => {
-                    let (stripped, _) = replace_trigger_token(&self.composer_text(cx), range, "");
+                    let (stripped, cursor) =
+                        replace_trigger_token(&self.composer_text(cx), range, "");
                     self.set_composer(&stripped, window, cx);
-                    self.inline_triggers.dismissed_draft = Some(stripped);
-                    self.clear_inline_triggers();
+                    if let Some(offset) = cursor {
+                        self.inp.composer.update(cx, |input, cx| {
+                            input.set_selections(vec![(offset..offset, false)], cx);
+                        });
+                    }
+                    let caret = cursor
+                        .or_else(|| self.composer_caret_offset(cx))
+                        .unwrap_or(stripped.len());
+                    self.inline_triggers.dismiss(stripped, caret);
                     let (clean, _) = extract_cursor(&run.text);
                     self.paste_text(clean, window, cx);
                     return true;
@@ -974,14 +982,16 @@ impl PromptLens {
             cx.notify();
         });
         self.set_composer(&text, window, cx);
-        if is_inline_replace {
-            self.inline_triggers.dismissed_draft = Some(text);
-            self.clear_inline_triggers();
-        }
         if let Some(offset) = cursor_offset {
             self.inp.composer.update(cx, |input, cx| {
                 input.set_selections(vec![(offset..offset, false)], cx);
             });
+        }
+        if is_inline_replace {
+            let caret = cursor_offset
+                .or_else(|| self.composer_caret_offset(cx))
+                .unwrap_or(text.len());
+            self.inline_triggers.dismiss(text, caret);
         }
         if append && !is_inline_replace {
             let msg = self.st.read(cx).l().t("ui.quick_appended").to_string();

@@ -26,6 +26,8 @@ pub fn context_strip(
     let at_budget = used > 0 && used >= budget;
     let secrets = s.secrets_total();
     let has_payload = !s.context.is_empty() && !s.context_busy;
+    let has_active_payload = !s.context_busy && s.active_context_count() > 0;
+    let omitted_count = s.omitted_context.len();
     let expanded = this.context_strip_expanded;
     let pinned_count = s.context.iter().filter(|c| c.pinned).count();
     let visible_cap = if expanded {
@@ -176,6 +178,58 @@ pub fn context_strip(
                             }),
                     )
                 })
+                .when(has_active_payload, |d| {
+                    d.child(
+                        div()
+                            .id("ctx-strip-copy-btn")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.primary())
+                            .bg(p.primary())
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .focusable_primary_ring(this.focus.get("ctx-strip-copy-btn", cx), p)
+                            .child(
+                                ui.micro(ui.l.t("ui.copy_context"))
+                                    .text_color(p.on_primary())
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .on_activate(cx, |this, _window, cx| {
+                                this.copy_packed_context(cx);
+                            }),
+                    )
+                })
+                .when(omitted_count > 0, |d| {
+                    let chevron = if this.show_omitted_context {
+                        "▾"
+                    } else {
+                        "▸"
+                    };
+                    let label = format!(
+                        "{chevron} {}",
+                        ui.l.f("ui.omitted_chip", &[("count", &omitted_count.to_string())])
+                    );
+                    d.child(
+                        div()
+                            .id("ctx-strip-omitted-btn")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.warning())
+                            .bg(p.warning_tint())
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .focusable_ring(this.focus.get("ctx-strip-omitted-btn", cx), p)
+                            .child(ui.mono(label, TEXT_MICRO).text_color(p.warning()))
+                            .on_activate(cx, |this, _window, cx| {
+                                this.show_omitted_context = !this.show_omitted_context;
+                                cx.notify();
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .px(px(8.))
@@ -203,12 +257,22 @@ pub fn context_strip(
                 96.0,
             ))
         })
+        .when(this.show_omitted_context && omitted_count > 0, |d| {
+            d.child(omitted_context_panel(
+                ui,
+                s,
+                "floating-omitted-context",
+                96.0,
+            ))
+        })
         .when(this.preview_context_payload && has_payload, |d| {
             d.child(packed_context_preview_panel(
+                this,
                 ui,
                 s,
                 "floating-payload-preview",
                 140.0,
+                cx,
             ))
         })
 }
@@ -540,12 +604,194 @@ pub fn redacted_code_preview(
     box_div.into_any_element()
 }
 
+/// Formata contagens compactas para UI (`850` -> `"850"`, `4200` -> `"4.2k"`).
+pub fn format_compact_count(count: usize) -> String {
+    if count >= 1_000 {
+        format!("{:.1}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+/// Toast localizado exibido após copiar o payload `<project_context>`.
+pub fn format_packed_context_copied_toast(
+    l: L,
+    items: usize,
+    tokens: usize,
+    secrets: usize,
+) -> String {
+    l.f(
+        "ui.context_copied_toast",
+        &[
+            ("items", &items.to_string()),
+            ("tokens", &format_compact_count(tokens)),
+            ("secrets", &secrets.to_string()),
+        ],
+    )
+}
+
+/// Rótulo localizado do motivo de omissão retornado por `fit_budget_with_report`.
+pub fn omission_reason_label(
+    l: L,
+    reason: promptlens_core::context::OmissionReason,
+) -> SharedString {
+    match reason {
+        promptlens_core::context::OmissionReason::BudgetExhausted => {
+            l.t("ui.omission_budget_exhausted")
+        }
+        promptlens_core::context::OmissionReason::InsufficientRemainingRoom => {
+            l.t("ui.omission_insufficient_room")
+        }
+    }
+}
+
+/// Lista rolável dos itens omitidos por orçamento, com tipo, rótulo, tamanho e motivo.
+pub fn omitted_context_panel(ui: &Ui, s: &AppState, id: &'static str, max_h: f32) -> AnyElement {
+    let p = ui.p;
+    let mut panel = div()
+        .id(id)
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .flex()
+        .flex_col();
+    for (idx, item) in s.omitted_context.iter().enumerate() {
+        let chars_str = ui.l.f(
+            "ui.omitted_chars",
+            &[("chars", &format_compact_count(item.chars))],
+        );
+        let reason = omission_reason_label(ui.l, item.reason);
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .when(idx > 0, |d| d.border_t_1().border_color(p.border()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.card())
+                                .flex_none()
+                                .child(
+                                    ui.mono(item.kind.clone(), TEXT_MICRO).text_color(p.text2()),
+                                ),
+                        )
+                        .child(
+                            ui.mono(item.label.clone(), TEXT_MICRO)
+                                .text_color(p.text())
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    ui.mono(format!("{chars_str} · {reason}"), TEXT_MICRO)
+                        .text_color(p.warning())
+                        .flex_none(),
+                ),
+        );
+    }
+    panel.into_any_element()
+}
+
+/// Faixa recolhível de itens omitidos pelo orçamento no card de contexto do Workbench.
+pub fn omitted_context_strip(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let count = s.omitted_context.len();
+    let total_chars = format_compact_count(s.omitted_context_chars());
+    let chevron = if this.show_omitted_context {
+        "▾"
+    } else {
+        "▸"
+    };
+    div()
+        .flex()
+        .flex_col()
+        .border_b_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .child(
+            div()
+                .id("workbench-omitted-toggle")
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(6.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover()))
+                .focusable_ring(this.focus.get("workbench-omitted-toggle", cx), p)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(ui.mono(chevron, TEXT_MICRO).text_color(p.warning()))
+                        .child(
+                            ui.label(
+                                ui.l.f("ui.omitted_by_budget", &[("count", &count.to_string())]),
+                            )
+                            .text_color(p.text()),
+                        ),
+                )
+                .child(
+                    ui.mono(
+                        ui.l.f("ui.omitted_chars_total", &[("chars", &total_chars)]),
+                        TEXT_MICRO,
+                    )
+                    .text_color(p.warning()),
+                )
+                .on_activate(cx, |this, _window, cx| {
+                    this.show_omitted_context = !this.show_omitted_context;
+                    cx.notify();
+                }),
+        )
+        .when(this.show_omitted_context, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .pt(px(2.))
+                    .child(omitted_context_panel(
+                        ui,
+                        s,
+                        "workbench-omitted-context",
+                        120.0,
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
 /// Pré-visualização do payload XML `<project_context>` empacotado com os itens ativos.
 pub fn packed_context_preview_panel(
+    this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     id: &'static str,
     max_h: f32,
+    cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
     let xml = s.packed_context_preview();
@@ -564,5 +810,49 @@ pub fn packed_context_preview_panel(
             )
             .into_any_element();
     }
-    redacted_code_preview(ui, id, &xml, max_h)
+    let total_lines = xml.lines().count();
+    let token_est = format_compact_count(s.context_chars().div_ceil(4));
+    let meta = ui.l.f(
+        "ui.payload_bar_meta",
+        &[("lines", &total_lines.to_string()), ("tokens", &token_est)],
+    );
+    let copy_id = format!("{id}-copy-xml");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.hover())
+                .child(ui.mono(meta, TEXT_MICRO).text_color(p.text2()))
+                .child(
+                    div()
+                        .id(SharedString::from(copy_id.clone()))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border_control())
+                        .bg(p.surface())
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.card()))
+                        .focusable_ring(this.focus.get(copy_id, cx), p)
+                        .child(ui.micro(ui.l.t("ui.copy_full_xml")).text_color(p.text()))
+                        .on_activate(cx, |this, _window, cx| {
+                            this.copy_packed_context(cx);
+                        }),
+                ),
+        )
+        .child(redacted_code_preview(ui, id, &xml, max_h))
+        .into_any_element()
 }

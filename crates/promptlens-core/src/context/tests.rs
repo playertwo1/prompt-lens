@@ -232,6 +232,159 @@ fn fit_budget_drops_items_when_little_room_is_left() {
 }
 
 #[test]
+fn fit_budget_with_report_captures_both_omission_reasons() {
+    let items = vec![
+        Item::new("rules", "rules", "AGENTS.md", "r".repeat(900)),
+        Item::new("file:big", "file", "src/big.rs", "b".repeat(500)),
+        Item::new("file:tiny", "file", "src/tiny.rs", "t".repeat(100)),
+        Item::new("git:diff", "git", "git diff", "g".repeat(200)),
+        Item::new("tree", "tree", "Project tree", "p".repeat(300)),
+    ];
+    // Budget 1000:
+    // - rules (900) fits -> used = 900 (remaining = 100 <= 400)
+    // - file:big (500) cannot fit and remaining <= 400 -> InsufficientRemainingRoom
+    // - file:tiny (100) fits -> used = 1000
+    // - git:diff (200) -> BudgetExhausted
+    // - tree (300) -> BudgetExhausted
+    let (fitted, omitted) = fit_budget_with_report(items, 1000);
+    assert_eq!(
+        fitted.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec!["rules", "file:tiny"]
+    );
+    assert_eq!(
+        omitted,
+        vec![
+            OmittedItem {
+                id: "file:big".into(),
+                kind: "file".into(),
+                label: "src/big.rs".into(),
+                chars: 500,
+                reason: OmissionReason::InsufficientRemainingRoom,
+            },
+            OmittedItem {
+                id: "git:diff".into(),
+                kind: "git".into(),
+                label: "git diff".into(),
+                chars: 200,
+                reason: OmissionReason::BudgetExhausted,
+            },
+            OmittedItem {
+                id: "tree".into(),
+                kind: "tree".into(),
+                label: "Project tree".into(),
+                chars: 300,
+                reason: OmissionReason::BudgetExhausted,
+            },
+        ]
+    );
+}
+
+#[test]
+fn fit_budget_with_report_after_trim_marks_remaining_as_budget_exhausted() {
+    let items = vec![
+        Item::new("rules", "rules", "AGENTS.md", "r".repeat(500)),
+        Item::new("file:a", "file", "src/a.rs", "a".repeat(800)),
+        Item::new("tree", "tree", "Project tree", "t".repeat(300)),
+    ];
+    // Budget 1000:
+    // - rules (500) fits -> used = 500 (remaining = 500 > 400)
+    // - file:a (800) trimmed to fit -> used = 1000
+    // - tree (300) -> BudgetExhausted
+    let (fitted, omitted) = fit_budget_with_report(items, 1000);
+    assert_eq!(fitted.len(), 2);
+    assert_eq!(fitted[1].id, "file:a");
+    assert_eq!(fitted[1].note.as_deref(), Some("trimmed"));
+    assert_eq!(
+        omitted,
+        vec![OmittedItem {
+            id: "tree".into(),
+            kind: "tree".into(),
+            label: "Project tree".into(),
+            chars: 300,
+            reason: OmissionReason::BudgetExhausted,
+        }]
+    );
+}
+
+#[test]
+fn fit_budget_with_report_zero_budget_omits_all_as_budget_exhausted() {
+    let items = vec![
+        Item::new("rules", "rules", "AGENTS.md", "abc".into()),
+        Item::new("tree", "tree", "Project tree", "defg".into()),
+    ];
+    let (fitted, omitted) = fit_budget_with_report(items, 0);
+    assert!(fitted.is_empty());
+    assert_eq!(omitted.len(), 2);
+    assert!(
+        omitted
+            .iter()
+            .all(|o| o.reason == OmissionReason::BudgetExhausted)
+    );
+    assert_eq!(omitted[0].chars, 3);
+    assert_eq!(omitted[1].chars, 4);
+}
+
+#[test]
+fn gather_populates_omitted_and_updates_when_heavy_item_excluded() {
+    let d = sample_project();
+    // Large rules + README (~9k via RULES_BUDGET) + invoked skill (~4k) exceed
+    // Level::Standard's 12_000 budget, causing lower-priority items such as `tree` to be omitted.
+    std::fs::write(d.0.join("AGENTS.md"), "r".repeat(4_500)).unwrap();
+    std::fs::write(d.0.join("CLAUDE.md"), "c".repeat(4_500)).unwrap();
+    std::fs::write(d.0.join("README.md"), "m".repeat(4_500)).unwrap();
+    std::fs::write(d.0.join("extra_guide.md"), "e".repeat(2_000)).unwrap();
+    for i in 0..10 {
+        std::fs::write(
+            d.0.join(format!("src/extra_module_file_{i:02}.ts")),
+            "export const x = 1;\n",
+        )
+        .unwrap();
+    }
+    let skill_dir = d.0.join(".claude/skills/heavy");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        format!(
+            "---\nname: heavy\ndescription: heavy skill\n---\n{}",
+            "s".repeat(5_000)
+        ),
+    )
+    .unwrap();
+    let engine = ContextEngine::new();
+    let mut req = request(&d.0, "/heavy inspect project", Level::Standard);
+    req.options.always_include = vec!["extra_guide.md".into()];
+    let block = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(
+        !block.omitted.is_empty(),
+        "expected lower-priority items to be omitted when budget is exhausted; items={:?}",
+        block
+            .items
+            .iter()
+            .map(|i| (&i.id, i.chars))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        block.omitted.iter().any(|o| o.id == "tree"),
+        "expected project tree to be omitted: {:?}",
+        block.omitted
+    );
+
+    // Excluding heavy items frees budget so the tree is no longer omitted.
+    req.options.exclude_ids.insert("rules:AGENTS.md".into());
+    req.options.exclude_ids.insert("rules:CLAUDE.md".into());
+    let refreshed = engine.gather(&req, &CancellationToken::new()).unwrap();
+    assert!(
+        refreshed.items.iter().any(|i| i.id == "tree"),
+        "expected project tree to fit after excluding AGENTS.md"
+    );
+    assert!(
+        !refreshed.omitted.iter().any(|o| o.id == "tree"),
+        "expected project tree to disappear from omitted list: {:?}",
+        refreshed.omitted
+    );
+}
+
+#[test]
 fn selectable_items_can_be_toggled_off() {
     let d = sample_project();
     let engine = ContextEngine::new();
