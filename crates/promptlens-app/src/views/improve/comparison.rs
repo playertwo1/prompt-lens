@@ -403,9 +403,8 @@ pub(crate) fn panel(
         .into_any_element()
 }
 
-fn render_inline_diff(ui: &Ui, base: &str, text: &str) -> StyledText {
+fn render_inline_diff(ui: &Ui, base: &str, text: &str, diff: &DiffResult) -> StyledText {
     let p = ui.p;
-    let diff = changes(base, text);
     let mut merged = String::with_capacity(base.len().max(text.len()) + 32);
     let mut marks = Vec::new();
     let mut cursor = 0usize;
@@ -509,7 +508,7 @@ pub(crate) fn ab_panel(
         };
         let adopted = ab.adopted == Some(slot_id);
         let latency_badge: Option<AnyElement> = match &slot.phase {
-            crate::state::AbSlotPhase::Done(enhanced) => Some(
+            crate::state::AbSlotPhase::Done { enhanced, .. } => Some(
                 ui.mono(format!("{} ms", enhanced.ms), TEXT_MICRO)
                     .text_color(p.text2())
                     .into_any_element(),
@@ -597,17 +596,23 @@ pub(crate) fn ab_panel(
                         .into_any_element()
                 })
                 .into_any_element(),
-            crate::state::AbSlotPhase::Done(enhanced) => div()
+            crate::state::AbSlotPhase::Done { enhanced, .. } => div()
                 .id(("ab-done", slot_idx))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .p(px(12.))
                 .child(if show_diff {
+                    let diff = this.cached_diff(&ab.original_prompt, &enhanced.text);
                     div()
                         .text_size(px(TEXT_SMALL))
                         .text_color(p.text())
-                        .child(render_inline_diff(ui, &ab.original_prompt, &enhanced.text))
+                        .child(render_inline_diff(
+                            ui,
+                            &ab.original_prompt,
+                            &enhanced.text,
+                            &diff,
+                        ))
                         .into_any_element()
                 } else {
                     div()
@@ -630,7 +635,7 @@ pub(crate) fn ab_panel(
                 .into_any_element(),
         };
 
-        let footer = matches!(slot.phase, crate::state::AbSlotPhase::Done(_)).then(|| {
+        let footer = matches!(slot.phase, crate::state::AbSlotPhase::Done { .. }).then(|| {
             let btn_label = if adopted {
                 ui.l.t("improve.ab_selected")
             } else {
@@ -644,20 +649,24 @@ pub(crate) fn ab_panel(
                 .border_t_1()
                 .border_color(p.border())
                 .child(
-                    ui.btn_secondary(
+                    ui.btn_secondary_state(
                         ("ab-adopt", slot_idx),
                         btn_label,
+                        !adopted,
                         this.focus.get(format!("ab-adopt:{slot_tag}"), cx),
                     )
                     .when(adopted, |b| {
-                        b.border_color(p.primary())
+                        b.opacity(1.0)
+                            .border_color(p.primary())
                             .bg(p.primary_tint())
                             .text_color(p.primary())
                     })
-                    .on_activate(cx, move |this, _, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.adopt_ab_slot(slot_id, cx);
-                        });
+                    .when(!adopted, |b| {
+                        b.on_activate(cx, move |this, _, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.adopt_ab_slot(slot_id, cx);
+                            });
+                        })
                     }),
                 )
         });

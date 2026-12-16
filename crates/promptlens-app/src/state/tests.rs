@@ -3878,6 +3878,249 @@ fn effective_ab_models_picks_two_distinct_profiles() {
 }
 
 #[test]
+fn effective_ab_models_ignores_disabled_profiles_and_requires_two_enabled() {
+    let mut state = AppState::new();
+    let mut p_disabled = Profile::from_preset("p-disabled", "openai");
+    p_disabled.enabled = false;
+    let mut p_enabled_a = Profile::from_preset("p-enabled-a", "anthropic");
+    p_enabled_a.enabled = true;
+    let mut p_enabled_b = Profile::from_preset("p-enabled-b", "gemini");
+    p_enabled_b.enabled = true;
+
+    // Even when disabled profile is first and explicitly selected, only enabled profiles are chosen.
+    state.profiles = vec![p_disabled.clone(), p_enabled_a.clone(), p_enabled_b.clone()];
+    state.ab_model_a = Some("p-disabled".into());
+    state.ab_model_b = Some("p-disabled".into());
+    state.active_profile_override = Some("p-disabled".into());
+
+    assert_eq!(
+        state.effective_ab_models(),
+        (Some("p-enabled-a".into()), Some("p-enabled-b".into()))
+    );
+    assert!(state.can_start_ab_compare());
+
+    // Fewer than two enabled profiles (1 enabled + 1 disabled) -> (Some(_), None) and cannot start.
+    state.profiles = vec![p_disabled.clone(), p_enabled_a];
+    state.ab_model_a = None;
+    state.ab_model_b = None;
+    assert_eq!(
+        state.effective_ab_models(),
+        (Some("p-enabled-a".into()), None)
+    );
+    assert!(!state.can_start_ab_compare());
+
+    // Zero enabled profiles -> (None, None) and cannot start.
+    let mut p_disabled_2 = p_enabled_b;
+    p_disabled_2.enabled = false;
+    state.profiles = vec![p_disabled, p_disabled_2];
+    assert_eq!(state.effective_ab_models(), (None, None));
+    assert!(!state.can_start_ab_compare());
+}
+
+#[test]
+fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot() {
+    let (dir, storage) = make_test_storage("ab-adopt-idempotent");
+    let backend = Backend::for_test(storage);
+    let mut profile_a = Profile::from_preset("p-a", "openai");
+    profile_a.label = "OpenAI Work (OpenAI)".into();
+    profile_a.model = "gpt-4.1-mini".into();
+    let expected_raw_a = promptlens_core::presets::effective_model(&profile_a);
+
+    let mut profile_b = Profile::from_preset("p-b", "anthropic");
+    profile_b.label = "Claude Fast (Anthropic)".into();
+    profile_b.model = "claude-3-5-haiku-latest".into();
+    let expected_raw_b = promptlens_core::presets::effective_model(&profile_b);
+
+    let backend_for_test = backend.clone();
+    let expected_raw_a_check = expected_raw_a.clone();
+    let expected_raw_b_check = expected_raw_b.clone();
+
+    run_headless_gpui_test(move |mut cx| async move {
+        let state = cx.new(|_| {
+            let mut s = AppState::new();
+            s.backend = Some(backend_for_test.clone());
+            s.prefs.save_history = true;
+            s.profiles = vec![profile_a.clone(), profile_b.clone()];
+            s.result = Some(Enhanced {
+                text: "Prior result".into(),
+                original: "Fix login bug".into(),
+                model: "Prior Label".into(),
+                profile_id: Some("p-prior".into()),
+                ms: 50,
+                bypassed: false,
+                truncated: false,
+                quick: QuickSel::Auto,
+                fell_back: None,
+                secrets: 0,
+                masked_labels: vec![],
+                redactions: vec![],
+                notes: vec![],
+                redacted_files: vec![],
+                dropped_attachments: vec![],
+            });
+            s.ab_compare = Some(AbCompareState {
+                generation: 1,
+                original_prompt: "Fix login bug".into(),
+                sent_prompt: "Fix login bug".into(),
+                slot_a: AbSlot {
+                    slot: AbSlotId::A,
+                    profile_id: profile_a.id.clone(),
+                    label: profile_a.label.clone(),
+                    phase: AbSlotPhase::Gathering,
+                    cancel: CancellationToken::new(),
+                },
+                slot_b: AbSlot {
+                    slot: AbSlotId::B,
+                    profile_id: profile_b.id.clone(),
+                    label: profile_b.label.clone(),
+                    phase: AbSlotPhase::Gathering,
+                    cancel: CancellationToken::new(),
+                },
+                adopted: None,
+                secrets: 0,
+                masked_labels: vec![],
+                redactions: vec![],
+                dropped_attachments: vec![],
+                gather_cancel: CancellationToken::new(),
+            });
+            s
+        });
+
+        let mut labels = HashMap::new();
+        labels.insert(profile_a.id.clone(), profile_a.label.clone());
+        labels.insert(profile_b.id.clone(), profile_b.label.clone());
+        let block = ContextBlock::default();
+
+        let outcome_a = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Enhanced by A".into(),
+                truncated: false,
+                profile_id: Some(profile_a.id.clone()),
+                model: Some(expected_raw_a.clone()),
+                bypassed: false,
+                attempts: vec![],
+                ms: 120,
+            }),
+            labels: labels.clone(),
+            prompt_secrets: 0,
+            sent_prompt: "Fix login bug".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+        let outcome_b = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "Enhanced by B".into(),
+                truncated: false,
+                profile_id: Some(profile_b.id.clone()),
+                model: Some(expected_raw_b.clone()),
+                bypassed: false,
+                attempts: vec![],
+                ms: 140,
+            }),
+            labels,
+            prompt_secrets: 0,
+            sent_prompt: "Fix login bug".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+
+        state.update(&mut cx, |s, cx| {
+            s.finish_ab_slot(
+                1,
+                AbSlotId::A,
+                outcome_a,
+                &block,
+                "Fix login bug".into(),
+                QuickSel::Auto,
+                cx,
+            );
+            s.finish_ab_slot(
+                1,
+                AbSlotId::B,
+                outcome_b,
+                &block,
+                "Fix login bug".into(),
+                QuickSel::Auto,
+                cx,
+            );
+
+            // UI display label stays preserved on Enhanced.model.
+            let ab = s.ab_compare.as_ref().unwrap();
+            match &ab.slot_a.phase {
+                AbSlotPhase::Done {
+                    enhanced,
+                    raw_model,
+                } => {
+                    assert_eq!(enhanced.model, "OpenAI Work (OpenAI)");
+                    assert_eq!(raw_model.as_deref(), Some(expected_raw_a.as_str()));
+                }
+                other => panic!("expected Done for slot A, got {other:?}"),
+            }
+
+            // First adopt succeeds, records 1 undo entry.
+            assert!(s.adopt_ab_slot(AbSlotId::A, cx));
+            assert_eq!(s.undo.len(), 1);
+            assert_eq!(s.ab_compare.as_ref().unwrap().adopted, Some(AbSlotId::A));
+
+            // Second adopt on same slot is rejected without duplicating undo or history.
+            assert!(!s.adopt_ab_slot(AbSlotId::A, cx));
+            assert_eq!(s.undo.len(), 1);
+        });
+
+        // Wait for async SQLite write of slot A.
+        let mut entries = Vec::new();
+        for _ in 0..40 {
+            entries = backend_for_test
+                .storage
+                .history()
+                .unwrap()
+                .search_entries(&promptlens_core::storage::history::Query::default())
+                .unwrap();
+            if !entries.is_empty() {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].model, expected_raw_a_check);
+        assert_ne!(entries[0].model, "OpenAI Work (OpenAI)");
+
+        // Switching adoption to slot B is still allowed.
+        state.update(&mut cx, |s, cx| {
+            assert!(s.adopt_ab_slot(AbSlotId::B, cx));
+            assert_eq!(s.undo.len(), 2);
+            assert_eq!(s.ab_compare.as_ref().unwrap().adopted, Some(AbSlotId::B));
+        });
+
+        let mut entries_after_b = Vec::new();
+        for _ in 0..40 {
+            entries_after_b = backend_for_test
+                .storage
+                .history()
+                .unwrap()
+                .search_entries(&promptlens_core::storage::history::Query::default())
+                .unwrap();
+            if entries_after_b.len() >= 2 {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+        assert_eq!(entries_after_b.len(), 2);
+        assert_eq!(entries_after_b[0].model, expected_raw_b_check);
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn ab_compare_slots_have_independent_cancellation_tokens() {
     let token_a = CancellationToken::new();
     let token_b = CancellationToken::new();

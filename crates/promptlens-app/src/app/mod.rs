@@ -80,8 +80,29 @@ struct StreamListSync {
     text_len: usize,
 }
 
+const DIFF_CACHE_CAPACITY: usize = 4;
+
 type MarkdownCache = RefCell<IncrementalMarkdown>;
-type DiffCache = RefCell<Option<(String, String, Rc<DiffResult>)>>;
+type DiffCache = RefCell<VecDeque<(String, String, Rc<DiffResult>)>>;
+
+fn cached_diff_in(cache: &DiffCache, base: &str, text: &str) -> Rc<DiffResult> {
+    let mut cache = cache.borrow_mut();
+    if let Some(pos) = cache
+        .iter()
+        .position(|(cached_base, cached_text, _)| cached_base == base && cached_text == text)
+        && let Some(entry) = cache.remove(pos)
+    {
+        let diff = entry.2.clone();
+        cache.push_back(entry);
+        return diff;
+    }
+    let diff = Rc::new(comparison::changes(base, text));
+    if cache.len() >= DIFF_CACHE_CAPACITY {
+        cache.pop_front();
+    }
+    cache.push_back((base.to_string(), text.to_string(), diff.clone()));
+    diff
+}
 
 pub struct PromptLens {
     pub st: Entity<AppState>,
@@ -255,15 +276,7 @@ impl PromptLens {
     }
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
-        if let Some((cached_base, cached_text, diff)) = self.diff_cache.borrow().as_ref()
-            && cached_base == base
-            && cached_text == text
-        {
-            return diff.clone();
-        }
-        let diff = Rc::new(comparison::changes(base, text));
-        *self.diff_cache.borrow_mut() = Some((base.to_string(), text.to_string(), diff.clone()));
-        diff
+        cached_diff_in(&self.diff_cache, base, text)
     }
 
     /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.

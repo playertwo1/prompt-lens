@@ -21,7 +21,10 @@ pub enum AbSlotId {
 pub enum AbSlotPhase {
     Gathering,
     Streaming(StreamingState),
-    Done(Box<Enhanced>),
+    Done {
+        enhanced: Box<Enhanced>,
+        raw_model: Option<String>,
+    },
     Failed(String),
     Cancelled,
 }
@@ -83,20 +86,25 @@ impl AppState {
     pub fn effective_ab_models(&self) -> (Option<String>, Option<String>) {
         let valid = |id: &Option<String>| {
             id.as_deref()
-                .filter(|target| self.profiles.iter().any(|p| p.id == *target))
+                .filter(|target| self.profiles.iter().any(|p| p.enabled && p.id == *target))
                 .map(str::to_string)
         };
         let model_a = valid(&self.ab_model_a)
             .or_else(|| {
                 self.active_profile_id()
-                    .filter(|target| self.profiles.iter().any(|p| p.id == *target))
+                    .filter(|target| self.profiles.iter().any(|p| p.enabled && p.id == *target))
                     .map(str::to_string)
             })
-            .or_else(|| self.profiles.first().map(|p| p.id.clone()));
+            .or_else(|| {
+                self.profiles
+                    .iter()
+                    .find(|p| p.enabled)
+                    .map(|p| p.id.clone())
+            });
         let model_b = valid(&self.ab_model_b).or_else(|| {
             self.profiles
                 .iter()
-                .find(|p| Some(p.id.as_str()) != model_a.as_deref())
+                .find(|p| p.enabled && Some(p.id.as_str()) != model_a.as_deref())
                 .map(|p| p.id.clone())
         });
         (model_a, model_b)
@@ -562,7 +570,10 @@ impl AppState {
                     self.conn.insert(pid.clone(), Conn::Ok(out.ms));
                 }
                 let enhanced = self.build_enhanced(out, block, &outcome, original, quick, lang);
-                AbSlotPhase::Done(Box::new(enhanced))
+                AbSlotPhase::Done {
+                    enhanced: Box::new(enhanced),
+                    raw_model: out.model.clone(),
+                }
             }
             Err(error) => {
                 if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
@@ -626,9 +637,20 @@ impl AppState {
 
     /// Adota o resultado de um slot A/B como resultado ativo e salva no histórico SQLite.
     pub fn adopt_ab_slot(&mut self, slot_id: AbSlotId, cx: &mut Context<Self>) -> bool {
-        let Some((enhanced, sent_prompt)) = self.ab_compare.as_ref().and_then(|ab| {
-            if let AbSlotPhase::Done(enhanced) = &ab.slot(slot_id).phase {
-                Some(((**enhanced).clone(), ab.sent_prompt.clone()))
+        let Some((enhanced, raw_model, sent_prompt)) = self.ab_compare.as_ref().and_then(|ab| {
+            if ab.adopted == Some(slot_id) {
+                return None;
+            }
+            if let AbSlotPhase::Done {
+                enhanced,
+                raw_model,
+            } = &ab.slot(slot_id).phase
+            {
+                Some((
+                    (**enhanced).clone(),
+                    raw_model.clone(),
+                    ab.sent_prompt.clone(),
+                ))
             } else {
                 None
             }
@@ -650,7 +672,7 @@ impl AppState {
             text: enhanced.text.clone(),
             truncated: enhanced.truncated,
             profile_id: enhanced.profile_id.clone(),
-            model: Some(enhanced.model.clone()),
+            model: raw_model,
             bypassed: enhanced.bypassed,
             attempts: Vec::new(),
             ms: enhanced.ms,

@@ -867,7 +867,7 @@ impl PromptLens {
             result_list,
             result_list_sync: Cell::new(None),
             followup_has_text: false,
-            diff_cache: RefCell::new(None),
+            diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,
