@@ -1108,7 +1108,11 @@ fn resolve_ab_slot_diff_handles_off_original_and_cross_ab_states() {
         resolve_ab_slot_diff(
             AbDiffMode::CrossAB,
             "Original draft",
-            &crate::state::AbSlotPhase::Failed("timeout".into())
+            &crate::state::AbSlotPhase::Failed {
+                message: "timeout".into(),
+                primary_class: None,
+                failed_profile_id: None,
+            }
         ),
         AbSlotDiffView::WaitingForOtherSlot
     );

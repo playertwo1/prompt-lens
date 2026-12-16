@@ -217,7 +217,11 @@ fn bind_recovery_callback(
     }
 }
 
-fn model_pop_for_target(this: &PromptLens, target: RecoveryTarget, cx: &Context<PromptLens>) -> Pop {
+fn model_pop_for_target(
+    this: &PromptLens,
+    target: RecoveryTarget,
+    cx: &Context<PromptLens>,
+) -> Pop {
     match target {
         RecoveryTarget::Single => Pop::Model,
         RecoveryTarget::AbSlot(slot_id) => {
