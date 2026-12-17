@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{HighlightStyle, StyledText};
+use gpui::{Div, HighlightStyle, Rgba, SharedString, StyledText};
 use std::ops::Range;
 
 fn words(text: &str) -> Vec<Range<usize>> {
@@ -84,6 +84,82 @@ pub(crate) const STACK_BREAKPOINT_PX: f32 = 520.0;
 
 pub(crate) fn should_stack_sides(pane_w: f32) -> bool {
     pane_w < STACK_BREAKPOINT_PX
+}
+
+fn build_side_diff_highlights(
+    edits: &[Change],
+    after: bool,
+    color: Rgba,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    edits
+        .iter()
+        .map(|(a, b)| if after { b } else { a })
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(color.into()),
+                    background_color: Some(color.opacity(0.12).into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn large_diff_banner(ui: &Ui, pad_x: f32, pad_y: f32) -> Div {
+    let p = ui.p;
+    div()
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.warning())
+        .bg(p.warning_tint())
+        .child(
+            ui.micro(ui.l.t("ui.large_diff_notice"))
+                .text_color(p.warning()),
+        )
+}
+
+pub(crate) fn side_by_side_diff_cards(
+    ui: &Ui,
+    edits: &[Change],
+    before_label: impl Into<SharedString>,
+    before_text: &str,
+    after_label: impl Into<SharedString>,
+    after_text: &str,
+    stack_sides: bool,
+) -> Div {
+    let p = ui.p;
+    let card = |after: bool, label: SharedString, value: &str| {
+        let color = if after { p.success() } else { p.danger() };
+        let marks = build_side_diff_highlights(edits, after, color);
+        ui.card()
+            .when(!stack_sides, |d| d.flex_1())
+            .when(stack_sides, |d| d.w_full())
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(
+                div()
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(ui.label(label).text_color(color)),
+            )
+            .child(div().child(StyledText::new(value.to_owned()).with_highlights(marks)))
+    };
+
+    div()
+        .flex()
+        .when(stack_sides, |d| d.flex_col())
+        .gap(px(10.))
+        .child(card(false, before_label.into(), before_text))
+        .child(card(true, after_label.into(), after_text))
 }
 
 pub(crate) struct CompareBaseChoice {
@@ -197,47 +273,6 @@ pub(crate) fn panel(
     let has_alt_bases = choices.len() > 1;
     let diff = this.cached_diff(base, &r.text);
     let edits = &diff.edits;
-    let side = |new: bool, value: &str| {
-        let color = if new { p.success() } else { p.danger() };
-        let marks: Vec<_> = edits
-            .iter()
-            .map(|(a, b)| if new { b } else { a })
-            .filter(|r| !r.is_empty())
-            .map(|r| {
-                (
-                    r.clone(),
-                    HighlightStyle {
-                        color: Some(color.into()),
-                        background_color: Some(color.opacity(0.12).into()),
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
-        ui.card()
-            .when(!stack_sides, |d| d.flex_1())
-            .when(stack_sides, |d| d.w_full())
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(12.))
-            .child(
-                div()
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(p.border())
-                    .child(
-                        ui.label(if new {
-                            format!("+ {}", r.model)
-                        } else {
-                            format!("− {base_header}")
-                        })
-                        .text_color(color),
-                    ),
-            )
-            .child(div().child(StyledText::new(value.to_owned()).with_highlights(marks)))
-    };
 
     let base_btn_label = format!(
         "{} ▾",
@@ -377,28 +412,17 @@ pub(crate) fn panel(
         .overflow_y_scroll()
         .child(action_bar)
         .when(diff.truncated_large, |d| {
-            d.child(
-                div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(p.warning())
-                    .bg(p.warning_tint())
-                    .child(
-                        ui.micro(ui.l.t("ui.large_diff_notice"))
-                            .text_color(p.warning()),
-                    ),
-            )
+            d.child(large_diff_banner(ui, 10., 8.))
         })
-        .child(
-            div()
-                .flex()
-                .when(stack_sides, |d| d.flex_col())
-                .gap(px(10.))
-                .child(side(false, base))
-                .child(side(true, &r.text)),
-        )
+        .child(side_by_side_diff_cards(
+            ui,
+            edits,
+            format!("− {base_header}"),
+            base,
+            format!("+ {}", r.model),
+            &r.text,
+            stack_sides,
+        ))
         .children(hunks_card)
         .into_any_element()
 }
@@ -759,19 +783,7 @@ pub(crate) fn ab_panel(
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .px(px(8.))
-                                            .py(px(6.))
-                                            .rounded(px(RADIUS_SM))
-                                            .border_1()
-                                            .border_color(p.warning())
-                                            .bg(p.warning_tint())
-                                            .child(
-                                                ui.micro(ui.l.t("ui.large_diff_notice"))
-                                                    .text_color(p.warning()),
-                                            ),
-                                    )
+                                    .child(large_diff_banner(ui, 8., 6.))
                                     .child(
                                         div()
                                             .text_size(px(TEXT_SMALL))
@@ -1140,4 +1152,37 @@ fn render_inline_diff_from_result_highlights_cross_ab_changes() {
     assert!(marks.iter().any(|(_, style)| style.strikethrough.is_some()));
     assert!(marks.iter().any(|(_, style)| style.strikethrough.is_none()));
     let _styled = render_inline_diff_from_result(&ui, b, a, &diff);
+}
+
+#[test]
+fn build_side_diff_highlights_maps_ranges_filters_empty_and_uses_opacity_012() {
+    let edits: Vec<Change> = vec![(0..3, 0..4), (5..8, 6..6), (10..10, 8..12)];
+    let danger = crate::theme::DARK.danger();
+    let success = crate::theme::DARK.success();
+
+    let before_marks = build_side_diff_highlights(&edits, false, danger);
+    assert_eq!(before_marks.len(), 2);
+    assert_eq!(before_marks[0].0, 0..3);
+    assert_eq!(before_marks[1].0, 5..8);
+    for (_, style) in &before_marks {
+        assert_eq!(style.color, Some(danger.into()));
+        assert_eq!(style.background_color, Some(danger.opacity(0.12).into()));
+    }
+
+    let after_marks = build_side_diff_highlights(&edits, true, success);
+    assert_eq!(after_marks.len(), 2);
+    assert_eq!(after_marks[0].0, 0..4);
+    assert_eq!(after_marks[1].0, 8..12);
+    for (_, style) in &after_marks {
+        assert_eq!(style.color, Some(success.into()));
+        assert_eq!(style.background_color, Some(success.opacity(0.12).into()));
+    }
+}
+
+#[test]
+fn build_side_diff_highlights_returns_empty_for_identical_inputs() {
+    let diff = changes("Keep this prompt identical.", "Keep this prompt identical.");
+    assert!(diff.edits.is_empty());
+    assert!(build_side_diff_highlights(&diff.edits, false, crate::theme::DARK.danger()).is_empty());
+    assert!(build_side_diff_highlights(&diff.edits, true, crate::theme::DARK.success()).is_empty());
 }
