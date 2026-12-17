@@ -65,7 +65,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CancelEnhance
     );
@@ -81,7 +82,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Mini
+            Mode::Mini,
+            Tab::Improve,
         ),
         EscapeAction::CancelEnhance
     );
@@ -97,7 +99,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Workbench
+            Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::CancelEnhance
     );
@@ -113,7 +116,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
@@ -129,7 +133,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Mini
+            Mode::Mini,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
@@ -145,7 +150,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Workbench
+            Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::None
     );
@@ -162,7 +168,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseQuickForm
     );
@@ -178,7 +185,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::ClosePop
     );
@@ -194,7 +202,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseDraft
     );
@@ -210,7 +219,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::StopEditingDraft
     );
@@ -226,7 +236,8 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Workbench
+            Mode::Workbench,
+            Tab::Rules,
         ),
         EscapeAction::CloseInlineEdit
     );
@@ -248,6 +259,7 @@ fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
             false,
             false,
             Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::ClosePop
     );
@@ -265,6 +277,7 @@ fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
             false,
             true,
             Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::CancelAbCompare
     );
@@ -282,6 +295,7 @@ fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
             false,
             true,
             Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::DismissAbCompare
     );
@@ -292,8 +306,10 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
     let all_open = InlineEditPresence {
         rule: true,
         structure: true,
+        eval_case: true,
         quick: true,
         folder: true,
+        custom_style: true,
     };
 
     // Floating and Mini modes never expose Workbench inline editors.
@@ -317,8 +333,10 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
             RulesTab::Rules,
             InlineEditPresence {
                 structure: true,
+                eval_case: true,
                 quick: true,
                 folder: true,
+                custom_style: true,
                 ..InlineEditPresence::default()
             },
         ),
@@ -335,8 +353,25 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
             RulesTab::Structures,
             InlineEditPresence {
                 rule: true,
+                eval_case: true,
                 quick: true,
                 folder: true,
+                custom_style: true,
+                ..InlineEditPresence::default()
+            },
+        ),
+        Some(VisibleInlineEdit::EvalCase)
+    );
+    assert_eq!(
+        visible_inline_edit(
+            Mode::Workbench,
+            Tab::Rules,
+            RulesTab::Structures,
+            InlineEditPresence {
+                rule: true,
+                quick: true,
+                folder: true,
+                custom_style: true,
                 ..InlineEditPresence::default()
             },
         ),
@@ -378,14 +413,40 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
             InlineEditPresence {
                 rule: true,
                 structure: true,
+                eval_case: true,
+                custom_style: true,
                 ..InlineEditPresence::default()
             },
         ),
         None
     );
 
+    // Workbench Settings tab exposes custom_style_edit only.
+    for rules_tab in [RulesTab::Rules, RulesTab::Structures] {
+        assert_eq!(
+            visible_inline_edit(Mode::Workbench, Tab::Settings, rules_tab, all_open),
+            Some(VisibleInlineEdit::CustomStyle)
+        );
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Settings,
+                rules_tab,
+                InlineEditPresence {
+                    rule: true,
+                    structure: true,
+                    eval_case: true,
+                    quick: true,
+                    folder: true,
+                    custom_style: false,
+                },
+            ),
+            None
+        );
+    }
+
     // Other Workbench tabs never expose inline editors.
-    for tab in [Tab::Improve, Tab::Models, Tab::History, Tab::Settings] {
+    for tab in [Tab::Improve, Tab::Models, Tab::History] {
         for rules_tab in [RulesTab::Rules, RulesTab::Structures] {
             assert_eq!(
                 visible_inline_edit(Mode::Workbench, tab, rules_tab, all_open),
@@ -473,8 +534,10 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
     let all_open = InlineEditPresence {
         rule: true,
         structure: true,
+        eval_case: true,
         quick: true,
         folder: true,
+        custom_style: true,
     };
 
     // Floating and Mini ignore hidden Workbench editors: cancel when busy, close when idle.
@@ -494,6 +557,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 false,
                 mode,
+                Tab::Rules,
             ),
             EscapeAction::CancelEnhance
         );
@@ -510,6 +574,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 false,
                 mode,
+                Tab::Rules,
             ),
             EscapeAction::CloseWindow
         );
@@ -529,48 +594,54 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             true,
-            Mode::Mini
+            Mode::Mini,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
 
-    // Workbench tabs without visible editors ignore hidden inline editors and hidden draft.
-    for tab in [Tab::History, Tab::Models, Tab::Settings] {
-        let visible_edit = visible_inline_edit(Mode::Workbench, tab, RulesTab::Rules, all_open);
+    // Non-Improve Workbench tabs without visible editors ignore hidden inline editors,
+    // hidden draft, and hidden Improve-tab work.
+    for tab in [
+        Tab::Quick,
+        Tab::Models,
+        Tab::Rules,
+        Tab::History,
+        Tab::Settings,
+    ] {
+        let visible_edit = visible_inline_edit(
+            Mode::Workbench,
+            tab,
+            RulesTab::Rules,
+            InlineEditPresence::default(),
+        );
         let visible_draft = is_editing_draft_visible(true, Mode::Workbench, tab, true, false);
         assert_eq!(dirty_inline_confirm_id(visible_edit, true), None);
-        assert_eq!(
-            escape_action(
-                false,
-                false,
-                false,
-                visible_draft,
-                visible_edit.is_some(),
-                true,
-                false,
-                false,
-                false,
-                false,
-                Mode::Workbench,
-            ),
-            EscapeAction::CancelEnhance
-        );
-        assert_eq!(
-            escape_action(
-                false,
-                false,
-                false,
-                visible_draft,
-                visible_edit.is_some(),
-                false,
-                false,
-                false,
-                false,
-                false,
-                Mode::Workbench,
-            ),
-            EscapeAction::None
-        );
+        for (busy, ab_busy, ab_open, comparing) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+            (false, false, false, false),
+        ] {
+            assert_eq!(
+                escape_action(
+                    false,
+                    false,
+                    false,
+                    visible_draft,
+                    visible_edit.is_some(),
+                    busy,
+                    ab_busy,
+                    ab_open,
+                    comparing,
+                    true,
+                    Mode::Workbench,
+                    tab,
+                ),
+                EscapeAction::None
+            );
+        }
     }
 
     // Rules subtabs ignore the other subtab's open editor.
@@ -597,6 +668,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             Mode::Workbench,
+            Tab::Rules,
         ),
         EscapeAction::None
     );
@@ -617,13 +689,14 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             true,
             Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::StopEditingDraft
     );
 }
 
 #[test]
-fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
+fn dirty_confirm_ids_cover_every_visible_inline_editor() {
     assert_eq!(
         dirty_inline_confirm_id(Some(VisibleInlineEdit::Rule), true),
         Some("discard-rule-edit")
@@ -637,6 +710,14 @@ fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
         Some("discard-struct-edit")
     );
     assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::EvalCase), true),
+        Some("discard-eval-case-edit")
+    );
+    assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::EvalCase), false),
+        None
+    );
+    assert_eq!(
         dirty_inline_confirm_id(Some(VisibleInlineEdit::Quick), true),
         Some("discard-quick-edit")
     );
@@ -644,57 +725,15 @@ fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
         dirty_inline_confirm_id(Some(VisibleInlineEdit::Folder), true),
         Some("discard-folder-edit")
     );
+    assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::CustomStyle), true),
+        Some("discard-custom-style-edit")
+    );
+    assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::CustomStyle), false),
+        None
+    );
     assert_eq!(dirty_inline_confirm_id(None, true), None);
-
-    // Closing Quick editor leaves Rule, Struct, and Folder intact.
-    let mut rule = Some("rule");
-    let mut structure = Some("struct");
-    let mut quick = Some("quick");
-    let mut folder = Some("folder");
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Quick),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(rule, Some("rule"));
-    assert_eq!(structure, Some("struct"));
-    assert_eq!(quick, None);
-    assert_eq!(folder, Some("folder"));
-
-    // Closing Rule editor leaves Struct and Folder intact.
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Rule),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(rule, None);
-    assert_eq!(structure, Some("struct"));
-    assert_eq!(folder, Some("folder"));
-
-    // Closing Struct editor leaves Folder intact.
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Struct),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(structure, None);
-    assert_eq!(folder, Some("folder"));
-
-    // Closing Folder editor clears Folder.
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Folder),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(folder, None);
 }
 
 #[test]
@@ -734,7 +773,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             true,
             true,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::ExitCompare
     );
@@ -750,7 +790,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             true,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::ReturnToInput
     );
@@ -766,7 +807,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
@@ -782,7 +824,8 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             true,
             true,
-            Mode::Workbench
+            Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::ExitCompare
     );
@@ -1692,6 +1735,87 @@ fn quick_and_folder_edit_dirty_checks() {
 }
 
 #[test]
+fn custom_style_and_eval_case_edit_dirty_checks() {
+    use promptlens_core::storage::CustomStyleColor;
+
+    let mut style = CustomStyleEdit {
+        id: Some("cs1".into()),
+        color: CustomStyleColor::Amber,
+        name_error: None,
+        instructions_error: None,
+        initial_name: "Concise".into(),
+        initial_instructions: "Keep answers brief".into(),
+        initial_color: CustomStyleColor::Amber,
+    };
+    assert!(!style.is_dirty("Concise", "Keep answers brief"));
+    assert!(style.is_dirty("Concise v2", "Keep answers brief"));
+    assert!(style.is_dirty("Concise", "Keep answers very brief"));
+    style.color = CustomStyleColor::Emerald;
+    assert!(style.is_dirty("Concise", "Keep answers brief"));
+    style.color = CustomStyleColor::Amber;
+    assert!(!style.is_dirty("Concise", "Keep answers brief"));
+
+    let eval_case = EvalCaseEdit {
+        id: Some("ec1".into()),
+        name: "Case 1".into(),
+        enabled: true,
+        request_error: None,
+        regex_error: None,
+        max_chars_error: None,
+        initial: EvalCaseEditSnapshot {
+            request: "Fix login bug".into(),
+            must_keep: "OAuth, token".into(),
+            forbidden: "TODO".into(),
+            lead_cmd: "/fix".into(),
+            language: "en".into(),
+            max_chars: "1200".into(),
+        },
+    };
+    assert!(!eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix signup bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty("Fix login bug", "OAuth", "TODO", "/fix", "en", "1200"));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "FIXME",
+        "/fix",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/debug",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "pt-BR",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty("Fix login bug", "OAuth, token", "TODO", "/fix", "en", "800"));
+}
+
+#[test]
 fn mini_auto_collapse_blocks_unread_outcomes_and_open_popovers() {
     let mut s = AppState::new();
     s.mode = Mode::Mini;
@@ -1760,7 +1884,18 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
         let scope = resolve_focus_scope(false, false, false, false, active, false);
         assert_eq!(scope, FocusScope::Main);
         let esc = escape_action(
-            false, false, false, active, false, false, false, false, true, false, mode,
+            false,
+            false,
+            false,
+            active,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            mode,
+            Tab::Improve,
         );
         assert_eq!(esc, expected_escape);
         assert_eq!(
@@ -1803,6 +1938,7 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
             false,
             false,
             Mode::Workbench,
+            tab,
         );
         assert_eq!(esc, EscapeAction::None);
     }
