@@ -288,6 +288,21 @@ impl PromptLens {
                 self.pop_sel = pos;
             }
         }
+        if let Pop::AbSlotRecoveryModel(slot_id) = pop {
+            let s = self.st.read(cx);
+            if let Some(active_id) = s
+                .ab_compare
+                .as_ref()
+                .map(|ab| ab.slot(slot_id).profile_id.as_str())
+                && let Some(pos) = s
+                    .profiles
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .position(|p| p.id == active_id)
+            {
+                self.pop_sel = pos;
+            }
+        }
         if pop == Pop::QuickPrompts {
             self.inp
                 .quick_search

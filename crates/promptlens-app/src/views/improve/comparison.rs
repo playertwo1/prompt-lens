@@ -835,10 +835,31 @@ pub(crate) fn ab_panel(
                 ))
                 .into_any_element(),
             crate::state::AbSlotPhase::Cancelled => div()
+                .id(("ab-cancelled", slot_idx))
+                .flex_1()
+                .min_h_0()
                 .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
                 .child(
                     ui.body_sm(ui.l.t("improve.ab_cancelled"))
                         .text_color(p.muted()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(crate::views::shared::render_recovery_actions_for_target(
+                            this,
+                            ui,
+                            None,
+                            None,
+                            crate::views::shared::RecoveryTarget::AbSlot(slot_id),
+                            cx,
+                        )),
                 )
                 .into_any_element(),
         };
