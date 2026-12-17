@@ -322,76 +322,68 @@ impl PromptLens {
         cx.notify();
     }
 
-    pub fn export_rules(&mut self, cx: &mut Context<Self>) {
+    fn prompt_export_json(
+        &mut self,
+        default_filename: &'static str,
+        on_path: fn(&mut AppState, std::path::PathBuf, &mut Context<AppState>),
+        cx: &mut Context<Self>,
+    ) {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&home, Some("promptlens-rules.json"));
+        let rx = cx.prompt_for_new_path(&home, Some(default_filename));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.st.update(cx, |s, cx| s.export_rules_json(path, cx));
+                    this.st.update(cx, |s, cx| on_path(s, path, cx));
                 });
             }
         })
         .detach();
+    }
+
+    fn prompt_import_json(
+        &mut self,
+        on_path: fn(&mut AppState, std::path::PathBuf, &mut Context<AppState>),
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    this.st.update(cx, |s, cx| on_path(s, path, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn export_rules(&mut self, cx: &mut Context<Self>) {
+        self.prompt_export_json("promptlens-rules.json", AppState::export_rules_json, cx);
     }
 
     pub fn import_rules(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.st.update(cx, |s, cx| s.import_rules_json(path, cx));
-                });
-            }
-        })
-        .detach();
+        self.prompt_import_json(AppState::import_rules_json, cx);
     }
 
     pub fn export_structures(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&home, Some("promptlens-structures.json"));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.export_structures_json(path, cx));
-                });
-            }
-        })
-        .detach();
+        self.prompt_export_json(
+            "promptlens-structures.json",
+            AppState::export_structures_json,
+            cx,
+        );
     }
 
     pub fn import_structures(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.import_structures_json(path, cx));
-                });
-            }
-        })
-        .detach();
+        self.prompt_import_json(AppState::import_structures_json, cx);
     }
 
     pub fn edit_eval_case(
@@ -581,40 +573,15 @@ impl PromptLens {
     }
 
     pub fn export_eval_cases(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&home, Some("promptlens-eval-cases.json"));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.export_eval_cases_json(path, cx));
-                });
-            }
-        })
-        .detach();
+        self.prompt_export_json(
+            "promptlens-eval-cases.json",
+            AppState::export_eval_cases_json,
+            cx,
+        );
     }
 
     pub fn import_eval_cases(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.import_eval_cases_json(path, cx));
-                });
-            }
-        })
-        .detach();
+        self.prompt_import_json(AppState::import_eval_cases_json, cx);
     }
 }
 
