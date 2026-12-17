@@ -787,6 +787,68 @@ impl AppState {
         .detach();
     }
 
+    /// Persiste a escolha de modelo no composer apenas quando a comparação ativa é por modelos.
+    pub(crate) fn persist_ab_slot_retry_model(
+        &mut self,
+        slot_id: AbSlotId,
+        override_profile_id: Option<&str>,
+    ) {
+        let should_persist = self
+            .ab_compare
+            .as_ref()
+            .is_some_and(|ab| ab.mode == AbCompareMode::Models && !ab.slot(slot_id).phase.busy());
+        if should_persist && let Some(pid) = override_profile_id {
+            match slot_id {
+                AbSlotId::A => self.ab_model_a = Some(pid.to_string()),
+                AbSlotId::B => self.ab_model_b = Some(pid.to_string()),
+            }
+        }
+    }
+
+    /// Atualiza o estado em memória de um slot A/B para iniciar a nova tentativa,
+    /// preservando `variant_label` e retornando os metadados necessários para execução.
+    pub(crate) fn apply_ab_slot_retry_transition(
+        &mut self,
+        slot_id: AbSlotId,
+        override_profile_id: Option<String>,
+        slot_cancel: CancellationToken,
+    ) -> Option<(String, u64, String, QuickSel)> {
+        let ab = self.ab_compare.as_ref()?;
+        if ab.slot(slot_id).phase.busy() {
+            return None;
+        }
+        let target_profile_id =
+            override_profile_id.unwrap_or_else(|| ab.slot(slot_id).profile_id.clone());
+        let target_label = self
+            .profiles
+            .iter()
+            .find(|p| p.id == target_profile_id)
+            .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
+        let generation = ab.generation;
+        let original_prompt = ab.original_prompt.clone();
+        let quick = ab.quick.clone();
+
+        if let Some(ab) = &mut self.ab_compare {
+            if ab.adopted == Some(slot_id) {
+                ab.adopted = None;
+            }
+            let slot = ab.slot_mut(slot_id);
+            slot.cancel.cancel();
+            slot.profile_id = target_profile_id.clone();
+            slot.label = target_label.clone();
+            slot.cancel = slot_cancel;
+            slot.phase = AbSlotPhase::Streaming(StreamingState {
+                profile_id: target_profile_id.clone(),
+                model: target_label,
+                text: String::new(),
+                started_at: std::time::Instant::now(),
+                truncated: false,
+            });
+        }
+
+        Some((target_profile_id, generation, original_prompt, quick))
+    }
+
     /// Reexecuta apenas um slot A/B usando o [`PreparedAbJob`] em cache (sem recoletar contexto),
     /// resolvendo credenciais/modelo atualizado no runtime Tokio em segundo plano.
     pub fn retry_ab_slot(
@@ -795,12 +857,7 @@ impl AppState {
         override_profile_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pid) = override_profile_id.as_ref() {
-            match slot_id {
-                AbSlotId::A => self.ab_model_a = Some(pid.clone()),
-                AbSlotId::B => self.ab_model_b = Some(pid.clone()),
-            }
-        }
+        self.persist_ab_slot_retry_model(slot_id, override_profile_id.as_deref());
         let Some(ab) = &self.ab_compare else {
             return;
         };
@@ -816,35 +873,12 @@ impl AppState {
             return;
         };
 
-        let target_profile_id =
-            override_profile_id.unwrap_or_else(|| ab.slot(slot_id).profile_id.clone());
-        let target_label = self
-            .profiles
-            .iter()
-            .find(|p| p.id == target_profile_id)
-            .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
-        let generation = ab.generation;
-        let original_prompt = ab.original_prompt.clone();
-        let quick = ab.quick.clone();
         let slot_cancel = CancellationToken::new();
-
-        if let Some(ab) = &mut self.ab_compare {
-            if ab.adopted == Some(slot_id) {
-                ab.adopted = None;
-            }
-            let slot = ab.slot_mut(slot_id);
-            slot.cancel.cancel();
-            slot.profile_id = target_profile_id.clone();
-            slot.label = target_label.clone();
-            slot.cancel = slot_cancel.clone();
-            slot.phase = AbSlotPhase::Streaming(StreamingState {
-                profile_id: target_profile_id.clone(),
-                model: target_label,
-                text: String::new(),
-                started_at: std::time::Instant::now(),
-                truncated: false,
-            });
-        }
+        let Some((target_profile_id, generation, original_prompt, quick)) =
+            self.apply_ab_slot_retry_transition(slot_id, override_profile_id, slot_cancel.clone())
+        else {
+            return;
+        };
 
         let profiles = self.profiles.clone();
         let clis = self.clis.clone();
