@@ -1805,6 +1805,7 @@ mod tests {
                 profile_id: "a".into(),
                 label: "Model A".into(),
                 variant_label: "Balanced".into(),
+                quick: QuickSel::Auto,
                 phase: phase_a,
                 cancel: CancellationToken::new(),
             },
@@ -1813,6 +1814,7 @@ mod tests {
                 profile_id: "b".into(),
                 label: "Model B".into(),
                 variant_label: "Balanced".into(),
+                quick: QuickSel::Auto,
                 phase: phase_b,
                 cancel: CancellationToken::new(),
             },
@@ -1824,7 +1826,6 @@ mod tests {
             gather_cancel: CancellationToken::new(),
             prepared: None,
             context_block: None,
-            quick: QuickSel::Auto,
         };
 
         let done_slot = || AbSlotPhase::Done {

@@ -101,6 +101,7 @@ pub struct AbSlot {
     pub profile_id: String,
     pub label: String,
     pub variant_label: String,
+    pub quick: QuickSel,
     pub phase: AbSlotPhase,
     pub cancel: CancellationToken,
 }
@@ -122,7 +123,6 @@ pub struct AbCompareState {
     pub gather_cancel: CancellationToken,
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
-    pub quick: QuickSel,
 }
 
 impl AbCompareState {
@@ -448,8 +448,6 @@ impl AppState {
         let cancel_a = CancellationToken::new();
         let cancel_b = CancellationToken::new();
 
-        let quick = self.quick.clone();
-
         self.ab_compare = Some(AbCompareState {
             generation,
             mode,
@@ -460,6 +458,7 @@ impl AppState {
                 profile_id: model_a.clone(),
                 label: label_a,
                 variant_label: variant_label_a,
+                quick: quick_a.clone(),
                 phase: AbSlotPhase::Gathering,
                 cancel: cancel_a.clone(),
             },
@@ -468,6 +467,7 @@ impl AppState {
                 profile_id: model_b.clone(),
                 label: label_b,
                 variant_label: variant_label_b,
+                quick: quick_b.clone(),
                 phase: AbSlotPhase::Gathering,
                 cancel: cancel_b.clone(),
             },
@@ -479,7 +479,6 @@ impl AppState {
             gather_cancel: gather_cancel.clone(),
             prepared: None,
             context_block: None,
-            quick: quick.clone(),
         });
 
         let live_vars_gen = self.live_vars_gen;
@@ -825,7 +824,7 @@ impl AppState {
             .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
         let generation = ab.generation;
         let original_prompt = ab.original_prompt.clone();
-        let quick = ab.quick.clone();
+        let quick = ab.slot(slot_id).quick.clone();
         let slot_cancel = CancellationToken::new();
 
         if let Some(ab) = &mut self.ab_compare {
@@ -1038,6 +1037,7 @@ impl AppState {
             && ab.generation == generation
             && ab.slot(slot_id).phase != AbSlotPhase::Cancelled
         {
+            ab.dropped_attachments = outcome.dropped_attachments;
             ab.slot_mut(slot_id).phase = built;
             cx.notify();
         }
