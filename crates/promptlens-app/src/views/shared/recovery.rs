@@ -5,7 +5,10 @@ use crate::app::{ModalFocusTarget, Pop, PromptLens};
 use crate::state::{AbSlotId, Tab};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO};
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, ElementId, FocusHandle, IntoElement, ParentElement, Styled, div,
+    prelude::*, px,
+};
 use promptlens_core::fallback::ErrorClass;
 
 /// Alvo de recuperação: melhoria única ou um slot específico da comparação A/B.
@@ -324,44 +327,33 @@ pub fn render_mini_primary_recovery_action(
     bind_recovery_callback(btn, action.kind, RecoveryTarget::Single, false, cx)
 }
 
-/// Renderiza o cartão estruturado de erro dentro de um slot A/B com falha.
-pub fn ab_slot_failure_view(
-    this: &PromptLens,
+fn parse_failure_message(message: &str) -> (String, Vec<String>) {
+    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
+    let primary = lines.next().unwrap_or(message).to_string();
+    let attempts = lines.map(str::to_string).collect();
+    (primary, attempts)
+}
+
+fn render_failure_card(
     ui: &Ui,
-    slot_id: AbSlotId,
+    padding: (f32, f32),
+    copy_id: impl Into<ElementId>,
+    copy_focus: FocusHandle,
     message: &str,
-    primary_class: Option<ErrorClass>,
-    failed_profile_id: Option<&str>,
+    actions: Vec<AnyElement>,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let slot_tag = match slot_id {
-        AbSlotId::A => "a",
-        AbSlotId::B => "b",
-    };
-    let slot_idx: usize = match slot_id {
-        AbSlotId::A => 0,
-        AbSlotId::B => 1,
-    };
-    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
-    let primary = lines.next().unwrap_or(message).to_string();
-    let attempts: Vec<String> = lines.map(str::to_string).collect();
+    let (pad_x, pad_y) = padding;
+    let (primary, attempts) = parse_failure_message(message);
     let full_error = message.to_string();
-    let actions = render_recovery_actions_for_target(
-        this,
-        ui,
-        primary_class,
-        failed_profile_id,
-        RecoveryTarget::AbSlot(slot_id),
-        cx,
-    );
 
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
-        .px(px(12.))
-        .py(px(10.))
+        .px(px(pad_x))
+        .py(px(pad_y))
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(p.danger())
@@ -385,9 +377,9 @@ pub fn ab_slot_failure_view(
                 )
                 .child(
                     ui.btn_secondary(
-                        ("ab-copy-error", slot_idx),
+                        copy_id,
                         format!("⧉ {}", ui.l.t("ui.copy_error")),
-                        this.focus.get(format!("ab-copy-error:{slot_tag}"), cx),
+                        copy_focus,
                     )
                     .flex_none()
                     .on_activate(cx, move |this, _window, cx| {
@@ -426,6 +418,44 @@ pub fn ab_slot_failure_view(
         .into_any_element()
 }
 
+/// Renderiza o cartão estruturado de erro dentro de um slot A/B com falha.
+pub fn ab_slot_failure_view(
+    this: &PromptLens,
+    ui: &Ui,
+    slot_id: AbSlotId,
+    message: &str,
+    primary_class: Option<ErrorClass>,
+    failed_profile_id: Option<&str>,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let slot_tag = match slot_id {
+        AbSlotId::A => "a",
+        AbSlotId::B => "b",
+    };
+    let slot_idx: usize = match slot_id {
+        AbSlotId::A => 0,
+        AbSlotId::B => 1,
+    };
+    let actions = render_recovery_actions_for_target(
+        this,
+        ui,
+        primary_class,
+        failed_profile_id,
+        RecoveryTarget::AbSlot(slot_id),
+        cx,
+    );
+
+    render_failure_card(
+        ui,
+        (12., 10.),
+        ("ab-copy-error", slot_idx),
+        this.focus.get(format!("ab-copy-error:{slot_tag}"), cx),
+        message,
+        actions,
+        cx,
+    )
+}
+
 pub fn failure_view(
     this: &PromptLens,
     ui: &Ui,
@@ -434,106 +464,83 @@ pub fn failure_view(
     failed_profile_id: Option<&str>,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
-    let p = ui.p;
     let has_prev_result = this.st.read(cx).result.is_some();
-    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
-    let primary = lines.next().unwrap_or(message).to_string();
-    let attempts: Vec<String> = lines.map(str::to_string).collect();
-    let full_error = message.to_string();
     let dismiss_label = if has_prev_result {
         ui.l.t("ui.back_to_result")
     } else {
         ui.l.t("ui.dismiss_error")
     };
-    let actions = render_recovery_actions(this, ui, primary_class, failed_profile_id, cx);
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .px(px(14.))
-        .py(px(12.))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(p.danger())
-        .bg(p.danger_tint())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(ui.label("⚠").text_color(p.danger()))
-                        .child(
-                            ui.title_md(ui.l.t("ui.failed_title"))
-                                .text_color(p.danger()),
-                        ),
-                )
-                .child(
-                    ui.btn_secondary(
-                        "copy-error",
-                        format!("⧉ {}", ui.l.t("ui.copy_error")),
-                        this.focus.get("copy-error", cx),
-                    )
-                    .flex_none()
-                    .on_activate(cx, move |this, _window, cx| {
-                        this.copy_error(full_error.clone(), cx)
-                    }),
-                ),
+    let mut actions = render_recovery_actions(this, ui, primary_class, failed_profile_id, cx);
+    actions.push(
+        ui.btn_secondary(
+            "dismiss-error",
+            dismiss_label,
+            this.focus.get("dismiss-error", cx),
         )
-        .child(ui.body_sm(primary).text_color(p.text()))
-        .when(!attempts.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(p.border())
-                    .bg(p.surface())
-                    .overflow_hidden()
-                    .children(attempts.into_iter().enumerate().map(|(i, line)| {
-                        div()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .when(i > 0, |row| row.border_t_1().border_color(p.border()))
-                            .child(ui.mono(line, TEXT_MICRO).text_color(p.text2()))
-                    })),
-            )
+        .flex_none()
+        .on_activate(cx, |this, window, cx| this.dismiss_error(window, cx))
+        .into_any_element(),
+    );
+    actions.push(
+        ui.btn_ghost(
+            "configure-models",
+            ui.l.t("ui.configure_models"),
+            this.focus.get("configure-models", cx),
+        )
+        .ml_auto()
+        .flex_none()
+        .on_activate(cx, |this, window, cx| {
+            this.open_workbench_at(Tab::Models, window, cx)
         })
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .children(actions)
-                .child(
-                    ui.btn_secondary(
-                        "dismiss-error",
-                        dismiss_label,
-                        this.focus.get("dismiss-error", cx),
-                    )
-                    .flex_none()
-                    .on_activate(cx, |this, window, cx| this.dismiss_error(window, cx)),
-                )
-                .child(
-                    ui.btn_ghost(
-                        "configure-models",
-                        ui.l.t("ui.configure_models"),
-                        this.focus.get("configure-models", cx),
-                    )
-                    .ml_auto()
-                    .flex_none()
-                    .on_activate(cx, |this, window, cx| {
-                        this.open_workbench_at(Tab::Models, window, cx)
-                    }),
-                ),
-        )
-        .into_any_element()
+        .into_any_element(),
+    );
+
+    render_failure_card(
+        ui,
+        (14., 12.),
+        "copy-error",
+        this.focus.get("copy-error", cx),
+        message,
+        actions,
+        cx,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_failure_message;
+
+    #[test]
+    fn parse_failure_message_splits_multiline_messages() {
+        let (primary, attempts) =
+            parse_failure_message("Primary error\nAttempt 1 failed\nAttempt 2 failed");
+        assert_eq!(primary, "Primary error");
+        assert_eq!(attempts, vec!["Attempt 1 failed", "Attempt 2 failed"]);
+    }
+
+    #[test]
+    fn parse_failure_message_trims_whitespace_and_skips_blank_lines() {
+        let (primary, attempts) =
+            parse_failure_message("\n  Primary error  \n\n  Attempt 1 \t \n   \n\tAttempt 2  \n");
+        assert_eq!(primary, "Primary error");
+        assert_eq!(attempts, vec!["Attempt 1", "Attempt 2"]);
+    }
+
+    #[test]
+    fn parse_failure_message_handles_single_line() {
+        let (primary, attempts) = parse_failure_message("  Single error  ");
+        assert_eq!(primary, "Single error");
+        assert!(attempts.is_empty());
+    }
+
+    #[test]
+    fn parse_failure_message_preserves_empty_and_whitespace_only_inputs() {
+        let (primary, attempts) = parse_failure_message("");
+        assert_eq!(primary, "");
+        assert!(attempts.is_empty());
+
+        let (primary, attempts) = parse_failure_message("   \n\t  ");
+        assert_eq!(primary, "   \n\t  ");
+        assert!(attempts.is_empty());
+    }
 }
