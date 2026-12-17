@@ -62,36 +62,119 @@ pub(crate) fn classify_ab_slot_failure(
     labels: &HashMap<String, String>,
     fallback_profile_id: Option<&str>,
 ) -> AbSlotPhase {
-    if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
-        return AbSlotPhase::Cancelled;
+    match super::enhance::classify_enhance_failure(lang, error, labels, fallback_profile_id) {
+        super::enhance::ClassifiedFailure::Cancelled => AbSlotPhase::Cancelled,
+        super::enhance::ClassifiedFailure::Failed {
+            message,
+            primary_class,
+            failed_profile_id,
+        } => AbSlotPhase::Failed {
+            message,
+            primary_class,
+            failed_profile_id,
+        },
     }
-    let primary_attempt = error
-        .attempts
-        .iter()
-        .find(|a| !a.ok && a.class.is_some())
-        .or_else(|| error.attempts.iter().find(|a| !a.ok));
-    let primary_class = primary_attempt
-        .and_then(|a| a.class)
-        .or_else(|| Some(classify_error(&error.error)));
-    let failed_profile_id = primary_attempt
-        .map(|a| a.profile_id.clone())
-        .or_else(|| fallback_profile_id.map(str::to_string));
-    let mut text = promptlens_core::i18n::error_text(lang, &error.error);
-    for a in error.attempts.iter().filter(|a| !a.ok) {
-        let raw = a.error.as_deref().unwrap_or("");
-        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
-            let name = labels
-                .get(&a.profile_id)
-                .cloned()
-                .unwrap_or_else(|| a.profile_id.clone());
-            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
+}
+
+struct AbSlotWatchers<H> {
+    generation: u64,
+    slot_id: AbSlotId,
+    slot_cancel: CancellationToken,
+    stream_rx: promptlens_core::stream::StreamReceiver,
+    handle: H,
+    block: ContextBlock,
+    original_prompt: String,
+    quick: QuickSel,
+}
+
+fn spawn_ab_slot_watchers<H, E>(
+    this: gpui::WeakEntity<AppState>,
+    cx: &gpui::AsyncApp,
+    args: AbSlotWatchers<H>,
+) where
+    H: std::future::Future<Output = Result<RunOutcome, E>> + 'static,
+    E: std::fmt::Display,
+{
+    let AbSlotWatchers {
+        generation,
+        slot_id,
+        slot_cancel,
+        stream_rx,
+        handle,
+        block,
+        original_prompt,
+        quick,
+    } = args;
+
+    let stream_this = this.clone();
+    let stream_cancel = slot_cancel.clone();
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        drive_stream_consumer(
+            stream_rx,
+            stream_cancel.clone(),
+            |dur| executor.timer(dur),
+            |action| {
+                if stream_cancel.is_cancelled() {
+                    return false;
+                }
+                match action {
+                    StreamConsumerAction::Batch(batch) => stream_this
+                        .update(cx, |state, cx| {
+                            if state.apply_ab_stream_events(generation, slot_id, &batch) {
+                                cx.notify();
+                            }
+                            state
+                                .ab_compare
+                                .as_ref()
+                                .is_some_and(|ab| ab.generation == generation)
+                        })
+                        .unwrap_or(false),
+                    StreamConsumerAction::IdleTick => stream_this
+                        .update(cx, |state, cx| {
+                            let active = state.ab_compare.as_ref().is_some_and(|ab| {
+                                ab.generation == generation
+                                    && matches!(ab.slot(slot_id).phase, AbSlotPhase::Streaming(_))
+                            });
+                            if active {
+                                cx.notify();
+                            }
+                            active
+                        })
+                        .unwrap_or(false),
+                }
+            },
+        )
+        .await;
+    })
+    .detach();
+
+    cx.spawn(async move |cx| {
+        let outcome = handle.await;
+        if slot_cancel.is_cancelled() {
+            return;
         }
-    }
-    AbSlotPhase::Failed {
-        message: text,
-        primary_class,
-        failed_profile_id,
-    }
+        let _ = this.update(cx, |state, cx| match outcome {
+            Ok(outcome) => state.finish_ab_slot(
+                generation,
+                slot_id,
+                outcome,
+                &block,
+                original_prompt,
+                quick,
+                cx,
+            ),
+            Err(error) => {
+                if let Some(ab) = &mut state.ab_compare
+                    && ab.generation == generation
+                {
+                    ab.slot_mut(slot_id).phase = AbSlotPhase::failed(error.to_string());
+                    cx.notify();
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 /// Estado de um dos dois slots (A ou B) em execução paralela.
@@ -526,58 +609,32 @@ impl AppState {
 
             filter_preview(&mut block, &excluded);
 
-            let structure_mentions_clipboard = |s: &Structure| {
-                mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
-            };
             let wants_clipboard = mentions_clipboard(&prompt)
                 || rules.iter().any(|r| mentions_clipboard(r))
                 || structure_a
                     .as_ref()
-                    .is_some_and(structure_mentions_clipboard)
+                    .is_some_and(super::enhance::structure_mentions_clipboard)
                 || structure_b
                     .as_ref()
-                    .is_some_and(structure_mentions_clipboard);
-            let clipboard = if wants_clipboard {
-                this.update(cx, |_, cx| {
-                    cx.read_from_clipboard().and_then(|item| item.text())
-                })
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-            let captured_selection = this
-                .update(cx, |state, _| state.captured_selection.clone())
-                .ok()
-                .flatten();
-            let base_vars = cx
-                .background_executor()
-                .spawn(async move {
-                    Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
-                })
-                .await;
-            let live = Variables {
-                clipboard: None,
-                ..base_vars.clone()
-            };
-            let mut vars = base_vars.with_now();
-            vars.selection = captured_selection;
-
-            let still_active = this
-                .update(cx, |state, _| {
-                    let Some(ab) = &state.ab_compare else {
-                        return false;
-                    };
-                    if ab.generation != generation {
-                        return false;
-                    }
-                    state.apply_live_vars(live_vars_gen, live);
-                    true
-                })
-                .unwrap_or(false);
-            if !still_active {
+                    .is_some_and(super::enhance::structure_mentions_clipboard);
+            let Some(vars) = super::enhance::resolve_live_variables(
+                &this,
+                cx,
+                wants_clipboard,
+                var_root,
+                var_workspace,
+                live_vars_gen,
+                |state| {
+                    state
+                        .ab_compare
+                        .as_ref()
+                        .is_some_and(|ab| ab.generation == generation)
+                },
+            )
+            .await
+            else {
                 return;
-            }
+            };
 
             let rules = expand_all(&rules, &vars);
             let structure_a = structure_a.map(|s| expand_structure(&s, &vars));
@@ -710,80 +767,85 @@ impl AppState {
                     Some(stream_tx),
                 ));
 
-                let stream_this = this.clone();
-                let stream_cancel = slot_cancel.clone();
-                cx.spawn(async move |cx| {
-                    let executor = cx.background_executor().clone();
-                    drive_stream_consumer(
+                spawn_ab_slot_watchers(
+                    this.clone(),
+                    cx,
+                    AbSlotWatchers {
+                        generation,
+                        slot_id,
+                        slot_cancel,
                         stream_rx,
-                        stream_cancel,
-                        |dur| executor.timer(dur),
-                        |action| match action {
-                            StreamConsumerAction::Batch(batch) => stream_this
-                                .update(cx, |state, cx| {
-                                    if state.apply_ab_stream_events(generation, slot_id, &batch) {
-                                        cx.notify();
-                                    }
-                                    state
-                                        .ab_compare
-                                        .as_ref()
-                                        .is_some_and(|ab| ab.generation == generation)
-                                })
-                                .unwrap_or(false),
-                            StreamConsumerAction::IdleTick => stream_this
-                                .update(cx, |state, cx| {
-                                    let active = state.ab_compare.as_ref().is_some_and(|ab| {
-                                        ab.generation == generation
-                                            && matches!(
-                                                ab.slot(slot_id).phase,
-                                                AbSlotPhase::Streaming(_)
-                                            )
-                                    });
-                                    if active {
-                                        cx.notify();
-                                    }
-                                    active
-                                })
-                                .unwrap_or(false),
-                        },
-                    )
-                    .await;
-                })
-                .detach();
-
-                let finish_this = this.clone();
-                let finish_cancel = slot_cancel.clone();
-                let block_for_slot = block.clone();
-                let original_for_slot = prompt.clone();
-                cx.spawn(async move |cx| {
-                    let outcome = handle.await;
-                    if finish_cancel.is_cancelled() {
-                        return;
-                    }
-                    let _ = finish_this.update(cx, |state, cx| match outcome {
-                        Ok(outcome) => state.finish_ab_slot(
-                            generation,
-                            slot_id,
-                            outcome,
-                            &block_for_slot,
-                            original_for_slot,
-                            quick_for_slot,
-                            cx,
-                        ),
-                        Err(error) => {
-                            if let Some(ab) = &mut state.ab_compare
-                                && ab.generation == generation
-                            {
-                                ab.slot_mut(slot_id).phase = AbSlotPhase::failed(error.to_string());
-                                cx.notify();
-                            }
-                        }
-                    });
-                })
-                .detach();
+                        handle,
+                        block: block.clone(),
+                        original_prompt: prompt.clone(),
+                        quick: quick_for_slot,
+                    },
+                );
             }
         })
         .detach();
+    }
+
+    /// Persiste a escolha de modelo no composer apenas quando a comparação ativa é por modelos.
+    pub(crate) fn persist_ab_slot_retry_model(
+        &mut self,
+        slot_id: AbSlotId,
+        override_profile_id: Option<&str>,
+    ) {
+        let should_persist = self
+            .ab_compare
+            .as_ref()
+            .is_some_and(|ab| ab.mode == AbCompareMode::Models && !ab.slot(slot_id).phase.busy());
+        if should_persist && let Some(pid) = override_profile_id {
+            match slot_id {
+                AbSlotId::A => self.ab_model_a = Some(pid.to_string()),
+                AbSlotId::B => self.ab_model_b = Some(pid.to_string()),
+            }
+        }
+    }
+
+    /// Atualiza o estado em memória de um slot A/B para iniciar a nova tentativa,
+    /// preservando `variant_label` e retornando os metadados necessários para execução.
+    pub(crate) fn apply_ab_slot_retry_transition(
+        &mut self,
+        slot_id: AbSlotId,
+        override_profile_id: Option<String>,
+        slot_cancel: CancellationToken,
+    ) -> Option<(String, u64, String, QuickSel)> {
+        let ab = self.ab_compare.as_ref()?;
+        if ab.slot(slot_id).phase.busy() {
+            return None;
+        }
+        let target_profile_id =
+            override_profile_id.unwrap_or_else(|| ab.slot(slot_id).profile_id.clone());
+        let target_label = self
+            .profiles
+            .iter()
+            .find(|p| p.id == target_profile_id)
+            .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
+        let generation = ab.generation;
+        let original_prompt = ab.original_prompt.clone();
+        let quick = ab.slot(slot_id).quick.clone();
+
+        if let Some(ab) = &mut self.ab_compare {
+            if ab.adopted == Some(slot_id) {
+                ab.adopted = None;
+            }
+            let slot = ab.slot_mut(slot_id);
+            slot.cancel.cancel();
+            slot.profile_id = target_profile_id.clone();
+            slot.label = target_label.clone();
+            slot.cancel = slot_cancel;
+            slot.phase = AbSlotPhase::Streaming(StreamingState {
+                profile_id: target_profile_id.clone(),
+                model: target_label,
+                text: String::new(),
+                started_at: std::time::Instant::now(),
+                truncated: false,
+            });
+        }
+
+        Some((target_profile_id, generation, original_prompt, quick))
     }
 
     /// Reexecuta apenas um slot A/B usando o [`PreparedAbJob`] em cache (sem recoletar contexto),
@@ -794,12 +856,7 @@ impl AppState {
         override_profile_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pid) = override_profile_id.as_ref() {
-            match slot_id {
-                AbSlotId::A => self.ab_model_a = Some(pid.clone()),
-                AbSlotId::B => self.ab_model_b = Some(pid.clone()),
-            }
-        }
+        self.persist_ab_slot_retry_model(slot_id, override_profile_id.as_deref());
         let Some(ab) = &self.ab_compare else {
             return;
         };
@@ -815,35 +872,12 @@ impl AppState {
             return;
         };
 
-        let target_profile_id =
-            override_profile_id.unwrap_or_else(|| ab.slot(slot_id).profile_id.clone());
-        let target_label = self
-            .profiles
-            .iter()
-            .find(|p| p.id == target_profile_id)
-            .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
-        let generation = ab.generation;
-        let original_prompt = ab.original_prompt.clone();
-        let quick = ab.slot(slot_id).quick.clone();
         let slot_cancel = CancellationToken::new();
-
-        if let Some(ab) = &mut self.ab_compare {
-            if ab.adopted == Some(slot_id) {
-                ab.adopted = None;
-            }
-            let slot = ab.slot_mut(slot_id);
-            slot.cancel.cancel();
-            slot.profile_id = target_profile_id.clone();
-            slot.label = target_label.clone();
-            slot.cancel = slot_cancel.clone();
-            slot.phase = AbSlotPhase::Streaming(StreamingState {
-                profile_id: target_profile_id.clone(),
-                model: target_label,
-                text: String::new(),
-                started_at: std::time::Instant::now(),
-                truncated: false,
-            });
-        }
+        let Some((target_profile_id, generation, original_prompt, quick)) =
+            self.apply_ab_slot_retry_transition(slot_id, override_profile_id, slot_cancel.clone())
+        else {
+            return;
+        };
 
         let profiles = self.profiles.clone();
         let clis = self.clis.clone();
@@ -879,77 +913,20 @@ impl AppState {
             .await
         });
 
-        let stream_cancel = slot_cancel.clone();
-        cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            drive_stream_consumer(
+        spawn_ab_slot_watchers(
+            cx.weak_entity(),
+            &cx.to_async(),
+            AbSlotWatchers {
+                generation,
+                slot_id,
+                slot_cancel,
                 stream_rx,
-                stream_cancel.clone(),
-                |dur| executor.timer(dur),
-                |action| {
-                    if stream_cancel.is_cancelled() {
-                        return false;
-                    }
-                    match action {
-                        StreamConsumerAction::Batch(batch) => this
-                            .update(cx, |state, cx| {
-                                if state.apply_ab_stream_events(generation, slot_id, &batch) {
-                                    cx.notify();
-                                }
-                                state
-                                    .ab_compare
-                                    .as_ref()
-                                    .is_some_and(|ab| ab.generation == generation)
-                            })
-                            .unwrap_or(false),
-                        StreamConsumerAction::IdleTick => this
-                            .update(cx, |state, cx| {
-                                let active = state.ab_compare.as_ref().is_some_and(|ab| {
-                                    ab.generation == generation
-                                        && matches!(
-                                            ab.slot(slot_id).phase,
-                                            AbSlotPhase::Streaming(_)
-                                        )
-                                });
-                                if active {
-                                    cx.notify();
-                                }
-                                active
-                            })
-                            .unwrap_or(false),
-                    }
-                },
-            )
-            .await;
-        })
-        .detach();
-
-        cx.spawn(async move |this, cx| {
-            let outcome = handle.await;
-            if slot_cancel.is_cancelled() {
-                return;
-            }
-            let _ = this.update(cx, |state, cx| match outcome {
-                Ok(outcome) => state.finish_ab_slot(
-                    generation,
-                    slot_id,
-                    outcome,
-                    &block,
-                    original_prompt,
-                    quick,
-                    cx,
-                ),
-                Err(error) => {
-                    if let Some(ab) = &mut state.ab_compare
-                        && ab.generation == generation
-                    {
-                        ab.slot_mut(slot_id).phase = AbSlotPhase::failed(error.to_string());
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
+                handle,
+                block,
+                original_prompt,
+                quick,
+            },
+        );
     }
 
     pub(super) fn apply_ab_stream_events(

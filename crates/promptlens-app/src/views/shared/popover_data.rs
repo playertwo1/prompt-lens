@@ -112,6 +112,23 @@ pub fn available_styles(s: &AppState) -> Vec<StyleChoice> {
         .collect()
 }
 
+fn enabled_model_menu_items(s: &AppState, active_id: Option<&str>) -> Vec<(String, bool)> {
+    s.profiles
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|profile| {
+            let model = promptlens_core::presets::effective_model(profile);
+            let name = profile.label.split(" (").next().unwrap_or(&profile.label);
+            let display = if model.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} · {model}")
+            };
+            (display, active_id == Some(profile.id.as_str()))
+        })
+        .collect()
+}
+
 /// Itens dos menus simples: `(rótulo, selecionado)`.
 pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
     match pop {
@@ -190,20 +207,7 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
             crate::state::AbCompareMode::Models => {
                 let (eff_a, eff_b) = s.effective_ab_models();
                 let active_id = if pop == Pop::AbModelA { eff_a } else { eff_b };
-                s.profiles
-                    .iter()
-                    .filter(|p| p.enabled)
-                    .map(|profile| {
-                        let model = promptlens_core::presets::effective_model(profile);
-                        let name = profile.label.split(" (").next().unwrap_or(&profile.label);
-                        let display = if model.is_empty() {
-                            name.to_string()
-                        } else {
-                            format!("{name} · {model}")
-                        };
-                        (display, active_id.as_deref() == Some(profile.id.as_str()))
-                    })
-                    .collect()
+                enabled_model_menu_items(s, active_id.as_deref())
             }
             crate::state::AbCompareMode::Style => {
                 let (eff_a, eff_b) = s.effective_ab_styles();
@@ -229,6 +233,13 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
                     .collect()
             }
         },
+        Pop::AbSlotRecoveryModel(slot_id) => {
+            let active_id = s
+                .ab_compare
+                .as_ref()
+                .map(|ab| ab.slot(slot_id).profile_id.as_str());
+            enabled_model_menu_items(s, active_id)
+        }
         Pop::CompareBase => crate::views::improve::comparison::compare_base_choices(ui, s)
             .into_iter()
             .map(|c| (c.menu_label, c.base == s.compare_base))
@@ -496,6 +507,14 @@ pub fn pop_apply_with_shift(
             this.close_pop(window, cx);
             return;
         }
+        Pop::AbSlotRecoveryModel(slot_id) => {
+            if let Some(pid) = ab_model_profile_id_at(this.st.read(cx), index) {
+                this.st
+                    .update(cx, |s, cx| s.retry_ab_slot(slot_id, Some(pid), cx));
+            }
+            this.close_pop(window, cx);
+            return;
+        }
         Pop::CompareBase => {
             let chosen = {
                 let s = this.st.read(cx);
@@ -711,5 +730,111 @@ mod tests {
             Some("p-enabled-b")
         );
         assert_eq!(ab_model_profile_id_at(&state, 2), None);
+    }
+
+    #[test]
+    fn ab_slot_recovery_model_lists_enabled_models_and_ignores_composer_ab_mode() {
+        use crate::state::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase};
+        use promptlens_core::context::CancellationToken;
+
+        let mut state = AppState::new();
+        let mut disabled = Profile::from_preset("p-disabled", "gemini");
+        disabled.label = "Disabled (Gemini)".into();
+        disabled.enabled = false;
+
+        let mut enabled_a = Profile::from_preset("p-alpha", "anthropic");
+        enabled_a.label = "Alpha (Anthropic)".into();
+        enabled_a.enabled = true;
+
+        let mut enabled_b = Profile::from_preset("p-beta", "openai");
+        enabled_b.label = "Beta (OpenAI)".into();
+        enabled_b.enabled = true;
+
+        state.profiles = vec![disabled, enabled_a, enabled_b];
+
+        let ui = Ui {
+            p: &crate::theme::DARK,
+            fonts: crate::theme::Fonts {
+                ui: "Inter".into(),
+                mono: "JetBrains Mono".into(),
+            },
+            l: crate::i18n::L(Lang::En),
+        };
+
+        let make_ab = |mode: AbCompareMode, phase_b: AbSlotPhase| AbCompareState {
+            generation: 1,
+            mode,
+            original_prompt: "Refactor parser".into(),
+            sent_prompt: "Refactor parser".into(),
+            slot_a: AbSlot {
+                slot: AbSlotId::A,
+                profile_id: "p-alpha".into(),
+                label: "Alpha (Anthropic)".into(),
+                variant_label: "Concise".into(),
+                quick: QuickSel::Auto,
+                phase: AbSlotPhase::Cancelled,
+                cancel: CancellationToken::new(),
+            },
+            slot_b: AbSlot {
+                slot: AbSlotId::B,
+                profile_id: "p-beta".into(),
+                label: "Beta (OpenAI)".into(),
+                variant_label: "Detailed".into(),
+                quick: QuickSel::Auto,
+                phase: phase_b,
+                cancel: CancellationToken::new(),
+            },
+            adopted: None,
+            secrets: 0,
+            masked_labels: vec![],
+            redactions: vec![],
+            dropped_attachments: vec![],
+            gather_cancel: CancellationToken::new(),
+            prepared: None,
+            context_block: None,
+        };
+
+        // Diverged composer ab_mode (Style/Structure) during an active Models comparison
+        // must not change the recovery picker items away from enabled models.
+        for (active_mode, composer_mode, phase_b) in [
+            (
+                AbCompareMode::Models,
+                AbCompareMode::Style,
+                AbSlotPhase::failed("rate limited"),
+            ),
+            (
+                AbCompareMode::Models,
+                AbCompareMode::Structure,
+                AbSlotPhase::Cancelled,
+            ),
+            (
+                AbCompareMode::Style,
+                AbCompareMode::Style,
+                AbSlotPhase::failed("rate limited"),
+            ),
+            (
+                AbCompareMode::Structure,
+                AbCompareMode::Structure,
+                AbSlotPhase::Cancelled,
+            ),
+        ] {
+            state.ab_mode = composer_mode;
+            state.ab_compare = Some(make_ab(active_mode, phase_b));
+
+            let items_a = menu_items(&ui, &state, Pop::AbSlotRecoveryModel(AbSlotId::A));
+            let items_b = menu_items(&ui, &state, Pop::AbSlotRecoveryModel(AbSlotId::B));
+
+            assert_eq!(items_a.len(), 2);
+            assert!(items_a[0].0.starts_with("Alpha"));
+            assert!(items_a[0].1);
+            assert!(items_a[1].0.starts_with("Beta"));
+            assert!(!items_a[1].1);
+
+            assert_eq!(items_b.len(), 2);
+            assert!(items_b[0].0.starts_with("Alpha"));
+            assert!(!items_b[0].1);
+            assert!(items_b[1].0.starts_with("Beta"));
+            assert!(items_b[1].1);
+        }
     }
 }

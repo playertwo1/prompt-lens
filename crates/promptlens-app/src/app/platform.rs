@@ -18,6 +18,7 @@ pub enum Pop {
     Model,
     AbModelA,
     AbModelB,
+    AbSlotRecoveryModel(crate::state::AbSlotId),
     CompareBase,
     EvalStructureA,
     EvalStructureB,

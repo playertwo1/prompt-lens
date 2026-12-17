@@ -9,6 +9,7 @@
 
 use crate::variables::{Variables, expand, extract_cursor};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -453,71 +454,13 @@ impl QuickSearchIndex {
         scope: QuickScopeFilter,
         query: &str,
     ) -> Vec<QuickPromptMatch<'a>> {
-        if !self.matches_library(lib) {
-            return search_quick_prompts(lib, project_key, scope, query);
-        }
-
-        let query_folded = fold_text(query);
-        let terms: Vec<&str> = query_folded.split_whitespace().collect();
-        if terms.is_empty() {
-            return search_empty_query(lib, project_key, scope);
-        }
-
-        let folder_map: HashMap<&str, (&str, &str)> = lib
-            .folders
-            .iter()
-            .zip(&self.folders)
-            .filter(|(f, _)| f.scope.applies_to(project_key))
-            .map(|(f, idx)| (f.id.as_str(), (f.name.as_str(), idx.name_folded.as_str())))
-            .collect();
-
-        let normalized_query = terms.join(" ");
-
-        let mut matches: Vec<QuickPromptMatch<'a>> = lib
-            .prompts
-            .iter()
-            .zip(&self.prompts)
-            .filter(|(p, _)| p.scope.applies_to(project_key) && scope.matches(&p.scope))
-            .filter_map(|(prompt, indexed)| {
-                let folder_info = prompt
-                    .folder_id
-                    .as_deref()
-                    .and_then(|id| folder_map.get(id));
-                let folder_name = folder_info.map(|(name, _)| *name);
-                let folder_folded = folder_info.map_or("", |(_, folded)| *folded);
-
-                let mut score = 0i32;
-                for term in &terms {
-                    let mut term_score = score_term_in_trigger(&indexed.trigger_folded, term);
-                    if term_score == 0 {
-                        term_score = score_term_in_title(&indexed.title_folded, term);
-                    }
-                    if term_score == 0 {
-                        term_score = score_term_in_folder(folder_folded, term);
-                    }
-                    if term_score == 0 && indexed.text_folded.contains(term) {
-                        term_score = 20;
-                    }
-                    if term_score == 0 {
-                        return None;
-                    }
-                    score += term_score;
-                }
-
-                score += title_phrase_bonus(&indexed.title_folded, &normalized_query)
-                    + project_boost(prompt)
-                    + slot_boost(prompt);
-
-                Some(QuickPromptMatch {
-                    prompt,
-                    folder_name,
-                    score,
-                })
-            })
-            .collect();
-
-        sort_matches(&mut matches);
-        matches
+        search_quick_prompts_impl(
+            lib,
+            self.matches_library(lib).then_some(self),
+            project_key,
+            scope,
+            query,
+        )
     }
 }
 
@@ -635,13 +578,9 @@ fn search_empty_query<'a>(
     matches
 }
 
-/// Busca pura e local sobre Quick Prompts visíveis no projeto atual.
-///
-/// Filtra por `scope` (`All`, `Project`, `Global`), casa termos de forma insensível a maiúsculas
-/// e acentos em título, pasta e corpo, e ranqueia priorizando prefixo no título, prompts do
-/// projeto ativo e slots fixos `1–8`.
-pub fn search_quick_prompts<'a>(
+fn search_quick_prompts_impl<'a>(
     lib: &'a QuickLibrary,
+    index: Option<&QuickSearchIndex>,
     project_key: Option<&str>,
     scope: QuickScopeFilter,
     query: &str,
@@ -652,11 +591,18 @@ pub fn search_quick_prompts<'a>(
         return search_empty_query(lib, project_key, scope);
     }
 
-    let folder_map: HashMap<&str, (&str, String)> = lib
+    let folder_map: HashMap<&'a str, (&'a str, Cow<'_, str>)> = lib
         .folders
         .iter()
-        .filter(|f| f.scope.applies_to(project_key))
-        .map(|f| (f.id.as_str(), (f.name.as_str(), fold_text(&f.name))))
+        .enumerate()
+        .filter(|(_, f)| f.scope.applies_to(project_key))
+        .map(|(i, f)| {
+            let name_folded = match index {
+                Some(idx) => Cow::Borrowed(idx.folders[i].name_folded.as_str()),
+                None => Cow::Owned(fold_text(&f.name)),
+            };
+            (f.id.as_str(), (f.name.as_str(), name_folded))
+        })
         .collect();
 
     let normalized_query = terms.join(" ");
@@ -664,17 +610,28 @@ pub fn search_quick_prompts<'a>(
     let mut matches: Vec<QuickPromptMatch<'a>> = lib
         .prompts
         .iter()
-        .filter(|p| p.scope.applies_to(project_key) && scope.matches(&p.scope))
-        .filter_map(|prompt| {
+        .enumerate()
+        .filter(|(_, p)| p.scope.applies_to(project_key) && scope.matches(&p.scope))
+        .filter_map(|(i, prompt)| {
             let folder_info = prompt
                 .folder_id
                 .as_deref()
                 .and_then(|id| folder_map.get(id));
             let folder_name = folder_info.map(|(name, _)| *name);
-            let folder_folded = folder_info.map_or("", |(_, folded)| folded.as_str());
+            let folder_folded = folder_info.map_or("", |(_, folded)| folded.as_ref());
 
-            let title_folded = fold_text(&prompt.title);
-            let trigger_folded = prompt.trigger.as_deref().map(fold_text).unwrap_or_default();
+            let indexed = index.map(|idx| &idx.prompts[i]);
+            let title_folded: Cow<'_, str> = match indexed {
+                Some(ip) => Cow::Borrowed(ip.title_folded.as_str()),
+                None => Cow::Owned(fold_text(&prompt.title)),
+            };
+            let trigger_folded: Cow<'_, str> = match indexed {
+                Some(ip) => Cow::Borrowed(ip.trigger_folded.as_str()),
+                None => match prompt.trigger.as_deref() {
+                    Some(t) => Cow::Owned(fold_text(t)),
+                    None => Cow::Borrowed(""),
+                },
+            };
             let mut text_folded: Option<String> = None;
 
             let mut score = 0i32;
@@ -687,7 +644,12 @@ pub fn search_quick_prompts<'a>(
                     term_score = score_term_in_folder(folder_folded, term);
                 }
                 if term_score == 0 {
-                    let body = text_folded.get_or_insert_with(|| fold_text(&prompt.text));
+                    let body: &str = match indexed {
+                        Some(ip) => ip.text_folded.as_str(),
+                        None => text_folded
+                            .get_or_insert_with(|| fold_text(&prompt.text))
+                            .as_str(),
+                    };
                     if body.contains(term) {
                         term_score = 20;
                     }
@@ -713,6 +675,20 @@ pub fn search_quick_prompts<'a>(
 
     sort_matches(&mut matches);
     matches
+}
+
+/// Busca pura e local sobre Quick Prompts visíveis no projeto atual.
+///
+/// Filtra por `scope` (`All`, `Project`, `Global`), casa termos de forma insensível a maiúsculas
+/// e acentos em título, pasta e corpo, e ranqueia priorizando prefixo no título, prompts do
+/// projeto ativo e slots fixos `1–8`.
+pub fn search_quick_prompts<'a>(
+    lib: &'a QuickLibrary,
+    project_key: Option<&str>,
+    scope: QuickScopeFilter,
+    query: &str,
+) -> Vec<QuickPromptMatch<'a>> {
+    search_quick_prompts_impl(lib, None, project_key, scope, query)
 }
 
 /// Correspondência individual de gatilho inline no composer.
@@ -2653,6 +2629,17 @@ mod tests {
                 ..QuickPrompt::new("p5", "Ação outro", "Não deve aparecer em c:/app", 300)
             },
             QuickPrompt::new("p6", "Sem pasta", "Corpo com acento: coração e ação", 150),
+            QuickPrompt {
+                folder_id: Some("f-proj".into()),
+                scope: QuickScope::project("c:/app"),
+                trigger: Some(":revisão-sql".into()),
+                ..QuickPrompt::new(
+                    "p7",
+                    "Auditoria de Índices",
+                    "Verificar chaves estrangeiras e planos lentos",
+                    180,
+                )
+            },
         ];
 
         let lib = QuickLibrary {
@@ -2678,6 +2665,8 @@ mod tests {
             "codigo migracoes",
             "coracao",
             "migracoes checklist",
+            ":revisao-sql",
+            ":rev",
             "zzz-no-match",
         ];
 
