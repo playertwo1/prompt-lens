@@ -186,16 +186,12 @@ pub fn context_strip(
                             .py(px(3.))
                             .rounded(px(RADIUS_SM))
                             .border_1()
-                            .border_color(p.primary())
-                            .bg(p.primary())
+                            .border_color(p.border_control())
+                            .bg(p.surface())
                             .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .focusable_primary_ring(this.focus.get("ctx-strip-copy-btn", cx), p)
-                            .child(
-                                ui.micro(ui.l.t("ui.copy_context"))
-                                    .text_color(p.on_primary())
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
+                            .hover(move |s| s.bg(p.hover()))
+                            .focusable_ring(this.focus.get("ctx-strip-copy-btn", cx), p)
+                            .child(ui.micro(ui.l.t("ui.copy_context")).text_color(p.text()))
                             .on_activate(cx, |this, _window, cx| {
                                 this.copy_packed_context(cx);
                             }),
@@ -259,10 +255,12 @@ pub fn context_strip(
         })
         .when(this.show_omitted_context && omitted_count > 0, |d| {
             d.child(omitted_context_panel(
+                this,
                 ui,
                 s,
                 "floating-omitted-context",
                 96.0,
+                cx,
             ))
         })
         .when(this.preview_context_payload && has_payload, |d| {
@@ -645,17 +643,119 @@ pub fn omission_reason_label(
     }
 }
 
-/// Lista rolável dos itens omitidos por orçamento, com tipo, rótulo, tamanho e motivo.
-pub fn omitted_context_panel(ui: &Ui, s: &AppState, id: &'static str, max_h: f32) -> AnyElement {
+/// Rótulo localizado do `kind` interno de `OmittedItem`.
+pub fn omitted_kind_label(l: L, kind: &str) -> SharedString {
+    match kind {
+        "workspace" => l.t("ui.omitted_kind_workspace"),
+        "agent" => l.t("ui.omitted_kind_agent"),
+        "skill" => l.t("ui.omitted_kind_skill"),
+        "rules" => l.t("ui.omitted_kind_rules"),
+        "spec" => l.t("ui.omitted_kind_spec"),
+        "stack" => l.t("ui.omitted_kind_stack"),
+        "skills" => l.t("ui.omitted_kind_skills"),
+        "file" => l.t("ui.omitted_kind_file"),
+        "git" => l.t("ui.omitted_kind_git"),
+        "tree" => l.t("ui.omitted_kind_tree"),
+        _ => l.t("ui.omitted_kind_other"),
+    }
+}
+
+/// Próximo nível de orçamento acima do atual, ou `None` se já estiver em `Level::Max`.
+pub fn next_budget_level(level: Level) -> Option<Level> {
+    match level {
+        Level::Off => Some(Level::Basic),
+        Level::Basic => Some(Level::Standard),
+        Level::Standard => Some(Level::Deep),
+        Level::Deep => Some(Level::Max),
+        Level::Max => None,
+    }
+}
+
+/// Retorna o caminho normalizado a fixar se um item omitido puder ser fixado inline.
+pub fn omitted_item_pin_path(
+    item: &promptlens_core::context::OmittedItem,
+    s: &AppState,
+) -> Option<String> {
+    if s.project.is_none() || item.kind != "file" || item.id.starts_with("extra:") {
+        return None;
+    }
+    let normalized = item.label.trim().replace('\\', "/");
+    let normalized = normalized.trim_start_matches("./").trim_start_matches('/');
+    if normalized.is_empty() {
+        return None;
+    }
+    let filters = s.active_project_filters();
+    if filters.always_include.iter().any(|p| p == normalized) {
+        return None;
+    }
+    Some(normalized.to_string())
+}
+
+/// Lista rolável dos itens omitidos por orçamento, com cabeçalho de nível/aumento,
+/// rótulo localizado por tipo e ação inline para fixar arquivos omitidos.
+pub fn omitted_context_panel(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    max_h: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
     let p = ui.p;
-    let mut panel = div()
+    let step_up_control: AnyElement = if let Some(next_level) = next_budget_level(s.level) {
+        let step_up_id = format!("{id}-step-up");
+        let next_label = ui.l.t(level_label_key(next_level));
+        let btn_label = ui.l.f(
+            "ui.omitted_step_up_budget",
+            &[("level", next_label.as_ref())],
+        );
+        div()
+            .id(SharedString::from(step_up_id.clone()))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border_control())
+            .bg(p.surface())
+            .cursor_pointer()
+            .flex_none()
+            .hover(move |s| s.bg(p.card()))
+            .focusable_ring(this.focus.get(step_up_id, cx), p)
+            .child(ui.micro(btn_label).text_color(p.text()))
+            .on_activate(cx, move |this, _window, cx| {
+                let prompt = this.composer_text(cx);
+                this.st
+                    .update(cx, |s, cx| s.set_level(next_level, prompt, cx));
+            })
+            .into_any_element()
+    } else {
+        ui.micro(ui.l.t("ui.omitted_budget_at_max"))
+            .text_color(p.muted())
+            .flex_none()
+            .into_any_element()
+    };
+
+    let header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(4.))
+        .border_b_1()
+        .border_color(p.border())
+        .bg(p.hover())
+        .child(
+            ui.mono(level_summary(ui, s.level), TEXT_MICRO)
+                .text_color(p.text2()),
+        )
+        .child(step_up_control);
+
+    let mut list = div()
         .id(id)
         .max_h(px(max_h))
         .overflow_y_scroll()
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(p.border())
-        .bg(p.surface())
         .flex()
         .flex_col();
     for (idx, item) in s.omitted_context.iter().enumerate() {
@@ -664,14 +764,18 @@ pub fn omitted_context_panel(ui: &Ui, s: &AppState, id: &'static str, max_h: f32
             &[("chars", &format_compact_count(item.chars))],
         );
         let reason = omission_reason_label(ui.l, item.reason);
-        panel = panel.child(
+        let kind_label = omitted_kind_label(ui.l, &item.kind);
+        let pin_path = omitted_item_pin_path(item, s);
+        let pin_el_id = format!("{id}-pin:{idx}");
+        let pin_focus_key = format!("{id}-pin:{}", item.id);
+        list = list.child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
                 .px(px(10.))
-                .py(px(5.))
+                .py(px(4.))
                 .when(idx > 0, |d| d.border_t_1().border_color(p.border()))
                 .child(
                     div()
@@ -688,9 +792,7 @@ pub fn omitted_context_panel(ui: &Ui, s: &AppState, id: &'static str, max_h: f32
                                 .border_color(p.border())
                                 .bg(p.card())
                                 .flex_none()
-                                .child(
-                                    ui.mono(item.kind.clone(), TEXT_MICRO).text_color(p.text2()),
-                                ),
+                                .child(ui.mono(kind_label, TEXT_MICRO).text_color(p.text2())),
                         )
                         .child(
                             ui.mono(item.label.clone(), TEXT_MICRO)
@@ -699,13 +801,54 @@ pub fn omitted_context_panel(ui: &Ui, s: &AppState, id: &'static str, max_h: f32
                         ),
                 )
                 .child(
-                    ui.mono(format!("{chars_str} · {reason}"), TEXT_MICRO)
-                        .text_color(p.warning())
-                        .flex_none(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(
+                            ui.mono(format!("{chars_str} · {reason}"), TEXT_MICRO)
+                                .text_color(p.warning()),
+                        )
+                        .when_some(pin_path, |d, path| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(pin_el_id))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.border_control())
+                                    .bg(p.card())
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover()))
+                                    .focusable_ring(this.focus.get(pin_focus_key, cx), p)
+                                    .child(
+                                        ui.micro(ui.l.t("ui.omitted_pin_action"))
+                                            .text_color(p.text()),
+                                    )
+                                    .on_activate(cx, move |this, _window, cx| {
+                                        let prompt = this.composer_text(cx);
+                                        let path = path.clone();
+                                        this.st.update(cx, |s, cx| {
+                                            s.pin_context_pattern(path, prompt, cx)
+                                        });
+                                    }),
+                            )
+                        }),
                 ),
         );
     }
-    panel.into_any_element()
+    div()
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(list)
+        .into_any_element()
 }
 
 /// Faixa recolhível de itens omitidos pelo orçamento no card de contexto do Workbench.
@@ -774,10 +917,12 @@ pub fn omitted_context_strip(
                     .pb(px(8.))
                     .pt(px(2.))
                     .child(omitted_context_panel(
+                        this,
                         ui,
                         s,
                         "workbench-omitted-context",
                         120.0,
+                        cx,
                     )),
             )
         })

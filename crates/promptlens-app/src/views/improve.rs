@@ -12,9 +12,7 @@ use crate::views::shared::{
     setup_card, streaming_badge, structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use gpui_component::input::Input;
 use promptlens_core::rules::find_structure;
 
@@ -572,19 +570,15 @@ fn context_checklist(
                                     .py(px(3.))
                                     .rounded(px(RADIUS_SM))
                                     .border_1()
-                                    .border_color(p.primary())
-                                    .bg(p.primary())
+                                    .border_color(p.border_control())
+                                    .bg(p.surface())
                                     .cursor_pointer()
-                                    .hover(|s| s.opacity(0.9))
-                                    .focusable_primary_ring(
+                                    .hover(move |s| s.bg(p.hover()))
+                                    .focusable_ring(
                                         this.focus.get("workbench-copy-context-btn", cx),
                                         p,
                                     )
-                                    .child(
-                                        ui.micro(ui.l.t("ui.copy_context"))
-                                            .text_color(p.on_primary())
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
+                                    .child(ui.micro(ui.l.t("ui.copy_context")).text_color(p.text()))
                                     .on_activate(cx, |this, _window, cx| {
                                         this.copy_packed_context(cx);
                                     }),

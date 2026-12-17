@@ -286,7 +286,7 @@ impl PromptLens {
         if xml.trim().is_empty() {
             return;
         }
-        self.copy_text(xml, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(xml));
         let msg = {
             let s = self.st.read(cx);
             crate::views::shared::format_packed_context_copied_toast(s.l(), items, tokens, secrets)

@@ -2483,3 +2483,49 @@ fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
         true
     ));
 }
+
+#[test]
+fn copy_packed_context_writes_clipboard_directly_and_copy_buttons_use_secondary_styling() {
+    let confirm_lock_src = include_str!("confirm_lock.rs");
+    let start = confirm_lock_src
+        .find("pub fn copy_packed_context(")
+        .expect("copy_packed_context definition");
+    let rest = &confirm_lock_src[start..];
+    let end = rest
+        .find("pub fn copy_delivery(")
+        .expect("copy_delivery delimiter");
+    let body = &rest[..end];
+    assert!(
+        body.contains("cx.write_to_clipboard(ClipboardItem::new_string(xml))"),
+        "copy_packed_context should write XML directly to the clipboard"
+    );
+    assert!(
+        !body.contains("self.copy_text("),
+        "copy_packed_context must not invoke copy_text (which triggers a duplicate ui.copied toast)"
+    );
+    assert_eq!(
+        body.matches("notify_user(").count(),
+        1,
+        "copy_packed_context must invoke notify_user exactly once"
+    );
+
+    let ctx_preview_src = include_str!("../views/shared/context_preview.rs");
+    let floating_start = ctx_preview_src
+        .find(".id(\"ctx-strip-copy-btn\")")
+        .expect("ctx-strip-copy-btn");
+    let floating_block = &ctx_preview_src[floating_start..floating_start + 500];
+    assert!(floating_block.contains("p.border_control()"));
+    assert!(floating_block.contains("p.surface()"));
+    assert!(!floating_block.contains("p.primary()"));
+    assert!(!floating_block.contains("p.on_primary()"));
+
+    let improve_src = include_str!("../views/improve.rs");
+    let wb_start = improve_src
+        .find(".id(\"workbench-copy-context-btn\")")
+        .expect("workbench-copy-context-btn");
+    let wb_block = &improve_src[wb_start..wb_start + 500];
+    assert!(wb_block.contains("p.border_control()"));
+    assert!(wb_block.contains("p.surface()"));
+    assert!(!wb_block.contains("p.primary()"));
+    assert!(!wb_block.contains("p.on_primary()"));
+}
