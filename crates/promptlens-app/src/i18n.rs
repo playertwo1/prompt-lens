@@ -613,6 +613,28 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "espaço insuficiente",
         "insufficient room",
     ),
+    ("ui.omitted_kind_workspace", "Workspace", "Workspace"),
+    ("ui.omitted_kind_agent", "Agente", "Agent"),
+    ("ui.omitted_kind_skill", "Skill", "Skill"),
+    ("ui.omitted_kind_rules", "Regras", "Rules"),
+    ("ui.omitted_kind_spec", "Especificação", "Spec"),
+    ("ui.omitted_kind_stack", "Stack", "Stack"),
+    ("ui.omitted_kind_skills", "Skills", "Skills"),
+    ("ui.omitted_kind_file", "Arquivo", "File"),
+    ("ui.omitted_kind_git", "Git", "Git"),
+    ("ui.omitted_kind_tree", "Árvore", "Tree"),
+    ("ui.omitted_kind_other", "Outro", "Other"),
+    ("ui.omitted_pin_action", "Fixar", "Pin"),
+    (
+        "ui.omitted_step_up_budget",
+        "↑ Aumentar para {level}",
+        "↑ Raise to {level}",
+    ),
+    (
+        "ui.omitted_budget_at_max",
+        "Orçamento no máximo",
+        "Budget at maximum",
+    ),
     (
         "ui.preview_context",
         "Pré-visualizar conteúdo redigido",
@@ -2971,11 +2993,41 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
             "ui.copy_full_xml",
             "ui.omission_budget_exhausted",
             "ui.omission_insufficient_room",
+            "ui.omitted_pin_action",
+            "ui.omitted_budget_at_max",
         ] {
             let val = l.t(key);
             assert_ne!(val, key, "missing translation for {key}");
             assert!(!val.is_empty());
         }
+
+        let step_up = l.f("ui.omitted_step_up_budget", &[("level", "Deep")]);
+        assert!(step_up.contains("Deep"));
+        assert!(!step_up.contains('{') && !step_up.contains('}'));
+
+        for kind in [
+            "workspace",
+            "agent",
+            "skill",
+            "rules",
+            "spec",
+            "stack",
+            "skills",
+            "file",
+            "git",
+            "tree",
+        ] {
+            let label = crate::views::shared::omitted_kind_label(l, kind);
+            assert!(!label.is_empty(), "empty kind label for {kind}");
+            assert_ne!(
+                label.as_ref(),
+                kind,
+                "raw internal kind leaked for {kind} in {lang:?}"
+            );
+        }
+        let fallback = crate::views::shared::omitted_kind_label(l, "unknown_future_kind");
+        assert!(!fallback.is_empty());
+        assert_ne!(fallback.as_ref(), "unknown_future_kind");
 
         let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
         assert!(toast.contains('4') && toast.contains("3.0k") && toast.contains('2'));
