@@ -5485,6 +5485,103 @@ fn overflow_paths_remain_searchable_per_target() {
 }
 
 #[test]
+fn extract_trigrams_matches_reference_across_ascii_and_unicode() {
+    fn reference_trigrams(text: &str) -> Vec<u64> {
+        let chars: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+        let mut tris: Vec<u64> = chars
+            .windows(3)
+            .map(|w| ((w[0] as u64) << 42) | ((w[1] as u64) << 21) | (w[2] as u64))
+            .collect();
+        tris.sort_unstable();
+        tris.dedup();
+        tris
+    }
+
+    let mixed_source = format!(
+        "{SESSION_TS}\n// Resumo — ação… Straße İSTANBUL 😀\nfn parse_tokens(input: &str) -> usize {{ input.len() }}\n"
+    );
+    let cases = [
+        // Pure ASCII
+        "abc",
+        "AbCdEf",
+        "aaaaaa",
+        "fn validate_session(token: &str) -> bool { !token.is_empty() }",
+        // Mixed UTF-8 source files
+        SESSION_TS,
+        mixed_source.as_str(),
+        // Multi-character lowercase expansion (U+0130 -> 'i' + '\u{0307}')
+        "İSTANBUL",
+        "İa",
+        "aİ",
+        "İ",
+        "prefix İSTANBUL suffix",
+        // Sharp s
+        "Straße",
+        "straße",
+        "ß",
+        "aßb",
+        // Accented punctuation
+        "ação — resumo…",
+        "CAFÉ — RÉSUMÉ… (v2)",
+        // Short strings under 3 characters (including multi-byte >= 3 bytes)
+        "",
+        "a",
+        "ab",
+        "—",
+        "éé",
+        "😀",
+        "😀a",
+        "€€",
+        // Multi-byte sequences >= 3 characters
+        "😀😁😂",
+        "日本語テスト",
+    ];
+
+    for case in cases {
+        let mut actual = cache::extract_trigrams(case);
+        actual.sort_unstable();
+        let expected = reference_trigrams(case);
+        assert_eq!(
+            actual,
+            expected,
+            "trigram mismatch for input {case:?} (bytes={})",
+            case.len()
+        );
+    }
+}
+
+#[test]
+fn extract_trigrams_short_multibyte_returns_empty() {
+    for short in ["", "a", "ab", "İ", "—", "éé", "😀", "😀a", "€€"] {
+        assert!(
+            cache::extract_trigrams(short).is_empty(),
+            "expected no trigrams for short input {short:?} (bytes={})",
+            short.len()
+        );
+    }
+}
+
+#[test]
+fn trigram_index_queries_mixed_utf8_and_unicode_expansion() {
+    let mut index = TrigramIndex::default();
+    let stamp = FileStamp {
+        modified: None,
+        len: 128,
+        is_symlink: false,
+    };
+    let doc = "fn main() { /* İSTANBUL — Straße: ação — resumo… */ }\n";
+    assert!(index.upsert_trigrams("src/unicode.rs".into(), stamp, cache::extract_trigrams(doc)));
+
+    for needle in ["İSTANBUL", "i\u{0307}stan", "straße", "AÇÃO —", "resumo…"] {
+        assert_eq!(
+            index.query_candidates(needle),
+            vec!["src/unicode.rs".to_string()],
+            "expected TrigramIndex to match needle {needle:?}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "microbenchmark manual: cargo test -p promptlens-core --release bench_relevance_scoring_and_scanning -- --ignored --nocapture"]
 fn bench_relevance_scoring_and_scanning() {
     const NUM_PATHS: usize = 5_000;

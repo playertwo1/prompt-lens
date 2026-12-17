@@ -274,7 +274,10 @@ struct FastU64Hasher(u64);
 impl std::hash::Hasher for FastU64Hasher {
     #[inline]
     fn finish(&self) -> u64 {
-        self.0
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        x ^ (x >> 31)
     }
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
@@ -284,7 +287,7 @@ impl std::hash::Hasher for FastU64Hasher {
     }
     #[inline]
     fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0 ^ i).wrapping_mul(0x517cc1b727220a95);
+        self.0 = self.0.rotate_left(5) ^ i;
     }
 }
 
@@ -301,41 +304,44 @@ pub(super) struct TrigramIndex {
     pub(super) last_dirty_paths: HashSet<String>,
 }
 
-fn pack_trigram(a: char, b: char, c: char) -> u64 {
-    ((a as u64) << 42) | ((b as u64) << 21) | (c as u64)
+#[inline]
+fn pack_trigram(a: u64, b: u64, c: u64) -> u64 {
+    (a << 42) | (b << 21) | c
 }
 
 pub(super) fn extract_trigrams(text: &str) -> Vec<u64> {
-    if text.is_ascii() {
-        let bytes = text.as_bytes();
-        if bytes.len() < 3 {
-            return Vec::new();
-        }
-        let mut set: HashSet<u64, FastU64BuildHasher> = HashSet::with_capacity_and_hasher(
-            (bytes.len() / 4).clamp(64, 4096),
-            FastU64BuildHasher::default(),
-        );
-        let mut a = bytes[0].to_ascii_lowercase() as u64;
-        let mut b = bytes[1].to_ascii_lowercase() as u64;
-        for &raw in &bytes[2..] {
-            let c = raw.to_ascii_lowercase() as u64;
-            set.insert((a << 42) | (b << 21) | c);
-            a = b;
-            b = c;
-        }
-        return set.into_iter().collect();
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 {
+        return Vec::new();
     }
-    let mut set: HashSet<u64, FastU64BuildHasher> =
-        HashSet::with_capacity_and_hasher(256, FastU64BuildHasher::default());
-    let mut prev2: Option<char> = None;
-    let mut prev1: Option<char> = None;
-    for ch in text.chars() {
-        for lc in ch.to_lowercase() {
-            if let (Some(a), Some(b)) = (prev2, prev1) {
-                set.insert(pack_trigram(a, b, lc));
+    let mut set: HashSet<u64, FastU64BuildHasher> = HashSet::with_capacity_and_hasher(
+        (bytes.len() / 4).clamp(64, 4096),
+        FastU64BuildHasher::default(),
+    );
+    const EMPTY: u64 = u64::MAX;
+    let mut a = EMPTY;
+    let mut b = EMPTY;
+    let mut push = |c: u64| {
+        if a != EMPTY {
+            set.insert(pack_trigram(a, b, c));
+        }
+        a = b;
+        b = c;
+    };
+    let mut i = 0;
+    while i < bytes.len() {
+        let raw = bytes[i];
+        if raw < 0x80 {
+            push(raw.to_ascii_lowercase() as u64);
+            i += 1;
+        } else {
+            let Some(ch) = text[i..].chars().next() else {
+                break;
+            };
+            for lc in ch.to_lowercase() {
+                push(lc as u64);
             }
-            prev2 = prev1;
-            prev1 = Some(lc);
+            i += ch.len_utf8();
         }
     }
     set.into_iter().collect()
@@ -415,5 +421,42 @@ impl TrigramIndex {
         acc.into_iter()
             .filter_map(|id| self.docs.get(&id).map(|d| d.path.clone()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hash::{BuildHasher, Hasher};
+
+    #[test]
+    fn fast_u64_hasher_spreads_packed_trigrams_with_same_trailing_char() {
+        let bh = FastU64BuildHasher::default();
+        let mut buckets = HashSet::new();
+        for a in 'a'..='z' {
+            for b in 'a'..='z' {
+                let key = pack_trigram(a, b, 'e');
+                let hash = bh.hash_one(key);
+                buckets.insert(hash & 0xffff);
+            }
+        }
+        assert!(
+            buckets.len() > 500,
+            "expected > 500 distinct 16-bit H1 buckets for 676 packed trigrams ending in 'e', got {}",
+            buckets.len()
+        );
+    }
+
+    #[test]
+    fn fast_u64_hasher_multi_write_is_order_sensitive() {
+        let mut h1 = FastU64Hasher::default();
+        h1.write_u64(0x1111_2222_3333_4444);
+        h1.write_u64(0x5555_6666_7777_8888);
+
+        let mut h2 = FastU64Hasher::default();
+        h2.write_u64(0x5555_6666_7777_8888);
+        h2.write_u64(0x1111_2222_3333_4444);
+
+        assert_ne!(h1.finish(), h2.finish());
     }
 }
