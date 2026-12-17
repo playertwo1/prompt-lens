@@ -1112,7 +1112,9 @@ fn structures_list(
         |st| crate::views::shared::structure_label(ui.l.lang(), &st.id, &st.label),
     );
     let enabled_cases_count = s.eval_cases.iter().filter(|c| c.enabled).count();
-    let can_eval = eval_a.is_some() && eval_b.is_some() && enabled_cases_count > 0;
+    let eval_disabled_hint =
+        eval_run_disabled_hint(eval_a.is_some(), eval_b.is_some(), enabled_cases_count);
+    let can_eval = eval_disabled_hint.is_none();
     let eval_ctx = s.build_eval_context();
     let active_rules_text = if eval_ctx.rules.len() == 1 {
         ui.l.t("rules.preview_rules_one").to_string()
@@ -1362,58 +1364,89 @@ fn structures_list(
             .child(ui.mono(text, TEXT_MICRO).text_color(p.muted()))
     };
 
-    let eval_case_editor = this.eval_case_edit.as_ref().map(|edit| {
+    let render_eval_case_editor = |edit: &EvalCaseEdit, has_top_border: bool| {
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .p(px(10.))
             .bg(p.surface())
-            .border_t_1()
-            .border_color(p.border())
+            .when(has_top_border, |d| d.border_t_1().border_color(p.border()))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_center()
+                    .items_end()
                     .gap(px(6.))
-                    .child(div().flex_1().min_w(px(220.)).child(framed_input_state(
-                        ui,
-                        &this.inp.eval_case_request,
-                        edit.request_error.is_some(),
-                    )))
-                    .child(div().w(px(210.)).child(framed_input_state(
-                        ui,
-                        &this.inp.eval_case_must_keep,
-                        false,
-                    )))
-                    .child(div().w(px(100.)).child(framed_input_state(
-                        ui,
-                        &this.inp.eval_case_max_chars,
-                        edit.max_chars_error.is_some(),
-                    ))),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .child(ui.field_label(ui.l.t("rules.eval_case_request_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_request,
+                                edit.request_error.is_some(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(210.))
+                            .child(ui.field_label(ui.l.t("rules.eval_case_terms_label")))
+                            .child(framed_input_state(ui, &this.inp.eval_case_must_keep, false)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(120.))
+                            .child(ui.field_label(ui.l.t("rules.eval_case_max_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_max_chars,
+                                edit.max_chars_error.is_some(),
+                            )),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_center()
+                    .items_end()
                     .gap(px(6.))
-                    .child(div().flex_1().min_w(px(200.)).child(framed_input_state(
-                        ui,
-                        &this.inp.eval_case_forbidden,
-                        edit.regex_error.is_some(),
-                    )))
-                    .child(div().w(px(160.)).child(framed_input_state(
-                        ui,
-                        &this.inp.eval_case_lead_cmd,
-                        false,
-                    )))
-                    .child(div().w(px(140.)).child(framed_input_state(
-                        ui,
-                        &this.inp.eval_case_language,
-                        false,
-                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .child(ui.field_label(ui.l.t("rules.eval_case_regex_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_forbidden,
+                                edit.regex_error.is_some(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(160.))
+                            .child(ui.field_label(ui.l.t("rules.eval_case_cmd_label")))
+                            .child(framed_input_state(ui, &this.inp.eval_case_lead_cmd, false)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(140.))
+                            .child(ui.field_label(ui.l.t("rules.eval_case_lang_label")))
+                            .child(framed_input_state(ui, &this.inp.eval_case_language, false)),
+                    )
                     .child(
                         ui.btn_primary(
                             "eval-case-save",
@@ -1445,6 +1478,14 @@ fn structures_list(
             .when_some(edit.max_chars_error, |d, key| {
                 d.child(ui.field_error(ui.l.t(key)))
             })
+    };
+
+    let show_editor_at_top = this.eval_case_edit.as_ref().is_some_and(|edit| {
+        edit.id.is_none()
+            || !s
+                .eval_cases
+                .iter()
+                .any(|case| edit.id.as_deref() == Some(case.id.as_str()))
     });
 
     let cases_list = div()
@@ -1454,15 +1495,28 @@ fn structures_list(
         .border_1()
         .border_color(p.border())
         .bg(p.surface())
-        .when(s.eval_cases.is_empty() && eval_case_editor.is_none(), |d| {
-            d.child(
-                div().p(px(12.)).child(
-                    ui.body_sm(ui.l.t("rules.eval_cases_empty"))
-                        .text_color(p.muted()),
-                ),
-            )
-        })
+        .when(
+            s.eval_cases.is_empty() && this.eval_case_edit.is_none(),
+            |d| {
+                d.child(
+                    div().p(px(12.)).child(
+                        ui.body_sm(ui.l.t("rules.eval_cases_empty"))
+                            .text_color(p.muted()),
+                    ),
+                )
+            },
+        )
+        .when_some(
+            this.eval_case_edit.as_ref().filter(|_| show_editor_at_top),
+            |d, edit| d.child(render_eval_case_editor(edit, false)),
+        )
         .children(s.eval_cases.iter().enumerate().map(|(i, case)| {
+            let has_top_border = show_editor_at_top || i > 0;
+            if let Some(edit) = &this.eval_case_edit
+                && edit.id.as_deref() == Some(case.id.as_str())
+            {
+                return render_eval_case_editor(edit, has_top_border);
+            }
             let id_toggle = case.id.clone();
             let id_delete = case.id.clone();
             let case_for_edit = case.clone();
@@ -1497,7 +1551,7 @@ fn structures_list(
                 .gap(px(8.))
                 .px(px(10.))
                 .py(px(7.))
-                .when(i > 0, |d| d.border_t_1().border_color(p.border()))
+                .when(has_top_border, |d| d.border_t_1().border_color(p.border()))
                 .child(
                     div()
                         .flex()
@@ -1555,8 +1609,7 @@ fn structures_list(
                             }),
                         ),
                 )
-        }))
-        .children(eval_case_editor);
+        }));
 
     let evaluator_panel = ui
         .card()
@@ -1591,35 +1644,44 @@ fn structures_list(
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_end()
-                .gap(px(10.))
-                .child(eval_select(
-                    "eval-struct-a",
-                    "rules.eval_struct_a",
-                    eval_a_label,
-                    crate::app::Pop::EvalStructureA,
-                ))
-                .child(eval_select(
-                    "eval-struct-b",
-                    "rules.eval_struct_b",
-                    eval_b_label,
-                    crate::app::Pop::EvalStructureB,
-                ))
+                .flex_col()
+                .gap(px(6.))
                 .child(
-                    ui.btn_primary_state(
-                        "eval-struct-run",
-                        ui.l.t("rules.eval_run"),
-                        None,
-                        can_eval,
-                        this.focus.get("eval-struct-run", cx),
-                    )
-                    .when(can_eval, |b| {
-                        b.on_activate(cx, |this, _w, cx| {
-                            this.st.update(cx, |s, cx| s.run_structure_eval(cx));
-                        })
-                    }),
-                ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap(px(10.))
+                        .child(eval_select(
+                            "eval-struct-a",
+                            "rules.eval_struct_a",
+                            eval_a_label,
+                            crate::app::Pop::EvalStructureA,
+                        ))
+                        .child(eval_select(
+                            "eval-struct-b",
+                            "rules.eval_struct_b",
+                            eval_b_label,
+                            crate::app::Pop::EvalStructureB,
+                        ))
+                        .child(
+                            ui.btn_primary_state(
+                                "eval-struct-run",
+                                ui.l.t("rules.eval_run"),
+                                None,
+                                can_eval,
+                                this.focus.get("eval-struct-run", cx),
+                            )
+                            .when(can_eval, |b| {
+                                b.on_activate(cx, |this, _w, cx| {
+                                    this.st.update(cx, |s, cx| s.run_structure_eval(cx));
+                                })
+                            }),
+                        ),
+                )
+                .when_some(eval_disabled_hint, |d, hint_key| {
+                    d.child(ui.micro(ui.l.t(hint_key)).text_color(p.muted()))
+                }),
         )
         .child(
             div()
@@ -1748,6 +1810,20 @@ fn structures_list(
         .child(list)
         .child(evaluator_panel)
         .into_any_element()
+}
+
+fn eval_run_disabled_hint(
+    has_eval_a: bool,
+    has_eval_b: bool,
+    enabled_cases_count: usize,
+) -> Option<&'static str> {
+    if !has_eval_a || !has_eval_b {
+        Some("rules.eval_disabled_missing_structures")
+    } else if enabled_cases_count == 0 {
+        Some("rules.eval_disabled_no_cases")
+    } else {
+        None
+    }
 }
 
 fn eval_failure_reasons(l: crate::i18n::L, case: &CaseCheckResult) -> Vec<String> {
@@ -1913,4 +1989,62 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             d.child(prompt_preview_card(this, ui, s, cx))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eval_run_disabled_hint;
+    use promptlens_core::eval_structure::EvalCase;
+
+    fn sample_case(id: &str, enabled: bool) -> EvalCase {
+        EvalCase {
+            id: id.to_string(),
+            name: id.to_string(),
+            request: "Refactor parser".to_string(),
+            must_keep: Vec::new(),
+            forbidden_patterns: Vec::new(),
+            expected_lead_command: None,
+            language: "auto".to_string(),
+            max_chars: None,
+            enabled,
+        }
+    }
+
+    #[test]
+    fn eval_run_disabled_hint_covers_missing_structures_cases_and_runnable_state() {
+        // Missing structure A, B, or both takes precedence even when enabled cases exist.
+        assert_eq!(
+            eval_run_disabled_hint(false, true, 1),
+            Some("rules.eval_disabled_missing_structures")
+        );
+        assert_eq!(
+            eval_run_disabled_hint(true, false, 1),
+            Some("rules.eval_disabled_missing_structures")
+        );
+        assert_eq!(
+            eval_run_disabled_hint(false, false, 0),
+            Some("rules.eval_disabled_missing_structures")
+        );
+
+        // Empty cases list -> zero enabled cases hint.
+        let empty_cases: Vec<EvalCase> = Vec::new();
+        let enabled_empty = empty_cases.iter().filter(|c| c.enabled).count();
+        assert_eq!(
+            eval_run_disabled_hint(true, true, enabled_empty),
+            Some("rules.eval_disabled_no_cases")
+        );
+
+        // All-disabled cases list -> zero enabled cases hint.
+        let all_disabled = [sample_case("c1", false), sample_case("c2", false)];
+        let enabled_disabled = all_disabled.iter().filter(|c| c.enabled).count();
+        assert_eq!(
+            eval_run_disabled_hint(true, true, enabled_disabled),
+            Some("rules.eval_disabled_no_cases")
+        );
+
+        // Both structures present and at least one enabled case -> runnable (no hint).
+        let mixed = [sample_case("c1", false), sample_case("c2", true)];
+        let enabled_mixed = mixed.iter().filter(|c| c.enabled).count();
+        assert_eq!(eval_run_disabled_hint(true, true, enabled_mixed), None);
+    }
 }

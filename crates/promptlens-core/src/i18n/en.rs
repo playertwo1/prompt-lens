@@ -184,6 +184,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.eval_case_regex_chip", "Regex: {patterns}"),
     ("rules.eval_case_cmd_chip", "Cmd: {cmd}"),
     ("rules.eval_case_max_chip", "Max {max} chars"),
+    ("rules.eval_case_request_label", "Prompt"),
+    ("rules.eval_case_terms_label", "Required terms"),
+    ("rules.eval_case_regex_label", "Forbidden regexes"),
+    ("rules.eval_case_cmd_label", "Expected command"),
+    ("rules.eval_case_lang_label", "Language"),
+    ("rules.eval_case_max_label", "Max chars"),
     ("rules.eval_case_request_ph", "New test prompt..."),
     (
         "rules.eval_case_terms_ph",
@@ -196,6 +202,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.eval_case_cmd_ph", "Expected command (e.g. /tdd)"),
     ("rules.eval_case_lang_ph", "Language (auto, pt, en, vi)"),
     ("rules.eval_case_max_ph", "Max chars"),
+    (
+        "rules.eval_disabled_missing_structures",
+        "Select both structures A and B to run the evaluation.",
+    ),
+    (
+        "rules.eval_disabled_no_cases",
+        "Add or enable at least one test case to run the evaluation.",
+    ),
     (
         "rules.eval_err_request_required",
         "Enter a prompt for the test case.",
