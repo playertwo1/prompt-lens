@@ -4462,3 +4462,102 @@ fn build_eval_context_reflects_active_rules_agent_and_custom_instructions() {
     assert_eq!(ctx.custom_instructions, "Sempre inclua plano de rollback");
     assert_eq!(ctx.output_language, "pt");
 }
+
+#[test]
+fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_variant_label() {
+    let mut state = AppState::new();
+    let mut p1 = Profile::from_preset("p-a", "anthropic");
+    p1.label = "Claude Sonnet (Anthropic)".into();
+    let mut p2 = Profile::from_preset("p-b", "openai");
+    p2.label = "GPT-4o (OpenAI)".into();
+    let mut p3 = Profile::from_preset("p-c", "gemini");
+    p3.label = "Gemini Pro (Google)".into();
+    state.profiles = vec![p1, p2, p3];
+    state.ab_model_a = Some("p-a".into());
+    state.ab_model_b = Some("p-b".into());
+
+    let make_ab =
+        |mode: AbCompareMode, phase_a: AbSlotPhase, phase_b: AbSlotPhase| AbCompareState {
+            generation: 7,
+            mode,
+            original_prompt: "Explain ownership".into(),
+            sent_prompt: "Explain ownership".into(),
+            slot_a: AbSlot {
+                slot: AbSlotId::A,
+                profile_id: "p-a".into(),
+                label: "Claude Sonnet (Anthropic)".into(),
+                variant_label: "Concise".into(),
+                phase: phase_a,
+                cancel: CancellationToken::new(),
+            },
+            slot_b: AbSlot {
+                slot: AbSlotId::B,
+                profile_id: "p-b".into(),
+                label: "GPT-4o (OpenAI)".into(),
+                variant_label: "Spec".into(),
+                phase: phase_b,
+                cancel: CancellationToken::new(),
+            },
+            adopted: None,
+            secrets: 0,
+            masked_labels: vec![],
+            redactions: vec![],
+            dropped_attachments: vec![],
+            gather_cancel: CancellationToken::new(),
+            prepared: None,
+            context_block: None,
+            quick: QuickSel::Auto,
+        };
+
+    // Style mode: retrying a failed slot with a new model does NOT overwrite composer picks,
+    // updates slot.profile_id and slot.label, and preserves slot.variant_label.
+    state.ab_compare = Some(make_ab(
+        AbCompareMode::Style,
+        AbSlotPhase::Cancelled,
+        AbSlotPhase::failed("rate limited"),
+    ));
+    state.persist_ab_slot_retry_model(AbSlotId::B, Some("p-c"));
+    assert_eq!(state.ab_model_a.as_deref(), Some("p-a"));
+    assert_eq!(state.ab_model_b.as_deref(), Some("p-b"));
+    let meta = state
+        .apply_ab_slot_retry_transition(AbSlotId::B, Some("p-c".into()), CancellationToken::new())
+        .expect("failed Style slot should transition to Streaming");
+    assert_eq!(meta.0, "p-c");
+    assert_eq!(meta.1, 7);
+    let slot_b = state.ab_compare.as_ref().unwrap().slot(AbSlotId::B);
+    assert_eq!(slot_b.profile_id, "p-c");
+    assert_eq!(slot_b.label, "Gemini Pro (Google)");
+    assert_eq!(slot_b.variant_label, "Spec");
+    assert!(matches!(slot_b.phase, AbSlotPhase::Streaming(_)));
+
+    // Structure mode: retrying a Cancelled slot without override keeps its model and variant_label
+    // and leaves composer picks untouched.
+    state.ab_compare = Some(make_ab(
+        AbCompareMode::Structure,
+        AbSlotPhase::Cancelled,
+        AbSlotPhase::Cancelled,
+    ));
+    state.persist_ab_slot_retry_model(AbSlotId::A, Some("p-c"));
+    assert_eq!(state.ab_model_a.as_deref(), Some("p-a"));
+    assert_eq!(state.ab_model_b.as_deref(), Some("p-b"));
+    let meta_cancelled = state
+        .apply_ab_slot_retry_transition(AbSlotId::A, None, CancellationToken::new())
+        .expect("cancelled Structure slot should transition to Streaming");
+    assert_eq!(meta_cancelled.0, "p-a");
+    let slot_a = state.ab_compare.as_ref().unwrap().slot(AbSlotId::A);
+    assert_eq!(slot_a.profile_id, "p-a");
+    assert_eq!(slot_a.variant_label, "Concise");
+    assert!(matches!(slot_a.phase, AbSlotPhase::Streaming(_)));
+
+    // Models mode: retrying a failed or cancelled slot with a new model updates composer picks,
+    // but a busy slot is ignored.
+    state.ab_compare = Some(make_ab(
+        AbCompareMode::Models,
+        AbSlotPhase::Gathering,
+        AbSlotPhase::Cancelled,
+    ));
+    state.persist_ab_slot_retry_model(AbSlotId::A, Some("p-c"));
+    assert_eq!(state.ab_model_a.as_deref(), Some("p-a"));
+    state.persist_ab_slot_retry_model(AbSlotId::B, Some("p-c"));
+    assert_eq!(state.ab_model_b.as_deref(), Some("p-c"));
+}
