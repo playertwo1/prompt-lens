@@ -6,6 +6,7 @@ use crate::app::{
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
+use crate::views::shared::editor_action_buttons;
 use crate::widgets::{KeyboardControl, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use gpui_component::input::Textarea;
@@ -127,17 +128,31 @@ impl PromptLens {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.confirm_discard_if_dirty(
+            self.is_custom_style_edit_dirty(cx),
+            "discard-custom-style-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
+            return;
+        }
         self.inp
             .custom_style_name
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.inp
             .custom_style_instructions
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.focus(window, cx));
         self.custom_style_edit = Some(CustomStyleEdit {
             id: None,
             color: CustomStyleColor::Amber,
             name_error: None,
             instructions_error: None,
+            initial_name: String::new(),
+            initial_instructions: String::new(),
+            initial_color: CustomStyleColor::Amber,
         });
         cx.notify();
     }
@@ -148,29 +163,57 @@ impl PromptLens {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.confirm_discard_if_dirty(
+            self.is_custom_style_edit_dirty(cx),
+            "discard-custom-style-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
+            return;
+        }
         let name = preset.name.clone();
         let instructions = preset.instructions.clone();
         self.inp
             .custom_style_name
-            .update(cx, |i, cx| i.set_value(name, window, cx));
+            .update(cx, |i, cx| i.set_value(name.clone(), window, cx));
         self.inp
             .custom_style_instructions
-            .update(cx, |i, cx| i.set_value(instructions, window, cx));
+            .update(cx, |i, cx| i.set_value(instructions.clone(), window, cx));
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.focus(window, cx));
         self.custom_style_edit = Some(CustomStyleEdit {
             id: Some(preset.id.clone()),
             color: preset.color,
             name_error: None,
             instructions_error: None,
+            initial_name: name,
+            initial_instructions: instructions,
+            initial_color: preset.color,
         });
         cx.notify();
     }
 
-    pub(crate) fn cancel_custom_style_edit(&mut self, cx: &mut Context<Self>) {
-        self.custom_style_edit = None;
-        cx.notify();
+    pub(crate) fn cancel_custom_style_edit(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self.is_custom_style_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
+            "discard-custom-style-edit",
+            |this| this.custom_style_edit = None,
+            window,
+            cx,
+        );
     }
 
-    pub(crate) fn save_custom_style_edit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_custom_style_edit(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(edit) = self.custom_style_edit.as_mut() else {
             return;
         };
@@ -198,6 +241,7 @@ impl PromptLens {
         };
         self.custom_style_edit = None;
         self.st.update(cx, |s, cx| s.upsert_custom_style(style, cx));
+        self.refocus(window, cx);
         cx.notify();
     }
 
@@ -1022,29 +1066,19 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                     .text_color(p.muted()),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                ui.btn_secondary(
-                                    "custom-style-cancel",
-                                    ui.l.t("ui.cancel"),
-                                    this.focus.get("custom-style-cancel", cx),
-                                )
-                                .on_activate(cx, |this, _w, cx| this.cancel_custom_style_edit(cx)),
-                            )
-                            .child(
-                                ui.btn_primary(
-                                    "custom-style-save",
-                                    ui.l.t("ui.save"),
-                                    None,
-                                    this.focus.get("custom-style-save", cx),
-                                )
-                                .on_activate(cx, |this, _w, cx| this.save_custom_style_edit(cx)),
-                            ),
-                    ),
+                    .child(editor_action_buttons(
+                        this,
+                        ui,
+                        "discard-custom-style-edit",
+                        "custom-style-cancel",
+                        "custom-style-save",
+                        ui.l.t("ui.save"),
+                        this.focus.get("custom-style-cancel", cx),
+                        this.focus.get("custom-style-save", cx),
+                        |this, window, cx| this.cancel_custom_style_edit(window, cx),
+                        |this, window, cx| this.save_custom_style_edit(window, cx),
+                        cx,
+                    )),
             )
             .into_any_element()
     };

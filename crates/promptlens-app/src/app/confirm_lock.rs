@@ -10,8 +10,10 @@ impl PromptLens {
             InlineEditPresence {
                 rule: self.rule_edit.is_some(),
                 structure: self.struct_edit.is_some(),
+                eval_case: self.eval_case_edit.is_some(),
                 quick: self.quick_edit.is_some(),
                 folder: self.folder_edit.is_some(),
+                custom_style: self.custom_style_edit.is_some(),
             },
         )
     }
@@ -163,15 +165,53 @@ impl PromptLens {
             .is_some_and(|edit| edit.is_dirty(&self.inp.quick_folder.read(cx).value()))
     }
 
+    pub fn is_eval_case_edit_dirty(&self, cx: &App) -> bool {
+        self.eval_case_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.eval_case_request.read(cx).value(),
+                &self.inp.eval_case_must_keep.read(cx).value(),
+                &self.inp.eval_case_forbidden.read(cx).value(),
+                &self.inp.eval_case_lead_cmd.read(cx).value(),
+                &self.inp.eval_case_language.read(cx).value(),
+                &self.inp.eval_case_max_chars.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_custom_style_edit_dirty(&self, cx: &App) -> bool {
+        self.custom_style_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.custom_style_name.read(cx).value(),
+                &self.inp.custom_style_instructions.read(cx).value(),
+            )
+        })
+    }
+
+    pub(super) fn is_inline_edit_dirty(&self, edit: VisibleInlineEdit, cx: &App) -> bool {
+        match edit {
+            VisibleInlineEdit::Rule => self.is_rule_edit_dirty(cx),
+            VisibleInlineEdit::Struct => self.is_struct_edit_dirty(cx),
+            VisibleInlineEdit::EvalCase => self.is_eval_case_edit_dirty(cx),
+            VisibleInlineEdit::Quick => self.is_quick_edit_dirty(cx),
+            VisibleInlineEdit::Folder => self.is_folder_edit_dirty(cx),
+            VisibleInlineEdit::CustomStyle => self.is_custom_style_edit_dirty(cx),
+        }
+    }
+
+    pub(super) fn clear_inline_edit(&mut self, edit: VisibleInlineEdit) {
+        match edit {
+            VisibleInlineEdit::Rule => self.rule_edit = None,
+            VisibleInlineEdit::Struct => self.struct_edit = None,
+            VisibleInlineEdit::EvalCase => self.eval_case_edit = None,
+            VisibleInlineEdit::Quick => self.quick_edit = None,
+            VisibleInlineEdit::Folder => self.folder_edit = None,
+            VisibleInlineEdit::CustomStyle => self.custom_style_edit = None,
+        }
+    }
+
     pub fn active_dirty_inline_confirm_id(&self, cx: &App) -> Option<&'static str> {
         let visible_edit = self.visible_inline_edit(cx);
-        let is_dirty = match visible_edit {
-            Some(VisibleInlineEdit::Rule) => self.is_rule_edit_dirty(cx),
-            Some(VisibleInlineEdit::Struct) => self.is_struct_edit_dirty(cx),
-            Some(VisibleInlineEdit::Quick) => self.is_quick_edit_dirty(cx),
-            Some(VisibleInlineEdit::Folder) => self.is_folder_edit_dirty(cx),
-            None => false,
-        };
+        let is_dirty = visible_edit.is_some_and(|edit| self.is_inline_edit_dirty(edit, cx));
         dirty_inline_confirm_id(visible_edit, is_dirty)
     }
 

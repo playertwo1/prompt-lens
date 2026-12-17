@@ -61,6 +61,28 @@ pub struct CustomStyleEdit {
     pub color: promptlens_core::storage::CustomStyleColor,
     pub name_error: Option<&'static str>,
     pub instructions_error: Option<&'static str>,
+    pub initial_name: String,
+    pub initial_instructions: String,
+    pub initial_color: promptlens_core::storage::CustomStyleColor,
+}
+
+impl CustomStyleEdit {
+    pub fn is_dirty(&self, name: &str, instructions: &str) -> bool {
+        name != self.initial_name
+            || instructions != self.initial_instructions
+            || self.color != self.initial_color
+    }
+}
+
+/// Snapshot inicial dos campos de `EvalCaseEdit` para detectar alterações não salvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalCaseEditSnapshot {
+    pub request: String,
+    pub must_keep: String,
+    pub forbidden: String,
+    pub lead_cmd: String,
+    pub language: String,
+    pub max_chars: String,
 }
 
 /// Estado do editor inline de caso de teste na avaliação de estruturas.
@@ -72,6 +94,26 @@ pub struct EvalCaseEdit {
     pub request_error: Option<&'static str>,
     pub regex_error: Option<String>,
     pub max_chars_error: Option<&'static str>,
+    pub initial: EvalCaseEditSnapshot,
+}
+
+impl EvalCaseEdit {
+    pub fn is_dirty(
+        &self,
+        request: &str,
+        must_keep: &str,
+        forbidden: &str,
+        lead_cmd: &str,
+        language: &str,
+        max_chars: &str,
+    ) -> bool {
+        request != self.initial.request
+            || must_keep != self.initial.must_keep
+            || forbidden != self.initial.forbidden
+            || lead_cmd != self.initial.lead_cmd
+            || language != self.initial.language
+            || max_chars != self.initial.max_chars
+    }
 }
 
 /// Estado do autocomplete inline de gatilhos no composer.
