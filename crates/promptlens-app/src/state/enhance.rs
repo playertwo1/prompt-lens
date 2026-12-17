@@ -1,5 +1,105 @@
 use super::*;
 
+pub(super) enum ClassifiedFailure {
+    Cancelled,
+    Failed {
+        message: String,
+        primary_class: Option<ErrorClass>,
+        failed_profile_id: Option<String>,
+    },
+}
+
+pub(super) fn classify_enhance_failure(
+    lang: Lang,
+    error: &promptlens_core::pipeline::EnhanceError,
+    labels: &HashMap<String, String>,
+    fallback_profile_id: Option<&str>,
+) -> ClassifiedFailure {
+    if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
+        return ClassifiedFailure::Cancelled;
+    }
+    let primary_attempt = error
+        .attempts
+        .iter()
+        .find(|a| !a.ok && a.class.is_some())
+        .or_else(|| error.attempts.iter().find(|a| !a.ok));
+    let primary_class = primary_attempt
+        .and_then(|a| a.class)
+        .or_else(|| Some(classify_error(&error.error)));
+    let failed_profile_id = primary_attempt
+        .map(|a| a.profile_id.clone())
+        .or_else(|| fallback_profile_id.map(str::to_string));
+    let mut message = promptlens_core::i18n::error_text(lang, &error.error);
+    for a in error.attempts.iter().filter(|a| !a.ok) {
+        let raw = a.error.as_deref().unwrap_or("");
+        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
+            let name = labels
+                .get(&a.profile_id)
+                .cloned()
+                .unwrap_or_else(|| a.profile_id.clone());
+            message.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
+        }
+    }
+    ClassifiedFailure::Failed {
+        message,
+        primary_class,
+        failed_profile_id,
+    }
+}
+
+pub(super) fn structure_mentions_clipboard(structure: &Structure) -> bool {
+    mentions_clipboard(&structure.label) || structure.sections.iter().any(|t| mentions_clipboard(t))
+}
+
+pub(super) async fn resolve_live_variables<F>(
+    this: &gpui::WeakEntity<AppState>,
+    cx: &mut gpui::AsyncApp,
+    wants_clipboard: bool,
+    var_root: Option<PathBuf>,
+    var_workspace: String,
+    live_vars_gen: u64,
+    is_still_active: F,
+) -> Option<Variables>
+where
+    F: FnOnce(&AppState) -> bool,
+{
+    let clipboard = if wants_clipboard {
+        this.update(cx, |_, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        })
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let captured_selection = this
+        .update(cx, |state, _| state.captured_selection.clone())
+        .ok()
+        .flatten();
+    let base_vars = cx
+        .background_executor()
+        .spawn(
+            async move { Variables::from_project(var_root.as_deref(), &var_workspace, clipboard) },
+        )
+        .await;
+    let live = Variables {
+        clipboard: None,
+        ..base_vars.clone()
+    };
+    let mut vars = base_vars.with_now();
+    vars.selection = captured_selection;
+    let still_active = this
+        .update(cx, |state, _| {
+            if !is_still_active(state) {
+                return false;
+            }
+            state.apply_live_vars(live_vars_gen, live);
+            true
+        })
+        .unwrap_or(false);
+    still_active.then_some(vars)
+}
+
 impl AppState {
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
         self.begin_cancel_enhance();
@@ -468,46 +568,20 @@ impl AppState {
             let wants_clipboard = mentions_clipboard(&prompt)
                 || refinement.as_deref().is_some_and(mentions_clipboard)
                 || rules.iter().any(|r| mentions_clipboard(r))
-                || structure.as_ref().is_some_and(|s| {
-                    mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
-                });
-            let clipboard = if wants_clipboard {
-                this.update(cx, |_, cx| {
-                    cx.read_from_clipboard().and_then(|item| item.text())
-                })
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-            let captured_selection = this
-                .update(cx, |state, _| state.captured_selection.clone())
-                .ok()
-                .flatten();
-            let base_vars = cx
-                .background_executor()
-                .spawn(async move {
-                    Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
-                })
-                .await;
-            let live = Variables {
-                clipboard: None,
-                ..base_vars.clone()
-            };
-            let mut vars = base_vars.with_now();
-            vars.selection = captured_selection;
-            let still_active = this
-                .update(cx, |state, _| {
-                    if state.enhance_gen != generation {
-                        return false;
-                    }
-                    state.apply_live_vars(live_vars_gen, live);
-                    true
-                })
-                .unwrap_or(false);
-            if !still_active {
+                || structure.as_ref().is_some_and(structure_mentions_clipboard);
+            let Some(vars) = resolve_live_variables(
+                &this,
+                cx,
+                wants_clipboard,
+                var_root,
+                var_workspace,
+                live_vars_gen,
+                |state| state.enhance_gen == generation,
+            )
+            .await
+            else {
                 return;
-            }
+            };
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
             let expanded_refinement = refinement.map(|instr| expand(&instr, &vars));
@@ -619,36 +693,22 @@ impl AppState {
                 Some(out.clone())
             }
             Err(error) => {
-                let mut text = promptlens_core::i18n::error_text(lang, &error.error);
-                if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
-                    self.phase = Phase::Cancelled;
-                } else {
-                    let primary_attempt = error
-                        .attempts
-                        .iter()
-                        .find(|a| !a.ok && a.class.is_some())
-                        .or_else(|| error.attempts.iter().find(|a| !a.ok));
-                    let primary_class = primary_attempt
-                        .and_then(|a| a.class)
-                        .or_else(|| Some(classify_error(&error.error)));
-                    let failed_profile_id = primary_attempt.map(|a| a.profile_id.clone());
-                    for a in error.attempts.iter().filter(|a| !a.ok) {
-                        let raw = a.error.as_deref().unwrap_or("");
-                        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
-                            let name = outcome
-                                .labels
-                                .get(&a.profile_id)
-                                .cloned()
-                                .unwrap_or_else(|| a.profile_id.clone());
-                            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
-                        }
+                match classify_enhance_failure(lang, error, &outcome.labels, None) {
+                    ClassifiedFailure::Cancelled => {
+                        self.phase = Phase::Cancelled;
                     }
-                    self.phase = Phase::Failed {
-                        message: text,
+                    ClassifiedFailure::Failed {
+                        message,
                         primary_class,
                         failed_profile_id,
-                    };
-                    self.mini_review_pending = true;
+                    } => {
+                        self.phase = Phase::Failed {
+                            message,
+                            primary_class,
+                            failed_profile_id,
+                        };
+                        self.mini_review_pending = true;
+                    }
                 }
                 if let Some(entry) = self.undo.pop_back() {
                     self.result = entry.result;
