@@ -707,3 +707,52 @@ fn omitted_item_pin_path_only_allows_unpinned_files_not_in_always_include() {
         );
     }
 }
+
+#[test]
+fn model_pop_for_target_uses_dedicated_ab_slot_recovery_pop() {
+    use crate::state::AbSlotId;
+
+    assert_eq!(model_pop_for_target(RecoveryTarget::Single), Pop::Model);
+    assert_eq!(
+        model_pop_for_target(RecoveryTarget::AbSlot(AbSlotId::A)),
+        Pop::AbSlotRecoveryModel(AbSlotId::A)
+    );
+    assert_eq!(
+        model_pop_for_target(RecoveryTarget::AbSlot(AbSlotId::B)),
+        Pop::AbSlotRecoveryModel(AbSlotId::B)
+    );
+}
+
+#[test]
+fn ab_slot_recovery_focus_order_matches_enabled_models_regardless_of_composer_ab_mode() {
+    use crate::state::{AbCompareMode, AbSlotId};
+    use promptlens_core::presets::Profile;
+
+    let ui = test_ui();
+    let mut s = AppState::new();
+    let mut disabled = Profile::from_preset("p-off", "gemini");
+    disabled.enabled = false;
+    let mut first = Profile::from_preset("p-1", "openai");
+    first.enabled = true;
+    let mut second = Profile::from_preset("p-2", "anthropic");
+    second.enabled = true;
+    s.profiles = vec![disabled, first, second];
+
+    for composer_mode in [
+        AbCompareMode::Models,
+        AbCompareMode::Style,
+        AbCompareMode::Structure,
+    ] {
+        s.ab_mode = composer_mode;
+        for slot in [AbSlotId::A, AbSlotId::B] {
+            let pop = Pop::AbSlotRecoveryModel(slot);
+            assert_eq!(
+                popover_focus_items(pop, &ui, &s, PopoverFocusQueries::default()),
+                vec![
+                    PopoverFocusItem::Key("pop-menu:0".into()),
+                    PopoverFocusItem::Key("pop-menu:1".into()),
+                ]
+            );
+        }
+    }
+}

@@ -194,13 +194,13 @@ fn bind_recovery_callback(
         RecoveryActionKind::SwitchModel => {
             if anchored_model_popover {
                 btn.on_activate_at(cx, move |this, anchor, window, cx| {
-                    let pop = model_pop_for_target(this, target, cx);
+                    let pop = model_pop_for_target(target);
                     this.open_pop_at(pop, anchor, window, cx);
                 })
                 .into_any_element()
             } else {
                 btn.on_activate(cx, move |this, window, cx| {
-                    let pop = model_pop_for_target(this, target, cx);
+                    let pop = model_pop_for_target(target);
                     this.open_pop(pop, window, cx);
                 })
                 .into_any_element()
@@ -220,29 +220,10 @@ fn bind_recovery_callback(
     }
 }
 
-fn model_pop_for_target(
-    this: &PromptLens,
-    target: RecoveryTarget,
-    cx: &Context<PromptLens>,
-) -> Pop {
+pub(crate) fn model_pop_for_target(target: RecoveryTarget) -> Pop {
     match target {
         RecoveryTarget::Single => Pop::Model,
-        RecoveryTarget::AbSlot(slot_id) => {
-            let is_models_mode = this
-                .st
-                .read(cx)
-                .ab_compare
-                .as_ref()
-                .is_none_or(|ab| ab.mode == crate::state::AbCompareMode::Models);
-            if !is_models_mode {
-                Pop::Model
-            } else {
-                match slot_id {
-                    AbSlotId::A => Pop::AbModelA,
-                    AbSlotId::B => Pop::AbModelB,
-                }
-            }
-        }
+        RecoveryTarget::AbSlot(slot_id) => Pop::AbSlotRecoveryModel(slot_id),
     }
 }
 
@@ -256,7 +237,7 @@ pub fn render_recovery_actions_for_target(
     cx: &Context<PromptLens>,
 ) -> Vec<AnyElement> {
     let p = ui.p;
-    let model_pop = model_pop_for_target(this, target, cx);
+    let model_pop = model_pop_for_target(target);
     let model_open = this.pop == Some(model_pop);
     recovery_actions_for_error(primary_class, failed_profile_id)
         .into_iter()
