@@ -435,7 +435,7 @@ mod tests {
         let mut buckets = HashSet::new();
         for a in 'a'..='z' {
             for b in 'a'..='z' {
-                let key = pack_trigram(a, b, 'e');
+                let key = pack_trigram(a as u64, b as u64, 'e' as u64);
                 let hash = bh.hash_one(key);
                 buckets.insert(hash & 0xffff);
             }
