@@ -1,4 +1,44 @@
 use super::*;
+use promptlens_core::storage::sync::SyncReport;
+
+#[derive(Clone, Copy)]
+struct ExportToastKeys {
+    all_secrets: &'static str,
+    empty: &'static str,
+    exported_skipped: &'static str,
+    exported: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct ImportToastKeys {
+    all_secrets: Option<&'static str>,
+    empty: &'static str,
+    imported_skipped: &'static str,
+    imported: &'static str,
+}
+
+fn format_import_toast(lang: Lang, report: SyncReport, keys: ImportToastKeys) -> String {
+    if report.pulled == 0
+        && report.skipped_secrets > 0
+        && let Some(all_secrets_key) = keys.all_secrets
+    {
+        let skipped = report.skipped_secrets.to_string();
+        trx(lang, all_secrets_key, &[("skipped", &skipped)])
+    } else if report.pulled == 0 {
+        tx(lang, keys.empty).to_string()
+    } else if report.skipped_secrets > 0 {
+        let count = report.pulled.to_string();
+        let skipped = report.skipped_secrets.to_string();
+        trx(
+            lang,
+            keys.imported_skipped,
+            &[("count", &count), ("skipped", &skipped)],
+        )
+    } else {
+        let count = report.pulled.to_string();
+        trx(lang, keys.imported, &[("count", &count)])
+    }
+}
 
 impl AppState {
     /// Todas as estruturas disponíveis (embutidas + personalizadas).
@@ -133,57 +173,17 @@ impl AppState {
 
     /// Exporta os casos de avaliação para um arquivo JSON em segundo plano (com varredura de segredos).
     pub fn export_eval_cases_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let lang = self.lang;
-        let file_label = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("promptlens-eval-cases.json")
-            .to_string();
-        self.run_bg(
-            cx,
-            move |b| b.storage.export_eval_cases_json(&path),
-            move |state, result, cx| match result {
-                Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
-                    let skipped = report.skipped_secrets.to_string();
-                    let text = trx(
-                        lang,
-                        "rules.eval_export_all_secrets",
-                        &[("skipped", &skipped)],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Ok(report) if report.pushed == 0 => {
-                    let text = tx(lang, "rules.eval_export_empty").to_string();
-                    state.notify_user(text, cx);
-                }
-                Ok(report) if report.skipped_secrets > 0 => {
-                    let count = report.pushed.to_string();
-                    let skipped = report.skipped_secrets.to_string();
-                    let text = trx(
-                        lang,
-                        "rules.eval_exported_skipped",
-                        &[
-                            ("count", &count),
-                            ("file", &file_label),
-                            ("skipped", &skipped),
-                        ],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Ok(report) => {
-                    let count = report.pushed.to_string();
-                    let text = trx(
-                        lang,
-                        "rules.eval_exported",
-                        &[("count", &count), ("file", &file_label)],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Err(error) => {
-                    let text = crate::i18n::format_sync_error(lang, &error);
-                    state.notify_user(text, cx);
-                }
+        self.export_domain_json(
+            path,
+            "promptlens-eval-cases.json",
+            ExportToastKeys {
+                all_secrets: "rules.eval_export_all_secrets",
+                empty: "rules.eval_export_empty",
+                exported_skipped: "rules.eval_exported_skipped",
+                exported: "rules.eval_exported",
             },
+            Storage::export_eval_cases_json,
+            cx,
         );
     }
 
@@ -212,27 +212,16 @@ impl AppState {
                         state.sync_process_cache(cx);
                         mutate_cached_stamps(cx, |s| s.eval_cases = stamp);
                     }
-                    let text = if report.pulled == 0 && report.skipped_secrets > 0 {
-                        let skipped = report.skipped_secrets.to_string();
-                        trx(
-                            lang,
-                            "rules.eval_import_all_secrets",
-                            &[("skipped", &skipped)],
-                        )
-                    } else if report.pulled == 0 {
-                        tx(lang, "rules.eval_import_empty").to_string()
-                    } else if report.skipped_secrets > 0 {
-                        let count = report.pulled.to_string();
-                        let skipped = report.skipped_secrets.to_string();
-                        trx(
-                            lang,
-                            "rules.eval_imported_skipped",
-                            &[("count", &count), ("skipped", &skipped)],
-                        )
-                    } else {
-                        let count = report.pulled.to_string();
-                        trx(lang, "rules.eval_imported", &[("count", &count)])
-                    };
+                    let text = format_import_toast(
+                        lang,
+                        report,
+                        ImportToastKeys {
+                            all_secrets: Some("rules.eval_import_all_secrets"),
+                            empty: "rules.eval_import_empty",
+                            imported_skipped: "rules.eval_imported_skipped",
+                            imported: "rules.eval_imported",
+                        },
+                    );
                     state.notify_user(text, cx);
                     cx.notify();
                 }
@@ -335,203 +324,153 @@ impl AppState {
         self.persist_and_sync(SyncDomain::Rules, cx, move |b| b.storage.save_rules(rules));
     }
 
-    /// Exporta apenas as regras para um arquivo JSON em segundo plano.
-    pub fn export_rules_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn export_domain_json(
+        &mut self,
+        path: PathBuf,
+        default_filename: &'static str,
+        keys: ExportToastKeys,
+        export_fn: fn(&Storage, &Path) -> Result<SyncReport, StorageError>,
+        cx: &mut Context<Self>,
+    ) {
         let lang = self.lang;
         let file_label = path
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("promptlens-rules.json")
+            .unwrap_or(default_filename)
             .to_string();
         self.run_bg(
             cx,
-            move |b| b.storage.export_rules_json(&path),
+            move |b| export_fn(&b.storage, &path),
+            move |state, result, cx| {
+                let text = match result {
+                    Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
+                        let skipped = report.skipped_secrets.to_string();
+                        trx(lang, keys.all_secrets, &[("skipped", &skipped)])
+                    }
+                    Ok(report) if report.pushed == 0 => tx(lang, keys.empty).to_string(),
+                    Ok(report) if report.skipped_secrets > 0 => {
+                        let count = report.pushed.to_string();
+                        let skipped = report.skipped_secrets.to_string();
+                        trx(
+                            lang,
+                            keys.exported_skipped,
+                            &[
+                                ("count", &count),
+                                ("file", &file_label),
+                                ("skipped", &skipped),
+                            ],
+                        )
+                    }
+                    Ok(report) => {
+                        let count = report.pushed.to_string();
+                        trx(
+                            lang,
+                            keys.exported,
+                            &[("count", &count), ("file", &file_label)],
+                        )
+                    }
+                    Err(error) => crate::i18n::format_sync_error(lang, &error),
+                };
+                state.notify_user(text, cx);
+            },
+        );
+    }
+
+    fn import_synced_domain_json(
+        &mut self,
+        path: PathBuf,
+        keys: ImportToastKeys,
+        import_fn: fn(&Storage, &Path) -> Result<SyncReport, StorageError>,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang;
+        self.synced_gen += 1;
+        let generation = self.synced_gen;
+        self.run_bg(
+            cx,
+            move |b| {
+                let report = import_fn(&b.storage, &path)?;
+                let domains = (report.pulled > 0).then(|| b.synced_domains());
+                Ok::<_, StorageError>((report, domains))
+            },
             move |state, result, cx| match result {
-                Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
-                    let skipped = report.skipped_secrets.to_string();
-                    let text = trx(
-                        lang,
-                        "ui.rules_export_all_secrets",
-                        &[("skipped", &skipped)],
-                    );
+                Ok((report, domains)) => {
+                    if state.synced_gen == generation
+                        && let Some(domains) = domains
+                    {
+                        state.apply_synced_domains(domains, cx);
+                    }
+                    let text = format_import_toast(lang, report, keys);
                     state.notify_user(text, cx);
-                }
-                Ok(report) if report.pushed == 0 => {
-                    let text = tx(lang, "ui.rules_export_empty").to_string();
-                    state.notify_user(text, cx);
-                }
-                Ok(report) if report.skipped_secrets > 0 => {
-                    let count = report.pushed.to_string();
-                    let skipped = report.skipped_secrets.to_string();
-                    let text = trx(
-                        lang,
-                        "ui.rules_exported_skipped",
-                        &[
-                            ("count", &count),
-                            ("file", &file_label),
-                            ("skipped", &skipped),
-                        ],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Ok(report) => {
-                    let count = report.pushed.to_string();
-                    let text = trx(
-                        lang,
-                        "ui.rules_exported",
-                        &[("count", &count), ("file", &file_label)],
-                    );
-                    state.notify_user(text, cx);
+                    cx.notify();
                 }
                 Err(error) => {
                     let text = crate::i18n::format_sync_error(lang, &error);
                     state.notify_user(text, cx);
                 }
             },
+        );
+    }
+
+    /// Exporta apenas as regras para um arquivo JSON em segundo plano.
+    pub fn export_rules_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.export_domain_json(
+            path,
+            "promptlens-rules.json",
+            ExportToastKeys {
+                all_secrets: "ui.rules_export_all_secrets",
+                empty: "ui.rules_export_empty",
+                exported_skipped: "ui.rules_exported_skipped",
+                exported: "ui.rules_exported",
+            },
+            Storage::export_rules_json,
+            cx,
         );
     }
 
     /// Importa apenas regras de um arquivo JSON em segundo plano.
     pub fn import_rules_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let lang = self.lang;
-        self.synced_gen += 1;
-        let generation = self.synced_gen;
-        self.run_bg(
+        self.import_synced_domain_json(
+            path,
+            ImportToastKeys {
+                all_secrets: None,
+                empty: "ui.rules_import_empty",
+                imported_skipped: "ui.rules_imported_skipped",
+                imported: "ui.rules_imported",
+            },
+            Storage::import_rules_json,
             cx,
-            move |b| {
-                let report = b.storage.import_rules_json(&path)?;
-                let domains = (report.pulled > 0).then(|| b.synced_domains());
-                Ok::<_, StorageError>((report, domains))
-            },
-            move |state, result, cx| match result {
-                Ok((report, domains)) => {
-                    if state.synced_gen == generation
-                        && let Some(domains) = domains
-                    {
-                        state.apply_synced_domains(domains, cx);
-                    }
-                    let text = if report.pulled == 0 {
-                        tx(lang, "ui.rules_import_empty").to_string()
-                    } else if report.skipped_secrets > 0 {
-                        let count = report.pulled.to_string();
-                        let skipped = report.skipped_secrets.to_string();
-                        trx(
-                            lang,
-                            "ui.rules_imported_skipped",
-                            &[("count", &count), ("skipped", &skipped)],
-                        )
-                    } else {
-                        let count = report.pulled.to_string();
-                        trx(lang, "ui.rules_imported", &[("count", &count)])
-                    };
-                    state.notify_user(text, cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    let text = crate::i18n::format_sync_error(lang, &error);
-                    state.notify_user(text, cx);
-                }
-            },
         );
     }
 
     /// Exporta apenas as estruturas personalizadas para um arquivo JSON em segundo plano.
     pub fn export_structures_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let lang = self.lang;
-        let file_label = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("promptlens-structures.json")
-            .to_string();
-        self.run_bg(
-            cx,
-            move |b| b.storage.export_structures_json(&path),
-            move |state, result, cx| match result {
-                Ok(report) if report.pushed == 0 && report.skipped_secrets > 0 => {
-                    let skipped = report.skipped_secrets.to_string();
-                    let text = trx(
-                        lang,
-                        "ui.structures_export_all_secrets",
-                        &[("skipped", &skipped)],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Ok(report) if report.pushed == 0 => {
-                    let text = tx(lang, "ui.structures_export_empty").to_string();
-                    state.notify_user(text, cx);
-                }
-                Ok(report) if report.skipped_secrets > 0 => {
-                    let count = report.pushed.to_string();
-                    let skipped = report.skipped_secrets.to_string();
-                    let text = trx(
-                        lang,
-                        "ui.structures_exported_skipped",
-                        &[
-                            ("count", &count),
-                            ("file", &file_label),
-                            ("skipped", &skipped),
-                        ],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Ok(report) => {
-                    let count = report.pushed.to_string();
-                    let text = trx(
-                        lang,
-                        "ui.structures_exported",
-                        &[("count", &count), ("file", &file_label)],
-                    );
-                    state.notify_user(text, cx);
-                }
-                Err(error) => {
-                    let text = crate::i18n::format_sync_error(lang, &error);
-                    state.notify_user(text, cx);
-                }
+        self.export_domain_json(
+            path,
+            "promptlens-structures.json",
+            ExportToastKeys {
+                all_secrets: "ui.structures_export_all_secrets",
+                empty: "ui.structures_export_empty",
+                exported_skipped: "ui.structures_exported_skipped",
+                exported: "ui.structures_exported",
             },
+            Storage::export_structures_json,
+            cx,
         );
     }
 
     /// Importa apenas estruturas personalizadas de um arquivo JSON em segundo plano.
     pub fn import_structures_json(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let lang = self.lang;
-        self.synced_gen += 1;
-        let generation = self.synced_gen;
-        self.run_bg(
+        self.import_synced_domain_json(
+            path,
+            ImportToastKeys {
+                all_secrets: None,
+                empty: "ui.structures_import_empty",
+                imported_skipped: "ui.structures_imported_skipped",
+                imported: "ui.structures_imported",
+            },
+            Storage::import_structures_json,
             cx,
-            move |b| {
-                let report = b.storage.import_structures_json(&path)?;
-                let domains = (report.pulled > 0).then(|| b.synced_domains());
-                Ok::<_, StorageError>((report, domains))
-            },
-            move |state, result, cx| match result {
-                Ok((report, domains)) => {
-                    if state.synced_gen == generation
-                        && let Some(domains) = domains
-                    {
-                        state.apply_synced_domains(domains, cx);
-                    }
-                    let text = if report.pulled == 0 {
-                        tx(lang, "ui.structures_import_empty").to_string()
-                    } else if report.skipped_secrets > 0 {
-                        let count = report.pulled.to_string();
-                        let skipped = report.skipped_secrets.to_string();
-                        trx(
-                            lang,
-                            "ui.structures_imported_skipped",
-                            &[("count", &count), ("skipped", &skipped)],
-                        )
-                    } else {
-                        let count = report.pulled.to_string();
-                        trx(lang, "ui.structures_imported", &[("count", &count)])
-                    };
-                    state.notify_user(text, cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    let text = crate::i18n::format_sync_error(lang, &error);
-                    state.notify_user(text, cx);
-                }
-            },
         );
     }
 
