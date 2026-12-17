@@ -13,7 +13,7 @@ use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -960,12 +960,24 @@ async fn kill_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
     }
 }
 
-static INTERACTIVE_AUTH_PROMPT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)authentication required|waiting for authentication").unwrap()
+/// Sobreposição mínima em bytes para detectar o literal mais longo
+/// (`"waiting for authentication"`, 26 bytes) quando dividido entre leituras consecutivas.
+const AUTH_PROMPT_OVERLAP_BYTES: usize = "waiting for authentication".len() - 1;
+
+static INTERACTIVE_AUTH_PROMPT: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(r"(?i-u)authentication required|waiting for authentication").unwrap()
 });
+
+fn auth_prompt_window(bytes: &[u8], prev_len: usize) -> &[u8] {
+    let window_start = prev_len
+        .min(bytes.len())
+        .saturating_sub(AUTH_PROMPT_OVERLAP_BYTES);
+    &bytes[window_start..]
+}
 
 struct AuthPromptWatch {
     notify: tokio::sync::Notify,
+    triggered: AtomicBool,
     detail: std::sync::Mutex<Option<String>>,
 }
 
@@ -973,23 +985,29 @@ impl AuthPromptWatch {
     fn new() -> Self {
         Self {
             notify: tokio::sync::Notify::new(),
+            triggered: AtomicBool::new(false),
             detail: std::sync::Mutex::new(None),
         }
     }
 
-    fn inspect(&self, bytes: &[u8]) {
-        let text = String::from_utf8_lossy(bytes);
-        if INTERACTIVE_AUTH_PROMPT.is_match(&text) {
-            let mut slot = self.detail.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none() {
-                let first_line = text
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("Authentication required")
-                    .trim();
-                *slot = Some(first_line.chars().take(300).collect());
-                self.notify.notify_one();
-            }
+    fn inspect(&self, bytes: &[u8], prev_len: usize) {
+        if self.triggered.load(Ordering::Acquire) {
+            return;
+        }
+        if !INTERACTIVE_AUTH_PROMPT.is_match(auth_prompt_window(bytes, prev_len)) {
+            return;
+        }
+        let mut slot = self.detail.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            let text = String::from_utf8_lossy(bytes);
+            let first_line = text
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("Authentication required")
+                .trim();
+            *slot = Some(first_line.chars().take(300).collect());
+            self.triggered.store(true, Ordering::Release);
+            self.notify.notify_one();
         }
     }
 
@@ -1030,9 +1048,10 @@ async fn read_stderr_watching<R: tokio::io::AsyncRead + Unpin>(
                 let remaining = max_bytes.saturating_sub(out.len());
                 let take = n.min(remaining);
                 if take > 0 {
+                    let prev_len = out.len();
                     let slice = &chunk[..take];
                     out.extend_from_slice(slice);
-                    watch.inspect(&out);
+                    watch.inspect(&out, prev_len);
                 }
                 if n > remaining {
                     truncated = true;
@@ -1062,10 +1081,11 @@ async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
                 let remaining = max_bytes.saturating_sub(out.len());
                 let take = n.min(remaining);
                 if take > 0 {
+                    let prev_len = out.len();
                     let slice = &chunk[..take];
                     out.extend_from_slice(slice);
                     if let Some(watch) = auth_watch {
-                        watch.inspect(&out);
+                        watch.inspect(&out, prev_len);
                     }
                     if let Some(tx) = stream {
                         let decoded = decoder.push(slice);
@@ -2608,5 +2628,193 @@ mod tests {
             read_stdout_streaming(std::io::Cursor::new(vec![b'z'; 128]), None, 128, None).await;
         assert!(!exact_stream_truncated);
         assert_eq!(exact_stream.len(), 128);
+    }
+
+    struct ChunkedReader {
+        data: Vec<u8>,
+        pos: usize,
+        chunk_size: usize,
+    }
+
+    impl ChunkedReader {
+        fn new(data: Vec<u8>, chunk_size: usize) -> Self {
+            Self {
+                data,
+                pos: 0,
+                chunk_size: chunk_size.max(1),
+            }
+        }
+    }
+
+    impl tokio::io::AsyncRead for ChunkedReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.pos >= self.data.len() {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            let end = (self.pos + self.chunk_size)
+                .min(self.pos + buf.remaining())
+                .min(self.data.len());
+            buf.put_slice(&self.data[self.pos..end]);
+            self.pos = end;
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn auth_prompt_watch_detects_prompts_split_across_chunk_boundaries() {
+        let patterns = [
+            "Authentication required",
+            "Waiting for authentication",
+            "aUtHeNtIcAtIoN rEqUiReD",
+            "WAITING FOR AUTHENTICATION",
+        ];
+
+        // 1-byte and arbitrary chunk sizes with a prefix larger than the overlap window.
+        for pattern in patterns {
+            let payload = format!("prefix-line-with-more-than-25-bytes\n{pattern} -- please login");
+            for chunk_size in [1, 2, 3, 5, 7, 13, 25, 26, 64] {
+                let watch = AuthPromptWatch::new();
+                let mut buf = Vec::new();
+                for chunk in payload.as_bytes().chunks(chunk_size) {
+                    let prev_len = buf.len();
+                    buf.extend_from_slice(chunk);
+                    watch.inspect(&buf, prev_len);
+                }
+                assert!(
+                    watch.triggered.load(Ordering::Acquire),
+                    "pattern {pattern:?} not detected with chunk_size={chunk_size}"
+                );
+                assert_eq!(watch.take_detail(), "prefix-line-with-more-than-25-bytes");
+            }
+        }
+
+        // Every single 2-chunk split point inside the pattern after a long prefix.
+        for pattern in ["Authentication required", "Waiting for authentication"] {
+            let prefix = "x".repeat(AUTH_PROMPT_OVERLAP_BYTES + 10);
+            for split in 1..pattern.len() {
+                let watch = AuthPromptWatch::new();
+                let mut buf = format!("{prefix}{}", &pattern[..split]).into_bytes();
+                watch.inspect(&buf, 0);
+                assert!(
+                    !watch.triggered.load(Ordering::Acquire),
+                    "unexpected match before completion for {pattern:?} split={split}"
+                );
+                let prev_len = buf.len();
+                buf.extend_from_slice(&pattern.as_bytes()[split..]);
+                watch.inspect(&buf, prev_len);
+                assert!(
+                    watch.triggered.load(Ordering::Acquire),
+                    "pattern {pattern:?} missed at split={split}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn auth_prompt_watch_handles_invalid_utf8_around_overlap_boundary() {
+        let watch = AuthPromptWatch::new();
+        let mut buf = Vec::new();
+        // Leading valid text followed by invalid UTF-8 bytes right before and across the boundary.
+        let mut prefix = b"first line ".to_vec();
+        prefix.extend_from_slice(&[0xFF, 0xFE, 0xE2, 0x82]);
+        prefix.extend_from_slice(&[b'a'; 40]);
+        prefix.extend_from_slice(&[0xC0, 0xAF, 0x80, 0xFF]);
+
+        let mut payload = prefix;
+        payload.extend_from_slice(b"Waiting for ");
+        let split_at = payload.len();
+        payload.extend_from_slice(b"authentication");
+        payload.extend_from_slice(&[0xFF, 0xFE]);
+
+        // Feed in small chunks so the overlap boundary lands inside invalid UTF-8 sequences.
+        for chunk in payload[..split_at].chunks(3) {
+            let prev_len = buf.len();
+            buf.extend_from_slice(chunk);
+            watch.inspect(&buf, prev_len);
+        }
+        assert!(!watch.triggered.load(Ordering::Acquire));
+
+        for chunk in payload[split_at..].chunks(3) {
+            let prev_len = buf.len();
+            buf.extend_from_slice(chunk);
+            watch.inspect(&buf, prev_len);
+        }
+        assert!(watch.triggered.load(Ordering::Acquire));
+        let detail = watch.take_detail();
+        assert!(detail.starts_with("first line "));
+        assert!(detail.contains('\u{FFFD}'));
+        assert!(detail.chars().count() <= 300);
+
+        // Verify 300-character truncation is preserved.
+        let long_watch = AuthPromptWatch::new();
+        let long_line = format!("{} Authentication required", "a".repeat(350));
+        long_watch.inspect(long_line.as_bytes(), 0);
+        assert!(long_watch.triggered.load(Ordering::Acquire));
+        assert_eq!(long_watch.take_detail().chars().count(), 300);
+    }
+
+    #[test]
+    fn auth_prompt_watch_short_circuits_after_trigger() {
+        let watch = AuthPromptWatch::new();
+        // Default fallback before any trigger.
+        assert_eq!(watch.take_detail(), "Authentication required");
+
+        let first = b"First prompt line\nAuthentication required\n";
+        watch.inspect(first, 0);
+        assert!(watch.triggered.load(Ordering::Acquire));
+        assert_eq!(watch.take_detail(), "First prompt line");
+
+        // Subsequent calls with a different buffer must short-circuit and never overwrite detail.
+        let second = b"Second prompt line\nWaiting for authentication\n";
+        watch.inspect(second, 0);
+        assert!(watch.triggered.load(Ordering::Acquire));
+        assert_eq!(watch.take_detail(), "First prompt line");
+    }
+
+    #[tokio::test]
+    async fn auth_prompt_window_scans_linear_bytes_and_readers_detect_split_prompts() {
+        // Verify total bytes scanned across 4 MiB stdout in 4 KiB chunks is strictly O(N).
+        let chunk_size = 4096usize;
+        let num_chunks = MAX_CLI_STDOUT_BYTES / chunk_size;
+        let mut total_scanned = 0usize;
+        let buf = vec![b'x'; MAX_CLI_STDOUT_BYTES];
+        for i in 0..num_chunks {
+            let prev_len = i * chunk_size;
+            let cur_len = prev_len + chunk_size;
+            total_scanned += auth_prompt_window(&buf[..cur_len], prev_len).len();
+        }
+        let expected_max = MAX_CLI_STDOUT_BYTES + num_chunks * AUTH_PROMPT_OVERLAP_BYTES;
+        assert!(
+            total_scanned <= expected_max,
+            "expected linear scan <= {expected_max}, got {total_scanned}"
+        );
+
+        // Verify read_stdout_streaming and read_stderr_watching detect prompts split across reads.
+        let stdout_watch = AuthPromptWatch::new();
+        let stdout_payload = b"stdout header\nWaiting for authentication now\n".to_vec();
+        let _ = read_stdout_streaming(
+            ChunkedReader::new(stdout_payload, 5),
+            None,
+            MAX_CLI_STDOUT_BYTES,
+            Some(&stdout_watch),
+        )
+        .await;
+        assert!(stdout_watch.triggered.load(Ordering::Acquire));
+        assert_eq!(stdout_watch.take_detail(), "stdout header");
+
+        let stderr_watch = AuthPromptWatch::new();
+        let stderr_payload = b"\n  stderr notice  \nAuthentication required\n".to_vec();
+        let _ = read_stderr_watching(
+            ChunkedReader::new(stderr_payload, 1),
+            MAX_CLI_STDERR_BYTES,
+            Some(&stderr_watch),
+        )
+        .await;
+        assert!(stderr_watch.triggered.load(Ordering::Acquire));
+        assert_eq!(stderr_watch.take_detail(), "stderr notice");
     }
 }
