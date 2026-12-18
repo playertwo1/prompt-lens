@@ -23,7 +23,7 @@
   <a href="#atalhos">Atalhos</a>
 </p>
 
-O **PromptLens** é um aplicativo para Windows que ajuda você a escrever instruções para agentes de IA. Imagine que você esteja no terminal e precise explicar um bug. Com <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Espaço</kbd>, abra o PromptLens, descreva o sintoma e selecione a pasta do projeto. O app pode reunir regras, trechos de código e mudanças do Git para ajudar o modelo a reformular seu pedido.
+O **PromptLens** é um aplicativo para Windows que ajuda você a escrever instruções para agentes de IA. Imagine que você esteja no terminal e precise explicar um bug. Com <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Espaço</kbd>, abra o PromptLens, descreva o sintoma e selecione a pasta do projeto. O app pode reunir regras, trechos de código e mudanças do Git para ajudar o modelo a reformular seu pedido — e detecta automaticamente terminais comuns para colar de volta com `Ctrl+Shift+V`.
 
 Você revisa o texto e decide quando colar. Para tarefas recorrentes, pode reutilizar uma instrução salva com um atalho, mesmo sem um modelo configurado.
 
@@ -90,7 +90,7 @@ gh attestation verify .\PromptLens-vX.Y.Z-windows-x64.exe --repo playertwo1/prom
 3. **Escolha o contexto.** Use `Ctrl+O` para adicionar uma pasta ou **Sem projeto** para um pedido geral. Selecione um estilo como **Bug Fix**, **Refactor** ou **Code Review**.
 4. **Revise e cole.** Pressione `Enter` para melhorar o texto. Leia o resultado e use `Ctrl+Enter` para colá-lo na janela anterior. O envio da mensagem fica por sua conta.
 
-Se o terminal exigir `Ctrl+Shift+V`, escolha essa combinação nas configurações de colagem. Você também pode usar **Copiar** e colar manualmente.
+No modo **Auto** (padrão), o PromptLens detecta automaticamente terminais comuns do Windows (como Windows Terminal, WezTerm, Alacritty, Kitty, Warp e outros) para colar com `Ctrl+Shift+V`, mantendo `Ctrl+V` em editores e navegadores. Em **Configurações**, você pode adicionar executáveis extras à lista do modo Auto ou fixar `Ctrl+V` / `Ctrl+Shift+V` para todas as janelas. Você também pode usar **Copiar** e colar manualmente.
 
 <details>
 <summary>Como configurar o primeiro provedor se a lista estiver vazia</summary>

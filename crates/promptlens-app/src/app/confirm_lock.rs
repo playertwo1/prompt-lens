@@ -1,6 +1,116 @@
 use super::*;
 
+fn clear_matching_inline_edit<T>(
+    edit: &mut Option<T>,
+    deleted_id: &str,
+    id_of: impl FnOnce(&T) -> Option<&str>,
+) -> bool {
+    if edit.as_ref().and_then(id_of) == Some(deleted_id) {
+        *edit = None;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn invalidate_rule_edit(edit: &mut Option<RuleEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_struct_edit(edit: &mut Option<StructEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_eval_case_edit(edit: &mut Option<EvalCaseEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_quick_edit(edit: &mut Option<QuickEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_folder_edit(
+    folder_edit: &mut Option<FolderEdit>,
+    quick_edit: &mut Option<QuickEdit>,
+    deleted_id: &str,
+) -> bool {
+    let cleared_folder = clear_matching_inline_edit(folder_edit, deleted_id, |e| e.id.as_deref());
+    let mut cleared_quick_folder = false;
+    if let Some(edit) = quick_edit.as_mut() {
+        if edit.folder_id.as_deref() == Some(deleted_id) {
+            edit.folder_id = None;
+            cleared_quick_folder = true;
+        }
+        if edit.initial.folder_id.as_deref() == Some(deleted_id) {
+            edit.initial.folder_id = None;
+            cleared_quick_folder = true;
+        }
+    }
+    cleared_folder || cleared_quick_folder
+}
+
+pub(super) fn invalidate_custom_style_edit(
+    edit: &mut Option<CustomStyleEdit>,
+    deleted_id: &str,
+) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
 impl PromptLens {
+    pub fn delete_custom_style_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("custom-style-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_custom_style_edit(&mut self.custom_style_edit, id);
+        self.st.update(cx, |s, cx| s.delete_custom_style(id, cx));
+        true
+    }
+
+    pub fn delete_rule_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("rule-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_rule_edit(&mut self.rule_edit, id);
+        self.st.update(cx, |s, cx| s.delete_rule(id, cx));
+        true
+    }
+
+    pub fn delete_structure_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("st-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_struct_edit(&mut self.struct_edit, id);
+        self.st.update(cx, |s, cx| s.delete_structure(id, cx));
+        true
+    }
+
+    pub fn delete_eval_case_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("eval-case-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_eval_case_edit(&mut self.eval_case_edit, id);
+        self.st.update(cx, |s, cx| s.delete_eval_case(id, cx));
+        true
+    }
+
+    pub fn delete_quick_prompt_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("quick-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_quick_edit(&mut self.quick_edit, id);
+        self.st.update(cx, |s, cx| s.delete_quick_prompt(id, cx));
+        true
+    }
+
+    pub fn delete_quick_folder_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("qf-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_folder_edit(&mut self.folder_edit, &mut self.quick_edit, id);
+        self.st.update(cx, |s, cx| s.delete_quick_folder(id, cx));
+        true
+    }
+
     pub(super) fn visible_inline_edit(&self, cx: &App) -> Option<VisibleInlineEdit> {
         let s = self.st.read(cx);
         visible_inline_edit(
@@ -10,8 +120,10 @@ impl PromptLens {
             InlineEditPresence {
                 rule: self.rule_edit.is_some(),
                 structure: self.struct_edit.is_some(),
+                eval_case: self.eval_case_edit.is_some(),
                 quick: self.quick_edit.is_some(),
                 folder: self.folder_edit.is_some(),
+                custom_style: self.custom_style_edit.is_some(),
             },
         )
     }
@@ -163,15 +275,53 @@ impl PromptLens {
             .is_some_and(|edit| edit.is_dirty(&self.inp.quick_folder.read(cx).value()))
     }
 
+    pub fn is_eval_case_edit_dirty(&self, cx: &App) -> bool {
+        self.eval_case_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.eval_case_request.read(cx).value(),
+                &self.inp.eval_case_must_keep.read(cx).value(),
+                &self.inp.eval_case_forbidden.read(cx).value(),
+                &self.inp.eval_case_lead_cmd.read(cx).value(),
+                &self.inp.eval_case_language.read(cx).value(),
+                &self.inp.eval_case_max_chars.read(cx).value(),
+            )
+        })
+    }
+
+    pub fn is_custom_style_edit_dirty(&self, cx: &App) -> bool {
+        self.custom_style_edit.as_ref().is_some_and(|edit| {
+            edit.is_dirty(
+                &self.inp.custom_style_name.read(cx).value(),
+                &self.inp.custom_style_instructions.read(cx).value(),
+            )
+        })
+    }
+
+    pub(super) fn is_inline_edit_dirty(&self, edit: VisibleInlineEdit, cx: &App) -> bool {
+        match edit {
+            VisibleInlineEdit::Rule => self.is_rule_edit_dirty(cx),
+            VisibleInlineEdit::Struct => self.is_struct_edit_dirty(cx),
+            VisibleInlineEdit::EvalCase => self.is_eval_case_edit_dirty(cx),
+            VisibleInlineEdit::Quick => self.is_quick_edit_dirty(cx),
+            VisibleInlineEdit::Folder => self.is_folder_edit_dirty(cx),
+            VisibleInlineEdit::CustomStyle => self.is_custom_style_edit_dirty(cx),
+        }
+    }
+
+    pub(super) fn clear_inline_edit(&mut self, edit: VisibleInlineEdit) {
+        match edit {
+            VisibleInlineEdit::Rule => self.rule_edit = None,
+            VisibleInlineEdit::Struct => self.struct_edit = None,
+            VisibleInlineEdit::EvalCase => self.eval_case_edit = None,
+            VisibleInlineEdit::Quick => self.quick_edit = None,
+            VisibleInlineEdit::Folder => self.folder_edit = None,
+            VisibleInlineEdit::CustomStyle => self.custom_style_edit = None,
+        }
+    }
+
     pub fn active_dirty_inline_confirm_id(&self, cx: &App) -> Option<&'static str> {
         let visible_edit = self.visible_inline_edit(cx);
-        let is_dirty = match visible_edit {
-            Some(VisibleInlineEdit::Rule) => self.is_rule_edit_dirty(cx),
-            Some(VisibleInlineEdit::Struct) => self.is_struct_edit_dirty(cx),
-            Some(VisibleInlineEdit::Quick) => self.is_quick_edit_dirty(cx),
-            Some(VisibleInlineEdit::Folder) => self.is_folder_edit_dirty(cx),
-            None => false,
-        };
+        let is_dirty = visible_edit.is_some_and(|edit| self.is_inline_edit_dirty(edit, cx));
         dirty_inline_confirm_id(visible_edit, is_dirty)
     }
 
@@ -237,7 +387,7 @@ impl PromptLens {
     pub fn copy_packed_context(&mut self, cx: &mut Context<Self>) {
         let (xml, items, tokens, secrets) = {
             let s = self.st.read(cx);
-            let xml = s.packed_context_preview();
+            let xml = self.packed_context_xml(s);
             let items = s.active_context_count();
             let tokens = s.context_chars().div_ceil(4);
             let secrets = s.active_context_secrets();
@@ -246,7 +396,7 @@ impl PromptLens {
         if xml.trim().is_empty() {
             return;
         }
-        self.copy_text(xml, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(xml));
         let msg = {
             let s = self.st.read(cx);
             crate::views::shared::format_packed_context_copied_toast(s.l(), items, tokens, secrets)
@@ -300,10 +450,11 @@ impl PromptLens {
             return;
         }
         self.commit_draft(cx);
-        let (mode, preserve_clipboard, lang) = {
+        let (policy, custom_apps, preserve_clipboard, lang) = {
             let s = self.st.read(cx);
             (
-                PasteMode::from_pref(&s.prefs.paste_shortcut),
+                PastePolicy::from_pref(&s.prefs.paste_shortcut),
+                s.prefs.paste_ctrl_shift_apps.clone(),
                 s.prefs.preserve_clipboard,
                 s.lang,
             )
@@ -334,7 +485,11 @@ impl PromptLens {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let mode = resolve_paste_mode_with(policy, &custom_apps, || {
+                        previous.target_executable_name()
+                    });
                     prepare_paste_clipboard(previous, owner, &paste_payload, preserve_clipboard)
+                        .map(|(elevated, backup)| (elevated, backup, mode))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -342,11 +497,11 @@ impl PromptLens {
                 match result {
                     // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard
                     // e a janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-                    Ok((true, _)) => {
+                    Ok((true, _, _)) => {
                         let msg = L(this.st.read(cx).lang).t("ui.paste_elevated").to_string();
                         this.st.update(cx, |s, cx| s.notify_user(msg, cx));
                     }
-                    Ok((false, backup)) => {
+                    Ok((false, backup, mode)) => {
                         let (window_mode, guards) = this.st.update(cx, |s, _| {
                             s.paste_recovery = None;
                             s.paste_manual_retry_only = false;

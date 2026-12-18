@@ -550,6 +550,7 @@ impl PromptLens {
             editor: input(window, cx, "VS Code"),
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
+            paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
             custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
             custom_style_instructions: textarea(
@@ -802,6 +803,29 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for (entity, apply) in [
+            (
+                &inp.terminal,
+                PromptLens::apply_terminal_input
+                    as fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>),
+            ),
+            (&inp.editor, PromptLens::apply_editor_input),
+            (&inp.cli_template, PromptLens::apply_cli_template_input),
+            (&inp.sync_path, PromptLens::apply_sync_path_input),
+        ] {
+            subs.push(cx.subscribe_in(
+                entity,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => apply(this, window, cx),
+                    _ => {}
+                },
+            ));
+        }
         for (field, entity) in [
             ("rule_body", &inp.rule_body),
             ("struct_sections", &inp.struct_sections),
@@ -879,6 +903,8 @@ impl PromptLens {
             result_list_sync: Cell::new(None),
             followup_has_text: false,
             diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
+            packed_preview_cache: RefCell::new(None),
+            item_preview_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

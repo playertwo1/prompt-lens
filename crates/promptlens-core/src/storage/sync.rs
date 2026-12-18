@@ -104,6 +104,8 @@ pub struct SyncReport {
     pub structures: DomainSyncReport,
     /// Contadores de Quick Prompts e pastas (inclui slots fixos).
     pub quick_prompts: DomainSyncReport,
+    /// Contadores apenas de filtros por projeto.
+    pub project_filters: DomainSyncReport,
 }
 
 fn fnv(text: &str) -> String {
@@ -608,6 +610,7 @@ impl Storage {
             rules: rules_report,
             structures: structures_report,
             quick_prompts: quick_report,
+            project_filters: project_filters_report,
         };
         let write_remote = scope.any()
             && (remote_missing || remote_version_differs || report.pushed > 0 || compacted_remote);
@@ -1909,5 +1912,71 @@ mod tests {
                 .unwrap()
                 .is_default()
         );
+    }
+
+    #[test]
+    fn project_filters_only_sync_and_import_report_per_domain_counts() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let (_d3, c) = store();
+        let file = dir.path().join("filters-only-sync.json");
+
+        a.save_project_filters_by_key(
+            "c:/repo/app",
+            ProjectFilters {
+                always_include: vec!["README.md".into()],
+                exclude_patterns: vec!["target/**".into()],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+
+        let push_report = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(push_report.pulled, 0);
+        assert_eq!(push_report.pushed, 1);
+        assert_eq!(push_report.rules, DomainSyncReport::default());
+        assert_eq!(push_report.structures, DomainSyncReport::default());
+        assert_eq!(push_report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(
+            push_report.project_filters,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 1,
+                skipped_secrets: 0,
+            }
+        );
+
+        let sync_report = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(sync_report.pulled, 1);
+        assert_eq!(sync_report.pushed, 0);
+        assert_eq!(sync_report.rules, DomainSyncReport::default());
+        assert_eq!(sync_report.structures, DomainSyncReport::default());
+        assert_eq!(sync_report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(
+            sync_report.project_filters,
+            DomainSyncReport {
+                pulled: 1,
+                pushed: 0,
+                skipped_secrets: 0,
+            }
+        );
+
+        let import_report = c.import_json_at(&file, 3_000).unwrap();
+        assert_eq!(import_report.pulled, 1);
+        assert_eq!(import_report.pushed, 0);
+        assert_eq!(import_report.rules, DomainSyncReport::default());
+        assert_eq!(import_report.structures, DomainSyncReport::default());
+        assert_eq!(import_report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(
+            import_report.project_filters,
+            DomainSyncReport {
+                pulled: 1,
+                pushed: 0,
+                skipped_secrets: 0,
+            }
+        );
+        let c_filters = c.project_filters_by_key("c:/repo/app").unwrap();
+        assert_eq!(c_filters.always_include, vec!["README.md"]);
+        assert_eq!(c_filters.exclude_patterns, vec!["target/**"]);
     }
 }

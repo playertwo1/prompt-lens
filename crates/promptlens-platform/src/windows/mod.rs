@@ -16,7 +16,7 @@ use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
     ClipboardError, FileOpenError, FileOpener, HotkeyError, HotkeyOutcome, HotkeySpec, Notifier,
     PasteError, PasteMode, TerminalLaunchError, TerminalLauncher, TrayError, WindowError,
-    register_with_fallback, swap_registration, uipi_blocks,
+    normalize_executable_basename, register_with_fallback, swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -33,8 +33,9 @@ use tray_icon::{
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
-            LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WAIT_OBJECT_0, WPARAM,
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, GlobalFree,
+            HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WAIT_OBJECT_0,
+            WPARAM,
         },
         Graphics::Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -61,7 +62,8 @@ use windows::{
             Threading::{
                 AttachThreadInput, CreateEventW, CreateMutexW, EVENT_MODIFY_STATE,
                 GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, INFINITE, OpenEventW,
-                OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, SetEvent,
+                OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetEvent,
                 WaitForMultipleObjects,
             },
         },
@@ -92,7 +94,7 @@ use windows::{
             },
         },
     },
-    core::{PCWSTR, w},
+    core::{PCWSTR, PWSTR, w},
 };
 
 pub use crate::clipboard::{
@@ -425,6 +427,15 @@ impl WindowsPasteBack {
             )
     }
 
+    /// Retorna o nome-base do executável da janela de destino (ex.: `windowsterminal.exe`),
+    /// usando apenas `PROCESS_QUERY_LIMITED_INFORMATION`. Retorna `None` em qualquer falha.
+    pub fn target_executable_name(&self) -> Option<String> {
+        if self.previous == 0 {
+            return None;
+        }
+        window_executable_name(self.previous())
+    }
+
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
     pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), PasteError> {
         self.validate_target()?;
@@ -730,6 +741,42 @@ pub fn is_window_elevated(hwnd: HWND) -> bool {
             }
             Err(_) => true,
         }
+    }
+}
+
+/// Extrai o nome-base do executável dono de `hwnd` usando apenas `PROCESS_QUERY_LIMITED_INFORMATION`.
+fn window_executable_name(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut capacity = 512usize;
+        let path = loop {
+            let mut buf = vec![0u16; capacity];
+            let mut len = buf.len() as u32;
+            match QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            ) {
+                Ok(()) => {
+                    let text = String::from_utf16_lossy(&buf[..len as usize]);
+                    break Some(text);
+                }
+                Err(_) if GetLastError() == ERROR_INSUFFICIENT_BUFFER && capacity < 32_768 => {
+                    capacity *= 2;
+                }
+                Err(_) => break None,
+            }
+        };
+        let _ = CloseHandle(process);
+        path.as_deref()
+            .and_then(normalize_executable_basename)
+            .map(str::to_string)
     }
 }
 

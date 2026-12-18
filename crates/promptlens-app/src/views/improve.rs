@@ -8,13 +8,11 @@ use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
     format_ctx_budget_chars, level_summary, omitted_context_strip, packed_context_preview_panel,
     paste_recovery_banner, pre_send_redactions_panel, progress_view, quick_pills,
-    redacted_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
+    render_parsed_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
     setup_card, streaming_badge, structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
 use gpui_component::input::Input;
 use promptlens_core::rules::find_structure;
 
@@ -572,19 +570,15 @@ fn context_checklist(
                                     .py(px(3.))
                                     .rounded(px(RADIUS_SM))
                                     .border_1()
-                                    .border_color(p.primary())
-                                    .bg(p.primary())
+                                    .border_color(p.border_control())
+                                    .bg(p.surface())
                                     .cursor_pointer()
-                                    .hover(|s| s.opacity(0.9))
-                                    .focusable_primary_ring(
+                                    .hover(move |s| s.bg(p.hover()))
+                                    .focusable_ring(
                                         this.focus.get("workbench-copy-context-btn", cx),
                                         p,
                                     )
-                                    .child(
-                                        ui.micro(ui.l.t("ui.copy_context"))
-                                            .text_color(p.on_primary())
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
+                                    .child(ui.micro(ui.l.t("ui.copy_context")).text_color(p.text()))
                                     .on_activate(cx, |this, _window, cx| {
                                         this.copy_packed_context(cx);
                                     }),
@@ -861,12 +855,18 @@ fn context_checklist(
                                 .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
                         });
                     div().flex().flex_col().child(row).when(is_previewed, |d| {
-                        d.child(div().px(px(8.)).pb(px(6.)).child(redacted_code_preview(
-                            ui,
-                            ("ctx-preview-pane", i),
-                            &c.content,
-                            180.0,
-                        )))
+                        let preview = this.cached_item_code_preview(&c.id, &c.content);
+                        d.child(
+                            div()
+                                .px(px(8.))
+                                .pb(px(6.))
+                                .child(render_parsed_code_preview(
+                                    ui,
+                                    ("ctx-preview-pane", i),
+                                    &preview,
+                                    180.0,
+                                )),
+                        )
                     })
                 })),
         )

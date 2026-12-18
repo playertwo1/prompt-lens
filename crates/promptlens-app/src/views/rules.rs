@@ -1,7 +1,9 @@
 //! Aba **Regras & Estruturas** (T5 + T14): regras globais/do projeto e estruturas de prompt,
 //! com editor markdown.
 
-use crate::app::{EvalCaseEdit, PromptLens, RuleEdit, StructEdit, framed_input_state};
+use crate::app::{
+    EvalCaseEdit, EvalCaseEditSnapshot, PromptLens, RuleEdit, StructEdit, framed_input_state,
+};
 use crate::state::{AppState, QuickSel, RulesTab};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::editor_action_buttons;
@@ -392,6 +394,14 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.confirm_discard_if_dirty(
+            self.is_eval_case_edit_dirty(cx),
+            "discard-eval-case-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
+            return;
+        }
         let (id, name, enabled, request, terms, forbidden, lead_cmd, lang, max_chars) = match case {
             Some(c) => (
                 Some(c.id.clone()),
@@ -423,6 +433,14 @@ impl PromptLens {
             request_error: None,
             regex_error: None,
             max_chars_error: None,
+            initial: EvalCaseEditSnapshot {
+                request: request.clone(),
+                must_keep: terms.clone(),
+                forbidden: forbidden.clone(),
+                lead_cmd: lead_cmd.clone(),
+                language: lang.clone(),
+                max_chars: max_chars.clone(),
+            },
         });
         self.inp
             .eval_case_request
@@ -448,9 +466,15 @@ impl PromptLens {
         cx.notify();
     }
 
-    pub fn cancel_eval_case_edit(&mut self, cx: &mut Context<Self>) {
-        self.eval_case_edit = None;
-        cx.notify();
+    pub fn cancel_eval_case_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty = self.is_eval_case_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
+            "discard-eval-case-edit",
+            |this| this.eval_case_edit = None,
+            window,
+            cx,
+        );
     }
 
     pub fn save_eval_case_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -570,6 +594,8 @@ impl PromptLens {
         };
         self.eval_case_edit = None;
         self.st.update(cx, |s, cx| s.save_eval_case(case, cx));
+        self.refocus(window, cx);
+        cx.notify();
     }
 
     pub fn export_eval_cases(&mut self, cx: &mut Context<Self>) {
@@ -789,10 +815,7 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                             this.focus.get(format!("rule-del:{}", rule.id), cx),
                         )
                         .on_activate(cx, move |this, _w, cx| {
-                            let id = id_delete.clone();
-                            if this.confirm_click(&format!("rule-del:{id}"), cx) {
-                                this.st.update(cx, |s, cx| s.delete_rule(&id, cx));
-                            }
+                            this.delete_rule_confirmed(&id_delete, cx);
                         }),
                     ),
             )
@@ -1044,10 +1067,7 @@ fn structures_list(
                                 .on_activate(
                                     cx,
                                     move |this, _w, cx| {
-                                        let id = id_delete.clone();
-                                        if this.confirm_click(&format!("st-del:{id}"), cx) {
-                                            this.st.update(cx, |s, cx| s.delete_structure(&id, cx));
-                                        }
+                                        this.delete_structure_confirmed(&id_delete, cx);
                                     },
                                 ),
                             )
@@ -1447,27 +1467,19 @@ fn structures_list(
                             .child(ui.field_label(ui.l.t("rules.eval_case_lang_label")))
                             .child(framed_input_state(ui, &this.inp.eval_case_language, false)),
                     )
-                    .child(
-                        ui.btn_primary(
-                            "eval-case-save",
-                            ui.l.t("ui.save"),
-                            None,
-                            this.focus.get("eval-case-save", cx),
-                        )
-                        .on_activate(cx, |this, window, cx| {
-                            this.save_eval_case_edit(window, cx);
-                        }),
-                    )
-                    .child(
-                        ui.btn_ghost(
-                            "eval-case-cancel",
-                            ui.l.t("ui.cancel"),
-                            this.focus.get("eval-case-cancel", cx),
-                        )
-                        .on_activate(cx, |this, _w, cx| {
-                            this.cancel_eval_case_edit(cx);
-                        }),
-                    ),
+                    .child(editor_action_buttons(
+                        this,
+                        ui,
+                        "discard-eval-case-edit",
+                        "eval-case-cancel",
+                        "eval-case-save",
+                        ui.l.t("ui.save"),
+                        this.focus.get("eval-case-cancel", cx),
+                        this.focus.get("eval-case-save", cx),
+                        |this, window, cx| this.cancel_eval_case_edit(window, cx),
+                        |this, window, cx| this.save_eval_case_edit(window, cx),
+                        cx,
+                    )),
             )
             .when_some(edit.request_error, |d, key| {
                 d.child(ui.field_error(ui.l.t(key)))
@@ -1598,14 +1610,14 @@ fn structures_list(
                             ),
                         )
                         .child(
-                            ui.btn_ghost(
+                            ui.btn_confirm(
                                 ("eval-case-del", i),
                                 ui.l.t("ui.delete"),
+                                this.is_armed(&format!("eval-case-del:{id_delete}")),
                                 this.focus.get(format!("eval-case-del:{}", case.id), cx),
                             )
                             .on_activate(cx, move |this, _w, cx| {
-                                let id = id_delete.clone();
-                                this.st.update(cx, |s, cx| s.delete_eval_case(&id, cx));
+                                this.delete_eval_case_confirmed(&id_delete, cx);
                             }),
                         ),
                 )

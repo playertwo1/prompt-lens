@@ -172,7 +172,7 @@ impl AppState {
         self.notify_user(text, cx);
     }
 
-    /// Importa snippets de um arquivo JSON (Sync/QuickLibrary) ou YAML (Espanso) em segundo plano.
+    /// Importa snippets de um arquivo JSON (Sync/QuickLibrary/Raycast) ou YAML (Espanso) em segundo plano.
     pub fn import_quick_snippets(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let lang = self.lang;
         let now = now_ms();
@@ -181,19 +181,36 @@ impl AppState {
             move |_| {
                 let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
                 let hint = path.file_name().and_then(|n| n.to_str());
-                parse_imported_snippets(&raw, hint, now)
+                parse_imported_snippets_with_report(&raw, hint, now)
             },
             move |state, result, cx| match result {
-                Ok(imported) => {
-                    let (merged, added) = merge_imported_library(state.quick_lib.clone(), imported);
-                    if added == 0 {
+                Ok(report) => {
+                    let merge =
+                        merge_imported_library_with_report(state.quick_lib.clone(), report.library);
+                    if merge.added == 0 {
                         let text = tx(lang, "ui.quick_import_empty").to_string();
                         state.notify_user(text, cx);
                     } else {
                         state.prefs.quick_auto_seeded = true;
-                        state.persist_quick(merged, cx);
-                        let count = added.to_string();
-                        let text = trx(lang, "ui.quick_imported", &[("count", &count)]);
+                        state.persist_quick(merge.library, cx);
+                        let count = merge.added.to_string();
+                        let dropped_triggers = report.dropped_triggers + merge.dropped_triggers;
+                        let unsupported_placeholders = report.unsupported_placeholders;
+                        let text = if dropped_triggers > 0 || unsupported_placeholders > 0 {
+                            let triggers = dropped_triggers.to_string();
+                            let placeholders = unsupported_placeholders.to_string();
+                            trx(
+                                lang,
+                                "ui.quick_imported_with_warnings",
+                                &[
+                                    ("count", &count),
+                                    ("triggers", &triggers),
+                                    ("placeholders", &placeholders),
+                                ],
+                            )
+                        } else {
+                            trx(lang, "ui.quick_imported", &[("count", &count)])
+                        };
                         state.notify_user(text, cx);
                     }
                 }

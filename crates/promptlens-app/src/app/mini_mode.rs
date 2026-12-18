@@ -403,13 +403,12 @@ impl PromptLens {
             self.dismiss_inline_triggers(cx);
             return;
         }
-        let (draft_open, mode, tab, rules_tab, has_visible_result, busy, ab_busy, ab_open) = {
+        let (draft_open, mode, tab, has_visible_result, busy, ab_busy, ab_open) = {
             let s = self.st.read(cx);
             (
                 s.draft.is_some(),
                 s.mode,
                 s.tab,
-                s.rules_tab,
                 s.has_visible_result(),
                 s.phase.busy(),
                 s.ab_compare_busy(),
@@ -423,17 +422,7 @@ impl PromptLens {
             has_visible_result,
             self.comparing,
         );
-        let active_inline_edit = visible_inline_edit(
-            mode,
-            tab,
-            rules_tab,
-            InlineEditPresence {
-                rule: self.rule_edit.is_some(),
-                structure: self.struct_edit.is_some(),
-                quick: self.quick_edit.is_some(),
-                folder: self.folder_edit.is_some(),
-            },
-        );
+        let active_inline_edit = self.visible_inline_edit(cx);
         match escape_action(
             self.quick_form.is_some(),
             self.pop.is_some(),
@@ -446,6 +435,7 @@ impl PromptLens {
             self.comparing,
             has_visible_result,
             mode,
+            tab,
         ) {
             EscapeAction::CloseQuickForm => {
                 self.quick_form = None;
@@ -480,13 +470,9 @@ impl PromptLens {
                 {
                     return;
                 }
-                clear_visible_inline_edit(
-                    active_inline_edit,
-                    &mut self.rule_edit,
-                    &mut self.struct_edit,
-                    &mut self.quick_edit,
-                    &mut self.folder_edit,
-                );
+                if let Some(edit) = active_inline_edit {
+                    self.clear_inline_edit(edit);
+                }
                 self.refocus(window, cx);
                 cx.notify();
             }
