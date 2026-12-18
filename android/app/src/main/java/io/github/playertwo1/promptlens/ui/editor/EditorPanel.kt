@@ -1,0 +1,267 @@
+package io.github.playertwo1.promptlens.ui.editor
+
+import android.content.ClipboardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.editor.AttachOutcome
+import io.github.playertwo1.promptlens.editor.Attachment
+import io.github.playertwo1.promptlens.editor.AttachmentKind
+import io.github.playertwo1.promptlens.editor.AttachmentReader
+import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
+import io.github.playertwo1.promptlens.editor.EditorMode
+import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.MAX_ATTACHMENT_BYTES
+import io.github.playertwo1.promptlens.editor.ReadOutcome
+import io.github.playertwo1.promptlens.editor.RejectReason
+import io.github.playertwo1.promptlens.editor.ResultSource
+import io.github.playertwo1.promptlens.editor.unresolvedVariables
+import io.github.playertwo1.promptlens.ui.components.LensChip
+import io.github.playertwo1.promptlens.ui.components.LensEditorField
+import io.github.playertwo1.promptlens.ui.components.LensIconButton
+import io.github.playertwo1.promptlens.ui.components.LensNote
+import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import java.time.LocalDateTime
+import java.util.UUID
+import kotlinx.coroutines.launch
+
+/** Limite de exibição do contador (caracteres). Não limita o envio: é só a referência visual do campo. */
+const val DRAFT_COUNTER_LIMIT = 8_000
+
+private val ATTACHABLE_TYPES = arrayOf("text/*", "application/json", "application/xml")
+
+/**
+ * Editor completo: modos, campo, anexos, ações indisponíveis e a melhoria. Reutilizável no balão:
+ * depende só de [session] e de lambdas de navegação, nunca de Activity ou ViewModel.
+ * Anexos entram por seletor de documentos ou pela área de transferência, sempre por gesto do usuário.
+ */
+@Composable
+fun EditorPanel(
+    session: EditorSession,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onOpenModes: () -> Unit = {},
+    onOpenAccounts: () -> Unit = {},
+    connectFirst: Boolean = false,
+) {
+    val state by session.state.collectAsStateWithLifecycle()
+    val draft = state.draft
+    val fieldState: TextFieldState = rememberSessionFieldState(value = draft.text, onChange = session::updateText)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val reader = remember(context) { AttachmentReader(ContentResolverAttachmentSource(context.contentResolver)) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var attachmentError by remember { mutableStateOf<Int?>(null) }
+
+    fun addFromReader(read: suspend () -> ReadOutcome) {
+        scope.launch {
+            when (val outcome = read()) {
+                is ReadOutcome.Ok -> {
+                    val result = session.addAttachment(
+                        Attachment(UUID.randomUUID().toString(), outcome.name, AttachmentKind.File, outcome.text),
+                    )
+                    attachmentError = when (result) {
+                        AttachOutcome.Added, AttachOutcome.Duplicate -> null
+                        AttachOutcome.TotalTooLarge -> R.string.attach_error_total
+                    }
+                }
+                is ReadOutcome.Rejected -> attachmentError = outcome.reason.messageRes()
+            }
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) addFromReader { reader.read(uri.toString()) }
+    }
+
+    val modeLabels = listOf(
+        stringResource(R.string.mode_auto_short),
+        stringResource(R.string.mode_bug_fix_short),
+        stringResource(R.string.mode_spec_short),
+        stringResource(R.string.mode_refactor_short),
+    )
+    val modes = EditorMode.entries
+    val accountLabel = if (session.source is ResultSource.Synthetic) {
+        stringResource(R.string.badge_simulated)
+    } else {
+        stringResource(R.string.account_none)
+    }
+    val accountColor = if (session.source is ResultSource.Synthetic) LensTheme.colors.activity else LensTheme.colors.textSecondary
+    val snippetName = stringResource(R.string.paste_snippet_name)
+    val missing = unresolvedVariables(draft.text, LocalDateTime.now())
+    val canImprove = draft.text.isNotBlank() && missing.isEmpty()
+    val counter = stringResource(R.string.editor_counter, draft.text.length, "${DRAFT_COUNTER_LIMIT / 1000}k")
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+    ) {
+        // No balão (compact) a linha de modos fica de fora; os modos seguem no botão de ajustes do campo.
+        if (!compact) {
+            LensSegmented(
+                options = modeLabels,
+                selectedIndex = modes.indexOf(draft.mode),
+                onSelect = { session.setMode(modes[it]) },
+                icons = listOf(R.drawable.ic_spark, null, null, null),
+            )
+        }
+        LensEditorField(
+            state = fieldState,
+            placeholder = stringResource(R.string.editor_placeholder),
+            minHeight = if (compact) 96.dp else 120.dp,
+            counter = counter,
+            chips = {
+                draft.attachments.forEach { attachment ->
+                    LensChip(
+                        label = attachment.name,
+                        onRemove = { session.removeAttachment(attachment.id) },
+                        removeContentDescription = stringResource(R.string.remove_attachment_cd, attachment.name),
+                    )
+                }
+            },
+            fieldDescription = stringResource(R.string.editor_field_description),
+            footer = {
+                Box {
+                    LensIconButton(
+                        painter = painterResource(R.drawable.ic_plus),
+                        contentDescription = stringResource(R.string.action_add_attachment_cd),
+                        onClick = { menuOpen = true },
+                    )
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_attach_file)) },
+                            onClick = {
+                                menuOpen = false
+                                picker.launch(ATTACHABLE_TYPES)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_paste)) },
+                            onClick = {
+                                menuOpen = false
+                                val clip = context.getSystemService(ClipboardManager::class.java)
+                                    ?.primaryClip
+                                    ?.takeIf { it.itemCount > 0 }
+                                    ?.getItemAt(0)
+                                    ?.coerceToText(context)
+                                    ?.toString()
+                                if (clip.isNullOrBlank()) {
+                                    attachmentError = R.string.paste_empty
+                                } else {
+                                    val size = clip.toByteArray(Charsets.UTF_8).size
+                                    if (size > MAX_ATTACHMENT_BYTES) {
+                                        attachmentError = R.string.attach_error_too_large
+                                    } else {
+                                        val outcome = session.addAttachment(
+                                            Attachment(
+                                                UUID.randomUUID().toString(),
+                                                snippetName,
+                                                AttachmentKind.Snippet,
+                                                clip,
+                                            ),
+                                        )
+                                        attachmentError = if (outcome == AttachOutcome.TotalTooLarge) R.string.attach_error_total else null
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                LensIconButton(
+                    painter = painterResource(R.drawable.ic_scan),
+                    contentDescription = stringResource(R.string.action_capture_unavailable),
+                    onClick = {},
+                    enabled = false,
+                )
+                LensIconButton(
+                    painter = painterResource(R.drawable.ic_bolt),
+                    contentDescription = stringResource(R.string.action_skills_unavailable),
+                    onClick = {},
+                    enabled = false,
+                )
+            },
+            trailing = {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenAccounts)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = accountLabel,
+                        style = LensTheme.type.caption,
+                        color = accountColor,
+                    )
+                }
+                LensIconButton(
+                    painter = painterResource(R.drawable.ic_nav_settings),
+                    contentDescription = stringResource(R.string.action_modes),
+                    onClick = onOpenModes,
+                    tint = LensTheme.colors.textSecondary,
+                )
+            },
+        )
+        attachmentError?.let { LensNote(stringResource(it)) }
+        if (missing.isNotEmpty()) {
+            LensNote(
+                text = stringResource(
+                    R.string.variables_blocked,
+                    missing.joinToString(separator = ", ") { it.marker },
+                ),
+                borderColor = LensTheme.colors.approval,
+            )
+        }
+        if (connectFirst && !canImprove && draft.text.isBlank()) {
+            LensPrimaryButton(
+                text = stringResource(R.string.action_connect_account),
+                onClick = onOpenAccounts,
+                icon = R.drawable.ic_user,
+            )
+        } else {
+            LensPrimaryButton(
+                text = stringResource(R.string.action_improve),
+                onClick = { session.improve() },
+                enabled = canImprove,
+                icon = R.drawable.ic_spark,
+            )
+        }
+    }
+}
+
+/** Mensagem visível para cada motivo de recusa de anexo. */
+internal fun RejectReason.messageRes(): Int = when (this) {
+    RejectReason.UnsupportedUri -> R.string.attach_error_unsupported
+    RejectReason.OwnContent -> R.string.attach_error_own
+    RejectReason.TooLarge -> R.string.attach_error_too_large
+    RejectReason.Binary -> R.string.attach_error_binary
+    RejectReason.PermissionDenied -> R.string.attach_error_permission
+    RejectReason.NotFound -> R.string.attach_error_not_found
+    RejectReason.ReadFailed -> R.string.attach_error_read
+}

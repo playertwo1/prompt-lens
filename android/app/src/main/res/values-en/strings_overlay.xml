@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Floating bubble. Generic text only: never includes draft content. -->
+    <string name="overlay_channel_name">PromptLens bubble</string>
+    <string name="overlay_channel_desc">Keeps the bubble active over other apps.</string>
+    <string name="overlay_notif_idle">Bubble active. Tap Open to use the editor.</string>
+    <string name="overlay_notif_running">Improvement in progress</string>
+    <string name="overlay_notif_done">Improvement done. Open to review.</string>
+    <string name="overlay_notif_failed">Improvement error. Open to try again.</string>
+    <string name="overlay_action_open">Open</string>
+    <string name="overlay_action_off">Turn off</string>
+    <string name="overlay_off_running_notice">Bubble turned off. The improvement is still running.</string>
+    <string name="overlay_lens_cd">Open PromptLens</string>
+    <string name="overlay_state_running">Improvement in progress</string>
+    <string name="overlay_state_done">Improvement done</string>
+    <string name="overlay_state_failed">Improvement error</string>
+    <string name="overlay_move_left">Move to the left</string>
+    <string name="overlay_move_right">Move to the right</string>
+    <string name="overlay_move_up">Move up</string>
+    <string name="overlay_move_down">Move down</string>
+    <string name="overlay_collapse_cd">Collapse panel</string>
+    <string name="overlay_expand_cd">Open in PromptLens full screen</string>
+    <string name="overlay_tab_improve">Improve</string>
+    <string name="overlay_tab_agent">Agent</string>
+    <string name="overlay_expand_label">Expand</string>
+
+    <string name="settings_bubble">Floating bubble</string>
+    <string name="settings_bubble_on">On</string>
+    <string name="settings_bubble_off">Off</string>
+    <string name="settings_bubble_denied">No overlay permission</string>
+    <string name="bubble_title">Floating bubble</string>
+    <string name="bubble_explain">Shows the PromptLens lens over other apps, so you can open the editor without leaving the screen. You choose when to turn it on and can turn it off at any time.</string>
+    <string name="bubble_action_enable">Turn on bubble</string>
+    <string name="bubble_action_later">Not now</string>
+    <string name="bubble_action_open_settings">Open settings</string>
+    <string name="bubble_action_back">Continue without bubble</string>
+    <string name="bubble_denied_title">Bubble off</string>
+    <string name="bubble_denied_card_title">Overlay turned off</string>
+    <string name="bubble_denied_card_body">You can change this in Settings.</string>
+    <string name="bubble_denied_body">To see the bubble over other apps, allow overlay. The editor and sharing stay available.</string>
+    <string name="bubble_status_on">Bubble active</string>
+    <string name="bubble_status_off">Bubble off</string>
+    <string name="bubble_action_turn_on">Turn bubble on</string>
+    <string name="bubble_action_turn_off">Turn bubble off</string>
+    <string name="bubble_running_note">An improvement is in progress. Turning off the bubble does not cancel the task.</string>
+    <string name="bubble_notif_note">Without notification permission the bubble still works, without the status bar notice.</string>
+</resources>

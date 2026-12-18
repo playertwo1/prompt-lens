@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autonomy_title">Autonomia da sessão</string>
+    <string name="autonomy_chip_desc">Autonomia da sessão: %1$s. Toque para mudar.</string>
+    <string name="autonomy_mode_supervised">Supervisionado</string>
+    <string name="autonomy_mode_moderate">Moderado</string>
+    <string name="autonomy_mode_advanced">Avançado</string>
+    <string name="autonomy_mode_supervised_desc">Confirmar alterações e comandos</string>
+    <string name="autonomy_mode_moderate_desc">Editar e testar no projeto autorizado</string>
+    <string name="autonomy_mode_advanced_desc">Publicar alterações quando solicitado</string>
+    <string name="autonomy_state_selected">Selecionado</string>
+    <string name="autonomy_state_not_selected">Não selecionado</string>
+    <string name="autonomy_state_current">Modo atual</string>
+    <string name="autonomy_always_confirm">Exclusões e ampliação de acesso sempre exigem confirmação.</string>
+    <string name="autonomy_no_tools">Nenhuma ferramenta está disponível ainda nesta versão.</string>
+    <string name="autonomy_change_header">O que muda em relação a %1$s</string>
+    <string name="autonomy_change_sup_to_mod">Passa a editar arquivos e rodar testes no projeto autorizado sem perguntar.</string>
+    <string name="autonomy_change_sup_to_adv">Edições e testes passam a ser automáticos. Commit, branch, push e PR também, só quando você pedir.</string>
+    <string name="autonomy_change_mod_to_sup">Volta a confirmar cada edição e cada teste.</string>
+    <string name="autonomy_change_mod_to_adv">Commit, branch, push e PR passam a ser automáticos, só quando você pedir.</string>
+    <string name="autonomy_change_adv_to_mod">Commit, branch, push e PR voltam a pedir confirmação.</string>
+    <string name="autonomy_change_adv_to_sup">Edições, testes, commit, branch, push e PR voltam a pedir confirmação.</string>
+    <string name="autonomy_reduce_note">Reduzir a autonomia pausa o próximo efeito que passar a exigir confirmação.</string>
+    <string name="autonomy_increase_note">Aumentar a autonomia não aprova pedidos que já esperam por você.</string>
+    <string name="autonomy_preferences">Preferências</string>
+    <string name="autonomy_default_row">Usar como padrão em %1$s</string>
+    <string name="autonomy_default_row_support">Somente para novas sessões</string>
+    <string name="autonomy_default_row_no_project">Usar como padrão do projeto</string>
+    <string name="autonomy_default_needs_project">O padrão exige um projeto. Esta conversa não tem um.</string>
+    <string name="autonomy_default_saved">Padrão de %1$s salvo: %2$s. Vale só para novas sessões.</string>
+    <string name="autonomy_use_session">Usar nesta sessão</string>
+    <string name="approval_title">Aprovação necessária</string>
+    <string name="approval_action">Ação: %1$s</string>
+    <string name="approval_target">Alvo: %1$s</string>
+    <string name="approval_detail_label">Diferença ou comando</string>
+    <string name="approval_consequence">Consequência: %1$s</string>
+    <string name="approval_once">A aprovação vale uma vez, só para esta ação.</string>
+    <string name="approval_approve">Aprovar</string>
+    <string name="approval_reject">Recusar</string>
+    <string name="operation_title">Operação enviada</string>
+    <string name="operation_untitled">Operação</string>
+    <string name="operation_state_running">Em execução</string>
+    <string name="operation_state_cancelling">Cancelando. Aguardando a confirmação do envio.</string>
+    <string name="operation_state_uncertain">Incerta</string>
+    <string name="operation_uncertain_note">O resultado é desconhecido. Nada será repetido sozinho.</string>
+    <string name="operation_cancel">Cancelar operação</string>
+</resources>

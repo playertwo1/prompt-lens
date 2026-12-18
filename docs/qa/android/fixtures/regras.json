@@ -1,0 +1,380 @@
+{
+  "aplicaveis": [
+    {
+      "projeto": "fixture/proj-a",
+      "regras": [
+        "Responda em portugues.",
+        "Use cargo test --locked antes de concluir.",
+        "Sem emojis.",
+        "Regra global sem escopo."
+      ],
+      "workspace": "fixture-ws"
+    },
+    {
+      "projeto": null,
+      "regras": [
+        "Responda em portugues.",
+        "Regra global sem escopo."
+      ],
+      "workspace": "legado-ws"
+    },
+    {
+      "projeto": null,
+      "regras": [
+        "Responda em portugues.",
+        "Sem emojis.",
+        "Regra global sem escopo."
+      ],
+      "workspace": "fixture-ws"
+    },
+    {
+      "projeto": "fixture/proj-b",
+      "regras": [
+        "Responda em portugues.",
+        "Nao toque em android/.",
+        "Regra global sem escopo."
+      ],
+      "workspace": "outro"
+    }
+  ],
+  "buscar_estrutura": [
+    {
+      "id": "brief",
+      "resultado": {
+        "id": "brief",
+        "label": "Task brief",
+        "sections": [
+          "Goal",
+          "Background",
+          "Requirements",
+          "Constraints / out of scope",
+          "Edge cases",
+          "Acceptance criteria",
+          "Assumptions / questions"
+        ]
+      }
+    },
+    {
+      "id": "minha",
+      "resultado": {
+        "id": "minha",
+        "label": "Minha",
+        "sections": [
+          "Objetivo",
+          "Riscos"
+        ]
+      }
+    },
+    {
+      "id": "inexistente",
+      "resultado": null
+    }
+  ],
+  "cadastradas": [
+    {
+      "enabled": true,
+      "id": "r1",
+      "scope": "",
+      "text": "Responda em portugues."
+    },
+    {
+      "enabled": true,
+      "id": "r2",
+      "scope": "project:fixture/proj-a",
+      "text": "Use cargo test --locked antes de concluir."
+    },
+    {
+      "enabled": true,
+      "id": "r3",
+      "scope": "project:fixture/proj-b",
+      "text": "Nao toque em android/."
+    },
+    {
+      "enabled": true,
+      "id": "r4",
+      "scope": "fixture-ws",
+      "text": "Sem emojis."
+    },
+    {
+      "enabled": false,
+      "id": "r5",
+      "scope": "",
+      "text": "Regra desativada."
+    },
+    {
+      "enabled": true,
+      "id": "r6",
+      "scope": "",
+      "text": "   "
+    },
+    {
+      "enabled": true,
+      "id": "r7",
+      "scope": "",
+      "text": "Regra global sem escopo."
+    }
+  ],
+  "constantes": {
+    "MAX_RULES": 1000,
+    "MAX_RULE_CHARS": 500,
+    "MAX_SECTIONS": 12,
+    "MAX_STRUCTURES": 20,
+    "PROJECT_SCOPE": "project:",
+    "SCOPE_CHARS": 200
+  },
+  "escopo_projeto": {
+    "curto": "project:fixture/proj-a",
+    "longo_tamanho": 200
+  },
+  "estruturas_embutidas": [
+    {
+      "id": "brief",
+      "label": "Task brief",
+      "sections": [
+        "Goal",
+        "Background",
+        "Requirements",
+        "Constraints / out of scope",
+        "Edge cases",
+        "Acceptance criteria",
+        "Assumptions / questions"
+      ]
+    },
+    {
+      "id": "steps",
+      "label": "Steps",
+      "sections": [
+        "Goal",
+        "Steps",
+        "Verify"
+      ]
+    },
+    {
+      "id": "spec",
+      "label": "Feature spec (SDD)",
+      "sections": [
+        "Goal & user value",
+        "User scenarios",
+        "Functional requirements",
+        "Out of scope",
+        "Edge cases",
+        "Success criteria",
+        "Open questions"
+      ]
+    },
+    {
+      "id": "plan",
+      "label": "Technical plan (SDD)",
+      "sections": [
+        "Context & spec reference",
+        "Architecture & affected areas",
+        "Data & API contracts",
+        "Risks & mitigations",
+        "Verification plan"
+      ]
+    }
+  ],
+  "estruturas_entrada": [
+    {
+      "id": "brief",
+      "label": "Conflita com embutida",
+      "sections": [
+        "A"
+      ]
+    },
+    {
+      "id": "minha",
+      "label": "  Minha  ",
+      "sections": [
+        "Objetivo",
+        " ",
+        "Riscos"
+      ]
+    },
+    {
+      "id": "vazia",
+      "label": "Sem secoes",
+      "sections": []
+    },
+    {
+      "id": "muitas",
+      "label": "Muitas",
+      "sections": [
+        "Secao 1",
+        "Secao 2",
+        "Secao 3",
+        "Secao 4",
+        "Secao 5",
+        "Secao 6",
+        "Secao 7",
+        "Secao 8",
+        "Secao 9",
+        "Secao 10",
+        "Secao 11",
+        "Secao 12",
+        "Secao 13",
+        "Secao 14",
+        "Secao 15"
+      ]
+    }
+  ],
+  "estruturas_sanitizadas": [
+    {
+      "id": "minha",
+      "label": "Minha",
+      "sections": [
+        "Objetivo",
+        "Riscos"
+      ]
+    },
+    {
+      "id": "muitas",
+      "label": "Muitas",
+      "sections": [
+        "Secao 1",
+        "Secao 2",
+        "Secao 3",
+        "Secao 4",
+        "Secao 5",
+        "Secao 6",
+        "Secao 7",
+        "Secao 8",
+        "Secao 9",
+        "Secao 10",
+        "Secao 11",
+        "Secao 12"
+      ]
+    }
+  ],
+  "regra_aplica": [
+    {
+      "aplica_projeto_a": true,
+      "escopo": "",
+      "id": "r1"
+    },
+    {
+      "aplica_projeto_a": true,
+      "escopo": "project:fixture/proj-a",
+      "id": "r2"
+    },
+    {
+      "aplica_projeto_a": false,
+      "escopo": "project:fixture/proj-b",
+      "id": "r3"
+    },
+    {
+      "aplica_projeto_a": true,
+      "escopo": "fixture-ws",
+      "id": "r4"
+    },
+    {
+      "aplica_projeto_a": true,
+      "escopo": "",
+      "id": "r5"
+    },
+    {
+      "aplica_projeto_a": true,
+      "escopo": "",
+      "id": "r6"
+    },
+    {
+      "aplica_projeto_a": true,
+      "escopo": "",
+      "id": "r7"
+    }
+  ],
+  "sanitizar_regras": {
+    "entrada_tamanhos": [
+      {
+        "escopo_chars": 0,
+        "id": "r1",
+        "texto_chars": 22
+      },
+      {
+        "escopo_chars": 22,
+        "id": "r2",
+        "texto_chars": 42
+      },
+      {
+        "escopo_chars": 22,
+        "id": "r3",
+        "texto_chars": 22
+      },
+      {
+        "escopo_chars": 10,
+        "id": "r4",
+        "texto_chars": 11
+      },
+      {
+        "escopo_chars": 0,
+        "id": "r5",
+        "texto_chars": 17
+      },
+      {
+        "escopo_chars": 0,
+        "id": "r6",
+        "texto_chars": 3
+      },
+      {
+        "escopo_chars": 0,
+        "id": "r7",
+        "texto_chars": 24
+      },
+      {
+        "escopo_chars": 250,
+        "id": "longa",
+        "texto_chars": 604
+      },
+      {
+        "escopo_chars": 0,
+        "id": "",
+        "texto_chars": 6
+      }
+    ],
+    "saida": [
+      {
+        "enabled": true,
+        "id": "r1",
+        "scope": "",
+        "text": "Responda em portugues."
+      },
+      {
+        "enabled": true,
+        "id": "r2",
+        "scope": "project:fixture/proj-a",
+        "text": "Use cargo test --locked antes de concluir."
+      },
+      {
+        "enabled": true,
+        "id": "r3",
+        "scope": "project:fixture/proj-b",
+        "text": "Nao toque em android/."
+      },
+      {
+        "enabled": true,
+        "id": "r4",
+        "scope": "fixture-ws",
+        "text": "Sem emojis."
+      },
+      {
+        "enabled": false,
+        "id": "r5",
+        "scope": "",
+        "text": "Regra desativada."
+      },
+      {
+        "enabled": true,
+        "id": "r7",
+        "scope": "",
+        "text": "Regra global sem escopo."
+      },
+      {
+        "enabled": true,
+        "id": "longa",
+        "scope": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  "trecho_regras_no_sistema": "Rules from the user (always follow them; they win over the shape above):\n- Responda em portugues.\n- Use cargo test --locked antes de concluir.\n- Sem emojis.\n- Regra global sem escopo."
+}

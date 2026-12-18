@@ -1,0 +1,143 @@
+package io.github.playertwo1.promptlens.editor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PayloadBuilderTest {
+
+    // Segredo fictício montado em tempo de execução; nunca aparece inteiro no código-fonte.
+    private val fakeToken = "ghp_" + "SinteticoParaTeste" + "0123456789ABCDEF"
+
+    private fun draft(
+        text: String,
+        level: Int = DEFAULT_CONTEXT_LEVEL,
+        attachments: List<Attachment> = emptyList(),
+        structureId: String? = null,
+    ) = Draft(
+        id = "draft-1",
+        revision = 7L,
+        text = text,
+        mode = EditorMode.Auto,
+        projectId = null,
+        level = level,
+        attachments = attachments,
+        structureId = structureId,
+    )
+
+    private fun attachment(id: String, name: String, text: String) =
+        Attachment(id, name, AttachmentKind.File, text)
+
+    private fun ready(result: PayloadResult): PreparedPayload {
+        if (result !is PayloadResult.Ready) throw AssertionError("esperava Ready e veio $result")
+        return result.payload
+    }
+
+    @Test
+    fun secretInDraftAndAttachmentNeverReachesSystemUserOrPreview() {
+        val secretAttachment = attachment("a1", "config.env", "TOKEN=$fakeToken\nDEBUG=1")
+        val payload = ready(
+            PayloadBuilder().build(
+                draft("Corrija o login. Use o token $fakeToken no teste.", attachments = listOf(secretAttachment)),
+            ),
+        )
+
+        listOf(payload.system, payload.user, payload.preview).forEach { visible ->
+            assertFalse("segredo vazou", visible.contains(fakeToken))
+        }
+        assertTrue(payload.maskedSecrets >= 2)
+        assertTrue(payload.user.contains("[REDACTED"))
+        val source = payload.sources.single { it.attachmentId == "a1" }
+        assertTrue(source.maskedSecrets >= 1)
+        assertEquals(1, payload.sources.count { it.attachmentId == null })
+    }
+
+    @Test
+    fun removedAttachmentDoesNotAppearInPayload() {
+        val keep = attachment("keep", "keep.kt", "fun manter() = 1")
+        val removed = attachment("gone", "gone.kt", "fun removido() = 2")
+        val withBoth = ready(PayloadBuilder().build(draft("pedido", attachments = listOf(keep, removed))))
+        assertTrue(withBoth.user.contains("fun removido()"))
+
+        val afterRemoval = ready(PayloadBuilder().build(draft("pedido", attachments = listOf(keep))))
+        assertFalse(afterRemoval.user.contains("fun removido()"))
+        assertFalse(afterRemoval.sources.any { it.attachmentId == "gone" })
+        assertTrue(afterRemoval.user.contains("fun manter()"))
+    }
+
+    @Test
+    fun oversizedAttachmentIsTruncatedAndMarkedInSources() {
+        val big = attachment("big", "big.txt", "linha de texto\n".repeat(2_000)) // ~28 mil caracteres
+        val payload = ready(PayloadBuilder().build(draft("pedido", level = 2, attachments = listOf(big)))) // Basic: 1.000
+
+        val source = payload.sources.single { it.attachmentId == "big" }
+        assertTrue(source.truncated)
+        assertTrue(payload.usedChars <= 1_000)
+        assertTrue(payload.user.contains("trimmed to fit"))
+        assertTrue(payload.omittedSources.isEmpty())
+    }
+
+    @Test
+    fun attachmentThatDoesNotFitIsOmittedAndNamed() {
+        // Basic (1.000 caracteres): o primeiro cabe; sobram 300, que não passam do mínimo de 400 para cortar.
+        val tiny = attachment("tiny", "tiny.kt", "a".repeat(700))
+        val huge = attachment("huge", "huge.kt", "b".repeat(50_000))
+        val payload = ready(PayloadBuilder().build(draft("pedido", level = 2, attachments = listOf(tiny, huge))))
+
+        assertTrue(payload.sources.any { it.attachmentId == "tiny" })
+        assertTrue("huge.kt" in payload.omittedSources)
+        assertFalse(payload.user.contains("bbbb"))
+    }
+
+    @Test
+    fun levelOffSendsDraftWithoutContextOrAttachments() {
+        val payload = ready(
+            PayloadBuilder().build(
+                draft("pedido sem contexto", level = 1, attachments = listOf(attachment("a", "a.kt", "conteudo"))),
+            ),
+        )
+
+        assertEquals(0, payload.level.budget)
+        assertEquals(0, payload.usedChars)
+        assertFalse(payload.user.contains("project_context"))
+        assertFalse(payload.user.contains("conteudo"))
+        assertEquals(listOf("a.kt"), payload.omittedSources)
+        assertEquals(listOf<String?>(null), payload.sources.map { it.attachmentId })
+        assertTrue(payload.user.contains("pedido sem contexto"))
+    }
+
+    @Test
+    fun redactionFailureBlocksSendWithOwnReason() {
+        val failing = object : Redactor {
+            override fun text(text: String) = throw IllegalStateException("falha sintética")
+            override fun attachment(name: String, text: String) = throw IllegalStateException("falha sintética")
+        }
+        val result = PayloadBuilder(failing).build(draft("pedido"))
+        assertEquals(PayloadResult.Blocked(FailureReason.RedactionFailed), result)
+    }
+
+    @Test
+    fun attachmentRedactionFailureAlsoBlocksWholeSend() {
+        val failingOnAttachment = object : Redactor {
+            override fun text(text: String) = CoreRedactor.text(text)
+            override fun attachment(name: String, text: String) = throw IllegalStateException("falha sintética")
+        }
+        val result = PayloadBuilder(failingOnAttachment).build(
+            draft("pedido", attachments = listOf(attachment("a", "a.kt", "x"))),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.RedactionFailed), result)
+    }
+
+    @Test
+    fun structureAppearsInSystemPrompt() {
+        val payload = ready(PayloadBuilder().build(draft("criar login", structureId = "brief")))
+        assertTrue(payload.system.contains("Acceptance criteria"))
+    }
+
+    @Test
+    fun byteCountMatchesSystemAndUser() {
+        val payload = ready(PayloadBuilder().build(draft("ação com acentuação: é ç ã")))
+        assertEquals((payload.system + payload.user).toByteArray(Charsets.UTF_8).size, payload.bytes)
+    }
+}

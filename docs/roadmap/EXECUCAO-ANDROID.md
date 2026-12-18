@@ -128,3 +128,40 @@ Estado (PASS, FAIL, BLOCKED ou NOT_RUN) · motivo · cobertura ainda ausente
 PASS exige observação correspondente ao cenário. FAIL indica divergência reproduzida. BLOCKED identifica o impedimento. NOT_RUN indica que o teste não foi executado. Falta de credencial não prova incompatibilidade. Uma restrição oficial comprovada pode excluir um provedor conforme D3. Se nenhum agente real funcionar no aparelho, o aceite integral continua aberto.
 
 Ao terminar uma fatia, vincule a prova ao item, atualize o estado no [índice](V2-ANDROID.md) e o resumo no [roadmap raiz](../../ROADMAP.md). Registre entregas parciais com o que falta. Nunca converta aprovação de mockup, teste sintético ou resultado de outra revisão em aprovação do aplicativo.
+
+### Verificação de princípios (S1)
+
+Antes e depois do desenho técnico de uma fatia, valide decisões contra as fontes oficiais sem duplicar políticas:
+
+| Princípio | Fonte | Aplicabilidade | Evidência | Resultado |
+|---|---|---|---|---|
+| Higiene e hooks estritos | [AGENTS.md](../../AGENTS.md) | Todo commit e verificação local | Saída de lint/testes sem `--no-verify` | PASS / BLOCKED |
+| Rota oficial e bloqueio por provedor | Decisão D3 ([decisões](../questionario/2026-12-15-android.md)) | Conectores e OAuth móvel | Matriz de capacidade ou motivo do bloqueio | PASS / BLOCKED |
+| Autorização explícita de ferramentas | Decisão D7 ([decisões](../questionario/2026-12-15-android.md)) | Execução local, MCP e ações externas | Escopo validado antes de cada efeito | PASS / BLOCKED |
+| Roteamento e reservas | Decisão D9 ([decisões](../questionario/2026-12-15-android.md)) | Escolha de provedor/modelo e fallback | Regra de roteamento aplicada sem auto-aprovação | PASS / BLOCKED |
+| Limites de dados da V2 | [Arquitetura e limites](#arquitetura-e-limites) | Captura, recorte, mascaramento e retenção | Prévia antes de envio; zero leitura/apagamento fora do escopo | PASS / BLOCKED |
+
+### Modelo de especificação por fatia (S2)
+
+Reserve caminhos de arquivo e escolhas de tecnologia para o plano de tarefas; na especificação, registre apenas:
+
+- **História priorizada**: necessidade do usuário e valor entregue.
+- **Fora de escopo**: o que não faz parte da fatia.
+- **Requisito estável**: identificador imutável por fatia (ex.: `R-A3a-01`).
+- **Cenário Dado / Quando / Então**: comportamento observável, incluindo sucesso e recusa/revogação.
+- **Teste independente**: como verificar o cenário isoladamente.
+- **Resultado mensurável**: critério objetivo (tempo, contagem, estado exato), sem termos vagos como "rapidamente".
+
+### Matriz de rastreabilidade por revisão (S3)
+
+Estenda `docs/qa/<trilha>/<ID>.md` com a tabela abaixo para vincular requisitos, tarefas e provas:
+
+| Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
+|---|---|---|---|---|---|---|---|
+| `R-...` | `A3a.1` | `-` ou `A3a.1` | `caminho/arquivo` | `CPA3a` | `C1` | `rev-1: docs/qa/...#c1` | `PASS` / `PENDENTE` |
+
+**Convenções da matriz:**
+- **Tarefa compartilhada**: prefixar ou listar o ID real existente (ex.: `A3a.2 (compartilhada)`), mantendo todas as dependências explícitas.
+- **Pendência**: usar `PENDENTE` na coluna `Estado` e `-` ou `PENDENTE` na prova até haver execução na revisão atual.
+- **Caminho desconhecido**: usar `A_DEFINIR` quando o arquivo ainda não foi definido no plano; nunca inventar caminho.
+- **Mudança de revisão**: preservar a linha/referência anterior no histórico e marcar a prova da nova revisão como `PENDENTE` (ou `REVALIDAR`) até nova execução.

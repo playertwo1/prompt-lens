@@ -1,0 +1,13 @@
+# Gerado pelo Gradle e pelo Android Studio. Não versionar.
+build/
+.gradle/
+local.properties
+.kotlin/
+.idea/
+*.iml
+captures/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks

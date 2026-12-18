@@ -1,0 +1,227 @@
+package io.github.playertwo1.promptlens.editor
+
+import io.github.playertwo1.promptlens.core.ContextBlock
+import io.github.playertwo1.promptlens.core.ContextLevel
+import io.github.playertwo1.promptlens.core.EnhanceParams
+import io.github.playertwo1.promptlens.core.Item
+import io.github.playertwo1.promptlens.core.RedactionReport
+import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.applicableRules
+import io.github.playertwo1.promptlens.core.Structure
+import io.github.playertwo1.promptlens.core.Variables
+import io.github.playertwo1.promptlens.core.expand
+import io.github.playertwo1.promptlens.core.Style
+import io.github.playertwo1.promptlens.core.SystemPromptInput
+import io.github.playertwo1.promptlens.core.buildEnhanceInput
+import io.github.playertwo1.promptlens.core.buildSystemPrompt
+import io.github.playertwo1.promptlens.core.buildUserMessageWithRefinement
+import io.github.playertwo1.promptlens.core.findStructure
+import io.github.playertwo1.promptlens.core.fitBudget
+import io.github.playertwo1.promptlens.core.itemOf
+import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
+import io.github.playertwo1.promptlens.core.redactSecretsDetailed
+import java.time.LocalDateTime
+
+/** Fonte do envio: o rascunho (attachmentId = null) ou um anexo incluído. */
+data class PayloadSource(
+    val attachmentId: String?,
+    val name: String,
+    val chars: Int,
+    val estimatedTokens: Int,
+    /** O orçamento cortou o conteúdo deste anexo. */
+    val truncated: Boolean,
+    val maskedSecrets: Int,
+)
+
+/**
+ * Envio pronto e já sanitizado. Só este objeto chega ao motor de melhoria. [sources] lista exatamente o
+ * que entra em [user]. [omittedSources] são anexos fora do orçamento (ou em nível Off), que não são
+ * enviados. [bypass] é o texto devolvido sem chamar o modelo (um comando sozinho, sem anexos).
+ */
+data class PreparedPayload(
+    val draftId: String,
+    val revision: Long,
+    val system: String,
+    val user: String,
+    val activeCommand: String?,
+    val bypass: String?,
+    /** Pedido mascarado (sem o comando inicial). */
+    val request: String,
+    val level: ContextLevel,
+    val sources: List<PayloadSource>,
+    val omittedSources: List<String>,
+    val maskedSecrets: Int,
+    val usedChars: Int,
+    val bytes: Int,
+) {
+    /** Texto mostrado na prévia: a mensagem que seria enviada. */
+    val preview: String get() = bypass ?: user
+}
+
+/** Mascaramento de segredos. A implementação de produção é o core; testes injetam falhas. */
+interface Redactor {
+    fun text(text: String): RedactionReport
+
+    fun attachment(name: String, text: String): RedactionReport
+}
+
+internal object CoreRedactor : Redactor {
+    override fun text(text: String): RedactionReport = redactSecretsDetailed(text)
+
+    override fun attachment(name: String, text: String): RedactionReport = redactAttachmentDetailed(name, text)
+}
+
+sealed interface PayloadResult {
+    data class Ready(val payload: PreparedPayload) : PayloadResult
+
+    /** Falha fechada: nada deve ser enviado. */
+    data class Blocked(val reason: FailureReason) : PayloadResult
+}
+
+/**
+ * Monta o envio a partir do rascunho. Função pura, sem I/O: mascara o rascunho e os anexos antes de
+ * qualquer limite (um segredo não pode sobrar pela metade), aplica o orçamento do nível e monta o par
+ * system/user pelo core. Uma falha de redação devolve [PayloadResult.Blocked].
+ */
+class PayloadBuilder(
+    private val redactor: Redactor = CoreRedactor,
+    private val variables: () -> Variables = { phoneVariables(LocalDateTime.now()) },
+    /** Regras globais da biblioteca. Só as ligadas entram no envio (`applicableRules`). */
+    private val rules: () -> List<Rule> = { emptyList() },
+) {
+    fun build(draft: Draft): PayloadResult {
+        // Variáveis resolvíveis (data e hora) entram antes da redação: o envio leva o texto final.
+        val expanded = expand(draft.text, variables())
+        val draftReport = try {
+            redactor.text(expanded)
+        } catch (failure: RuntimeException) {
+            return PayloadResult.Blocked(FailureReason.RedactionFailed)
+        }
+        val masked = draft.attachments.map { attachment ->
+            val report = try {
+                redactor.attachment(attachment.name, attachment.text)
+            } catch (failure: RuntimeException) {
+                return PayloadResult.Blocked(FailureReason.RedactionFailed)
+            }
+            attachment to report
+        }
+
+        val level = contextLevelOf(draft.level)
+        val items = masked.map { (attachment, report) ->
+            itemOf(
+                id = attachment.id,
+                kind = if (attachment.kind == AttachmentKind.File) FILE_KIND else SNIPPET_KIND,
+                label = attachment.name,
+                content = report.text,
+            ).copy(secretsMasked = report.count, maskedSecrets = report.entries)
+        }
+        val fitted = fitBudget(items, level.budget)
+        val fittedById = fitted.associateBy { it.id }
+
+        val sources = mutableListOf(
+            PayloadSource(
+                attachmentId = null,
+                name = "",
+                chars = codePointLength(draftReport.text),
+                estimatedTokens = estimateTokens(draftReport.text),
+                truncated = false,
+                maskedSecrets = draftReport.count,
+            ),
+        )
+        val omitted = mutableListOf<String>()
+        var maskedTotal = draftReport.count
+        masked.forEach { (attachment, report) ->
+            val item = fittedById[attachment.id]
+            if (item == null) {
+                omitted += attachment.name
+            } else {
+                maskedTotal += report.count
+                sources += PayloadSource(
+                    attachmentId = attachment.id,
+                    name = attachment.name,
+                    chars = item.chars,
+                    estimatedTokens = estimateTokens(item.content),
+                    truncated = item.note == TRIMMED_NOTE,
+                    maskedSecrets = report.count,
+                )
+            }
+        }
+
+        val style = draft.mode.style()
+        val structure = draft.structureId?.let { findStructure(it, emptyList()) }
+        val activeRules = applicableRules(rules(), workspace = "", project = null)
+        val envelope = envelopeFor(draftReport.text, style, structure, fitted, activeRules)
+        val bytes = (envelope.system + envelope.user).toByteArray(Charsets.UTF_8).size
+        return PayloadResult.Ready(
+            PreparedPayload(
+                draftId = draft.id,
+                revision = draft.revision,
+                system = envelope.system,
+                user = envelope.user,
+                activeCommand = envelope.activeCommand,
+                bypass = envelope.bypass,
+                request = draftReport.text,
+                level = level,
+                sources = sources,
+                omittedSources = omitted,
+                maskedSecrets = maskedTotal,
+                usedChars = fitted.sumOf(Item::chars),
+                bytes = bytes,
+            ),
+        )
+    }
+
+    private class Envelope(
+        val system: String,
+        val user: String,
+        val activeCommand: String?,
+        val bypass: String?,
+    )
+
+    /**
+     * Par system/user pelo core. O atalho do core (comando sozinho sem arquivos) não pode pular os
+     * anexos incluídos: nesse caso o envelope é montado com as mesmas funções do core, sem atalho.
+     */
+    private fun envelopeFor(
+        text: String,
+        style: Style,
+        structure: Structure?,
+        fitted: List<Item>,
+        activeRules: List<String>,
+    ): Envelope {
+        val input = buildEnhanceInput(
+            EnhanceParams(
+                prompt = text,
+                style = style,
+                structure = structure,
+                context = ContextBlock(items = fitted),
+                rules = activeRules,
+            ),
+        )
+        if (input.bypass == null || fitted.isEmpty()) {
+            return Envelope(input.system, input.user, input.activeCommand, input.bypass)
+        }
+        val system = buildSystemPrompt(
+            SystemPromptInput(style = style, structure = structure, requestForLang = text, rules = activeRules),
+        )
+        val user = buildUserMessageWithRefinement(fitted, text, emptyList(), emptyList(), null, null, false)
+        return Envelope(system, user, null, null)
+    }
+
+    private companion object {
+        const val FILE_KIND = "file"
+        const val SNIPPET_KIND = "snippet"
+        const val TRIMMED_NOTE = "trimmed"
+    }
+}
+
+/** Estilo do core para cada modo de melhoria da UI. */
+internal fun EditorMode.style(): Style = when (this) {
+    EditorMode.Auto -> Style.BALANCED
+    EditorMode.BugFix -> Style.BUGFIX
+    EditorMode.FeatureSpec -> Style.DETAILED
+    EditorMode.Refactor -> Style.REFACTOR
+}
+
+/** Contagem de code points, a mesma unidade que o orçamento do core usa. */
+internal fun codePointLength(text: String): Int = text.codePointCount(0, text.length)

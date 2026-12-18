@@ -5433,3 +5433,200 @@ fn bench_relevance_scoring_and_scanning() {
         "[bench_relevance] line_scan (200KB buffer): p50={scan_p50:.3}ms p95={scan_p95:.3}ms checksum={scan_checksum}"
     );
 }
+
+#[test]
+fn feature_pointer_selects_active_spec_on_main_without_merging() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".specify")).unwrap();
+    fs::create_dir_all(root.join("specs/001-alpha")).unwrap();
+    fs::create_dir_all(root.join("specs/002-beta")).unwrap();
+    fs::write(
+        root.join(".specify/feature.json"),
+        r#"{"feature_directory":"specs/002-beta"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("specs/001-alpha/spec.md"), "ALPHA_SPEC").unwrap();
+    fs::write(root.join("specs/001-alpha/plan.md"), "ALPHA_PLAN").unwrap();
+    fs::write(root.join("specs/002-beta/spec.md"), "BETA_SPEC").unwrap();
+    fs::write(root.join("specs/002-beta/plan.md"), "BETA_PLAN").unwrap();
+    fs::write(root.join("specs/002-beta/tasks.md"), "BETA_TASKS").unwrap();
+
+    let known = vec![
+        "specs/001-alpha/spec.md".to_string(),
+        "specs/001-alpha/plan.md".to_string(),
+        "specs/002-beta/spec.md".to_string(),
+        "specs/002-beta/plan.md".to_string(),
+        "specs/002-beta/tasks.md".to_string(),
+    ];
+    let (items, masked) = ecosystem::find_branch_specs_with_mask(root, "main", &known, 4, true);
+    assert_eq!(masked, 0);
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "spec:specs/002-beta/spec.md",
+            "spec:specs/002-beta/plan.md",
+            "spec:specs/002-beta/tasks.md",
+        ]
+    );
+
+    let engine = ContextEngine::new();
+    let req = request(root, "implementar beta", Level::Deep);
+    let res = engine.gather(&req, &CancellationToken::new()).unwrap();
+    let joined: String = res
+        .items
+        .iter()
+        .map(|i| i.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("BETA_SPEC"));
+    assert!(joined.contains("BETA_PLAN"));
+    assert!(joined.contains("BETA_TASKS"));
+    assert!(!joined.contains("ALPHA_SPEC"));
+    assert!(!joined.contains("ALPHA_PLAN"));
+}
+
+#[test]
+fn feature_pointer_overrides_branch_inference_without_merging() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".specify")).unwrap();
+    fs::create_dir_all(root.join("specs/001-alpha")).unwrap();
+    fs::create_dir_all(root.join("specs/002-beta")).unwrap();
+    fs::write(
+        root.join(".specify/feature.json"),
+        r#"{"feature_directory":"specs/002-beta"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("specs/001-alpha/spec.md"), "ALPHA_SPEC").unwrap();
+    fs::write(root.join("specs/002-beta/spec.md"), "BETA_SPEC").unwrap();
+
+    let known = vec![
+        "specs/001-alpha/spec.md".to_string(),
+        "specs/002-beta/spec.md".to_string(),
+    ];
+    let (items, _) =
+        ecosystem::find_branch_specs_with_mask(root, "feat/001-alpha", &known, 4, true);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "spec:specs/002-beta/spec.md");
+    assert!(items[0].content.contains("BETA_SPEC"));
+}
+
+#[test]
+fn feature_pointer_absent_preserves_branch_and_openspec_behavior() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("openspec/changes/003-gamma")).unwrap();
+    fs::write(
+        root.join("openspec/changes/003-gamma/spec.md"),
+        "OPENSPEC_GAMMA",
+    )
+    .unwrap();
+
+    let known = vec!["openspec/changes/003-gamma/spec.md".to_string()];
+    let (items, _) =
+        ecosystem::find_branch_specs_with_mask(root, "feat/003-gamma", &known, 4, true);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "spec:openspec/changes/003-gamma/spec.md");
+    assert!(items[0].content.contains("OPENSPEC_GAMMA"));
+}
+
+#[test]
+fn feature_pointer_rejects_invalid_json_traversal_and_absolute_paths_without_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".specify")).unwrap();
+    fs::create_dir_all(root.join("specs/001-alpha")).unwrap();
+    fs::write(root.join("specs/001-alpha/spec.md"), "ALPHA_SPEC").unwrap();
+    let known = vec!["specs/001-alpha/spec.md".to_string()];
+
+    let invalid_payloads = [
+        "{bad json",
+        r#"{"feature_directory":"../outside"}"#,
+        r#"{"feature_directory":"specs/../outside"}"#,
+        r#"{"feature_directory":"/etc/passwd"}"#,
+        r#"{"feature_directory":"C:\\Windows\\System32"}"#,
+        r#"{"feature_directory":"openspec/changes/001-alpha"}"#,
+        r#"{"other":"value"}"#,
+    ];
+
+    for payload in invalid_payloads {
+        fs::write(root.join(".specify/feature.json"), payload).unwrap();
+        let (items, _) =
+            ecosystem::find_branch_specs_with_mask(root, "feat/001-alpha", &known, 4, true);
+        assert!(
+            items.is_empty(),
+            "expected no silent fallback for invalid pointer: {payload}"
+        );
+    }
+}
+
+#[test]
+fn feature_pointer_rejects_symlink_escape_when_supported() {
+    let outer = tempfile::tempdir().unwrap();
+    fs::write(outer.path().join("spec.md"), "OUTSIDE_SECRET").unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".specify")).unwrap();
+    fs::create_dir_all(root.join("specs")).unwrap();
+    fs::write(
+        root.join(".specify/feature.json"),
+        r#"{"feature_directory":"specs/escaped"}"#,
+    )
+    .unwrap();
+
+    let link_path = root.join("specs/escaped");
+    #[cfg(unix)]
+    let link_res = std::os::unix::fs::symlink(outer.path(), &link_path);
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_dir(outer.path(), &link_path);
+
+    if let Err(e) = link_res {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            return;
+        }
+        panic!("unexpected symlink error: {e}");
+    }
+
+    let known = vec!["specs/escaped/spec.md".to_string()];
+    let (items, _) = ecosystem::find_branch_specs_with_mask(root, "main", &known, 4, true);
+    assert!(items.is_empty());
+}
+
+#[test]
+fn feature_pointer_masks_secrets_and_enforces_file_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".specify")).unwrap();
+    fs::create_dir_all(root.join("specs/004-sec")).unwrap();
+    fs::write(
+        root.join(".specify/feature.json"),
+        r#"{"feature_directory":"specs/004-sec"}"#,
+    )
+    .unwrap();
+
+    let secret = "sk-proj-1234567890abcdef1234567890abcdef";
+    fs::write(
+        root.join("specs/004-sec/spec.md"),
+        format!("api_key={secret}"),
+    )
+    .unwrap();
+    fs::write(root.join("specs/004-sec/plan.md"), "PLAN").unwrap();
+    fs::write(root.join("specs/004-sec/design.md"), "DESIGN").unwrap();
+    fs::write(root.join("specs/004-sec/tasks.md"), "TASKS").unwrap();
+    fs::write(root.join("specs/004-sec/data-model.md"), "DATA_MODEL").unwrap();
+
+    let known = vec![
+        "specs/004-sec/spec.md".to_string(),
+        "specs/004-sec/plan.md".to_string(),
+        "specs/004-sec/design.md".to_string(),
+        "specs/004-sec/tasks.md".to_string(),
+        "specs/004-sec/data-model.md".to_string(),
+    ];
+    let (items, masked) = ecosystem::find_branch_specs_with_mask(root, "main", &known, 4, true);
+    assert_eq!(items.len(), 4);
+    assert!(masked >= 1);
+    assert!(!items[0].content.contains(secret));
+}

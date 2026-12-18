@@ -1,0 +1,121 @@
+package io.github.playertwo1.promptlens.agent
+
+import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.editor.ImproveFailedException
+import io.github.playertwo1.promptlens.editor.ImprovedText
+import io.github.playertwo1.promptlens.editor.NoProviderException
+import io.github.playertwo1.promptlens.editor.PreparedPayload
+import io.github.playertwo1.promptlens.editor.PromptImprover
+import io.github.playertwo1.promptlens.editor.ResultSource
+import java.util.UUID
+import kotlinx.coroutines.flow.transformWhile
+
+/** Escolha de conta e modelo para Melhorar. Persiste só IDs; a conversa tem a sua própria escolha. */
+data class FunctionChoice(
+    val account: AccountRef?,
+    val modelId: String?,
+    val effort: String? = null,
+)
+
+/**
+ * Melhorador que usa uma conta conectada pelo adaptador. Recebe o [PreparedPayload] já mascarado e
+ * montado pelo core; não passa pela sessão de conversa. A conta sai da mesma regra de Conversa
+ * ([resolveAccount]): escolha pausada, desconectada ou pedindo reautenticação é recusada, sem troca silenciosa.
+ */
+class AgentImprover(
+    private val adapters: List<AgentAdapter>,
+    private val choice: () -> FunctionChoice,
+    private val paused: () -> Set<AccountRef> = { emptySet() },
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val awaitRestored: suspend () -> Unit = {},
+) : PromptImprover {
+    /**
+     * Origem que um envio feito agora usaria: mesma regra de [improve] (resolveAccount). "Simulado" é rotulado
+     * na tela; provedor real usa o nome dele. Sem nenhuma conta, não há origem (nome vazio).
+     */
+    override val source: ResultSource
+        get() = when (val resolved = resolveAccount(choice(), accounts(), paused())) {
+            is AccountResolution.Ready -> originOf(resolved.account.ref)
+            is AccountResolution.Unavailable -> originOf(resolved.ref)
+            AccountResolution.None -> ResultSource.Provider(name = "")
+        }
+
+    private fun accounts(): List<AgentAccount> = adapters.flatMap { it.accounts.value }
+
+    private fun originOf(ref: AccountRef): ResultSource =
+        if (ref.providerId == ProviderRegistry.SIMULATED_PROVIDER_ID) {
+            ResultSource.Synthetic
+        } else {
+            ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
+        }
+
+    override suspend fun improve(payload: PreparedPayload): ImprovedText {
+        awaitRestored()
+        val selected = choice()
+        val ref = when (val resolved = resolveAccount(selected, accounts(), paused())) {
+            is AccountResolution.Ready -> resolved.account.ref
+            is AccountResolution.Unavailable -> throw ImproveFailedException(
+                if (resolved.reason == ChosenUnavailableReason.ReauthRequired) {
+                    FailureReason.ReauthRequired
+                } else {
+                    FailureReason.ChosenUnavailable
+                },
+            )
+            AccountResolution.None -> throw NoProviderException()
+        }
+        // Origem fixada aqui, na conta que este envio usa. Trocar a escolha depois não altera o resultado.
+        val origin = originOf(ref)
+        val adapter = adapters.firstOrNull { it.providerId == ref.providerId } ?: throw NoProviderException()
+        val models = when (val result = loadModels(adapter, ref)) {
+            is ModelsResult.Failed -> throw ImproveFailedException(result.failure.toFailureReason())
+            is ModelsResult.Loaded -> result.models
+        }
+        // Modelo salvo que sumiu do provedor: pede nova escolha, sem substituto silencioso.
+        val model = if (selected.account == ref && selected.modelId != null) {
+            models.firstOrNull { it.id == selected.modelId }?.id ?: throw ImproveFailedException(FailureReason.ModelRemoved)
+        } else {
+            models.firstOrNull()?.id ?: throw NoProviderException()
+        }
+        val request = AgentRequest(
+            requestId = newId(),
+            sessionId = IMPROVE_SESSION_ID,
+            account = ref,
+            model = model,
+            system = payload.system,
+            history = listOf(AgentMessage(AgentRole.User, payload.user)),
+            effort = null,
+        )
+        var completed: String? = null
+        val text = StringBuilder()
+        adapter.send(request)
+            .transformWhile { event ->
+                emit(event)
+                event !is AgentEvent.Completed && event !is AgentEvent.Failed && event !is AgentEvent.ApprovalRequired
+            }
+            .collect { event ->
+                when (event) {
+                    is AgentEvent.Delta -> text.append(event.text)
+                    is AgentEvent.Completed -> completed = event.text.ifEmpty { text.toString() }
+                    is AgentEvent.Failed -> throw ImproveFailedException(event.failure.toFailureReason())
+                    is AgentEvent.ApprovalRequired -> throw ImproveFailedException(FailureReason.Unexpected)
+                    AgentEvent.Started -> Unit
+                }
+            }
+        val answer = completed?.takeIf { it.isNotBlank() } ?: throw ImproveFailedException(FailureReason.Unexpected)
+        return ImprovedText(answer, origin)
+    }
+
+    companion object {
+        const val IMPROVE_SESSION_ID = "melhorar"
+    }
+}
+
+internal fun AgentFailure.toFailureReason(): FailureReason = when (this) {
+    AgentFailure.ReauthRequired -> FailureReason.ReauthRequired
+    is AgentFailure.UsageLimit -> FailureReason.UsageLimit
+    AgentFailure.Offline -> FailureReason.Offline
+    is AgentFailure.Forbidden -> FailureReason.Forbidden
+    AgentFailure.ServiceUnavailable -> FailureReason.ServiceUnavailable
+    AgentFailure.OutcomeUnknown, AgentFailure.Unexpected, AgentFailure.BrowserUnavailable, AgentFailure.LoginTimedOut ->
+        FailureReason.Unexpected
+}

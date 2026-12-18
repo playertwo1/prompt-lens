@@ -1,207 +1,230 @@
 <p align="center">
-  <img src="assets/promptlens-icon.png" alt="" width="84">
+  <img src="assets/promptlens-icon.png" alt="PromptLens" width="92">
 </p>
 
 <h1 align="center">PromptLens</h1>
 
-<p align="center"><strong>Escreva uma ideia, escolha o contexto e leve o prompt de volta ao seu editor.</strong></p>
+<p align="center"><strong>Escreva uma ideia, escolha o contexto, comande agentes e leve o resultado de volta ao seu editor — no Windows e no Android.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><strong>Baixar a versão mais recente para Windows x64</strong></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Windows%20x64-Rust%20%2B%20GPUI-FB923C?style=for-the-badge" alt="Windows x64 Rust GPUI"></a>
+  <a href="docs/roadmap/V2-ANDROID.md"><img src="https://img.shields.io/badge/Android%20V2-Kotlin%20%2B%20Compose-38BDF8?style=for-the-badge" alt="Android V2 Kotlin Compose"></a>
+  <a href="ROADMAP.md"><img src="https://img.shields.io/badge/Spec--Driven-S0%E2%80%93S5%20%C2%B7%20Verificador-10B981?style=for-the-badge" alt="Spec-Driven S0-S5"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Instalar%20no%20Windows-ZIP%20%C2%B7%20Latest-FB923C?style=for-the-badge" alt="Baixar ZIP com instalador da versão mais recente do PromptLens"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Executar%20direto-EXE%20%C2%B7%20Latest-475569?style=for-the-badge" alt="Baixar executável da versão mais recente do PromptLens"></a>
+  <a href="#arquitetura-3d">Arquitetura 3D</a> ·
+  <a href="#o-que-o-promptlens-faz">O que faz</a> ·
+  <a href="#galeria-visual--windows-e-android-v2">Galeria Visual</a> ·
+  <a href="#como-usar-no-windows">Como usar no Windows</a> ·
+  <a href="#como-usar-no-android-v2">Como usar no Android</a> ·
+  <a href="#desenvolvimento-orientado-a-especificações">Spec-Driven</a>
 </p>
+
+---
+
+## Arquitetura 3D
 
 <p align="center">
-  <a href="#instalação">Instalação</a> ·
-  <a href="#primeiro-uso">Primeiro uso</a> ·
-  <a href="#contexto-do-projeto">Contexto</a> ·
-  <a href="#quick-prompts">Quick Prompts</a> ·
-  <a href="#atalhos">Atalhos</a>
+  <img src="docs/design/promptlens-arquitetura-3d.svg" alt="Arquitetura 3D em 4 camadas do PromptLens (Windows GPUI e Android V2)" width="100%">
 </p>
-
-O **PromptLens** é um aplicativo para Windows que ajuda você a escrever instruções para agentes de IA. Imagine que você esteja no terminal e precise explicar um bug. Com <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Espaço</kbd>, abra o PromptLens, descreva o sintoma e selecione a pasta do projeto. O app pode reunir regras, trechos de código e mudanças do Git para ajudar o modelo a reformular seu pedido.
-
-Você revisa o texto e decide quando colar. Para tarefas recorrentes, pode reutilizar uma instrução salva com um atalho, mesmo sem um modelo configurado.
-
-![Janela flutuante no Windows com um pedido de investigação e os atalhos Revisão, Testes e Resumo](docs/design/promptlens-flutuante-windows.png)
-
-## Um exemplo de ponta a ponta
-
-**Rascunho**
-
-> Os filtros somem quando reabro o app. Investigue a causa e proponha um teste de regressão.
-
-**Uma possível reformulação** com o estilo **Bug Fix** e o contexto **Profundo**
-
-> Reproduza o problema aplicando um filtro, fechando o app e abrindo-o de novo. Verifique onde a seleção é salva e em que ordem a tela carrega as preferências. Confira se alguma mudança recente alterou essa sequência. Identifique a causa com referências aos arquivos e proponha um teste que falhe quando o filtro for perdido. Preserve as demais preferências do usuário.
-
-O exemplo é ilustrativo. O resultado depende do modelo, das instruções e dos arquivos selecionados. O PromptLens prepara o pedido. A investigação começa quando você o envia ao agente.
 
 ```mermaid
 flowchart LR
-    A["Rascunho"] --> B["Melhorar com IA"]
-    C["Contexto selecionado"] --> B
-    B --> D["Revisar e editar"]
-    E["Quick Prompt local"] --> D
-    D --> F["Copiar"]
-    D --> G["Colar na janela anterior"]
-    classDef accent fill:#fb923c,color:#161213,stroke:#c65d13
-    class D accent
+    subgraph UI["Camada de Interface"]
+        W["Windows GPUI<br/>Flutuante · Workbench · Mini"]
+        A["Android V2<br/>Balão · Painel · Teclado · Captura"]
+    end
+
+    subgraph CORE["Núcleo & Orquestração"]
+        CTX["Motor de Contexto<br/>5 níveis + .specify/feature.json"]
+        AUT["Autonomia (A4a)<br/>Supervisionado · Moderado · Avançado"]
+        ROT["Roteamento & Cotas (A4b/A4c)<br/>Reservas · Fallback · Simulador"]
+        SWM["Enxame (A8h–A8k)<br/>Paralelismo · Isolamento · Auditoria"]
+    end
+
+    subgraph CONN["Conectores & Segurança"]
+        CODEX["Codex OAuth (ChatGPT)<br/>+ CLIs / APIs / Local"]
+        PROJ["Projetos SAF (A8a)<br/>Diff · Conflito · Backup"]
+        GH["GitHub Mobile (A8b/A8d–A8g)<br/>PRs · Issues · Checks · Releases"]
+        SEC["Keystore · Redação de Segredos<br/>Sandbox Local (A8c) · MCP (A4i–A4k)"]
+    end
+
+    W --> CTX
+    A --> CTX
+    A --> AUT
+    CTX --> ROT
+    AUT --> SWM
+    ROT --> CODEX
+    SWM --> PROJ
+    SWM --> GH
+    CODEX --> SEC
+    PROJ --> SEC
+    GH --> SEC
+
+    classDef accent fill:#fb923c,color:#161213,stroke:#c65d13,stroke-width:2px
+    classDef core fill:#0284c7,color:#f0f9ff,stroke:#0369a1
+    classDef sec fill:#059669,color:#ecfdf5,stroke:#047857
+    class W,A accent
+    class CTX,AUT,ROT,SWM core
+    class SEC sec
 ```
 
-## Instalação
+---
 
-1. Baixe o **ZIP com instalador** na [última versão](https://github.com/playertwo1/prompt-lens/releases/latest) e extraia todos os arquivos na mesma pasta.
-2. Se estiver atualizando, salve o rascunho aberto e escolha **Sair** no ícone da bandeja.
-3. Abra o PowerShell na pasta extraída e execute o comando abaixo.
+## O que o PromptLens faz
+
+O **PromptLens** transforma ideias curtas em prompts estruturados com contexto real do seu projeto e permite **comandar agentes de IA diretamente por uma janela ou balão flutuante**, sem trocar de aplicativo e sem depender de um PC quando você está no celular.
+
+| Capacidade | Windows Standalone (V1) | Android V2 |
+|---|---|---|
+| **Acesso rápido sobre qualquer app** | Atalho global (`Ctrl+Shift+Espaço`), Flutuante, Workbench e Mini | Balão flutuante personalizável (`SYSTEM_ALERT_WINDOW`), `ACTION_PROCESS_TEXT`, compartilhamento e teclado opcional |
+| **Motor de contexto (5 níveis)** | Desligado até 45k chars + Git diff + `.specify/feature.json` | Documentos do celular, captura pontual com recorte/tarja, OCR e pastas via SAF |
+| **Segurança e privacidade** | Máscara automática de segredos e Credential Manager | Android Keystore, redação de segredos, prévia obrigatória antes do envio e modo privado |
+| **Provedores de IA** | Claude Code CLI, Codex CLI, Agy CLI, APIs e LM Studio | **Codex OAuth (ChatGPT)** validado em aparelho real *(Claude/Antigravity OAuth bloqueados conforme termos oficiais)* |
+| **Projetos, GitHub e Enxame** | Quick Prompts (8 slots), regras e estruturas | Edição com diff/backup (`A8a`), tarefas locais em sandbox (`A8c`), GitHub completo (`A8b/A8d–A8g`), Skills/MCP (`A4f–A4k`) e Enxame (`A8h–A8k`) |
+
+---
+
+## Galeria Visual — Windows e Android V2
+
+### Windows Standalone (Rust + GPUI)
+
+![Janela flutuante no Windows com pedido de investigação e atalhos rápidos](docs/design/promptlens-flutuante-windows.png)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/design/promptlens-mini.png" alt="Modo Mini no Windows" width="100%"><br/>
+      <sub><strong>Modo Mini:</strong> encaixe nos 4 cantos com auto-ocultar</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/design/promptlens-modelos.png" alt="Workbench e seleção de modelos no Windows" width="100%"><br/>
+      <sub><strong>Workbench:</strong> CLIs detectadas, APIs e modelos locais</sub>
+    </td>
+  </tr>
+</table>
+
+![Limites de contexto em caracteres por nível (0 a 45.000)](docs/design/contexto-por-nivel.png)
+
+### Android V2 (Kotlin + Jetpack Compose) — Temas Escuro e Claro
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A1a-01-escuro.png" alt="Início Android tema escuro" width="100%"><br/>
+      <sub><strong>Início (Escuro)</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A1a-01-claro.png" alt="Início Android tema claro" width="100%"><br/>
+      <sub><strong>Início (Claro)</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A3-lente-escuro.png" alt="Balão flutuante sobre outros apps" width="100%"><br/>
+      <sub><strong>Balão Flutuante</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A3-painel-escuro.png" alt="Painel expandido sobre outros apps" width="100%"><br/>
+      <sub><strong>Painel sobre Apps</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A4a-autonomia-escuro.png" alt="Modos de autonomia por sessão" width="100%"><br/>
+      <sub><strong>Autonomia (A4a)</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A4a-balao-autonomia-escuro.png" alt="Balão com controle de autonomia" width="100%"><br/>
+      <sub><strong>Balão + Autonomia</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A8-previa-escuro.png" alt="Prévia obrigatória com máscara de segredos" width="100%"><br/>
+      <sub><strong>Prévia Mascarada (A8)</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A8-balao-chip-escuro.png" alt="Balão com documento anexado" width="100%"><br/>
+      <sub><strong>Balão + Anexo (Escuro)</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A8-balao-chip-claro.png" alt="Balão com documento anexado tema claro" width="100%"><br/>
+      <sub><strong>Balão + Anexo (Claro)</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A8-conversa-chip-escuro.png" alt="Conversa com documento anexado" width="100%"><br/>
+      <sub><strong>Conversa + Chip</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A5-R8-contas-release.png" alt="Tela de Contas e Modelos" width="100%"><br/>
+      <sub><strong>Contas &amp; Codex OAuth</strong></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/qa/android/capturas/A2-segredo-mascarado.png" alt="Segredo mascarado automaticamente" width="100%"><br/>
+      <sub><strong>Redação de Segredos</strong></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Como usar no Windows
+
+### Instalação
+1. Baixe o **ZIP com instalador** na [última versão](https://github.com/playertwo1/prompt-lens/releases/latest) e extraia na mesma pasta.
+2. No PowerShell, execute:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
 ```
 
-Abra **PromptLens** pelo Menu Iniciar, pelo atalho na Área de Trabalho ou com <kbd>Win</kbd> + <kbd>R</kbd> → `promptlens`. Em **Configurações**, você pode ativar a inicialização com o Windows, gravar outro atalho e escolher entre português e inglês.
+### Fluxo diário
+1. **Configure o provedor:** clique em **Expandir → Modelos** e escolha uma CLI autenticada (Claude Code, Codex CLI, Agy CLI), API ou servidor local (LM Studio).
+2. **Acione em qualquer janela:** pressione <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Espaço</kbd>.
+3. **Escolha o contexto:** use `Ctrl+O` para selecionar a pasta do projeto e `Ctrl+L` para ajustar o nível (`Básico`, `Padrão`, `Profundo`, `Máximo`).
+4. **Revise e entregue:** pressione `Enter` para melhorar o prompt e `Ctrl+Enter` para colar diretamente na janela anterior.
 
-O instalador grava o programa em `%LOCALAPPDATA%\PromptLens`. A desinstalação por **Aplicativos instalados** preserva as preferências e o histórico. Para abrir o app sem instalar, use o arquivo **EXE** da release. Os dois downloads têm hashes em [SHA256SUMS.txt](https://github.com/playertwo1/prompt-lens/releases/latest/download/SHA256SUMS.txt).
-
-### Verificar integridade e procedência
-
-Para conferir o hash SHA-256 no PowerShell:
-
+### Compilar localmente (Rust)
 ```powershell
-Get-FileHash .\PromptLens-vX.Y.Z-windows-x64.zip -Algorithm SHA256
-Get-Content .\SHA256SUMS.txt
-```
-
-Para validar o atestado SLSA de procedência gerado pelo GitHub Actions (requer [GitHub CLI](https://cli.github.com/)):
-
-```powershell
-gh attestation verify .\PromptLens-vX.Y.Z-windows-x64.zip --repo playertwo1/prompt-lens
-gh attestation verify .\PromptLens-vX.Y.Z-windows-x64.exe --repo playertwo1/prompt-lens
-```
-
-## Primeiro uso
-
-1. **Escolha o modelo.** Clique em **Expandir → Modelos**. Use uma sessão autenticada do Claude Code, Codex CLI ou Agy CLI. Você também pode adicionar um provedor por API ou um servidor local compatível, como o LM Studio.
-2. **Abra o app de destino.** Posicione o cursor no editor, navegador ou terminal em que quer usar o texto. Acione o atalho global do PromptLens.
-3. **Escolha o contexto.** Use `Ctrl+O` para adicionar uma pasta ou **Sem projeto** para um pedido geral. Selecione um estilo como **Bug Fix**, **Refactor** ou **Code Review**.
-4. **Revise e cole.** Pressione `Enter` para melhorar o texto. Leia o resultado e use `Ctrl+Enter` para colá-lo na janela anterior. O envio da mensagem fica por sua conta.
-
-Se o terminal exigir `Ctrl+Shift+V`, escolha essa combinação nas configurações de colagem. Você também pode usar **Copiar** e colar manualmente.
-
-<details>
-<summary>Como configurar o primeiro provedor se a lista estiver vazia</summary>
-
-Se você já instalou uma CLI, clique em **Detectar novamente**. Para configurar uma API ou servidor local, clique em **Adicionar provedor** abaixo da lista e escolha o serviço. Ao usar uma CLI, faça login no próprio terminal antes de melhorar seu primeiro prompt.
-
-![Workbench no primeiro uso, com as três CLIs disponíveis para detecção e o botão Adicionar provedor](docs/design/promptlens-modelos.png)
-
-</details>
-
-### Três maneiras de trabalhar
-
-| Janela | Como usar |
-| --- | --- |
-| **Flutuante** | Abra pelo atalho global para melhorar um pedido, anexar material ou usar um dos oito atalhos rápidos. |
-| **Workbench** | Clique em **Expandir** para organizar os Quick Prompts, escolher modelos, definir regras e estruturas ou recuperar um pedido no histórico. |
-| **Mini** | Clique em **Mini** e escolha um dos quatro cantos pelas setas. Com **Auto-ocultar**, a janela ociosa se recolhe e reaparece quando você passa o mouse sobre a aba. |
-
-<p align="center">
-  <img src="docs/design/promptlens-mini.png" width="440" alt="Modo Mini com as quatro setas de encaixe, o rascunho e as ações Melhorar, Colar e Copiar">
-</p>
-
-## Contexto do projeto
-
-Abra o seletor com `Ctrl+L`. Para começar, use **Padrão**. Passe para **Profundo** quando a pergunta depender das mudanças recentes no código.
-
-![Limites de contexto em caracteres. Desligado 0, Básico 1.000, Padrão 12.000, Profundo 28.000 e Máximo 45.000.](docs/design/contexto-por-nivel.png)
-
-| Nível | Quando escolher |
-| --- | --- |
-| **Desligado** | Você quer reformular apenas o pedido, sem coleta automática do projeto. |
-| **Básico** | Basta identificar o projeto, a branch e o agente de destino, quando disponíveis. |
-| **Padrão** | A tarefa precisa das convenções do repositório, do README, da estrutura de pastas ou das tecnologias usadas. |
-| **Profundo** | Você quer investigar um bug ou revisar alterações com trechos relevantes, histórico e diferenças do Git. |
-| **Máximo** | A tarefa abrange várias partes do projeto e pede mais espaço para trechos de código. O motor pode selecionar até dez arquivos relevantes. |
-
-O gráfico mostra o espaço reservado ao conteúdo dos itens de contexto. O volume real depende da pasta, das permissões e da seleção. A interface estima tokens, enquanto o motor usa caracteres para limitar esse bloco. [Limites no código](crates/promptlens-core/src/context/mod.rs) · [Ordem de prioridade](crates/promptlens-core/src/context/format.rs)
-
-## Quick Prompts
-
-Abra **Expandir → Quick Prompts → Novo snippet**. Dê o título **Revisão**, cole o exemplo abaixo e fixe-o no slot **1**.
-
-```text
-Revise as alterações da branch {{branch}} em {{workspace}}.
-Priorize regressões e cite o arquivo afetado em cada achado.
-```
-
-Use `Ctrl+1` para preencher o texto. Em um projeto chamado `loja` na branch `fix/filtros`, a primeira linha vira “Revise as alterações da branch fix/filtros em loja.”
-
-- Por padrão, o texto entra no rascunho. Marque **Enviar direto** para colar na janela anterior.
-- **Append** ou `Shift` + clique acrescenta o trecho ao rascunho atual.
-- Os slots vão de **1 a 8**. Um atalho específico do projeto tem prioridade sobre o global de mesmo número.
-- A variável `{{clipboard}}` insere o conteúdo da área de transferência. Confira o texto antes de compartilhá-lo.
-
-A expansão acontece no computador. Você só precisa de um modelo se quiser pedir à IA que melhore o texto.
-
-## Modelos e privacidade
-
-Em **Modelos**, organize os agentes na ordem em que devem ser usados e escolha modelo e esforço quando disponíveis. Com **fallback automático**, o próximo provedor pode receber o pedido se o primeiro falhar. Você escolhe quais erros autorizam a troca.
-
-- **O que vai para o modelo** inclui o pedido, as instruções e o contexto selecionado. Confira os itens marcados e os provedores de reserva, especialmente em projetos privados. O app mascara padrões de segredos reconhecidos.
-- **O que fica no Windows** inclui configurações e histórico local em `%APPDATA%\PromptLens`. O histórico usa SQLite e pode ser desativado. As chaves de API salvas ficam no Gerenciador de Credenciais do Windows.
-- **Sincronização opcional** permite compartilhar configurações por arquivo JSON. As chaves de API ficam fora da exportação.
-
-## Atalhos
-
-| Teclas | Ação |
-| --- | --- |
-| `Ctrl+Shift+Espaço` | Abrir o PromptLens com o atalho global padrão |
-| `Ctrl+O` / `Ctrl+P` | Adicionar pasta / escolher projeto |
-| `Ctrl+L` / `Ctrl+/` | Escolher nível de contexto / abrir skills |
-| `Enter` / `Ctrl+Enter` | Melhorar / colar de volta |
-| `Ctrl+1` a `Ctrl+8` | Usar um Quick Prompt fixado |
-| `Ctrl+T` | Escolher um agente para abrir em terminal externo |
-| `Ctrl+Shift+S` | Buscar estilos com as setas e confirmar com Enter |
-| `Ctrl+Shift+E` | Alternar entre Flutuante e Workbench ou sair do Mini |
-| `Esc` | Fechar a sobreposição ativa ou recolher a janela para a bandeja |
-
-## Novidades da v0.1.3
-
-A v0.1.3 traz navegação completa por teclado, contraste WCAG AA nos temas claro e escuro, janelas que se adaptam ao tamanho da tela e um Modo Mini que recolhe por evento, sem consumir CPU. Segredos são mascarados antes de qualquer envio, inclusive em anexos de texto, e o histórico ficou mais rápido e resistente a falhas. O cancelamento agora encerra também as CLIs em execução.
-
-## Novidades da v0.1.2
-
-Na v0.1.2, o Workbench mostra o peso dos itens de contexto e permite comparar revisões. Use `Ctrl+Shift+S` para buscar estilos. Quick Prompts aceitam campos como `{{input:modulo}}` e escolhas como `{{select:Alta,Média,Baixa}}`. [Veja o guia de uso e avaliação local](docs/REFERENCIAS-E-MELHORIAS.md#como-usar-as-novidades).
-
-## Desenvolvimento
-
-O PromptLens usa Rust e GPUI. Para compilar no Windows, instale Git, Rust com Cargo, as ferramentas de compilação MSVC e o Windows SDK.
-
-```powershell
-git clone https://github.com/playertwo1/prompt-lens.git
-cd prompt-lens
-pre-commit install
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo run --locked -p promptlens-core --example avaliar
 cargo build --release --locked
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
 ```
 
-Antes de enviar alterações, consulte [AGENTS.md](AGENTS.md) para ver os comandos de formatação, Clippy, testes e hooks de `pre-commit` (incluindo os comandos para crates portáveis fora do Windows).
+---
 
-Para atualizar a partir de um clone, rode `git pull --ff-only` e repita a compilação e a instalação.
+## Como usar no Android V2
 
-| Componente | Responsabilidade |
-| --- | --- |
-| [promptlens-core](crates/promptlens-core) | Contexto, prompts, provedores, fallback e armazenamento |
-| [promptlens-platform](crates/promptlens-platform) | Bandeja, atalhos, colagem e credenciais do Windows |
-| [promptlens-app](crates/promptlens-app) | Interface GPUI, modelos e modos de janela |
+### Instalação e primeiro uso
+1. Gere ou instale o APK de `android/`:
+   ```powershell
+   cd android
+   .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --console=plain
+   ```
+2. **Conecte sua conta Codex (ChatGPT):** abra **Ajustes → Contas e modelos → Conectar (Codex)**, conclua o login OAuth no navegador e selecione o modelo desejado para **Agente** e **Melhorar**.
+3. **Ative o balão flutuante:** conceda a permissão de sobreposição (`Exibir sobre outros apps`) e toque em **Ativar balão**.
+4. **Use sobre qualquer app:** toque na lente flutuante para alternar entre **Melhorar prompt** e **Agente**, anexar documentos com prévia mascarada, escolher a autonomia (`Supervisionado`, `Moderado`, `Avançado`), abrir pastas via SAF (`Projetos`) ou acompanhar tarefas e enxames.
 
-[Arquitetura](docs/ARCHITECTURE.md) · [Design](DESIGN.md) · [Roadmap](ROADMAP.md) · [Melhorias e referências](docs/REFERENCIAS-E-MELHORIAS.md) · [Decisões do projeto](docs/questionario/2026-12-10-prompt-lens.md)
+---
 
-O PromptLens nasceu de um fork do [Orca Enhance Prompt](https://github.com/cattfan/orca-enhance-prompt) e incorporou ideias de [Orca Quick Prompts](https://github.com/yohangwak/orca-quick-prompts). O [manifesto Cargo](Cargo.toml) declara licença MIT.
+## Desenvolvimento orientado a especificações
+
+O repositório inclui a trilha transversal **S0–S5** sem dependências externas:
+- **Verificador local de roadmap e matriz de rastreabilidade:**
+  ```powershell
+  python scripts/verificar_roadmap.py
+  python scripts/verificar_roadmap.py --matriz docs/qa/spec-kit/S3.md
+  python -m unittest discover -s scripts/tests -p test_verificar_roadmap.py
+  ```
+- **Seleção explícita de funcionalidade no núcleo Rust (`S5`):** o coletor de contexto reconhece `.specify/feature.json` (`feature_directory: "specs/<slug>"`) mesmo na branch `main`, rejeitando travessia de caminho, caminhos absolutos, escapes por link e JSON inválido.
+
+---
+
+## Documentação e Roadmap
+
+- [ROADMAP.md](ROADMAP.md) — índice principal (V1 Standalone, Spec-Driven S0–S5 e V2 Android)
+- [docs/roadmap/V2-ANDROID.md](docs/roadmap/V2-ANDROID.md) — todas as 39 fatias do Android V2
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — arquitetura do projeto
+- [AGENTS.md](AGENTS.md) — regras de build, lint e verificação local

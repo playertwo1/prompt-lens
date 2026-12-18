@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autonomy_title">Session autonomy</string>
+    <string name="autonomy_chip_desc">Session autonomy: %1$s. Tap to change.</string>
+    <string name="autonomy_mode_supervised">Supervised</string>
+    <string name="autonomy_mode_moderate">Moderate</string>
+    <string name="autonomy_mode_advanced">Advanced</string>
+    <string name="autonomy_mode_supervised_desc">Confirm changes and commands</string>
+    <string name="autonomy_mode_moderate_desc">Edit and test in the authorized project</string>
+    <string name="autonomy_mode_advanced_desc">Publish changes when requested</string>
+    <string name="autonomy_state_selected">Selected</string>
+    <string name="autonomy_state_not_selected">Not selected</string>
+    <string name="autonomy_state_current">Current mode</string>
+    <string name="autonomy_always_confirm">Deletions and wider access always require confirmation.</string>
+    <string name="autonomy_no_tools">No tools are available yet in this version.</string>
+    <string name="autonomy_change_header">What changes compared with %1$s</string>
+    <string name="autonomy_change_sup_to_mod">It will edit files and run tests in the authorized project without asking.</string>
+    <string name="autonomy_change_sup_to_adv">Edits and tests become automatic. So do commit, branch, push and PR, only when you ask for them.</string>
+    <string name="autonomy_change_mod_to_sup">It goes back to confirming every edit and every test.</string>
+    <string name="autonomy_change_mod_to_adv">Commit, branch, push and PR become automatic, only when you ask for them.</string>
+    <string name="autonomy_change_adv_to_mod">Commit, branch, push and PR ask for confirmation again.</string>
+    <string name="autonomy_change_adv_to_sup">Edits, tests, commit, branch, push and PR ask for confirmation again.</string>
+    <string name="autonomy_reduce_note">Lowering autonomy pauses the next effect that now needs confirmation.</string>
+    <string name="autonomy_increase_note">Raising autonomy does not approve requests that are already waiting for you.</string>
+    <string name="autonomy_preferences">Preferences</string>
+    <string name="autonomy_default_row">Use as default in %1$s</string>
+    <string name="autonomy_default_row_support">Only for new sessions</string>
+    <string name="autonomy_default_row_no_project">Use as the project default</string>
+    <string name="autonomy_default_needs_project">A default needs a project. This conversation has none.</string>
+    <string name="autonomy_default_saved">Default for %1$s saved: %2$s. It applies only to new sessions.</string>
+    <string name="autonomy_use_session">Use in this session</string>
+    <string name="approval_title">Approval required</string>
+    <string name="approval_action">Action: %1$s</string>
+    <string name="approval_target">Target: %1$s</string>
+    <string name="approval_detail_label">Diff or command</string>
+    <string name="approval_consequence">Consequence: %1$s</string>
+    <string name="approval_once">An approval is good once, for this action only.</string>
+    <string name="approval_approve">Approve</string>
+    <string name="approval_reject">Reject</string>
+    <string name="operation_title">Operation sent</string>
+    <string name="operation_untitled">Operation</string>
+    <string name="operation_state_running">Running</string>
+    <string name="operation_state_cancelling">Cancelling. Waiting for the send to confirm.</string>
+    <string name="operation_state_uncertain">Uncertain</string>
+    <string name="operation_uncertain_note">The result is unknown. Nothing will be repeated on its own.</string>
+    <string name="operation_cancel">Cancel operation</string>
+</resources>

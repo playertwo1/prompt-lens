@@ -1,0 +1,163 @@
+{
+  "cursor": [
+    {
+      "entrada": "antes {{cursor}} depois",
+      "limpo": "antes  depois",
+      "offset_bytes": 6
+    },
+    {
+      "entrada": "a {{ CURSOR }} b",
+      "limpo": "a  b",
+      "offset_bytes": 2
+    },
+    {
+      "entrada": "x{{cursor}}y{{cursor}}z",
+      "limpo": "xy{{cursor}}z",
+      "offset_bytes": 1
+    },
+    {
+      "entrada": "ção {{cursor}}!",
+      "limpo": "ção !",
+      "offset_bytes": 6
+    },
+    {
+      "entrada": "sem marcador {{branch}}",
+      "limpo": "sem marcador {{branch}}",
+      "offset_bytes": null
+    },
+    {
+      "entrada": "abc {{cursor",
+      "limpo": "abc {{cursor",
+      "offset_bytes": null
+    },
+    {
+      "entrada": "{{branch}}{{cursor}}",
+      "limpo": "{{branch}}",
+      "offset_bytes": 10
+    }
+  ],
+  "expand_all": [
+    "a feat/x",
+    "b 2026-12-13"
+  ],
+  "expand_structure": {
+    "entrada": {
+      "id": "spec",
+      "label": "Spec {{workspace}}",
+      "sections": [
+        "{{branch}} objetivo",
+        "{{nao_existe}}"
+      ]
+    },
+    "saida": {
+      "id": "spec",
+      "label": "Spec prompt-lens",
+      "sections": [
+        "feat/x objetivo",
+        "{{nao_existe}}"
+      ]
+    }
+  },
+  "expansao": [
+    {
+      "entrada": "Olá {{branch}}",
+      "id": "marcador-simples",
+      "restantes_no_exemplo": [],
+      "saida": "Olá feat/x"
+    },
+    {
+      "entrada": "{{ Branch }} e {{BRANCH}} em {{  workspace  }}",
+      "id": "caixa-e-espacos",
+      "restantes_no_exemplo": [],
+      "saida": "feat/x e feat/x em prompt-lens"
+    },
+    {
+      "entrada": "{{date}}T{{ time }} ({{datetime}})",
+      "id": "data-hora",
+      "restantes_no_exemplo": [],
+      "saida": "2026-12-13T14:35 (2026-12-13 14:35)"
+    },
+    {
+      "entrada": "linha\n{{selection}}\nfim",
+      "id": "selecao-multilinha",
+      "restantes_no_exemplo": [],
+      "saida": "linha\nlet x = 1;\nlet y = 2;\nfim"
+    },
+    {
+      "entrada": "{{nao_existe}} e {{ }}",
+      "id": "desconhecida-preservada",
+      "restantes_no_exemplo": [
+        "{{nao_existe}}",
+        "{{ }}"
+      ],
+      "saida": "{{nao_existe}} e {{ }}"
+    },
+    {
+      "entrada": "{{branch",
+      "id": "sem-fechamento",
+      "restantes_no_exemplo": [],
+      "saida": "{{branch"
+    },
+    {
+      "entrada": "{{{{branch}}",
+      "id": "chaves-aninhadas",
+      "restantes_no_exemplo": [
+        "{{{{branch}}"
+      ],
+      "saida": "{{{{branch}}"
+    },
+    {
+      "entrada": "a}} b {{date}}",
+      "id": "fechamento-solto",
+      "restantes_no_exemplo": [],
+      "saida": "a}} b 2026-12-13"
+    },
+    {
+      "entrada": "{{clipboard}}",
+      "id": "valor-nao-reexpandido",
+      "restantes_no_exemplo": [
+        "{{branch}}"
+      ],
+      "saida": "{{branch}}"
+    },
+    {
+      "entrada": "antes {{cursor}} depois",
+      "id": "cursor-nao-expande",
+      "restantes_no_exemplo": [
+        "{{cursor}}"
+      ],
+      "saida": "antes {{cursor}} depois"
+    },
+    {
+      "entrada": "{{branch}} {{clipboard}} {{selection}}",
+      "id": "sem-valores-preserva",
+      "restantes_no_exemplo": [
+        "{{branch}}",
+        "{{clipboard}}",
+        "{{selection}}"
+      ],
+      "saida": "{{branch}} {{clipboard}} {{selection}}"
+    },
+    {
+      "entrada": "",
+      "id": "vazio",
+      "restantes_no_exemplo": [],
+      "saida": ""
+    }
+  ],
+  "observacao": "o núcleo não tem validador de variáveis obrigatórias; restantes_no_exemplo é derivado no exemplo e não é função do núcleo",
+  "read_branch_fast": [
+    {
+      "branch": "feat/x",
+      "caso": "git_ok"
+    },
+    {
+      "branch": null,
+      "caso": "git_destacado"
+    },
+    {
+      "branch": null,
+      "caso": "sem_git"
+    }
+  ]
+}

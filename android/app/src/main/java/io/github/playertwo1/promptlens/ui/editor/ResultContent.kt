@@ -1,0 +1,290 @@
+package io.github.playertwo1.promptlens.ui.editor
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.ImproveState
+import io.github.playertwo1.promptlens.editor.ResultSource
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.agent.AgentUseCases
+import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
+import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.theme.LensTheme
+
+/** Seção de resultado: título numerado quando o texto tem "Título" seguido de corpo. */
+internal data class ResultSection(val heading: String?, val body: String)
+
+internal fun parseResultSections(text: String): List<ResultSection> =
+    text.split(Regex("\n\\s*\n"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { block ->
+            val lines = block.lines()
+            if (lines.size >= 2 && lines.first().trim().length <= MAX_HEADING_LENGTH) {
+                ResultSection(lines.first().trim(), lines.drop(1).joinToString("\n").trim())
+            } else {
+                ResultSection(null, block)
+            }
+        }
+
+private const val MAX_HEADING_LENGTH = 60
+
+/**
+ * Resultado da melhoria (tela 02). Mostra só quando a operação está [ImproveState.Done].
+ * O original é o rascunho atual, que qualquer mudança invalida junto com o resultado.
+ */
+@Composable
+fun ResultContent(
+    session: EditorSession,
+    onAccepted: () -> Unit,
+    modifier: Modifier = Modifier,
+    onShared: () -> Unit = {},
+    /**
+     * Modo do balão: sem "Enviar ao agente" e sem "Compartilhar"; as ações são Usar, Copiar e Voltar ao original.
+     * Copiar só copia (o resultado continua aberto); Usar aplica ao rascunho; Voltar descarta o resultado.
+     */
+    compact: Boolean = false,
+    /** Destino de "Enviar ao agente". Nulo esconde a ação (o texto segue só no editor). */
+    agents: AgentUseCases? = null,
+    /** Chamado com o id da conversa criada e enviada. */
+    onSentToAgent: (String) -> Unit = {},
+) {
+    val state by session.state.collectAsStateWithLifecycle()
+    val done = state.operation as? ImproveState.Done ?: return
+    val context = LocalContext.current
+    var tab by rememberSaveable { mutableIntStateOf(TAB_RESULT) }
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    val useCases = agents
+    if (confirming && useCases != null) {
+        // Confirmação do envio (destino, projeto e conteúdo mascarado) no mesmo painel, sem diálogo.
+        SendToAgentConfirm(
+            useCases = useCases,
+            text = state.resultEdit ?: done.result.text,
+            onCancel = { confirming = false },
+            onSent = {
+                confirming = false
+                onSentToAgent(it)
+            },
+        )
+        return
+    }
+    val result = done.result
+    val current = state.resultEdit ?: result.text
+    val clipLabel = stringResource(R.string.clip_result_label)
+    val shareTitle = stringResource(R.string.share_chooser_title)
+    val shareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Cancelar o seletor só volta ao rascunho; nada foi alterado.
+        onShared()
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val dot = if (result.source is ResultSource.Synthetic) LensTheme.colors.activity else LensTheme.colors.success
+            Box(Modifier.size(8.dp).background(dot, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            LensCaption(sourceLabel(result.source))
+        }
+        Text(
+            text = stringResource(R.string.result_title),
+            style = LensTheme.type.title,
+            color = LensTheme.colors.text,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        LensSegmented(
+            options = listOf(
+                stringResource(R.string.result_tab_result),
+                stringResource(R.string.result_tab_original),
+                stringResource(R.string.result_tab_edit),
+            ),
+            selectedIndex = tab,
+            onSelect = { tab = it },
+        )
+        when (tab) {
+            TAB_RESULT -> ResultSections(text = current)
+            TAB_ORIGINAL -> OriginalText(text = state.draft.text)
+            else -> EditResult(value = current, onChange = session::editResult)
+        }
+        if (compact) {
+            LensPrimaryButton(
+                text = stringResource(R.string.action_use_result),
+                onClick = {
+                    session.acceptResult()
+                    onAccepted()
+                },
+                icon = R.drawable.ic_check,
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.action_send_to_agent),
+                onClick = { confirming = true },
+                enabled = agents != null,
+                icon = R.drawable.ic_send,
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.action_copy),
+                onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(clipFor(clipLabel, current, sensitive = result.sensitive))
+                },
+                icon = R.drawable.ic_copy,
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.action_back_to_original),
+                onClick = {
+                    session.dismissResult()
+                    onAccepted()
+                },
+                icon = R.drawable.ic_back,
+            )
+            return@Column
+        }
+        LensPrimaryButton(
+            text = stringResource(R.string.action_send_to_agent),
+            onClick = { confirming = true },
+            enabled = agents != null,
+            icon = R.drawable.ic_send,
+        )
+        if (agents == null) LensCaption(stringResource(R.string.send_to_agent_unavailable))
+        LensSecondaryButton(
+            text = stringResource(R.string.action_copy_and_back),
+            onClick = {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(clipFor(clipLabel, current, sensitive = result.sensitive))
+                session.acceptResult()
+                onAccepted()
+            },
+            icon = R.drawable.ic_copy,
+        )
+        LensSecondaryButton(
+            text = stringResource(R.string.action_share),
+            onClick = {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, current)
+                }
+                shareLauncher.launch(Intent.createChooser(send, shareTitle))
+            },
+            icon = R.drawable.ic_send,
+        )
+    }
+}
+
+/**
+ * Clipe da cópia por gesto. Quando houve segredo mascarado, marca o conteúdo como sensível para o
+ * sistema não exibi-lo em prévias de área de transferência (Android 13+).
+ */
+internal fun clipFor(label: String, text: String, sensitive: Boolean): ClipData {
+    val clip = ClipData.newPlainText(label, text)
+    if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    return clip
+}
+
+@Composable
+private fun ResultSections(text: String) {
+    val colors = LensTheme.colors
+    val sections = parseResultSections(text)
+    var numbered = 0
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        sections.forEachIndexed { index, section ->
+            if (index > 0) LensRowDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                if (section.heading != null) {
+                    numbered += 1
+                    Text(
+                        text = stringResource(R.string.result_section_index, numbered),
+                        style = LensTheme.type.code,
+                        color = colors.accent,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    if (section.heading != null) {
+                        Text(
+                            text = section.heading,
+                            style = LensTheme.type.action,
+                            color = colors.text,
+                        )
+                        Spacer(Modifier.size(4.dp))
+                    }
+                    Text(
+                        text = section.body,
+                        style = LensTheme.type.body,
+                        color = if (section.heading != null) colors.textSecondary else colors.text,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OriginalText(text: String) {
+    Text(
+        text = text,
+        style = LensTheme.type.body,
+        color = LensTheme.colors.textSecondary,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun EditResult(value: String, onChange: (String) -> Unit) {
+    val colors = LensTheme.colors
+    val fieldState: TextFieldState = rememberSessionFieldState(value = value, onChange = onChange)
+    BasicTextField(
+        state = fieldState,
+        textStyle = LensTheme.type.editor.copy(color = colors.text),
+        cursorBrush = SolidColor(colors.accent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface, LensTheme.shapes.editor)
+            .padding(16.dp),
+    )
+}
+
+private const val TAB_RESULT = 0
+private const val TAB_ORIGINAL = 1
+private const val TAB_EDIT = 2

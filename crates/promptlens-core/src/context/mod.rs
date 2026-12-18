@@ -703,17 +703,15 @@ impl ContextEngine {
             // ---- Deep: branch specs, git, arquivos relevantes e regras por escopo.
             if level.at_least(Level::GIT_CHANGES) {
                 let excludes = &st.excludes;
-                if let Some(b) = &branch {
-                    let (specs, m) = ecosystem::find_branch_specs_with_mask(
-                        root,
-                        b,
-                        &st.known,
-                        4,
-                        opts.mask_secrets,
-                    );
-                    masked += m;
-                    items.extend(specs);
-                }
+                let (specs, m) = ecosystem::find_branch_specs_with_mask(
+                    root,
+                    branch.as_deref().unwrap_or(""),
+                    &st.known,
+                    4,
+                    opts.mask_secrets,
+                );
+                masked += m;
+                items.extend(specs);
                 let mut changed: HashSet<String> = HashSet::new();
                 let mut git_sync_base: Option<(git::GitStateFingerprint, HashSet<String>)> = None;
                 if is_git && opts.allow_git {

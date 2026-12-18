@@ -1,0 +1,498 @@
+{
+  "deep_com_config_mascarado": {
+    "arquivos_relevantes": 6,
+    "itens": [
+      {
+        "chars": 10,
+        "content": "fixture-ws",
+        "id": "workspace",
+        "kind": "workspace",
+        "label": "Workspace",
+        "note": null,
+        "secrets_masked": 0
+      },
+      {
+        "chars": 56,
+        "content": "# Regras do projeto\n\n- Use Rust 2024.\n- Nao use emojis.\n",
+        "id": "rules:AGENTS.md",
+        "kind": "rules",
+        "label": "AGENTS.md",
+        "note": null,
+        "secrets_masked": 0
+      },
+      {
+        "chars": 93,
+        "content": "Rust (cargo build / cargo test)\n[package]\nname = \"exemplo\"\nversion = \"0.1.0\"\nedition = \"2024\"",
+        "id": "stack",
+        "kind": "stack",
+        "label": "Stack & commands",
+        "note": null,
+        "secrets_masked": 0
+      },
+      {
+        "chars": 26,
+        "content": "Descricao usada em testes.",
+        "id": "readme",
+        "kind": "file",
+        "label": "README.md",
+        "note": "README digest",
+        "secrets_masked": 0
+      },
+      {
+        "chars": 45,
+        "content": "1: servico: exemplo\n2: password: \"[redacted]\"",
+        "id": "file:config/app.yaml",
+        "kind": "file",
+        "label": "config/app.yaml",
+        "note": "keyword match",
+        "secrets_masked": 1
+      },
+      {
+        "chars": 62,
+        "content": "config/ (1)\nsrc/ (2)\ntests/ (1)\nAGENTS.md\nCargo.toml\nREADME.md",
+        "id": "tree",
+        "kind": "tree",
+        "label": "Repository tree",
+        "note": null,
+        "secrets_masked": 0
+      }
+    ],
+    "nivel": "deep",
+    "nivel_efetivo": "deep",
+    "notas": [],
+    "orcamento_chars": 28000,
+    "rank": 3,
+    "segredos_mascarados": 1,
+    "total_chars": 292
+  },
+  "fit_budget": [
+    {
+      "caso": "ordem-por-prioridade",
+      "orcamento": 1000,
+      "saida": [
+        {
+          "chars": 200,
+          "content": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+          "id": "rules:AGENTS.md",
+          "kind": "rules",
+          "note": null
+        },
+        {
+          "chars": 50,
+          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "id": "stack",
+          "kind": "stack",
+          "note": null
+        },
+        {
+          "chars": 100,
+          "content": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "id": "tree",
+          "kind": "tree",
+          "note": null
+        }
+      ]
+    },
+    {
+      "caso": "corta-com-trimmed",
+      "orcamento": 1000,
+      "saida": [
+        {
+          "chars": 500,
+          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "id": "stack",
+          "kind": "stack",
+          "note": null
+        },
+        {
+          "chars": 500,
+          "content": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n…(trimmed to fit)",
+          "id": "file:a.rs",
+          "kind": "file",
+          "note": "trimmed"
+        }
+      ]
+    },
+    {
+      "caso": "pula-item-sem-espaco-e-segue",
+      "orcamento": 1000,
+      "saida": [
+        {
+          "chars": 800,
+          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "id": "stack",
+          "kind": "stack",
+          "note": null
+        },
+        {
+          "chars": 150,
+          "content": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "id": "tree",
+          "kind": "tree",
+          "note": null
+        }
+      ]
+    },
+    {
+      "caso": "fronteira-exata",
+      "orcamento": 100,
+      "saida": [
+        {
+          "chars": 100,
+          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "id": "stack",
+          "kind": "stack",
+          "note": null
+        }
+      ]
+    },
+    {
+      "caso": "orcamento-zero",
+      "orcamento": 0,
+      "saida": []
+    }
+  ],
+  "niveis": [
+    {
+      "arquivos_relevantes": 0,
+      "itens": [],
+      "nivel": "off",
+      "nivel_efetivo": "off",
+      "notas": [],
+      "orcamento_chars": 0,
+      "rank": 0,
+      "segredos_mascarados": 0,
+      "total_chars": 0
+    },
+    {
+      "arquivos_relevantes": 0,
+      "itens": [
+        {
+          "chars": 10,
+          "content": "fixture-ws",
+          "id": "workspace",
+          "kind": "workspace",
+          "label": "Workspace",
+          "note": null,
+          "secrets_masked": 0
+        }
+      ],
+      "nivel": "basic",
+      "nivel_efetivo": "basic",
+      "notas": [],
+      "orcamento_chars": 1000,
+      "rank": 1,
+      "segredos_mascarados": 0,
+      "total_chars": 10
+    },
+    {
+      "arquivos_relevantes": 0,
+      "itens": [
+        {
+          "chars": 10,
+          "content": "fixture-ws",
+          "id": "workspace",
+          "kind": "workspace",
+          "label": "Workspace",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 56,
+          "content": "# Regras do projeto\n\n- Use Rust 2024.\n- Nao use emojis.\n",
+          "id": "rules:AGENTS.md",
+          "kind": "rules",
+          "label": "AGENTS.md",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 93,
+          "content": "Rust (cargo build / cargo test)\n[package]\nname = \"exemplo\"\nversion = \"0.1.0\"\nedition = \"2024\"",
+          "id": "stack",
+          "kind": "stack",
+          "label": "Stack & commands",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 26,
+          "content": "Descricao usada em testes.",
+          "id": "readme",
+          "kind": "file",
+          "label": "README.md",
+          "note": "README digest",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 62,
+          "content": "config/ (1)\nsrc/ (2)\ntests/ (1)\nAGENTS.md\nCargo.toml\nREADME.md",
+          "id": "tree",
+          "kind": "tree",
+          "label": "Repository tree",
+          "note": null,
+          "secrets_masked": 0
+        }
+      ],
+      "nivel": "standard",
+      "nivel_efetivo": "standard",
+      "notas": [],
+      "orcamento_chars": 12000,
+      "rank": 2,
+      "segredos_mascarados": 0,
+      "total_chars": 247
+    },
+    {
+      "arquivos_relevantes": 6,
+      "itens": [
+        {
+          "chars": 10,
+          "content": "fixture-ws",
+          "id": "workspace",
+          "kind": "workspace",
+          "label": "Workspace",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 56,
+          "content": "# Regras do projeto\n\n- Use Rust 2024.\n- Nao use emojis.\n",
+          "id": "rules:AGENTS.md",
+          "kind": "rules",
+          "label": "AGENTS.md",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 93,
+          "content": "Rust (cargo build / cargo test)\n[package]\nname = \"exemplo\"\nversion = \"0.1.0\"\nedition = \"2024\"",
+          "id": "stack",
+          "kind": "stack",
+          "label": "Stack & commands",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 26,
+          "content": "Descricao usada em testes.",
+          "id": "readme",
+          "kind": "file",
+          "label": "README.md",
+          "note": "README digest",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 73,
+          "content": "1: pub fn entrar(usuario: &str) -> bool {\n2:     !usuario.is_empty()\n3: }",
+          "id": "file:src/login.rs",
+          "kind": "file",
+          "label": "src/login.rs",
+          "note": "keyword match",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 67,
+          "content": "1: #[test]\n2: fn entra() {\n3:     assert!(super::entrar(\"a\"));\n4: }",
+          "id": "file:tests/login.rs",
+          "kind": "file",
+          "label": "tests/login.rs",
+          "note": "keyword match",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 43,
+          "content": "1: fn main() {\n2:     println!(\"ola\");\n3: }",
+          "id": "file:src/main.rs",
+          "kind": "file",
+          "label": "src/main.rs",
+          "note": "keyword match",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 62,
+          "content": "config/ (1)\nsrc/ (2)\ntests/ (1)\nAGENTS.md\nCargo.toml\nREADME.md",
+          "id": "tree",
+          "kind": "tree",
+          "label": "Repository tree",
+          "note": null,
+          "secrets_masked": 0
+        }
+      ],
+      "nivel": "deep",
+      "nivel_efetivo": "deep",
+      "notas": [],
+      "orcamento_chars": 28000,
+      "rank": 3,
+      "segredos_mascarados": 0,
+      "total_chars": 430
+    },
+    {
+      "arquivos_relevantes": 10,
+      "itens": [
+        {
+          "chars": 10,
+          "content": "fixture-ws",
+          "id": "workspace",
+          "kind": "workspace",
+          "label": "Workspace",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 56,
+          "content": "# Regras do projeto\n\n- Use Rust 2024.\n- Nao use emojis.\n",
+          "id": "rules:AGENTS.md",
+          "kind": "rules",
+          "label": "AGENTS.md",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 93,
+          "content": "Rust (cargo build / cargo test)\n[package]\nname = \"exemplo\"\nversion = \"0.1.0\"\nedition = \"2024\"",
+          "id": "stack",
+          "kind": "stack",
+          "label": "Stack & commands",
+          "note": null,
+          "secrets_masked": 0
+        },
+        {
+          "chars": 26,
+          "content": "Descricao usada em testes.",
+          "id": "readme",
+          "kind": "file",
+          "label": "README.md",
+          "note": "README digest",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 73,
+          "content": "1: pub fn entrar(usuario: &str) -> bool {\n2:     !usuario.is_empty()\n3: }",
+          "id": "file:src/login.rs",
+          "kind": "file",
+          "label": "src/login.rs",
+          "note": "keyword match",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 67,
+          "content": "1: #[test]\n2: fn entra() {\n3:     assert!(super::entrar(\"a\"));\n4: }",
+          "id": "file:tests/login.rs",
+          "kind": "file",
+          "label": "tests/login.rs",
+          "note": "keyword match",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 43,
+          "content": "1: fn main() {\n2:     println!(\"ola\");\n3: }",
+          "id": "file:src/main.rs",
+          "kind": "file",
+          "label": "src/main.rs",
+          "note": "keyword match",
+          "secrets_masked": 0
+        },
+        {
+          "chars": 62,
+          "content": "config/ (1)\nsrc/ (2)\ntests/ (1)\nAGENTS.md\nCargo.toml\nREADME.md",
+          "id": "tree",
+          "kind": "tree",
+          "label": "Repository tree",
+          "note": null,
+          "secrets_masked": 0
+        }
+      ],
+      "nivel": "max",
+      "nivel_efetivo": "max",
+      "notas": [],
+      "orcamento_chars": 45000,
+      "rank": 4,
+      "segredos_mascarados": 0,
+      "total_chars": 430
+    }
+  ],
+  "observacao": "trecho_chars e diff_chars são espelhos de snippet_chars/diff_chars (privados); conferidos contra o código em context/mod.rs",
+  "orcamento_por_nivel": [
+    {
+      "arquivos_relevantes": 0,
+      "chars": 0,
+      "diff_chars": 5000,
+      "nivel": "off",
+      "trecho_chars": 1400
+    },
+    {
+      "arquivos_relevantes": 0,
+      "chars": 1000,
+      "diff_chars": 5000,
+      "nivel": "basic",
+      "trecho_chars": 1400
+    },
+    {
+      "arquivos_relevantes": 0,
+      "chars": 12000,
+      "diff_chars": 5000,
+      "nivel": "standard",
+      "trecho_chars": 1400
+    },
+    {
+      "arquivos_relevantes": 6,
+      "chars": 28000,
+      "diff_chars": 5000,
+      "nivel": "deep",
+      "trecho_chars": 1400
+    },
+    {
+      "arquivos_relevantes": 10,
+      "chars": 45000,
+      "diff_chars": 9000,
+      "nivel": "max",
+      "trecho_chars": 1800
+    }
+  ],
+  "sem_arquivos_do_projeto": {
+    "arquivos_relevantes": 0,
+    "itens": [
+      {
+        "chars": 10,
+        "content": "fixture-ws",
+        "id": "workspace",
+        "kind": "workspace",
+        "label": "Workspace",
+        "note": null,
+        "secrets_masked": 0
+      }
+    ],
+    "nivel": "standard",
+    "nivel_efetivo": "basic",
+    "notas": [
+      "note.project_files_off"
+    ],
+    "orcamento_chars": 12000,
+    "rank": 2,
+    "segredos_mascarados": 0,
+    "total_chars": 10
+  },
+  "sem_projeto": {
+    "arquivos_relevantes": 0,
+    "itens": [
+      {
+        "chars": 30,
+        "content": "fixture-ws (no project folder)",
+        "id": "workspace",
+        "kind": "workspace",
+        "label": "Workspace",
+        "note": null,
+        "secrets_masked": 0
+      }
+    ],
+    "nivel": "standard",
+    "nivel_efetivo": "standard",
+    "notas": [
+      "note.no_project"
+    ],
+    "orcamento_chars": 12000,
+    "rank": 2,
+    "segredos_mascarados": 0,
+    "total_chars": 30
+  }
+}

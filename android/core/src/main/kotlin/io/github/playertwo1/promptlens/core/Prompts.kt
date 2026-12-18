@@ -1,0 +1,192 @@
+package io.github.playertwo1.promptlens.core
+
+import java.util.regex.Pattern
+
+/** Estilo de prompt (`Style` do Rust), com o id estável e a regra de forma (`STYLE_RULES`). */
+enum class Style(val id: String, val label: String, val rule: String) {
+    BALANCED(
+        "balanced", "Balanced",
+        "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small.",
+    ),
+    CONCISE(
+        "concise", "Concise",
+        "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions.",
+    ),
+    DETAILED(
+        "detailed", "Detailed spec",
+        "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad.",
+    ),
+    BUGFIX(
+        "bugfix", "Bug fix",
+        "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests).",
+    ),
+    FEATURE(
+        "feature", "New feature",
+        "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when.",
+    ),
+    REFACTOR(
+        "refactor", "Refactor",
+        "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing).",
+    ),
+    REVIEW(
+        "review", "Code review",
+        "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
+    ),
+    PLAN(
+        "plan", "Plan first",
+        "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements.",
+    ),
+    CUSTOM(
+        "custom", "Custom only",
+        "Follow the custom instructions below for the shape and content of the prompt.",
+    );
+
+    companion object {
+        fun parse(id: String): Style? = entries.firstOrNull { it.id == id }
+    }
+}
+
+private fun asciiLower(cp: Int): Int = if (cp in 'A'.code..'Z'.code) cp + 32 else cp
+
+/** Dicas de agente alvo (primeira regra que casa; regex case-insensitive). */
+private val AGENT_HINTS: List<Pair<Pattern, String>> = listOf(
+    Pair(
+        Rx.compile("claude", true),
+        "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+    ),
+    Pair(
+        Rx.compile("codex", true),
+        "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose.",
+    ),
+    Pair(
+        Rx.compile("gemini", true),
+        "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end.",
+    ),
+    Pair(
+        Rx.compile("aider", true),
+        "Target is Aider: name the files to add to the chat first, then the change; keep it concise.",
+    ),
+    Pair(
+        Rx.compile("opencode|amp|cursor|droid|pi${Rx.B}|qwen|kimi|goose|cline", true),
+        "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command.",
+    ),
+)
+
+/** Dica específica do agente alvo (primeira regra que casa), ou null. */
+internal fun agentHint(agent: String): String? =
+    AGENT_HINTS.firstOrNull { it.first.matcher(agent).find() }?.second
+
+private val SDD_PATTERNS: List<Pattern> = listOf(
+    "^(?:speckit\\.)?specify\\z",
+    "^openspec\\.(?:proposal|new)\\z",
+    "^(?:speckit\\.)?clarify\\z",
+    "^(?:speckit\\.)?plan\\z",
+    "^(?:speckit\\.)?(?:tasks|implement|converge)\\z",
+    "^openspec\\.apply\\z",
+    "^(?:speckit\\.)?constitution\\z",
+).map { Rx.compile(it) }
+
+private const val SPEC_HINT =
+    "This prompt is for a specification phase (what and why): focus on user goals, user scenarios, functional behaviour, edge cases and measurable success criteria. Leave out internal implementation details—source file paths, symbol names, file edits, code structure and frameworks—even if they appear in the project context, unless the user explicitly named or constrained them."
+private const val CLARIFY_HINT =
+    "This prompt is for a clarification phase: focus on surfacing ambiguities, missing decisions and edge cases in the active specification before planning or coding."
+private const val PLAN_HINT =
+    "This prompt is for a technical planning phase: ground the design in the project constitution, active specification, stack and architecture; cover affected areas, data or interface contracts, risks and verification."
+private const val TASKS_HINT =
+    "This prompt drives task breakdown or implementation from an existing specification and plan: anchor it to the active spec, plan or tasks files in the project context, keep scope tied to the requested work, and state the exact verification command."
+private const val CONSTITUTION_HINT =
+    "This prompt defines or updates project-wide engineering principles: write concrete, verifiable constraints tailored to the project stack and conventions rather than vague slogans."
+
+/** `sddPhaseHint(command, structureId)`. */
+fun sddPhaseHint(command: String?, structureId: String?): String? {
+    val sb = StringBuilder()
+    val raw = (command ?: "").trimStart('/', '$', '@')
+    raw.codePoints().forEach { cp ->
+        sb.appendCodePoint(
+            when (cp) {
+                '-'.code, '_'.code, ':'.code -> '.'.code
+                else -> asciiLower(cp)
+            },
+        )
+    }
+    val cmd = sb.toString()
+    fun m(i: Int): Boolean = SDD_PATTERNS[i].matcher(cmd).find()
+    return when {
+        structureId == "spec" || m(0) || m(1) -> SPEC_HINT
+        m(2) -> CLARIFY_HINT
+        structureId == "plan" || m(3) -> PLAN_HINT
+        m(4) || m(5) -> TASKS_HINT
+        m(6) -> CONSTITUTION_HINT
+        else -> null
+    }
+}
+
+/** `structureShape(sections)`: forma com títulos fixos, na ordem dada. */
+fun structureShape(sections: List<String>): String {
+    val list = sections.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
+    return "Shape: write the prompt under exactly these headings, in this order:\n" +
+        list +
+        "\nUse the headings as given, translated into the output language when they are in another language. Add no other headings: put open questions or assumptions under the closest heading. Leave a heading out only when nothing in the request or the context belongs under it; never invent content to fill one."
+}
+
+private const val SKILLS_CATALOG_GUIDANCE =
+    "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow."
+
+private fun commandGuidance(command: String): String =
+    "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
+
+private fun languageRule(language: String, requestForLang: String): String {
+    val resolved = if (language == "auto") detectLanguage(requestForLang) else language
+    val name = resolved?.let { languageName(it) }
+    if (name != null) {
+        val headings = if (name == "English") {
+            ""
+        } else {
+            " The section names in the shape only say what each part holds: write the headings in $name too."
+        }
+        return "Write the final prompt in $name.$headings Keep code, identifiers, paths and error messages verbatim."
+    }
+    return if (plainlyNotEnglish(requestForLang)) {
+        "Write the final prompt in the language the text inside <request> is written in, even when the project context is in another language. The section names in the shape are given in English only to say what each part holds: translate each of them into the language of the request, so that a prompt in another language than English has no English heading left. Keep code, identifiers, paths and error messages verbatim."
+    } else {
+        "Write the final prompt in the language the text inside <request> is written in, even when the project context is in another language. The section names in the shape only say what each part holds: write the headings in that language too. Keep code, identifiers, paths and error messages verbatim."
+    }
+}
+
+/** Entrada de [buildSystemPrompt]. */
+data class SystemPromptInput(
+    val style: Style = Style.BALANCED,
+    val structure: Structure? = null,
+    val agent: String? = null,
+    val activeCommand: String? = null,
+    val hasSkillsCatalog: Boolean = false,
+    /** `auto` ou um código de [languageName]. */
+    val language: String = "auto",
+    /** Pedido já sem o comando inicial (base da detecção de idioma). */
+    val requestForLang: String = "",
+    val custom: String = "",
+    val rules: List<String> = emptyList(),
+)
+
+/** `buildSystemPrompt`: junta as partes não vazias com uma linha em branco, na ordem do fork. */
+fun buildSystemPrompt(input: SystemPromptInput): String {
+    val parts = mutableListOf(BASE_PROMPT)
+    val shaped = input.structure?.takeIf { s -> s.sections.any { it.rustTrim().isNotEmpty() } }
+    parts += if (shaped != null) structureShape(shaped.sections) else input.style.rule
+    input.agent?.let { agentHint(it) }?.let { parts += it }
+    if (input.activeCommand != null) {
+        parts += commandGuidance(input.activeCommand)
+    } else if (input.hasSkillsCatalog) {
+        parts += SKILLS_CATALOG_GUIDANCE
+    }
+    sddPhaseHint(input.activeCommand, input.structure?.id)?.let { parts += it }
+    parts += languageRule(input.language, input.requestForLang)
+    if (input.custom.rustTrim().isNotEmpty()) {
+        parts += "Custom instructions from the user (follow them):\n" + input.custom.rustTrim()
+    }
+    if (input.rules.isNotEmpty()) {
+        parts += "Rules from the user (always follow them; they win over the shape above):\n" +
+            input.rules.joinToString("\n") { "- $it" }
+    }
+    return parts.joinToString("\n\n")
+}

@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d0b0c"/>
+      <stop offset="50%" stop-color="#171214"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="topOrange" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+    <linearGradient id="leftOrange" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#c2410c"/>
+      <stop offset="100%" stop-color="#9a3412"/>
+    </linearGradient>
+    <linearGradient id="rightOrange" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ea580c"/>
+      <stop offset="100%" stop-color="#7c2d12"/>
+    </linearGradient>
+    <linearGradient id="topBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="leftBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#0c4a6e"/>
+    </linearGradient>
+    <linearGradient id="rightBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#075985"/>
+      <stop offset="100%" stop-color="#082f49"/>
+    </linearGradient>
+    <linearGradient id="topPurple" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="leftPurple" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6d28d9"/>
+      <stop offset="100%" stop-color="#4c1d95"/>
+    </linearGradient>
+    <linearGradient id="rightPurple" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5b21b6"/>
+      <stop offset="100%" stop-color="#2e1065"/>
+    </linearGradient>
+    <linearGradient id="topEmerald" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="leftEmerald" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="100%" stop-color="#064e3b"/>
+    </linearGradient>
+    <linearGradient id="rightEmerald" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#065f46"/>
+      <stop offset="100%" stop-color="#022c22"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <rect width="960" height="520" rx="20" fill="url(#bg)"/>
+  <text x="480" y="42" text-anchor="middle" fill="#f8fafc" font-family="Segoe UI, Inter, sans-serif" font-size="22" font-weight="700" letter-spacing="1">ARQUITETURA 3D — PROMPTLENS (WINDOWS + ANDROID V2)</text>
+  <text x="480" y="64" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, Inter, sans-serif" font-size="13">Quatro camadas isométricas com isolamento, autonomia e zero dependência de PC no celular</text>
+
+  <!-- Layer 4 (Bottom): Security & Storage -->
+  <g transform="translate(0, 275)">
+    <polygon points="480,100 780,160 480,220 180,160" fill="url(#topEmerald)" opacity="0.92"/>
+    <polygon points="180,160 480,220 480,242 180,182" fill="url(#leftEmerald)"/>
+    <polygon points="780,160 480,220 480,242 780,182" fill="url(#rightEmerald)"/>
+    <text x="480" y="156" text-anchor="middle" fill="#ecfdf5" font-family="Segoe UI, sans-serif" font-size="15" font-weight="700">CAMADA 4 · SEGURANÇA &amp; ARMAZENAMENTO LOCAL</text>
+    <text x="480" y="176" text-anchor="middle" fill="#d1fae5" font-family="Segoe UI, sans-serif" font-size="12">Android Keystore / Credential Manager · Máscara de Segredos · Sandbox &amp; Backups · Memória Privada</text>
+  </g>
+
+  <!-- Layer 3: Providers & Integrations -->
+  <g transform="translate(0, 190)">
+    <polygon points="480,95 780,155 480,215 180,155" fill="url(#topPurple)" opacity="0.93"/>
+    <polygon points="180,155 480,215 480,237 180,177" fill="url(#leftPurple)"/>
+    <polygon points="780,155 480,215 480,237 780,177" fill="url(#rightPurple)"/>
+    <text x="480" y="151" text-anchor="middle" fill="#f5f3ff" font-family="Segoe UI, sans-serif" font-size="15" font-weight="700">CAMADA 3 · PROVEDORES, PROJETOS &amp; CONECTORES</text>
+    <text x="480" y="171" text-anchor="middle" fill="#ede9fe" font-family="Segoe UI, sans-serif" font-size="12">Codex OAuth (ChatGPT) · CLIs &amp; APIs · Projetos SAF · GitHub Mobile · Central MCP · Executor Local</text>
+  </g>
+
+  <!-- Layer 2: Core Engine & Swarm -->
+  <g transform="translate(0, 105)">
+    <polygon points="480,90 780,150 480,210 180,150" fill="url(#topBlue)" opacity="0.94"/>
+    <polygon points="180,150 480,210 480,232 180,172" fill="url(#leftBlue)"/>
+    <polygon points="780,150 480,210 480,232 780,172" fill="url(#rightBlue)"/>
+    <text x="480" y="146" text-anchor="middle" fill="#f0f9ff" font-family="Segoe UI, sans-serif" font-size="15" font-weight="700">CAMADA 2 · NÚCLEO, ROTEAMENTO &amp; ENXAME</text>
+    <text x="480" y="166" text-anchor="middle" fill="#e0f2fe" font-family="Segoe UI, sans-serif" font-size="12">Motor de Contexto (5 níveis + .specify) · Autonomia (A4a) · Roteamento &amp; Cotas · Skills · Enxame</text>
+  </g>
+
+  <!-- Layer 1 (Top): Interfaces -->
+  <g transform="translate(0, 20)">
+    <polygon points="480,85 780,145 480,205 180,145" fill="url(#topOrange)" filter="url(#glow)"/>
+    <polygon points="180,145 480,205 480,227 180,167" fill="url(#leftOrange)"/>
+    <polygon points="780,145 480,205 480,227 780,167" fill="url(#rightOrange)"/>
+    <text x="480" y="141" text-anchor="middle" fill="#1c1917" font-family="Segoe UI, sans-serif" font-size="16" font-weight="800">CAMADA 1 · INTERFACES FLUTUANTES</text>
+    <text x="480" y="161" text-anchor="middle" fill="#292524" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Windows GPUI (Flutuante · Workbench · Mini)  |  Android V2 (Balão · Painel · Teclado · Captura)</text>
+  </g>
+</svg>

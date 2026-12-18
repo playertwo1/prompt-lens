@@ -1,0 +1,208 @@
+package io.github.playertwo1.promptlens.core
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
+import java.util.regex.Pattern
+
+/**
+ * Níveis de contexto (`context::Level` do Rust). Ordem de riqueza: Off < Basic < Standard < Deep < Max.
+ * [uiLevel] é o número da UI (1..5), na mesma ordem.
+ */
+enum class ContextLevel(
+    val uiLevel: Int,
+    /** Orçamento de caracteres do bloco inteiro. */
+    val budget: Int,
+    /** Arquivos relevantes por palavra-chave. */
+    val relevantFiles: Int,
+    val snippetChars: Int,
+    val diffChars: Int,
+) {
+    Off(1, 0, 0, 1400, 5000),
+    Basic(2, 1_000, 0, 1400, 5000),
+    Standard(3, 12_000, 0, 1400, 5000),
+    Deep(4, 28_000, 6, 1400, 5000),
+    Max(5, 45_000, 10, 1800, 9000);
+
+    /** Posição de riqueza (`Level::rank` no Rust: 0 = Off). */
+    val rank: Int get() = ordinal
+
+    /** Nome estável (`Level::as_str`). */
+    val wireName: String get() = name.lowercase(Locale.ROOT)
+
+    fun atLeast(min: ContextLevel): Boolean = this >= min
+
+    companion object {
+        /** Gatilhos de gating (`context/mod.rs`): arquivos do projeto a partir de Standard. */
+        val PROJECT_FILES: ContextLevel = Standard
+
+        /** Git e relevância por palavra-chave a partir de Deep. */
+        val GIT_CHANGES: ContextLevel = Deep
+    }
+}
+
+/** Capacidade do ecossistema (skill, comando ou agente) que pode virar gatilho `/x`, `$x` ou `@x`. */
+data class Capability(
+    val kind: String,
+    val name: String,
+    val trigger: String,
+    val description: String,
+    val path: String,
+    val priority: Int,
+    val personal: Boolean,
+)
+
+/** Item de contexto. `chars` = caracteres do conteúdo (code points). */
+data class Item(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val note: String?,
+    val content: String,
+    val chars: Int,
+    /** Quantos segredos foram mascarados dentro deste item. */
+    val secretsMasked: Int = 0,
+    /** Metadados nomeados dos segredos mascarados (sem valores brutos). */
+    val maskedSecrets: List<RedactionEntry> = emptyList(),
+) {
+    fun withNote(note: String): Item = copy(note = note)
+}
+
+/** Constrói um item medindo o conteúdo em caracteres (`Item::new` do Rust). */
+fun itemOf(id: String, kind: String, label: String, content: String): Item =
+    Item(id, kind, label, null, content, content.charCount())
+
+/** Bloco de contexto montado para um pedido: itens e capacidades (sem coleta de arquivos). */
+data class ContextBlock(
+    val items: List<Item> = emptyList(),
+    val capabilities: List<Capability> = emptyList(),
+)
+
+/** Anexo de imagem usado na mensagem do usuário. */
+data class AttachedImage(val path: String, val name: String, val bytes: Long)
+
+/** Prioridade por `kind`; quanto menor, mais cedo entra no orçamento. */
+fun priority(kind: String): Int = when (kind) {
+    "workspace", "agent" -> 0
+    "skill", "rules" -> 1
+    "spec", "stack" -> 2
+    "skills", "file" -> 3
+    "git" -> 4
+    "tree" -> 5
+    else -> 6
+}
+
+private const val TRIMMED = "…(trimmed to fit)"
+
+/** Ordena (estável) por prioridade e aplica o orçamento de caracteres. */
+fun fitBudget(items: List<Item>, budget: Int): List<Item> {
+    val sorted = items.sortedBy { priority(it.kind) }
+    val out = mutableListOf<Item>()
+    var used = 0
+    for (item in sorted) {
+        if (used >= budget) break
+        val chars = item.content.charCount()
+        if (used + chars <= budget) {
+            used += chars
+            out += item.copy(chars = chars)
+        } else if (budget - used > 400) {
+            val room = budget - used - TRIMMED.charCount() - 1
+            val head = item.content.takeChars(room)
+            val content = "$head\n$TRIMMED"
+            out += item.copy(chars = content.charCount(), content = content, note = "trimmed")
+            used = budget
+        }
+    }
+    return out
+}
+
+/** Escapa um valor de atributo XML. */
+fun escapeAttr(s: String): String =
+    s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+// Tags estruturais (case-insensitive) que o conteúdo não pode forjar (anti prompt injection).
+private val STRUCT_TAG: Pattern = Rx.compile(
+    "<(/?(?:item|project_context|request|previous_prompt|refinement_instruction)${Rx.B})",
+    true,
+)
+
+/** Neutraliza tags estruturais dentro do conteúdo, preservando código comum como `<T>`. */
+fun asMaterial(content: String): String = STRUCT_TAG.matcher(content).let { m ->
+    val sb = StringBuilder(content.length + 16)
+    var last = 0
+    while (m.find()) {
+        sb.append(content, last, m.start()).append("&lt;").append(m.group(1))
+        last = m.end()
+    }
+    sb.append(content, last, content.length).toString()
+}
+
+/** `<project_context>…</project_context>`; vazio se não há itens. */
+fun formatProjectContext(items: List<Item>): String {
+    if (items.isEmpty()) return ""
+    val blocks = items.map { i ->
+        val note = i.note?.takeIf { it.isNotEmpty() }?.let { " note=\"${escapeAttr(it)}\"" } ?: ""
+        "<item kind=\"${escapeAttr(i.kind)}\" label=\"${escapeAttr(i.label)}\"$note>\n" +
+            "${asMaterial(i.content)}\n</item>"
+    }
+    return "<project_context>\n${blocks.joinToString("\n\n")}\n</project_context>"
+}
+
+/** `{:.1} MB` do Rust, com arredondamento half-even sobre o valor binário exato. */
+private fun megabytes(bytes: Long): String {
+    val mb = BigDecimal(bytes.toDouble() / (1024.0 * 1024.0)).setScale(1, RoundingMode.HALF_EVEN)
+    return "$mb MB"
+}
+
+/** Mensagem final do usuário, sem refinamento. */
+fun buildUserMessage(
+    context: List<Item>,
+    prompt: String,
+    images: List<AttachedImage> = emptyList(),
+    otherFiles: List<String> = emptyList(),
+): String = buildUserMessageWithRefinement(context, prompt, images, otherFiles, null, null, false)
+
+/**
+ * Mensagem final do usuário: contexto (se houver), `<request>`, instrução e blocos opcionais de
+ * imagens e arquivos, separados por linha em branco. Suporta refinamento iterativo
+ * (`<previous_prompt>` + `<refinement_instruction>`) e continuação de rascunho truncado.
+ */
+fun buildUserMessageWithRefinement(
+    context: List<Item>,
+    prompt: String,
+    images: List<AttachedImage>,
+    otherFiles: List<String>,
+    priorResult: String?,
+    refinement: String?,
+    continuation: Boolean,
+): String {
+    val sections = mutableListOf<String>()
+    val ctx = formatProjectContext(context)
+    if (ctx.isNotEmpty()) sections += ctx
+    sections += "<request>\n${prompt.rustTrim()}\n</request>"
+    val prior = priorResult?.rustTrim()?.takeIf { it.isNotEmpty() }
+    val refine = refinement?.rustTrim()?.takeIf { it.isNotEmpty() }
+    if (continuation) {
+        if (prior != null) {
+            sections += "<previous_prompt>\n${asMaterial(prior)}\n</previous_prompt>"
+            sections += "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
+        } else {
+            sections += "Rewrite the request above into the final prompt."
+        }
+    } else if (prior != null && refine != null) {
+        sections += "<previous_prompt>\n${asMaterial(prior)}\n</previous_prompt>"
+        sections += "<refinement_instruction>\n${asMaterial(refine)}\n</refinement_instruction>"
+        sections += "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
+    } else {
+        sections += "Rewrite the request above into the final prompt."
+    }
+    if (images.isNotEmpty()) {
+        val lines = images.mapIndexed { i, im -> "${i + 1}. ${im.path} (${im.name}, ${megabytes(im.bytes)})" }
+        sections += "<attached_images>\n${lines.joinToString("\n")}\n</attached_images>"
+    }
+    if (otherFiles.isNotEmpty()) {
+        val lines = otherFiles.mapIndexed { i, p -> "${i + 1}. $p" }
+        sections += "<attached_files>\n${lines.joinToString("\n")}\n</attached_files>"
+    }
+    return sections.joinToString("\n\n")
+}

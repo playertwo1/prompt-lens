@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Balão flutuante. Textos genéricos: nunca incluem conteúdo do rascunho. -->
+    <string name="overlay_channel_name">Balão do PromptLens</string>
+    <string name="overlay_channel_desc">Mantém o balão ativo sobre outros apps.</string>
+    <string name="overlay_notif_idle">Balão ativo. Toque em Abrir para usar o editor.</string>
+    <string name="overlay_notif_running">Melhoria em andamento</string>
+    <string name="overlay_notif_done">Melhoria concluída. Abra para revisar.</string>
+    <string name="overlay_notif_failed">Erro na melhoria. Abra para tentar de novo.</string>
+    <string name="overlay_action_open">Abrir</string>
+    <string name="overlay_action_off">Desligar</string>
+    <string name="overlay_off_running_notice">Balão desligado. A melhoria continua em andamento.</string>
+    <string name="overlay_lens_cd">Abrir PromptLens</string>
+    <string name="overlay_state_running">Melhoria em andamento</string>
+    <string name="overlay_state_done">Melhoria concluída</string>
+    <string name="overlay_state_failed">Erro na melhoria</string>
+    <string name="overlay_move_left">Mover para a esquerda</string>
+    <string name="overlay_move_right">Mover para a direita</string>
+    <string name="overlay_move_up">Mover para cima</string>
+    <string name="overlay_move_down">Mover para baixo</string>
+    <string name="overlay_collapse_cd">Recolher painel</string>
+    <string name="overlay_expand_cd">Abrir no PromptLens em tela cheia</string>
+    <string name="overlay_tab_improve">Melhorar</string>
+    <string name="overlay_tab_agent">Agente</string>
+    <string name="overlay_expand_label">Expandir</string>
+
+    <!-- Tela Balão em Configurações. -->
+    <string name="settings_bubble">Balão flutuante</string>
+    <string name="settings_bubble_on">Ativo</string>
+    <string name="settings_bubble_off">Desligado</string>
+    <string name="settings_bubble_denied">Sem permissão de sobreposição</string>
+    <string name="bubble_title">Balão flutuante</string>
+    <string name="bubble_explain">Mostra a lente do PromptLens sobre outros apps, para abrir o editor sem trocar de tela. Você escolhe quando ligar e pode desligar quando quiser.</string>
+    <string name="bubble_action_enable">Ativar balão</string>
+    <string name="bubble_action_later">Agora não</string>
+    <string name="bubble_action_open_settings">Abrir ajustes</string>
+    <string name="bubble_action_back">Continuar sem balão</string>
+    <string name="bubble_denied_title">Balão desativado</string>
+    <string name="bubble_denied_card_title">Sobreposição desativada</string>
+    <string name="bubble_denied_card_body">Você pode mudar isso em Configurações.</string>
+    <string name="bubble_denied_body">Para ver o balão sobre outros aplicativos, permita a sobreposição. O editor e o compartilhamento continuam disponíveis.</string>
+    <string name="bubble_status_on">Balão ativo</string>
+    <string name="bubble_status_off">Balão desligado</string>
+    <string name="bubble_action_turn_on">Ligar balão</string>
+    <string name="bubble_action_turn_off">Desligar balão</string>
+    <string name="bubble_running_note">Há uma melhoria em andamento. Desligar o balão não cancela a tarefa.</string>
+    <string name="bubble_notif_note">Sem permissão de notificações o balão continua funcionando, sem o aviso na barra de status.</string>
+</resources>
