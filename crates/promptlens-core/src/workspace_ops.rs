@@ -97,6 +97,11 @@ pub enum RestoreStatus {
     SkippedExternalModification,
 }
 
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Safely applies selected [`FileEditProposal`]s within a canonical `root_dir`,
 /// creating recoverable backups in `backup_dir` and detecting external conflicts.
 #[derive(Debug, Clone)]
@@ -122,7 +127,10 @@ impl WorkspaceChangesetApplier {
         if relative_path.contains('\0') {
             return Err("relative_path contains null byte".to_owned());
         }
-        if relative_path.starts_with('/') || relative_path.starts_with('\\') {
+        if relative_path.starts_with('/')
+            || relative_path.starts_with('\\')
+            || has_windows_drive_prefix(relative_path)
+        {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
 
