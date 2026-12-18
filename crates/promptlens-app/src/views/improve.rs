@@ -8,7 +8,7 @@ use crate::views::shared::{
     composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
     format_ctx_budget_chars, level_summary, omitted_context_strip, packed_context_preview_panel,
     paste_recovery_banner, pre_send_redactions_panel, progress_view, quick_pills,
-    redacted_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
+    render_parsed_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
     setup_card, streaming_badge, structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
@@ -855,12 +855,18 @@ fn context_checklist(
                                 .update(cx, |s, cx| s.toggle_context(&id, prompt, cx));
                         });
                     div().flex().flex_col().child(row).when(is_previewed, |d| {
-                        d.child(div().px(px(8.)).pb(px(6.)).child(redacted_code_preview(
-                            ui,
-                            ("ctx-preview-pane", i),
-                            &c.content,
-                            180.0,
-                        )))
+                        let preview = this.cached_item_code_preview(&c.id, &c.content);
+                        d.child(
+                            div()
+                                .px(px(8.))
+                                .pb(px(6.))
+                                .child(render_parsed_code_preview(
+                                    ui,
+                                    ("ctx-preview-pane", i),
+                                    &preview,
+                                    180.0,
+                                )),
+                        )
                     })
                 })),
         )

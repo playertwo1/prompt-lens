@@ -505,6 +505,50 @@ fn split_redaction_markers_highlights_typed_and_generic_placeholders() {
 }
 
 #[test]
+fn parse_code_preview_counts_all_lines_and_caps_parsed_rows_at_preview_max_lines() {
+    let empty = parse_code_preview("");
+    assert_eq!(empty.total_lines, 0);
+    assert!(empty.lines.is_empty());
+
+    let mut content = String::new();
+    content.push_str("let token = \"[REDACTED_API_KEY]\"; // [redacted]\n");
+    for idx in 2..=320 {
+        content.push_str(&format!("line {idx}: plain payload\n"));
+    }
+
+    let parsed = parse_code_preview(&content);
+    assert_eq!(parsed.total_lines, 320);
+    assert_eq!(parsed.lines.len(), PREVIEW_MAX_LINES);
+    assert_eq!(parsed.lines[0].line_no.as_ref(), "  1");
+    assert_eq!(
+        parsed.lines[0]
+            .segments
+            .iter()
+            .map(|s| (s.text.as_ref(), s.redacted))
+            .collect::<Vec<_>>(),
+        vec![
+            ("let token = \"", false),
+            ("[REDACTED_API_KEY]", true),
+            ("\"; // ", false),
+            ("[redacted]", true),
+        ]
+    );
+    assert_eq!(
+        parsed.lines[PREVIEW_MAX_LINES - 1].line_no.as_ref(),
+        format!("{:>3}", PREVIEW_MAX_LINES)
+    );
+    assert_eq!(
+        parsed.lines[PREVIEW_MAX_LINES - 1].segments[0]
+            .text
+            .as_ref(),
+        format!("line {PREVIEW_MAX_LINES}: plain payload")
+    );
+
+    let ui = test_ui();
+    let _ = redacted_code_preview(&ui, "test-redacted-preview", &content, 180.0);
+}
+
+#[test]
 fn recovery_actions_map_error_classes_consistently() {
     let auth = recovery_actions_for_error(Some(ErrorClass::Auth), Some("prof-1"));
     assert_eq!(

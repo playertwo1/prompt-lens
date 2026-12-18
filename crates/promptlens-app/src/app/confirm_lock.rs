@@ -387,7 +387,7 @@ impl PromptLens {
     pub fn copy_packed_context(&mut self, cx: &mut Context<Self>) {
         let (xml, items, tokens, secrets) = {
             let s = self.st.read(cx);
-            let xml = s.packed_context_preview();
+            let xml = self.packed_context_xml(s);
             let items = s.active_context_count();
             let tokens = s.context_chars().div_ceil(4);
             let secrets = s.active_context_secrets();
