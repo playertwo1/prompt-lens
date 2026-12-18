@@ -5067,7 +5067,7 @@ dependencies = [
 
 [[package]]
 name = "promptlens-app"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "gpui-component",
@@ -5083,7 +5083,7 @@ dependencies = [
 
 [[package]]
 name = "promptlens-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "promptlens-platform"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "global-hotkey",
