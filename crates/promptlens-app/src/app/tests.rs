@@ -3093,3 +3093,124 @@ fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget(
         "Level::Max (45,000 chars) x {FRAMES} frames: uncached={uncached_elapsed:?}, cached={cached_elapsed:?} (builds={builds}, lines={cached_lines})"
     );
 }
+
+#[test]
+fn edit_quick_prefill_body_initializes_clean_snapshot_and_tracks_edits() {
+    let prefill = "Review the diff and list any edge cases.".to_string();
+    let (title, trigger, text, mut edit) =
+        crate::views::quick::build_quick_edit_state(None, None, Some(prefill.clone()));
+    assert!(title.is_empty());
+    assert!(trigger.is_empty());
+    assert_eq!(text, prefill);
+    assert_eq!(edit.id, None);
+    assert_eq!(edit.folder_id, None);
+    assert_eq!(edit.initial.text, prefill);
+    assert!(
+        !edit.is_dirty(&title, &trigger, &text),
+        "untouched prefilled quick prompt should start clean so Cancel closes in one click"
+    );
+
+    assert!(edit.is_dirty("Diff review", &trigger, &text));
+    assert!(edit.is_dirty(&title, ":diff", &text));
+    assert!(edit.is_dirty(&title, &trigger, "Edited prefill body"));
+    edit.folder_id = Some("f1".into());
+    assert!(edit.is_dirty(&title, &trigger, &text));
+    edit.folder_id = None;
+    assert!(!edit.is_dirty(&title, &trigger, &text));
+
+    let (empty_title, empty_trigger, empty_text, empty_edit) =
+        crate::views::quick::build_quick_edit_state(None, Some("f1".into()), None);
+    assert!(empty_title.is_empty());
+    assert!(empty_trigger.is_empty());
+    assert!(empty_text.is_empty());
+    assert_eq!(empty_edit.folder_id.as_deref(), Some("f1"));
+    assert_eq!(empty_edit.initial.text, "");
+    assert!(!empty_edit.is_dirty(&empty_title, &empty_trigger, &empty_text));
+
+    let existing = QuickPrompt::new("q1", "Fix", "Original body", 1);
+    let (ex_title, ex_trigger, ex_text, ex_edit) = crate::views::quick::build_quick_edit_state(
+        Some(&existing),
+        None,
+        Some("Ignored prefill".into()),
+    );
+    assert_eq!(ex_edit.id.as_deref(), Some("q1"));
+    assert_eq!(ex_title, "Fix");
+    assert_eq!(ex_trigger, "");
+    assert_eq!(ex_text, "Original body");
+    assert_eq!(ex_edit.initial.text, "Original body");
+    assert!(!ex_edit.is_dirty(&ex_title, &ex_trigger, &ex_text));
+}
+
+#[test]
+fn cross_tab_save_quick_passes_prefill_after_dirty_guard() {
+    let quick_src = include_str!("../views/quick.rs");
+    let edit_quick_start = quick_src
+        .find("    pub fn edit_quick(")
+        .expect("edit_quick should exist in views/quick.rs");
+    let edit_quick_end = quick_src[edit_quick_start..]
+        .find("    pub fn cancel_quick_edit(")
+        .expect("cancel_quick_edit should follow edit_quick");
+    let edit_quick_fn = &quick_src[edit_quick_start..edit_quick_start + edit_quick_end];
+
+    assert!(edit_quick_fn.contains("prefill_body: Option<String>"));
+    assert!(edit_quick_fn.contains(") -> bool {"));
+
+    let folder_guard_pos = edit_quick_fn
+        .find("\"discard-folder-edit\"")
+        .expect("edit_quick should guard dirty folder_edit");
+    let quick_guard_pos = edit_quick_fn
+        .find("\"discard-quick-edit\"")
+        .expect("edit_quick should guard dirty quick_edit");
+    let mutate_state_pos = edit_quick_fn
+        .find("self.folder_edit = None;")
+        .expect("edit_quick should clear folder_edit after dirty guards");
+    let mutate_text_pos = edit_quick_fn
+        .find(".quick_text")
+        .expect("edit_quick should update quick_text after dirty guards");
+
+    assert!(folder_guard_pos < mutate_state_pos);
+    assert!(quick_guard_pos < mutate_state_pos);
+    assert!(mutate_state_pos < mutate_text_pos);
+    assert_eq!(
+        edit_quick_fn.matches("return false;").count(),
+        2,
+        "both folder_edit and quick_edit dirty guards should return false"
+    );
+    assert!(
+        edit_quick_fn.contains("self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));")
+    );
+    assert!(edit_quick_fn.contains("\n        true\n    }"));
+
+    let improve_src = include_str!("../views/improve.rs");
+    let improve_start = improve_src
+        .find("\"save-result-quick\"")
+        .expect("save-result-quick button should exist in views/improve.rs");
+    let improve_end = improve_src[improve_start..]
+        .find("comparison::panel")
+        .expect("comparison::panel should follow save-result-quick");
+    let improve_block = &improve_src[improve_start..improve_start + improve_end];
+    assert!(improve_block.contains("this.set_tab(crate::state::Tab::Quick, window, cx);"));
+    assert!(improve_block.contains("this.edit_quick(None, None, Some(text), window, cx);"));
+    assert!(
+        !improve_block.contains("quick_text"),
+        "save-result-quick must not mutate inp.quick_text directly"
+    );
+
+    let history_src = include_str!("../views/history.rs");
+    let history_start = history_src
+        .find("\"h-save-quick\"")
+        .expect("h-save-quick button should exist in views/history.rs");
+    let history_end = history_src[history_start..]
+        .find("\"h-export-item\"")
+        .expect("h-export-item should follow h-save-quick");
+    let history_block = &history_src[history_start..history_start + history_end];
+    assert!(history_block.contains("this.set_tab(Tab::Quick, window, cx);"));
+    assert!(
+        history_block
+            .contains("this.edit_quick(None, None, Some(quick_text.clone()), window, cx);")
+    );
+    assert!(
+        !history_block.contains("this.inp"),
+        "h-save-quick must not mutate inp.quick_text directly"
+    );
+}

@@ -559,6 +559,83 @@ pub fn form_overlay(
     )
 }
 
+pub(crate) fn build_quick_edit_state(
+    prompt: Option<&QuickPrompt>,
+    folder_id: Option<String>,
+    prefill_body: Option<String>,
+) -> (String, String, String, QuickEdit) {
+    match prompt {
+        Some(p) => {
+            let project_only = !p.scope.is_global();
+            let send = p.delivery_mode == DeliveryMode::Send;
+            let trigger = p.trigger.clone().unwrap_or_default();
+            let initial = QuickEditSnapshot {
+                title: p.title.clone(),
+                trigger: trigger.clone(),
+                text: p.text.clone(),
+                folder_id: p.folder_id.clone(),
+                slot: p.pin_slot,
+                icon: p.icon.clone(),
+                color: p.color.clone(),
+                project_only,
+                confirm_2_clicks: p.confirm_2_clicks,
+                send,
+            };
+            (
+                p.title.clone(),
+                trigger,
+                p.text.clone(),
+                QuickEdit {
+                    id: Some(p.id.clone()),
+                    folder_id: p.folder_id.clone(),
+                    slot: p.pin_slot,
+                    icon: p.icon.clone(),
+                    color: p.color.clone(),
+                    project_only,
+                    confirm_2_clicks: p.confirm_2_clicks,
+                    send,
+                    error: None,
+                    trigger_error: None,
+                    initial,
+                },
+            )
+        }
+        None => {
+            let text = prefill_body.unwrap_or_default();
+            let initial = QuickEditSnapshot {
+                title: String::new(),
+                trigger: String::new(),
+                text: text.clone(),
+                folder_id: folder_id.clone(),
+                slot: None,
+                icon: String::new(),
+                color: String::new(),
+                project_only: false,
+                confirm_2_clicks: false,
+                send: false,
+            };
+            (
+                String::new(),
+                String::new(),
+                text,
+                QuickEdit {
+                    id: None,
+                    folder_id,
+                    slot: None,
+                    icon: String::new(),
+                    color: String::new(),
+                    project_only: false,
+                    confirm_2_clicks: false,
+                    send: false,
+                    error: None,
+                    trigger_error: None,
+                    initial,
+                },
+            )
+        }
+    }
+}
+
 impl PromptLens {
     pub fn close_quick_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_form = None;
@@ -1032,16 +1109,17 @@ impl PromptLens {
         &mut self,
         prompt: Option<&QuickPrompt>,
         folder_id: Option<String>,
+        prefill_body: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !self.confirm_discard_if_dirty(
             self.is_folder_edit_dirty(cx),
             "discard-folder-edit",
             "ui.confirm_discard_edit",
             cx,
         ) {
-            return;
+            return false;
         }
         if !self.confirm_discard_if_dirty(
             self.is_quick_edit_dirty(cx),
@@ -1049,77 +1127,9 @@ impl PromptLens {
             "ui.confirm_discard_edit",
             cx,
         ) {
-            return;
+            return false;
         }
-        let (title, trigger, text, edit) = match prompt {
-            Some(p) => {
-                let project_only = !p.scope.is_global();
-                let send = p.delivery_mode == DeliveryMode::Send;
-                let trigger = p.trigger.clone().unwrap_or_default();
-                let initial = QuickEditSnapshot {
-                    title: p.title.clone(),
-                    trigger: trigger.clone(),
-                    text: p.text.clone(),
-                    folder_id: p.folder_id.clone(),
-                    slot: p.pin_slot,
-                    icon: p.icon.clone(),
-                    color: p.color.clone(),
-                    project_only,
-                    confirm_2_clicks: p.confirm_2_clicks,
-                    send,
-                };
-                (
-                    p.title.clone(),
-                    trigger,
-                    p.text.clone(),
-                    QuickEdit {
-                        id: Some(p.id.clone()),
-                        folder_id: p.folder_id.clone(),
-                        slot: p.pin_slot,
-                        icon: p.icon.clone(),
-                        color: p.color.clone(),
-                        project_only,
-                        confirm_2_clicks: p.confirm_2_clicks,
-                        send,
-                        error: None,
-                        trigger_error: None,
-                        initial,
-                    },
-                )
-            }
-            None => {
-                let initial = QuickEditSnapshot {
-                    title: String::new(),
-                    trigger: String::new(),
-                    text: String::new(),
-                    folder_id: folder_id.clone(),
-                    slot: None,
-                    icon: String::new(),
-                    color: String::new(),
-                    project_only: false,
-                    confirm_2_clicks: false,
-                    send: false,
-                };
-                (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    QuickEdit {
-                        id: None,
-                        folder_id,
-                        slot: None,
-                        icon: String::new(),
-                        color: String::new(),
-                        project_only: false,
-                        confirm_2_clicks: false,
-                        send: false,
-                        error: None,
-                        trigger_error: None,
-                        initial,
-                    },
-                )
-            }
-        };
+        let (title, trigger, text, edit) = build_quick_edit_state(prompt, folder_id, prefill_body);
         self.folder_edit = None;
         self.quick_edit = Some(edit);
         self.inp
@@ -1134,6 +1144,7 @@ impl PromptLens {
         self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));
         self.quick_scroll.set_offset(Point::default());
         cx.notify();
+        true
     }
 
     pub fn cancel_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1643,7 +1654,7 @@ fn item_card(
                             .on_activate(
                                 cx,
                                 move |this, window, cx| {
-                                    this.edit_quick(Some(&edit_q), None, window, cx)
+                                    this.edit_quick(Some(&edit_q), None, None, window, cx);
                                 },
                             ),
                         )
@@ -2173,7 +2184,7 @@ pub fn render(
                                 this.focus.get("q-new", cx),
                             )
                             .on_activate(cx, |this, window, cx| {
-                                this.edit_quick(None, None, window, cx)
+                                this.edit_quick(None, None, None, window, cx);
                             }),
                         ),
                 ),
@@ -2342,7 +2353,7 @@ pub fn render(
                     this.focus.get(format!("qf-add:{}", folder.id), cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
-                    this.edit_quick(None, Some(id_new.clone()), window, cx)
+                    this.edit_quick(None, Some(id_new.clone()), None, window, cx);
                 })
                 .into_any_element(),
                 ui.btn_ghost(
@@ -2454,9 +2465,12 @@ pub fn render(
                                     None,
                                     this.focus.get("q-empty-new", cx),
                                 )
-                                .on_activate(cx, |this, window, cx| {
-                                    this.edit_quick(None, None, window, cx)
-                                }),
+                                .on_activate(
+                                    cx,
+                                    |this, window, cx| {
+                                        this.edit_quick(None, None, None, window, cx);
+                                    },
+                                ),
                             )
                             .child(
                                 ui.btn_secondary(
