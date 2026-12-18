@@ -308,6 +308,12 @@ impl PromptLens {
                 .quick_search
                 .update(cx, |input, cx| input.set_value(String::new(), window, cx));
         }
+        self.pop_scroll.set_offset(Point::default());
+        if self.pop_sel > 0 {
+            self.scroll_pop_to_selection(pop, cx);
+        } else {
+            self.pop_scroll.scroll_to_item(0);
+        }
         self.focus_pop_container(pop, window, cx);
         cx.notify();
     }
@@ -386,6 +392,7 @@ impl PromptLens {
         } else {
             if self.pop_sel >= remaining {
                 self.pop_sel = remaining.saturating_sub(1);
+                self.scroll_pop_to_selection(Pop::Attachments, cx);
             }
             cx.notify();
         }

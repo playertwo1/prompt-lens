@@ -286,6 +286,9 @@ pub struct PromptLens {
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
+    pub modal_model_scroll: ScrollHandle,
+    pub pop_scroll: ScrollHandle,
+    pub inline_trigger_scroll: ScrollHandle,
     /// Chave i18n do erro inline do campo de timeout nas Configurações (`None` = válido).
     pub timeout_error: Option<&'static str>,
     pub improve_scroll: ScrollHandle,
