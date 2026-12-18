@@ -2,7 +2,7 @@
 
 **Visual V2 aprovado · implementação não iniciada · 15/12/2026** · [Roadmap](../../ROADMAP.md) · [Decisões D1–D23](../questionario/2026-12-15-android.md)
 
-[**Comece pelo plano consolidado e prompt de execução**](EXECUCAO-ANDROID.md) · 39 fatias · 249 tarefas · 10 marcos.
+[**Comece pelo plano consolidado e prompt de execução**](EXECUCAO-ANDROID.md) · 39 fatias · 253 tarefas · 10 marcos.
 
 Usar o editor e comandar um agente completo pelo balão, com acesso a projetos autorizados, GitHub e tarefas locais isoladas quando compatíveis. Preservar o ícone e o design. Se uma rota OAuth for inviável, registrar o bloqueio por provedor e manter o restante utilizável.
 
@@ -32,7 +32,7 @@ Usar o editor e comandar um agente completo pelo balão, com acesso a projetos a
 | [A4k](android/A4k-MCP-PERMISSOES.md) | Permissões, histórico e integração MCP com agentes | CPA4k | Concluída (simulado) |
 | [A4l](android/A4l-ARMAZENAMENTO.md) | Retenção, favoritos e limpeza seletiva | CPA4l | Concluída (simulado) |
 | [A5](android/A5-CODEX.md) | Codex e conta ChatGPT | CPA5 | Validada (real no SM-S938B) |
-| [A6](android/A6-CLAUDE.md) | Claude e limites do login por assinatura | CPA6 | Bloqueada (OAuth proibido) |
+| [A6](android/A6-CLAUDE.md) | Entrar com Claude via OAuth em Provedores de IA | CPA6 | Bloqueada (aguarda autorização da Anthropic) |
 | [A7](android/A7-ANTIGRAVITY.md) | Antigravity e autorização Google | CPA7 | Bloqueada (OAuth proibido) |
 | [A8](android/A8-AMBIENTE.md) | Sessão móvel e documentos do celular | CPA8 | Concluída |
 | [A8a](android/A8a-PROJETOS.md) | Projetos e edição de código | CPA8a | Concluída |

@@ -25,3 +25,7 @@
 
 - Executar `A8bGitHubFlowTest` com `emulator-5554` aberto.
 - Executar aceite CPA8b em repositório GitHub descartável real com conta autorizada.
+
+## Validação Externa Real (2026-12-18)
+- **Status:** **PASS** (`RealExternalValidationTest.realGitHubApiFlowOnDisposableRepo`)
+- **Evidência:** Executado contra `https://api.github.com` no repositório privado descartável `playertwo1/promptlens-qa-descartavel` (branch de trabalho, commit, PR único, removido ao final e confirmado ausente via `gh repo view`). Nenhum token registrado.

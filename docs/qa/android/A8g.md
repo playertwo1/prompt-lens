@@ -16,3 +16,7 @@
 
 ## Limitações
 - Testes executados exclusivamente contra `MockWebServer` em JVM; integração com repositório GitHub real (`NOT_RUN`).
+
+## Validação Externa Real (2026-12-18)
+- **Status:** **PASS** (`RealExternalValidationTest.realGitHubApiFlowOnDisposableRepo`)
+- **Evidência:** Criação de release draft real via `GitHubReleaseService.createRelease` (`v0.0.1-qa-real`) em `playertwo1/promptlens-qa-descartavel` (repositório descartável removido ao final). Nenhum token registrado.
