@@ -2530,6 +2530,346 @@ fn copy_packed_context_writes_clipboard_directly_and_copy_buttons_use_secondary_
     assert!(!wb_block.contains("p.on_primary()"));
 }
 
+#[test]
+fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_drafts() {
+    use promptlens_core::storage::CustomStyleColor;
+
+    // RuleEdit
+    let mut rule_edit = Some(RuleEdit {
+        id: Some("r1".into()),
+        project_only: false,
+        error: None,
+        initial_text: "Always explain".into(),
+        initial_project_only: false,
+    });
+    assert!(!invalidate_rule_edit(&mut rule_edit, "r2"));
+    assert!(rule_edit.is_some());
+    assert!(invalidate_rule_edit(&mut rule_edit, "r1"));
+    assert!(rule_edit.is_none());
+    assert!(!invalidate_rule_edit(&mut rule_edit, "r1"));
+
+    let mut new_rule = Some(RuleEdit {
+        id: None,
+        project_only: false,
+        error: None,
+        initial_text: String::new(),
+        initial_project_only: false,
+    });
+    assert!(!invalidate_rule_edit(&mut new_rule, "r1"));
+    assert!(new_rule.is_some());
+
+    // StructEdit
+    let mut struct_edit = Some(StructEdit {
+        id: Some("s1".into()),
+        label_error: None,
+        sections_error: None,
+        initial_label: "Spec".into(),
+        initial_sections: "Context\nPlan".into(),
+    });
+    assert!(!invalidate_struct_edit(&mut struct_edit, "s2"));
+    assert!(struct_edit.is_some());
+    assert!(invalidate_struct_edit(&mut struct_edit, "s1"));
+    assert!(struct_edit.is_none());
+
+    let mut new_struct = Some(StructEdit {
+        id: None,
+        label_error: None,
+        sections_error: None,
+        initial_label: String::new(),
+        initial_sections: String::new(),
+    });
+    assert!(!invalidate_struct_edit(&mut new_struct, "s1"));
+    assert!(new_struct.is_some());
+
+    // EvalCaseEdit
+    let eval_snapshot = EvalCaseEditSnapshot {
+        request: "Fix login bug".into(),
+        must_keep: "OAuth".into(),
+        forbidden: "TODO".into(),
+        lead_cmd: "/fix".into(),
+        language: "en".into(),
+        max_chars: "1200".into(),
+    };
+    let mut eval_edit = Some(EvalCaseEdit {
+        id: Some("ec1".into()),
+        name: "Case 1".into(),
+        enabled: true,
+        request_error: None,
+        regex_error: None,
+        max_chars_error: None,
+        initial: eval_snapshot.clone(),
+    });
+    assert!(!invalidate_eval_case_edit(&mut eval_edit, "ec2"));
+    assert!(eval_edit.is_some());
+    assert!(invalidate_eval_case_edit(&mut eval_edit, "ec1"));
+    assert!(eval_edit.is_none());
+
+    let mut new_eval = Some(EvalCaseEdit {
+        id: None,
+        name: String::new(),
+        enabled: true,
+        request_error: None,
+        regex_error: None,
+        max_chars_error: None,
+        initial: eval_snapshot,
+    });
+    assert!(!invalidate_eval_case_edit(&mut new_eval, "ec1"));
+    assert!(new_eval.is_some());
+
+    // QuickEdit
+    let quick_snapshot = QuickEditSnapshot {
+        title: "Review".into(),
+        trigger: ":rev".into(),
+        text: "Review {{file}}".into(),
+        folder_id: Some("f1".into()),
+        slot: Some(1),
+        icon: "★".into(),
+        color: "blue".into(),
+        project_only: false,
+        confirm_2_clicks: false,
+        send: false,
+    };
+    let mut quick_edit = Some(QuickEdit {
+        id: Some("q1".into()),
+        folder_id: quick_snapshot.folder_id.clone(),
+        slot: quick_snapshot.slot,
+        icon: quick_snapshot.icon.clone(),
+        color: quick_snapshot.color.clone(),
+        project_only: quick_snapshot.project_only,
+        confirm_2_clicks: quick_snapshot.confirm_2_clicks,
+        send: quick_snapshot.send,
+        error: None,
+        trigger_error: None,
+        initial: quick_snapshot.clone(),
+    });
+    assert!(!invalidate_quick_edit(&mut quick_edit, "q2"));
+    assert!(quick_edit.is_some());
+    assert!(invalidate_quick_edit(&mut quick_edit, "q1"));
+    assert!(quick_edit.is_none());
+
+    let mut new_quick = Some(QuickEdit {
+        id: None,
+        folder_id: None,
+        slot: None,
+        icon: String::new(),
+        color: String::new(),
+        project_only: false,
+        confirm_2_clicks: false,
+        send: false,
+        error: None,
+        trigger_error: None,
+        initial: quick_snapshot,
+    });
+    assert!(!invalidate_quick_edit(&mut new_quick, "q1"));
+    assert!(new_quick.is_some());
+
+    // FolderEdit
+    let folder_snapshot = FolderEditSnapshot {
+        name: "Daily".into(),
+        icon: "▣".into(),
+        color: String::new(),
+        project_only: false,
+    };
+    let mut folder_edit = Some(FolderEdit {
+        id: Some("f1".into()),
+        icon: folder_snapshot.icon.clone(),
+        color: folder_snapshot.color.clone(),
+        project_only: folder_snapshot.project_only,
+        error: None,
+        initial: folder_snapshot.clone(),
+    });
+    let mut no_quick_edit: Option<QuickEdit> = None;
+    assert!(!invalidate_folder_edit(
+        &mut folder_edit,
+        &mut no_quick_edit,
+        "f2"
+    ));
+    assert!(folder_edit.is_some());
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut no_quick_edit,
+        "f1"
+    ));
+    assert!(folder_edit.is_none());
+
+    let mut new_folder = Some(FolderEdit {
+        id: None,
+        icon: String::new(),
+        color: String::new(),
+        project_only: false,
+        error: None,
+        initial: folder_snapshot,
+    });
+    assert!(!invalidate_folder_edit(
+        &mut new_folder,
+        &mut no_quick_edit,
+        "f1"
+    ));
+    assert!(new_folder.is_some());
+
+    // CustomStyleEdit
+    let mut style_edit = Some(CustomStyleEdit {
+        id: Some("cs1".into()),
+        color: CustomStyleColor::Amber,
+        name_error: None,
+        instructions_error: None,
+        initial_name: "Concise".into(),
+        initial_instructions: "Keep answers brief".into(),
+        initial_color: CustomStyleColor::Amber,
+    });
+    assert!(!invalidate_custom_style_edit(&mut style_edit, "cs2"));
+    assert!(style_edit.is_some());
+    assert!(invalidate_custom_style_edit(&mut style_edit, "cs1"));
+    assert!(style_edit.is_none());
+
+    let mut new_style = Some(CustomStyleEdit {
+        id: None,
+        color: CustomStyleColor::Amber,
+        name_error: None,
+        instructions_error: None,
+        initial_name: String::new(),
+        initial_instructions: String::new(),
+        initial_color: CustomStyleColor::Amber,
+    });
+    assert!(!invalidate_custom_style_edit(&mut new_style, "cs1"));
+    assert!(new_style.is_some());
+}
+
+#[test]
+fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_editor() {
+    let make_quick =
+        |id: Option<&str>, folder_id: Option<&str>, initial_folder_id: Option<&str>| {
+            let initial = QuickEditSnapshot {
+                title: "Review".into(),
+                trigger: ":rev".into(),
+                text: "Review {{file}}".into(),
+                folder_id: initial_folder_id.map(str::to_string),
+                slot: None,
+                icon: "★".into(),
+                color: "blue".into(),
+                project_only: false,
+                confirm_2_clicks: false,
+                send: false,
+            };
+            QuickEdit {
+                id: id.map(str::to_string),
+                folder_id: folder_id.map(str::to_string),
+                slot: initial.slot,
+                icon: initial.icon.clone(),
+                color: initial.color.clone(),
+                project_only: initial.project_only,
+                confirm_2_clicks: initial.confirm_2_clicks,
+                send: initial.send,
+                error: None,
+                trigger_error: None,
+                initial,
+            }
+        };
+
+    // Deleting an unrelated folder leaves quick_edit.folder_id untouched.
+    let mut folder_edit: Option<FolderEdit> = None;
+    let mut quick_edit = Some(make_quick(Some("q1"), Some("f1"), Some("f1")));
+    assert!(!invalidate_folder_edit(
+        &mut folder_edit,
+        &mut quick_edit,
+        "f2"
+    ));
+    assert_eq!(
+        quick_edit.as_ref().and_then(|e| e.folder_id.as_deref()),
+        Some("f1")
+    );
+
+    // Deleting the referenced folder clears both folder_id and initial.folder_id while keeping
+    // the Quick Prompt editor open and clean.
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut quick_edit,
+        "f1"
+    ));
+    let edit = quick_edit
+        .as_ref()
+        .expect("quick_edit should remain open when its folder is deleted");
+    assert_eq!(edit.folder_id, None);
+    assert_eq!(edit.initial.folder_id, None);
+    assert!(!edit.is_dirty("Review", ":rev", "Review {{file}}"));
+
+    // Deleting the folder referenced by a new Quick Prompt draft (id: None) also clears folder_id.
+    let mut new_quick = Some(make_quick(None, Some("f1"), Some("f1")));
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut new_quick,
+        "f1"
+    ));
+    let draft = new_quick
+        .as_ref()
+        .expect("new quick draft should stay open");
+    assert_eq!(draft.id, None);
+    assert_eq!(draft.folder_id, None);
+    assert_eq!(draft.initial.folder_id, None);
+
+    // When the user had reassigned the prompt from f2 to f1 and then deletes f1, folder_id resets
+    // to None while initial.folder_id remains f2 so unsaved-changes detection stays accurate.
+    let mut reassigned = Some(make_quick(Some("q2"), Some("f1"), Some("f2")));
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut reassigned,
+        "f1"
+    ));
+    let reassigned_ref = reassigned.as_ref().expect("quick_edit should stay open");
+    assert_eq!(reassigned_ref.folder_id, None);
+    assert_eq!(reassigned_ref.initial.folder_id.as_deref(), Some("f2"));
+    assert!(reassigned_ref.is_dirty("Review", ":rev", "Review {{file}}"));
+
+    // Deleting f1 while both folder_edit(f1) and quick_edit(folder=f1) are open clears both.
+    let mut open_folder = Some(FolderEdit {
+        id: Some("f1".into()),
+        icon: "▣".into(),
+        color: String::new(),
+        project_only: false,
+        error: None,
+        initial: FolderEditSnapshot {
+            name: "Daily".into(),
+            icon: "▣".into(),
+            color: String::new(),
+            project_only: false,
+        },
+    });
+    let mut linked_quick = Some(make_quick(Some("q3"), Some("f1"), Some("f1")));
+    assert!(invalidate_folder_edit(
+        &mut open_folder,
+        &mut linked_quick,
+        "f1"
+    ));
+    assert!(open_folder.is_none());
+    assert_eq!(
+        linked_quick.as_ref().and_then(|e| e.folder_id.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn persistent_entity_deletes_use_confirm_buttons_and_centralized_helpers() {
+    let settings_src = include_str!("../views/settings.rs");
+    assert!(settings_src.contains("this.is_armed(&del_key)"));
+    assert!(settings_src.contains("this.delete_custom_style_confirmed(&id_for_delete, cx)"));
+    assert!(!settings_src.contains("s.delete_custom_style("));
+
+    let rules_src = include_str!("../views/rules.rs");
+    assert!(rules_src.contains("this.is_armed(&format!(\"eval-case-del:{id_delete}\"))"));
+    assert!(rules_src.contains("this.delete_rule_confirmed(&id_delete, cx)"));
+    assert!(rules_src.contains("this.delete_structure_confirmed(&id_delete, cx)"));
+    assert!(rules_src.contains("this.delete_eval_case_confirmed(&id_delete, cx)"));
+    assert!(!rules_src.contains("s.delete_rule("));
+    assert!(!rules_src.contains("s.delete_structure("));
+    assert!(!rules_src.contains("s.delete_eval_case("));
+
+    let quick_src = include_str!("../views/quick.rs");
+    assert!(quick_src.contains("this.delete_quick_prompt_confirmed(&del_id, cx)"));
+    assert!(quick_src.contains("this.delete_quick_folder_confirmed(&id_del, cx)"));
+    assert!(!quick_src.contains("s.delete_quick_prompt("));
+    assert!(!quick_src.contains("s.delete_quick_folder("));
+}
+
 fn make_ctx_entry(
     id: &str,
     kind: &str,

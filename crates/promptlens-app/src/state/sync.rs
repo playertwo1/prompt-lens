@@ -123,9 +123,11 @@ impl AppState {
                             && scope.quick_prompts
                             && report.quick_prompts.pulled > 0,
                     };
-                    let domains = reload_scope
-                        .any()
-                        .then(|| backend.synced_domains_for_scope(reload_scope));
+                    let reload_project_filters =
+                        !is_export && scope.any() && report.project_filters.pulled > 0;
+                    let domains = (reload_scope.any() || reload_project_filters).then(|| {
+                        backend.synced_domains_for_reload(reload_scope, reload_project_filters)
+                    });
                     Ok::<_, StorageError>((report, domains))
                 })
                 .await;

@@ -1187,26 +1187,16 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                 ),
                             )
                             .child(
-                                ui.btn_ghost(
+                                ui.btn_confirm(
                                     gpui::SharedString::from(del_key.clone()),
                                     ui.l.t("style.custom_delete"),
+                                    this.is_armed(&del_key),
                                     this.focus.get(del_key, cx),
                                 )
-                                .text_color(p.danger())
                                 .on_activate(
                                     cx,
                                     move |this, _w, cx| {
-                                        if this
-                                            .custom_style_edit
-                                            .as_ref()
-                                            .and_then(|e| e.id.as_deref())
-                                            == Some(id_for_delete.as_str())
-                                        {
-                                            this.custom_style_edit = None;
-                                        }
-                                        this.st.update(cx, |s, cx| {
-                                            s.delete_custom_style(&id_for_delete, cx)
-                                        });
+                                        this.delete_custom_style_confirmed(&id_for_delete, cx);
                                     },
                                 ),
                             ),
