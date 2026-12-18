@@ -9,21 +9,21 @@ use crate::app::{
     FolderEdit, FolderEditSnapshot, PromptLens, QuickEdit, QuickEditSnapshot, framed_input,
     framed_input_state,
 };
-use crate::i18n::L;
+use crate::i18n::{L, tx};
 use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{editor_action_buttons, quick_preview_line};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, FontWeight, HighlightStyle, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Rgba, Size, Styled, StyledText,
-    Subscription, Window, div, prelude::*, px,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Rgba, SharedString, Size, Styled,
+    StyledText, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
-    DeliveryMode, QuickFolder, QuickPrompt, QuickRun, QuickScopeFilter, SLOT_COUNT,
-    append_to_draft, replace_trigger_token, run_quick, sanitize_trigger, visible_folders,
-    visible_prompts,
+    DeliveryMode, QuickFolder, QuickImportWarningKind, QuickPrompt, QuickRun, QuickScopeFilter,
+    SLOT_COUNT, append_to_draft, replace_trigger_token, run_quick, sanitize_trigger,
+    visible_folders, visible_prompts,
 };
 use promptlens_core::variables::{Variables, expand, extract_cursor};
 use std::collections::HashSet;
@@ -1350,7 +1350,10 @@ impl PromptLens {
     }
 
     pub fn import_quick_snippets(&mut self, cx: &mut Context<Self>) {
-        self.pick_single_file(cx, |s, path, cx| s.import_quick_snippets(path, cx));
+        let prompt: SharedString = tx(self.st.read(cx).lang, "ui.quick_import_prompt").into();
+        self.pick_single_file_with_prompt(Some(prompt), cx, |s, path, cx| {
+            s.import_quick_snippets(path, cx)
+        });
     }
 
     pub fn export_quick_snippets(&mut self, format: QuickExportFormat, cx: &mut Context<Self>) {
@@ -2129,14 +2132,19 @@ pub fn render(
                         .flex()
                         .flex_wrap()
                         .gap(px(8.))
-                        .child(
+                        .child({
+                            let import_tip = ui.l.t("ui.quick_import_tooltip");
                             ui.btn_secondary(
                                 "q-import",
                                 ui.l.t("ui.quick_import"),
                                 this.focus.get("q-import", cx),
                             )
-                            .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
-                        )
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(import_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx))
+                        })
                         .child(
                             ui.btn_secondary(
                                 "q-export-json",
@@ -2423,6 +2431,7 @@ pub fn render(
         .child(ui.body_sm(ui.l.t("ui.quick_sub")))
         .children(slots_bar(this, ui, s, true, None, cx))
         .child(toolbar)
+        .children(quick_import_warnings_banner(this, ui, s, cx))
         .children(
             this.quick_edit
                 .as_ref()
@@ -2469,14 +2478,19 @@ pub fn render(
                                         .update(cx, |s, cx| s.restore_starter_quick_prompts(cx));
                                 }),
                             )
-                            .child(
+                            .child({
+                                let import_tip = ui.l.t("ui.quick_import_tooltip");
                                 ui.btn_secondary(
                                     "q-empty-import",
                                     ui.l.t("ui.quick_import"),
                                     this.focus.get("q-empty-import", cx),
                                 )
-                                .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx)),
-                            ),
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(import_tip.clone())
+                                        .build(window, cx)
+                                })
+                                .on_activate(cx, |this, _w, cx| this.import_quick_snippets(cx))
+                            }),
                     ),
             )
         })
@@ -2511,9 +2525,247 @@ pub fn render(
         .into_any_element()
 }
 
+const IMPORT_WARNINGS_MAX_H: f32 = 180.0;
+
+fn format_import_warning_detail(l: L, kind: &QuickImportWarningKind) -> String {
+    match kind {
+        QuickImportWarningKind::InvalidTrigger { trigger } => l.f(
+            "ui.quick_import_warn_invalid_trigger",
+            &[("trigger", trigger)],
+        ),
+        QuickImportWarningKind::DuplicateTriggerInFile { trigger } => l.f(
+            "ui.quick_import_warn_duplicate_trigger",
+            &[("trigger", trigger)],
+        ),
+        QuickImportWarningKind::CollidingTriggerInLibrary { trigger } => l.f(
+            "ui.quick_import_warn_colliding_trigger",
+            &[("trigger", trigger)],
+        ),
+        QuickImportWarningKind::UnsupportedPlaceholders { tokens } => {
+            let joined = tokens.join(", ");
+            l.f(
+                "ui.quick_import_warn_unsupported_placeholders",
+                &[("tokens", &joined)],
+            )
+        }
+    }
+}
+
+fn quick_import_warnings_banner(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    let summary = s.quick_import_warnings.as_ref()?;
+    if summary.warnings.is_empty() {
+        return None;
+    }
+    let p = ui.p;
+    let count_str = summary.imported_count.to_string();
+    let warnings_str = summary.warnings.len().to_string();
+    let headline = ui.l.f(
+        "ui.quick_import_warnings_banner",
+        &[("count", &count_str), ("warnings", &warnings_str)],
+    );
+    let toggle_label = if summary.expanded {
+        ui.l.t("ui.quick_import_warnings_hide")
+    } else {
+        ui.l.t("ui.quick_import_warnings_show")
+    };
+
+    let detail: Option<AnyElement> = if summary.expanded {
+        Some(
+            div()
+                .id("quick-import-warnings-list")
+                .max_h(px(IMPORT_WARNINGS_MAX_H))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(p.border())
+                .children(summary.warnings.iter().enumerate().map(|(idx, warning)| {
+                    let detail_text = format_import_warning_detail(ui.l, &warning.kind);
+                    let snippet_id = warning.snippet_id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    ui.label(warning.snippet_title.clone())
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(p.text()),
+                                )
+                                .child(ui.micro(detail_text).text_color(p.text2())),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                ("q-import-warn-edit", idx),
+                                ui.l.t("ui.edit"),
+                                this.focus.get(format!("q-import-warn-edit:{idx}"), cx),
+                            )
+                            .flex_none()
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    let prompt = this.st.read(cx).find_quick(&snippet_id);
+                                    if let Some(prompt) = prompt {
+                                        this.edit_quick(Some(&prompt), None, window, cx);
+                                    }
+                                },
+                            ),
+                        )
+                }))
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.warning())
+            .bg(p.warning_tint())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(TEXT_SMALL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.warning())
+                                    .child("⚠"),
+                            )
+                            .child(ui.label(headline).text_color(p.text())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .max_w_full()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                ui.btn_ghost(
+                                    "toggle-import-warnings",
+                                    toggle_label,
+                                    this.focus.get("toggle-import-warnings", cx),
+                                )
+                                .flex_none()
+                                .text_color(p.warning())
+                                .on_activate(
+                                    cx,
+                                    |this, _window, cx| {
+                                        this.st.update(cx, |s, cx| {
+                                            if s.toggle_quick_import_warnings_expanded() {
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                ),
+                            )
+                            .child(
+                                ui.btn_ghost(
+                                    "dismiss-import-warnings",
+                                    ui.l.t("ui.dismiss_error"),
+                                    this.focus.get("dismiss-import-warnings", cx),
+                                )
+                                .flex_none()
+                                .on_activate(
+                                    cx,
+                                    |this, _window, cx| {
+                                        this.st.update(cx, |s, cx| {
+                                            if s.clear_quick_import_warnings() {
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                ),
+                            ),
+                    ),
+            )
+            .children(detail)
+            .into_any_element(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_import_warning_detail_covers_all_reasons_in_pt_and_en() {
+        use crate::i18n::Lang;
+
+        let kinds = [
+            (
+                QuickImportWarningKind::InvalidTrigger {
+                    trigger: "bad trigger".into(),
+                },
+                "bad trigger",
+            ),
+            (
+                QuickImportWarningKind::DuplicateTriggerInFile {
+                    trigger: ";dup".into(),
+                },
+                ";dup",
+            ),
+            (
+                QuickImportWarningKind::CollidingTriggerInLibrary {
+                    trigger: ";sig".into(),
+                },
+                ";sig",
+            ),
+            (
+                QuickImportWarningKind::UnsupportedPlaceholders {
+                    tokens: vec!["{uuid}".into(), "{date offset=\"+1d\"}".into()],
+                },
+                "{uuid}, {date offset=\"+1d\"}",
+            ),
+        ];
+
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            for (kind, expected_fragment) in &kinds {
+                let text = format_import_warning_detail(l, kind);
+                assert!(
+                    text.contains(expected_fragment),
+                    "missing {expected_fragment} in {text} ({lang:?})"
+                );
+            }
+        }
+    }
 
     fn run(text: &str, mode: DeliveryMode) -> QuickRun {
         QuickRun {

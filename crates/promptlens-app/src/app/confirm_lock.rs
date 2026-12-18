@@ -643,11 +643,20 @@ impl PromptLens {
         cx: &mut Context<Self>,
         on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
     ) {
+        self.pick_single_file_with_prompt(None, cx, on_pick);
+    }
+
+    pub(crate) fn pick_single_file_with_prompt(
+        &mut self,
+        prompt: Option<SharedString>,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
+    ) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: None,
+            prompt,
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
