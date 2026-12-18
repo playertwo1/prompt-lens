@@ -13,8 +13,8 @@ use gpui_component::input::Textarea;
 use promptlens_core::i18n::Lang;
 use promptlens_core::storage::{CustomStyle, CustomStyleColor, new_id};
 use promptlens_platform::traits::{
-    CaptureError, HotkeySpec, PRESET_HOTKEYS, PastePolicy, format_paste_override_apps,
-    parse_paste_override_apps,
+    BUILTIN_CTRL_SHIFT_V_APPS, CaptureError, HotkeySpec, PRESET_HOTKEYS, PastePolicy,
+    format_paste_override_apps, parse_paste_override_apps,
 };
 
 fn custom_style_color_key(color: CustomStyleColor) -> &'static str {
@@ -339,6 +339,26 @@ impl PromptLens {
         self.st.update(cx, |s, cx| {
             s.set_sync_path(Some(v), cx);
             let msg = s.l().t("ui.sync_file_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_paste_ctrl_shift_apps_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.inp.paste_ctrl_shift_apps.read(cx).value().to_string();
+        let apps = parse_paste_override_apps(&raw);
+        let normalized = format_paste_override_apps(&apps);
+        self.inp
+            .paste_ctrl_shift_apps
+            .update(cx, |i, cx| i.set_value(normalized, window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.paste_ctrl_shift_apps = apps;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.paste_custom_apps_saved").to_string();
             s.notify_user(msg, cx);
         });
         cx.notify();
@@ -754,6 +774,21 @@ fn paste_shortcut_row(
                 .text_color(p.muted()),
         )
         .when(policy == PastePolicy::Auto, |d| {
+            let saved_custom_apps = format_paste_override_apps(&s.prefs.paste_ctrl_shift_apps);
+            let custom_apps_dirty = is_text_setting_dirty(
+                &this.inp.paste_ctrl_shift_apps.read(cx).value(),
+                &saved_custom_apps,
+            );
+            let apply_focus = this.focus.get("apply-paste-apps", cx);
+            let apply_btn = if custom_apps_dirty {
+                ui.btn_primary("apply-paste-apps", ui.l.t("ui.apply"), None, apply_focus)
+            } else {
+                ui.btn_secondary("apply-paste-apps", ui.l.t("ui.apply"), apply_focus)
+            }
+            .on_activate(cx, |this, window, cx| {
+                this.apply_paste_ctrl_shift_apps_input(window, cx);
+            });
+            let builtin_apps = BUILTIN_CTRL_SHIFT_V_APPS.join(", ");
             d.child(
                 div()
                     .flex()
@@ -771,36 +806,14 @@ fn paste_shortcut_row(
                                     .flex_1()
                                     .child(framed_input(ui, &this.inp.paste_ctrl_shift_apps)),
                             )
-                            .child(
-                                ui.btn_secondary(
-                                    "apply-paste-apps",
-                                    ui.l.t("ui.apply"),
-                                    this.focus.get("apply-paste-apps", cx),
-                                )
-                                .on_activate(
-                                    cx,
-                                    |this, window, cx| {
-                                        let raw = this
-                                            .inp
-                                            .paste_ctrl_shift_apps
-                                            .read(cx)
-                                            .value()
-                                            .to_string();
-                                        let apps = parse_paste_override_apps(&raw);
-                                        let normalized = format_paste_override_apps(&apps);
-                                        this.inp.paste_ctrl_shift_apps.update(cx, |i, cx| {
-                                            i.set_value(normalized, window, cx)
-                                        });
-                                        this.st.update(cx, |s, cx| {
-                                            s.prefs.paste_ctrl_shift_apps = apps;
-                                            s.save_prefs(cx);
-                                        });
-                                    },
-                                ),
-                            ),
+                            .child(apply_btn),
                     )
                     .child(
                         ui.micro(ui.l.t("ui.paste_custom_apps_hint"))
+                            .text_color(p.muted()),
+                    )
+                    .child(
+                        ui.micro(ui.l.f("ui.paste_builtin_apps", &[("apps", &builtin_apps)]))
                             .text_color(p.muted()),
                     ),
             )
@@ -1524,6 +1537,7 @@ mod tests {
 
     #[test]
     fn settings_save_toast_strings_exist_in_both_languages() {
+        let builtin_apps = super::BUILTIN_CTRL_SHIFT_V_APPS.join(", ");
         for lang in [Lang::PtBr, Lang::En] {
             let l = L(lang);
             for key in [
@@ -1531,10 +1545,33 @@ mod tests {
                 "ui.editor_saved",
                 "ui.cli_template_saved",
                 "ui.sync_file_saved",
+                "ui.paste_custom_apps_saved",
             ] {
                 let text = l.t(key);
                 assert_ne!(text.as_ref(), key, "missing translation for {key}");
                 assert!(!text.is_empty());
+            }
+
+            let builtin_note = l.f("ui.paste_builtin_apps", &[("apps", &builtin_apps)]);
+            assert_ne!(builtin_note, "ui.paste_builtin_apps");
+            assert!(
+                !builtin_note.contains('{') && !builtin_note.contains('}'),
+                "unresolved placeholder in ui.paste_builtin_apps for {lang:?}: {builtin_note}"
+            );
+            for app in super::BUILTIN_CTRL_SHIFT_V_APPS {
+                assert!(
+                    builtin_note.contains(app),
+                    "ui.paste_builtin_apps missing built-in {app} for {lang:?}"
+                );
+            }
+
+            let placeholder = l.t("ui.paste_custom_apps_placeholder");
+            let placeholder_lower = placeholder.to_ascii_lowercase();
+            for app in super::BUILTIN_CTRL_SHIFT_V_APPS {
+                assert!(
+                    !placeholder_lower.contains(&app.to_ascii_lowercase()),
+                    "ui.paste_custom_apps_placeholder cites built-in {app} for {lang:?}: {placeholder}"
+                );
             }
         }
     }
@@ -1634,5 +1671,26 @@ mod tests {
             super::PastePolicy::CtrlV.resolve(Some("MYTERM.EXE"), &apps),
             promptlens_platform::traits::PasteMode::CtrlV
         );
+    }
+
+    #[test]
+    fn paste_custom_apps_dirty_check_tracks_formatted_saved_list() {
+        let saved = vec!["myterm.exe".to_string(), "cmder.exe".to_string()];
+        let formatted = super::format_paste_override_apps(&saved);
+        assert!(!is_text_setting_dirty(&formatted, &formatted));
+        assert!(!is_text_setting_dirty(
+            "  myterm.exe, cmder.exe  ",
+            &formatted
+        ));
+        assert!(is_text_setting_dirty("myterm.exe", &formatted));
+        assert!(is_text_setting_dirty("", &formatted));
+        assert!(!is_text_setting_dirty(
+            "   ",
+            &super::format_paste_override_apps(&[])
+        ));
+        assert!(is_text_setting_dirty(
+            "cmder.exe",
+            &super::format_paste_override_apps(&[])
+        ));
     }
 }
