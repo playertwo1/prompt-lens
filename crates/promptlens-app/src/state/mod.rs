@@ -21,7 +21,7 @@ mod rules;
 mod sync;
 mod types;
 
-pub use ab_compare::{AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
+pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
@@ -38,8 +38,9 @@ use crate::cache::{
     sync_cached_snapshot, sync_cached_stamps, track_history_clear_flush,
 };
 use crate::engine::{
-    AbRunJob, DroppedAttachment, DroppedAttachmentReason, RedactionGroup, RedactionSource, RunJob,
-    RunOutcome, prepare_ab_job, run_ab_slot, run_job, test_connection,
+    AbRunJob, AbSlotSpec, DroppedAttachment, DroppedAttachmentReason, PreparedAbJob,
+    RedactionGroup, RedactionSource, RunJob, RunOutcome, prepare_ab_job, resolve_ab_slot_chain,
+    run_ab_slot, run_ab_slot_with_chain, run_job, test_connection,
 };
 use crate::i18n::{L, Lang, trx, tx};
 use crate::prefs::Prefs;
@@ -52,9 +53,13 @@ use promptlens_core::attachments::{
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
-    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, Request,
+    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level,
+    OmittedItem, Request,
 };
-use promptlens_core::eval_structure::{StructureEvalReport, compare_structures};
+use promptlens_core::eval_structure::{
+    EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
+    merge_eval_cases, reference_eval_cases,
+};
 use promptlens_core::fallback::{
     Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
 };
@@ -67,16 +72,18 @@ use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
-    assign_slot, export_espanso_yaml, export_quick_library_json, merge_imported_library,
-    merge_starter_pack, parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
+    assign_slot, export_espanso_yaml, export_quick_library_json,
+    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
+    resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
 };
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
-    Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError, SyncScope, new_id,
-    normalize_project_key, now_ms, sanitize_project_filters, write_text_atomic,
+    CustomStyle, Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError,
+    SyncScope, custom_style_tag, new_id, normalize_project_key, now_ms, sanitize_project_filters,
+    write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
@@ -293,6 +300,7 @@ pub struct AppState {
     pub quick: QuickSel,
     pub attachments: Vec<SavedAttachment>,
     pub context: Vec<CtxEntry>,
+    pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
@@ -364,9 +372,14 @@ pub struct AppState {
     pub paste_manual_retry_only: bool,
     /// Perfil escolhido inline no seletor de modelos (`Pop::Model`) para a próxima execução.
     pub active_profile_override: Option<String>,
-    /// Modelos selecionados para comparação A/B inline no Workbench.
+    /// Eixo e seleções da comparação A/B inline no Workbench (Modelos, Estilo ou Estrutura).
+    pub ab_mode: AbCompareMode,
     pub ab_model_a: Option<String>,
     pub ab_model_b: Option<String>,
+    pub ab_style_a: Option<Style>,
+    pub ab_style_b: Option<Style>,
+    pub ab_struct_a: Option<String>,
+    pub ab_struct_b: Option<String>,
     /// Estado da comparação A/B ativa (dois slots paralelos com cancelamento independente).
     pub ab_compare: Option<AbCompareState>,
     /// Entradas do histórico SQLite com o mesmo prompt original para o seletor de base de comparação.
@@ -378,6 +391,8 @@ pub struct AppState {
     /// Estruturas selecionadas para avaliação offline em Regras & Estruturas -> Estruturas.
     pub eval_struct_a: Option<String>,
     pub eval_struct_b: Option<String>,
+    pub eval_cases: Vec<EvalCase>,
+    eval_cases_gen: u64,
     pub eval_report: Option<(StructureEvalReport, StructureEvalReport)>,
 }
 
@@ -529,6 +544,7 @@ struct RevalidationGens {
     project_filters: u64,
     profiles: u64,
     synced: u64,
+    eval_cases: u64,
 }
 
 impl EventEmitter<StateEvent> for AppState {}
@@ -574,6 +590,7 @@ impl AppState {
             quick: QuickSel::Auto,
             attachments: Vec::new(),
             context: Vec::new(),
+            omitted_context: Vec::new(),
             excluded: HashSet::new(),
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
@@ -635,8 +652,13 @@ impl AppState {
             paste_recovery: None,
             paste_manual_retry_only: false,
             active_profile_override: None,
+            ab_mode: AbCompareMode::Models,
             ab_model_a: None,
             ab_model_b: None,
+            ab_style_a: None,
+            ab_style_b: None,
+            ab_struct_a: None,
+            ab_struct_b: None,
             ab_compare: None,
             compare_history_matches: Vec::new(),
             compare_history_for: None,
@@ -644,6 +666,8 @@ impl AppState {
             compare_base: CompareBase::Original,
             eval_struct_a: None,
             eval_struct_b: None,
+            eval_cases: default_eval_cases(),
+            eval_cases_gen: 0,
             eval_report: None,
         }
     }
@@ -656,6 +680,15 @@ impl AppState {
     /// `true` quando há resultado pronto para exibição (incluindo resultado anterior restaurado após cancelar).
     pub fn has_visible_result(&self) -> bool {
         self.result.is_some() && matches!(self.phase, Phase::Done | Phase::Cancelled)
+    }
+
+    /// Classificação unificada da fase para o auto-scroll do modo empilhado (< 960px).
+    pub(crate) fn stacked_phase_kind(&self) -> crate::views::improve::StackedPhaseKind {
+        crate::views::improve::StackedPhaseKind::from_state(
+            &self.phase,
+            self.has_visible_result(),
+            self.ab_compare.as_ref(),
+        )
     }
 
     /// Resultado visível para exibição ou entrega (`None` em `Phase::Failed`, `Idle`, etc.).

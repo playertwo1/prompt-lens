@@ -75,6 +75,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Anexos: {count} (clique para anexar arquivos)",
         "Attachments: {count} (click to attach files)",
     ),
+    (
+        "ui.mini_attach_manage_tip",
+        "Anexos: {count} (clique para ver ou remover)",
+        "Attachments: {count} (click to view or remove)",
+    ),
+    (
+        "ui.attachments_title",
+        "Anexos ({count})",
+        "Attachments ({count})",
+    ),
     ("ui.sec_mini", "Modo Mini", "Mini mode"),
     ("ui.mini_corner_label", "Canto da tela", "Screen corner"),
     (
@@ -569,6 +579,62 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.inspect", "Inspecionar", "Inspect"),
     ("ui.view_payload", "Ver payload", "View payload"),
     ("ui.hide_payload", "Ocultar payload", "Hide payload"),
+    ("ui.copy_context", "Copiar contexto", "Copy context"),
+    ("ui.copy_full_xml", "Copiar XML completo", "Copy full XML"),
+    (
+        "ui.payload_bar_meta",
+        "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
+        "XML · {lines} lines · ~{tokens} tokens (copy includes full payload)",
+    ),
+    (
+        "ui.context_copied_toast",
+        "Contexto copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
+        "Context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
+    ),
+    (
+        "ui.omitted_by_budget",
+        "Omitidos pelo orçamento ({count})",
+        "Omitted by budget ({count})",
+    ),
+    ("ui.omitted_chip", "Omitidos ({count})", "Omitted ({count})"),
+    (
+        "ui.omitted_chars_total",
+        "{chars} chars omitidos",
+        "{chars} chars omitted",
+    ),
+    ("ui.omitted_chars", "{chars} chars", "{chars} chars"),
+    (
+        "ui.omission_budget_exhausted",
+        "orçamento cheio",
+        "budget exhausted",
+    ),
+    (
+        "ui.omission_insufficient_room",
+        "espaço insuficiente",
+        "insufficient room",
+    ),
+    ("ui.omitted_kind_workspace", "Workspace", "Workspace"),
+    ("ui.omitted_kind_agent", "Agente", "Agent"),
+    ("ui.omitted_kind_skill", "Skill", "Skill"),
+    ("ui.omitted_kind_rules", "Regras", "Rules"),
+    ("ui.omitted_kind_spec", "Especificação", "Spec"),
+    ("ui.omitted_kind_stack", "Stack", "Stack"),
+    ("ui.omitted_kind_skills", "Skills", "Skills"),
+    ("ui.omitted_kind_file", "Arquivo", "File"),
+    ("ui.omitted_kind_git", "Git", "Git"),
+    ("ui.omitted_kind_tree", "Árvore", "Tree"),
+    ("ui.omitted_kind_other", "Outro", "Other"),
+    ("ui.omitted_pin_action", "Fixar", "Pin"),
+    (
+        "ui.omitted_step_up_budget",
+        "↑ Aumentar para {level}",
+        "↑ Raise to {level}",
+    ),
+    (
+        "ui.omitted_budget_at_max",
+        "Orçamento no máximo",
+        "Budget at maximum",
+    ),
     (
         "ui.preview_context",
         "Pré-visualizar conteúdo redigido",
@@ -875,6 +941,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.quick_imported",
         "{count} snippet(s) importado(s).",
         "Imported {count} snippet(s).",
+    ),
+    (
+        "ui.quick_imported_with_warnings",
+        "{count} snippet(s) importado(s) ({triggers} gatilho(s) descartado(s), {placeholders} placeholder(s) não suportado(s)).",
+        "Imported {count} snippet(s) ({triggers} trigger(s) dropped, {placeholders} unsupported placeholder(s)).",
     ),
     (
         "ui.quick_import_empty",
@@ -1246,6 +1317,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "PowerShell command for \"Open in Windows Terminal\". Use {{prompt}} and {{dir}}. Empty = just opens the terminal.",
     ),
     (
+        "ui.cli_template_saved",
+        "Template de CLI salvo.",
+        "CLI template saved.",
+    ),
+    (
         "ui.sec_sync",
         "Sync entre máquinas (JSON)",
         "Multi-machine sync (JSON)",
@@ -1254,6 +1330,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.sync_file",
         "Arquivo de sync compartilhado",
         "Shared sync file",
+    ),
+    (
+        "ui.sync_file_saved",
+        "Arquivo de sync salvo.",
+        "Sync file saved.",
     ),
     (
         "ui.sync_path_placeholder",
@@ -1290,6 +1371,27 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Atalho de Paste-back",
         "Paste-back shortcut",
     ),
+    ("ui.paste_auto", "Auto", "Auto"),
+    (
+        "ui.paste_shortcut_hint",
+        "No modo Auto, terminais comuns usam Ctrl+Shift+V e editores ou navegadores usam Ctrl+V.",
+        "In Auto mode, common terminals use Ctrl+Shift+V and editors or browsers use Ctrl+V.",
+    ),
+    (
+        "ui.paste_custom_apps",
+        "Executáveis extras com Ctrl+Shift+V",
+        "Extra Ctrl+Shift+V executables",
+    ),
+    (
+        "ui.paste_custom_apps_placeholder",
+        "ex.: myterm.exe, tabby.exe",
+        "e.g. myterm.exe, tabby.exe",
+    ),
+    (
+        "ui.paste_custom_apps_hint",
+        "Separe executáveis por vírgula (ex.: myterm.exe). Usado apenas no modo Auto.",
+        "Separate executable names with commas (e.g. myterm.exe). Used only in Auto mode.",
+    ),
     (
         "ui.capture_selection",
         "Capturar texto selecionado ao abrir",
@@ -1306,10 +1408,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "External terminal",
     ),
     (
+        "ui.external_terminal_saved",
+        "Terminal externo salvo.",
+        "External terminal saved.",
+    ),
+    (
         "ui.editor",
         "Editor ao abrir arquivo",
         "Editor to open files",
     ),
+    ("ui.editor_saved", "Editor salvo.", "Editor saved."),
     (
         "ui.start_windows",
         "Iniciar com o Windows",
@@ -1650,6 +1758,7 @@ fn format_storage_domain(lang: Lang, domain: StorageDomain) -> &'static str {
         StorageDomain::ProjectFilters => pick(lang, "Filtros de projeto", "Project filters"),
         StorageDomain::Rules => pick(lang, "Regras", "Rules"),
         StorageDomain::Structures => pick(lang, "Estruturas", "Structures"),
+        StorageDomain::EvalCases => pick(lang, "Casos de avaliação", "Evaluation cases"),
         StorageDomain::Quick => pick(lang, "Quick Prompts", "Quick Prompts"),
         StorageDomain::Telemetry => pick(lang, "Estatísticas locais", "Local telemetry"),
         StorageDomain::History => pick(lang, "Histórico em SQLite", "SQLite history"),
@@ -2537,6 +2646,7 @@ mod tests {
             StorageDomain::ProjectFilters,
             StorageDomain::Rules,
             StorageDomain::Structures,
+            StorageDomain::EvalCases,
             StorageDomain::Quick,
             StorageDomain::Telemetry,
             StorageDomain::History,
@@ -2912,4 +3022,86 @@ fn ctx_budget_badges_format_without_unreplaced_placeholders() {
         assert_eq!(compact, "~2.40k / 7.00k tokens");
         assert!(!compact.contains('{') && !compact.contains('}'));
     }
+}
+
+#[test]
+fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() {
+    use promptlens_core::context::OmissionReason;
+
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.copy_context",
+            "ui.copy_full_xml",
+            "ui.omission_budget_exhausted",
+            "ui.omission_insufficient_room",
+            "ui.omitted_pin_action",
+            "ui.omitted_budget_at_max",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key}");
+            assert!(!val.is_empty());
+        }
+
+        let step_up = l.f("ui.omitted_step_up_budget", &[("level", "Deep")]);
+        assert!(step_up.contains("Deep"));
+        assert!(!step_up.contains('{') && !step_up.contains('}'));
+
+        for kind in [
+            "workspace",
+            "agent",
+            "skill",
+            "rules",
+            "spec",
+            "stack",
+            "skills",
+            "file",
+            "git",
+            "tree",
+        ] {
+            let label = crate::views::shared::omitted_kind_label(l, kind);
+            assert!(!label.is_empty(), "empty kind label for {kind}");
+            assert_ne!(
+                label.as_ref(),
+                kind,
+                "raw internal kind leaked for {kind} in {lang:?}"
+            );
+        }
+        let fallback = crate::views::shared::omitted_kind_label(l, "unknown_future_kind");
+        assert!(!fallback.is_empty());
+        assert_ne!(fallback.as_ref(), "unknown_future_kind");
+
+        let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
+        assert!(toast.contains('4') && toast.contains("3.0k") && toast.contains('2'));
+        assert!(!toast.contains('{') && !toast.contains('}'));
+
+        let bar_meta = l.f(
+            "ui.payload_bar_meta",
+            &[("lines", "342"), ("tokens", "3.0k")],
+        );
+        assert!(bar_meta.contains("342") && bar_meta.contains("3.0k"));
+        assert!(!bar_meta.contains('{') && !bar_meta.contains('}'));
+
+        let omitted_header = l.f("ui.omitted_by_budget", &[("count", "3")]);
+        assert!(omitted_header.contains('3'));
+        assert!(!omitted_header.contains('{') && !omitted_header.contains('}'));
+
+        let omitted_chip = l.f("ui.omitted_chip", &[("count", "3")]);
+        assert!(omitted_chip.contains('3'));
+        assert!(!omitted_chip.contains('{') && !omitted_chip.contains('}'));
+
+        let omitted_total = l.f("ui.omitted_chars_total", &[("chars", "10.1k")]);
+        assert!(omitted_total.contains("10.1k"));
+        assert!(!omitted_total.contains('{') && !omitted_total.contains('}'));
+
+        assert_ne!(
+            crate::views::shared::omission_reason_label(l, OmissionReason::BudgetExhausted),
+            crate::views::shared::omission_reason_label(
+                l,
+                OmissionReason::InsufficientRemainingRoom
+            )
+        );
+    }
+    assert_eq!(crate::views::shared::format_compact_count(850), "850");
+    assert_eq!(crate::views::shared::format_compact_count(4_200), "4.2k");
 }

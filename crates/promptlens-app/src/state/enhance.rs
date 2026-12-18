@@ -1,5 +1,105 @@
 use super::*;
 
+pub(super) enum ClassifiedFailure {
+    Cancelled,
+    Failed {
+        message: String,
+        primary_class: Option<ErrorClass>,
+        failed_profile_id: Option<String>,
+    },
+}
+
+pub(super) fn classify_enhance_failure(
+    lang: Lang,
+    error: &promptlens_core::pipeline::EnhanceError,
+    labels: &HashMap<String, String>,
+    fallback_profile_id: Option<&str>,
+) -> ClassifiedFailure {
+    if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
+        return ClassifiedFailure::Cancelled;
+    }
+    let primary_attempt = error
+        .attempts
+        .iter()
+        .find(|a| !a.ok && a.class.is_some())
+        .or_else(|| error.attempts.iter().find(|a| !a.ok));
+    let primary_class = primary_attempt
+        .and_then(|a| a.class)
+        .or_else(|| Some(classify_error(&error.error)));
+    let failed_profile_id = primary_attempt
+        .map(|a| a.profile_id.clone())
+        .or_else(|| fallback_profile_id.map(str::to_string));
+    let mut message = promptlens_core::i18n::error_text(lang, &error.error);
+    for a in error.attempts.iter().filter(|a| !a.ok) {
+        let raw = a.error.as_deref().unwrap_or("");
+        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
+            let name = labels
+                .get(&a.profile_id)
+                .cloned()
+                .unwrap_or_else(|| a.profile_id.clone());
+            message.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
+        }
+    }
+    ClassifiedFailure::Failed {
+        message,
+        primary_class,
+        failed_profile_id,
+    }
+}
+
+pub(super) fn structure_mentions_clipboard(structure: &Structure) -> bool {
+    mentions_clipboard(&structure.label) || structure.sections.iter().any(|t| mentions_clipboard(t))
+}
+
+pub(super) async fn resolve_live_variables<F>(
+    this: &gpui::WeakEntity<AppState>,
+    cx: &mut gpui::AsyncApp,
+    wants_clipboard: bool,
+    var_root: Option<PathBuf>,
+    var_workspace: String,
+    live_vars_gen: u64,
+    is_still_active: F,
+) -> Option<Variables>
+where
+    F: FnOnce(&AppState) -> bool,
+{
+    let clipboard = if wants_clipboard {
+        this.update(cx, |_, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        })
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let captured_selection = this
+        .update(cx, |state, _| state.captured_selection.clone())
+        .ok()
+        .flatten();
+    let base_vars = cx
+        .background_executor()
+        .spawn(
+            async move { Variables::from_project(var_root.as_deref(), &var_workspace, clipboard) },
+        )
+        .await;
+    let live = Variables {
+        clipboard: None,
+        ..base_vars.clone()
+    };
+    let mut vars = base_vars.with_now();
+    vars.selection = captured_selection;
+    let still_active = this
+        .update(cx, |state, _| {
+            if !is_still_active(state) {
+                return false;
+            }
+            state.apply_live_vars(live_vars_gen, live);
+            true
+        })
+        .unwrap_or(false);
+    still_active.then_some(vars)
+}
+
 impl AppState {
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
         self.begin_cancel_enhance();
@@ -421,10 +521,7 @@ impl AppState {
             QuickSel::Structure(id) => find_structure(id, &self.structures),
             _ => None,
         };
-        let style = match &quick {
-            QuickSel::Style(s) => *s,
-            _ => Style::parse(&self.settings.style).unwrap_or(Style::Balanced),
-        };
+        let (style, custom_instructions) = self.resolve_active_style_and_custom();
         let project_key = self.project_key();
         let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -471,46 +568,20 @@ impl AppState {
             let wants_clipboard = mentions_clipboard(&prompt)
                 || refinement.as_deref().is_some_and(mentions_clipboard)
                 || rules.iter().any(|r| mentions_clipboard(r))
-                || structure.as_ref().is_some_and(|s| {
-                    mentions_clipboard(&s.label) || s.sections.iter().any(|t| mentions_clipboard(t))
-                });
-            let clipboard = if wants_clipboard {
-                this.update(cx, |_, cx| {
-                    cx.read_from_clipboard().and_then(|item| item.text())
-                })
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-            let captured_selection = this
-                .update(cx, |state, _| state.captured_selection.clone())
-                .ok()
-                .flatten();
-            let base_vars = cx
-                .background_executor()
-                .spawn(async move {
-                    Variables::from_project(var_root.as_deref(), &var_workspace, clipboard)
-                })
-                .await;
-            let live = Variables {
-                clipboard: None,
-                ..base_vars.clone()
-            };
-            let mut vars = base_vars.with_now();
-            vars.selection = captured_selection;
-            let still_active = this
-                .update(cx, |state, _| {
-                    if state.enhance_gen != generation {
-                        return false;
-                    }
-                    state.apply_live_vars(live_vars_gen, live);
-                    true
-                })
-                .unwrap_or(false);
-            if !still_active {
+                || structure.as_ref().is_some_and(structure_mentions_clipboard);
+            let Some(vars) = resolve_live_variables(
+                &this,
+                cx,
+                wants_clipboard,
+                var_root,
+                var_workspace,
+                live_vars_gen,
+                |state| state.enhance_gen == generation,
+            )
+            .await
+            else {
                 return;
-            }
+            };
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
             let expanded_refinement = refinement.map(|instr| expand(&instr, &vars));
@@ -525,7 +596,7 @@ impl AppState {
                 structure,
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
-                custom_instructions: settings.custom_instructions.clone(),
+                custom_instructions,
                 rules,
                 attachments,
                 mask_secrets: prefs.mask_secrets,
@@ -622,36 +693,22 @@ impl AppState {
                 Some(out.clone())
             }
             Err(error) => {
-                let mut text = promptlens_core::i18n::error_text(lang, &error.error);
-                if error.error.code == promptlens_core::error::ErrorCode::Cancelled {
-                    self.phase = Phase::Cancelled;
-                } else {
-                    let primary_attempt = error
-                        .attempts
-                        .iter()
-                        .find(|a| !a.ok && a.class.is_some())
-                        .or_else(|| error.attempts.iter().find(|a| !a.ok));
-                    let primary_class = primary_attempt
-                        .and_then(|a| a.class)
-                        .or_else(|| Some(classify_error(&error.error)));
-                    let failed_profile_id = primary_attempt.map(|a| a.profile_id.clone());
-                    for a in error.attempts.iter().filter(|a| !a.ok) {
-                        let raw = a.error.as_deref().unwrap_or("");
-                        if a.error.is_some() || a.error_key.is_some() || a.class.is_some() {
-                            let name = outcome
-                                .labels
-                                .get(&a.profile_id)
-                                .cloned()
-                                .unwrap_or_else(|| a.profile_id.clone());
-                            text.push_str(&format!("\n{name} — {}", attempt_reason(lang, a, raw)));
-                        }
+                match classify_enhance_failure(lang, error, &outcome.labels, None) {
+                    ClassifiedFailure::Cancelled => {
+                        self.phase = Phase::Cancelled;
                     }
-                    self.phase = Phase::Failed {
-                        message: text,
+                    ClassifiedFailure::Failed {
+                        message,
                         primary_class,
                         failed_profile_id,
-                    };
-                    self.mini_review_pending = true;
+                    } => {
+                        self.phase = Phase::Failed {
+                            message,
+                            primary_class,
+                            failed_profile_id,
+                        };
+                        self.mini_review_pending = true;
+                    }
                 }
                 if let Some(entry) = self.undo.pop_back() {
                     self.result = entry.result;
@@ -786,21 +843,43 @@ impl AppState {
         )
     }
 
+    pub(super) fn history_style_for_quick(&self, quick: &QuickSel) -> String {
+        match quick {
+            QuickSel::Style(style) => style.as_str().to_string(),
+            QuickSel::CustomStyle(id) => format!("custom:{id}"),
+            QuickSel::Structure(id) => format!("structure:{id}"),
+            QuickSel::Auto => self.settings.style.clone(),
+        }
+    }
+
     pub(super) fn save_history_entry(
         &mut self,
         out: &EnhanceOutput,
         sent_prompt: &str,
         cx: &mut Context<Self>,
     ) {
+        let style = self.settings.style.clone();
+        self.save_history_entry_with_style(out, sent_prompt, style, cx);
+    }
+
+    pub(super) fn save_history_entry_with_style(
+        &mut self,
+        out: &EnhanceOutput,
+        sent_prompt: &str,
+        style: String,
+        cx: &mut Context<Self>,
+    ) {
         if !self.prefs.save_history || out.bypassed {
             return;
         }
-        self.flush_pending_history_clear_and_sync(cx);
+        if let Some(task) = self.flush_pending_history_clear_async(cx) {
+            track_history_clear_flush(cx, task);
+        }
         let entry = NewEntry {
             project: self.project_key(),
             model: out.model.clone().unwrap_or_default(),
             profile_id: out.profile_id.clone().unwrap_or_default(),
-            style: self.settings.style.clone(),
+            style,
             original: sent_prompt.to_string(),
             enhanced: out.text.clone(),
             duration_ms: i64::try_from(out.ms).unwrap_or(i64::MAX),
@@ -808,10 +887,16 @@ impl AppState {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        let wait_clear = self.inflight_history_clear.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { backend.storage.history().and_then(|h| h.add(&entry)) })
+                .spawn(async move {
+                    if let Some(barrier) = wait_clear {
+                        let _ = barrier.wait();
+                    }
+                    backend.storage.history().and_then(|h| h.add(&entry))
+                })
                 .await;
             let added = result.is_ok();
             let updated = this.update(cx, |state, cx| match result {

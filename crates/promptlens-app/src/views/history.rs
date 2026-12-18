@@ -10,8 +10,8 @@ use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO};
 use crate::views::improve::comparison;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, HighlightStyle, IntoElement, KeyDownEvent, ListOffset, ListState,
-    ParentElement, SharedString, Styled, StyledText, div, list, prelude::*, px,
+    AnyElement, Context, IntoElement, KeyDownEvent, ListOffset, ListState, ParentElement,
+    SharedString, Styled, div, list, prelude::*, px,
 };
 use gpui_component::input::Input;
 use promptlens_core::storage::history::{Entry, EntrySummary, Query};
@@ -580,80 +580,25 @@ fn detail_error(
 }
 
 fn detail_diff_view(this: &PromptLens, ui: &Ui, e: &Entry, detail_w: f32) -> AnyElement {
-    let p = ui.p;
     let diff = this.cached_diff(&e.original, &e.enhanced);
-    let edits = &diff.edits;
     let stack_sides = comparison::should_stack_sides(detail_w);
-
-    let side = |new: bool, value: &str| {
-        let color = if new { p.success() } else { p.danger() };
-        let marks: Vec<_> = edits
-            .iter()
-            .map(|(a, b)| if new { b } else { a })
-            .filter(|r| !r.is_empty())
-            .map(|r| {
-                (
-                    r.clone(),
-                    HighlightStyle {
-                        color: Some(color.into()),
-                        background_color: Some(color.opacity(0.12).into()),
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
-        ui.card()
-            .when(!stack_sides, |d| d.flex_1())
-            .when(stack_sides, |d| d.w_full())
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(12.))
-            .child(
-                div()
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(p.border())
-                    .child(
-                        ui.label(if new {
-                            format!("+ {}", ui.l.t("ui.improved"))
-                        } else {
-                            format!("− {}", ui.l.t("ui.original"))
-                        })
-                        .text_color(color),
-                    ),
-            )
-            .child(div().child(StyledText::new(value.to_owned()).with_highlights(marks)))
-    };
 
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .when(diff.truncated_large, |d| {
-            d.child(
-                div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(p.warning())
-                    .bg(p.warning_tint())
-                    .child(
-                        ui.micro(ui.l.t("ui.large_diff_notice"))
-                            .text_color(p.warning()),
-                    ),
-            )
+            d.child(comparison::large_diff_banner(ui, 10., 8.))
         })
-        .child(
-            div()
-                .flex()
-                .when(stack_sides, |d| d.flex_col())
-                .gap(px(10.))
-                .child(side(false, &e.original))
-                .child(side(true, &e.enhanced)),
-        )
+        .child(comparison::side_by_side_diff_cards(
+            ui,
+            &diff.edits,
+            format!("− {}", ui.l.t("ui.original")),
+            &e.original,
+            format!("+ {}", ui.l.t("ui.improved")),
+            &e.enhanced,
+            stack_sides,
+        ))
         .into_any_element()
 }
 
@@ -1328,6 +1273,7 @@ mod tests {
             created_ms: id,
             project: Some("/workspace/demo".into()),
             model: "gpt-4o".into(),
+            style: "balanced".into(),
             original_preview: format!("Prompt #{id} {}", "alpha ".repeat(50)),
             pinned: false,
         };

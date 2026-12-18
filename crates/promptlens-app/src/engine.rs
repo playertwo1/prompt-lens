@@ -276,6 +276,65 @@ enum PrepareOutcome {
     Cancelled(PreparedInputs),
 }
 
+fn redact_structure(st: &Structure) -> (Structure, usize, Vec<RedactionEntry>) {
+    let mut struct_entries = Vec::new();
+    let mut total_secrets = 0usize;
+    let label_rep = redact_secrets_detailed(&st.label);
+    total_secrets += label_rep.count;
+    merge_entries(&mut struct_entries, label_rep.entries);
+    let mut sections = Vec::with_capacity(st.sections.len());
+    for sec in &st.sections {
+        let sec_rep = redact_secrets_detailed(sec);
+        total_secrets += sec_rep.count;
+        merge_entries(&mut struct_entries, sec_rep.entries);
+        sections.push(sec_rep.text);
+    }
+    (
+        Structure {
+            label: label_rep.text,
+            sections,
+            ..st.clone()
+        },
+        total_secrets,
+        struct_entries,
+    )
+}
+
+fn redact_ab_structures(
+    structure_a: Option<Structure>,
+    structure_b: Option<Structure>,
+    mask_secrets: bool,
+) -> (
+    Option<Structure>,
+    Option<Structure>,
+    usize,
+    Vec<RedactionEntry>,
+) {
+    if !mask_secrets {
+        return (structure_a, structure_b, 0, Vec::new());
+    }
+    let mut total = 0usize;
+    let mut entries = Vec::new();
+    let same_structure = structure_a.is_some() && structure_a == structure_b;
+    let redacted_a = structure_a.map(|st| {
+        let (redacted, count, st_entries) = redact_structure(&st);
+        total += count;
+        merge_entries(&mut entries, st_entries);
+        redacted
+    });
+    let redacted_b = if same_structure {
+        redacted_a.clone()
+    } else {
+        structure_b.map(|st| {
+            let (redacted, count, st_entries) = redact_structure(&st);
+            total += count;
+            merge_entries(&mut entries, st_entries);
+            redacted
+        })
+    };
+    (redacted_a, redacted_b, total, entries)
+}
+
 fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
     let mut redactions = Vec::new();
     let mut total_secrets = 0usize;
@@ -329,28 +388,15 @@ fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
     }
 
     let sent_structure = inputs.structure.as_ref().map(|st| {
-        let mut struct_entries = Vec::new();
-        let label_rep = redact_secrets_detailed(&st.label);
-        total_secrets += label_rep.count;
-        merge_entries(&mut struct_entries, label_rep.entries);
-        let mut sections = Vec::with_capacity(st.sections.len());
-        for sec in &st.sections {
-            let sec_rep = redact_secrets_detailed(sec);
-            total_secrets += sec_rep.count;
-            merge_entries(&mut struct_entries, sec_rep.entries);
-            sections.push(sec_rep.text);
-        }
+        let (redacted, count, struct_entries) = redact_structure(st);
+        total_secrets += count;
         if !struct_entries.is_empty() {
             redactions.push(RedactionGroup {
                 source: RedactionSource::Structure,
                 entries: struct_entries,
             });
         }
-        Structure {
-            label: label_rep.text,
-            sections,
-            ..st.clone()
-        }
+        redacted
     });
 
     let instr_rep = redact_secrets_detailed(&inputs.custom_instructions);
@@ -732,246 +778,116 @@ async fn finish_outcome(
     }
 }
 
-/// Monta o pedido, resolve a cadeia (chaves no Credential Manager) e chama os modelos.
-pub async fn run_job(
-    job: RunJob,
-    cancel: CancellationToken,
-    stream: Option<StreamSender>,
-) -> RunOutcome {
-    let runtime = promptlens_core::runtime::shared();
-    let env = EnvKeyFallback::new(job.allow_env);
-    let mut profiles = job.profiles;
+const MIN_ENHANCE_TIMEOUT_SECS: u64 = 5;
+
+fn resolve_profiles_and_labels(
+    profiles: Vec<Profile>,
+    clis: &[DetectedCli],
+    allow_env: bool,
+) -> (Vec<Profile>, HashMap<String, String>) {
+    let env = EnvKeyFallback::new(allow_env);
+    resolve_profiles_and_labels_with(profiles, clis, allow_env, |v| env.get(v))
+}
+
+fn resolve_profiles_and_labels_with(
+    mut profiles: Vec<Profile>,
+    clis: &[DetectedCli],
+    allow_env: bool,
+    env_get: impl Fn(&str) -> Option<String>,
+) -> (Vec<Profile>, HashMap<String, String>) {
     if profiles.is_empty() {
-        profiles = profiles_from_clis(&job.clis);
+        profiles = profiles_from_clis(clis);
     }
     if profiles.is_empty() {
-        profiles = env_profiles(0, job.allow_env, |v| env.get(v));
+        profiles = env_profiles(0, allow_env, env_get);
     }
     let labels: HashMap<String, String> = profiles
         .iter()
         .map(|p| (p.id.clone(), p.label.clone()))
         .collect();
+    (profiles, labels)
+}
 
-    let text_inputs = OwnedTextInputs {
-        prompt: job.prompt,
-        prior_result: job.prior_result,
-        refinement: job.refinement,
-        rules: job.rules,
-        structure: job.structure,
-        custom_instructions: job.custom_instructions,
-    };
-    let attachments_for_inputs = job.attachments.clone();
-    let mask_secrets = job.mask_secrets;
-    let cancel_for_inputs = cancel.clone();
-    let prepared_task = runtime.spawn(async move {
-        prepare_job_inputs_async(
-            text_inputs,
-            &attachments_for_inputs,
-            mask_secrets,
-            &cancel_for_inputs,
-        )
-        .await
-    });
-
-    let preferred = job.preferred;
-    let fallback = job.fallback;
-    let backend_for_keys = job.backend.clone();
-    let allow_env = job.allow_env;
-    let cancel_for_keys = cancel.clone();
-    let keys_task = runtime.spawn_blocking(move || {
-        let selected = candidates(&profiles, preferred.as_deref(), fallback);
-        let env = EnvKeyFallback::new(allow_env);
-        let mut chain = Vec::with_capacity(selected.len());
-        for profile in selected {
-            if cancel_for_keys.is_cancelled() {
-                break;
-            }
-            let key = resolve_key(
-                &profile,
-                |k| backend_for_keys.secrets.get(k).ok().flatten(),
-                |v| env.get(v),
-                allow_env,
-            )
-            .key;
-            chain.push(ChainProfile { profile, key });
-        }
-        chain
-    });
-
-    let chain: Vec<ChainProfile> = keys_task.await.unwrap_or_default();
+fn resolve_single_profile_chain(
+    profiles: &[Profile],
+    target_id: &str,
+    backend: &Backend,
+    env: &EnvKeyFallback,
+    allow_env: bool,
+    cancel: &CancellationToken,
+) -> Vec<ChainProfile> {
     if cancel.is_cancelled() {
-        let prepared = match prepared_task.await {
-            Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
-            Err(_) => PreparedInputs::default(),
-        };
-        return cancelled_outcome(labels, prepared).await;
+        return Vec::new();
     }
-
-    // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
-    let wants_data = chain
+    let Some(profile) = profiles
         .iter()
-        .any(|c| image_support(&c.profile) == ImageSupport::Data);
-    let wants_files = chain
-        .iter()
-        .any(|c| image_support(&c.profile) == ImageSupport::File);
-    let Some((attached, images, dropped_images)) =
-        prepare_images(&job.attachments, wants_data, wants_files, &cancel).await
+        .find(|p| p.enabled && p.id == target_id)
+        .cloned()
     else {
-        let prepared = match prepared_task.await {
-            Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
-            Err(_) => PreparedInputs::default(),
-        };
-        return cancelled_outcome(labels, prepared).await;
+        return Vec::new();
     };
+    let key = resolve_key(
+        &profile,
+        |k| backend.secrets.get(k).ok().flatten(),
+        |v| env.get(v),
+        allow_env,
+    )
+    .key;
+    vec![ChainProfile { profile, key }]
+}
 
-    let mut prepared = match prepared_task.await {
-        Ok(PrepareOutcome::Ready(p)) => p,
-        Ok(PrepareOutcome::Cancelled(mut p)) => {
-            p.dropped_attachments.extend(dropped_images);
-            return cancelled_outcome(labels, p).await;
+fn chain_image_requirements<'a>(
+    chains: impl IntoIterator<Item = &'a ChainProfile>,
+) -> (bool, bool) {
+    let mut wants_data = false;
+    let mut wants_files = false;
+    for item in chains {
+        match image_support(&item.profile) {
+            ImageSupport::Data => wants_data = true,
+            ImageSupport::File => wants_files = true,
+            ImageSupport::None => {}
         }
-        Err(_) => PreparedInputs::default(),
-    };
-    prepared.dropped_attachments.extend(dropped_images);
-
-    if cancel.is_cancelled() {
-        return cancelled_outcome(labels, prepared).await;
     }
-
-    let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
-    params.style = job.style;
-    params.structure = prepared.structure.clone();
-    params.agent = job.agent.as_deref();
-    params.output_language = &job.output_language;
-    params.custom_instructions = &prepared.custom_instructions;
-    params.rules = prepared.rules.clone();
-    params.images = &images;
-    params.other_files = &prepared.other_files;
-    params.prior_result = prepared.prior_result.as_deref();
-    params.refinement = prepared.refinement.as_deref();
-    params.continuation = job.continuation;
-    let input = build_enhance_input(&params);
-
-    let (result, updated_telemetry) =
-        match job.backend.http_client().map(DefaultCompleter::with_client) {
-            Ok(completer) => {
-                let telemetry = Mutex::new(Telemetry::default());
-                let opts = ChainOptions {
-                    timeout: Duration::from_secs(job.timeout_s.max(5)),
-                    total: None,
-                    fallback_on: job.fallback_on,
-                };
-                let result = run_enhance(
-                    &input,
-                    &chain,
-                    &completer,
-                    &attached,
-                    &opts,
-                    &cancel,
-                    Some(&telemetry),
-                    stream.as_ref(),
-                )
-                .await;
-                let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-                let backend_save = job.backend.clone();
-                let snapshot = match runtime
-                    .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
-                    .await
-                {
-                    Ok(Ok(merged)) => Some(merged),
-                    _ => None,
-                };
-                (result, snapshot)
-            }
-            Err(error) => (
-                Err(EnhanceError {
-                    error,
-                    attempts: Vec::new(),
-                }),
-                None,
-            ),
-        };
-    finish_outcome(result, labels, prepared, updated_telemetry).await
+    (wants_data, wants_files)
 }
 
-/// Resultado de `test_connection`: latência, catálogo de modelos e flag quando o catálogo online
-/// foi ignorado por `prefs.online_models == false` em um provedor remoto.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionTestResult {
-    pub ms: u64,
-    pub models: Vec<ModelInfo>,
-    pub online_models_skipped: bool,
+trait ChainImageSupport {
+    fn image_requirements(&self) -> (bool, bool);
 }
 
-/// Trabalho compartilhado para comparação A/B: coleta/mascara entradas uma única vez antes de
-/// disparar Modelo A e Modelo B em paralelo.
-pub struct AbRunJob {
-    pub backend: Arc<Backend>,
-    pub prompt: String,
-    pub context: ContextBlock,
-    pub style: Style,
-    pub structure: Option<Structure>,
-    pub agent: Option<String>,
-    pub output_language: String,
-    pub custom_instructions: String,
-    pub rules: Vec<String>,
-    pub attachments: Vec<SavedAttachment>,
-    pub mask_secrets: bool,
-    pub profiles: Vec<Profile>,
-    pub clis: Vec<DetectedCli>,
-    pub model_a: String,
-    pub model_b: String,
-    pub fallback_on: FallbackOn,
-    pub timeout_s: u64,
-    pub allow_env: bool,
+impl ChainImageSupport for Vec<ChainProfile> {
+    fn image_requirements(&self) -> (bool, bool) {
+        chain_image_requirements(self.iter())
+    }
 }
 
-/// Entradas preparadas uma única vez para os dois slots A/B.
-pub struct PreparedAbJob {
-    pub backend: Arc<Backend>,
-    pub input: EnhanceInput,
-    pub attached: Attachments,
-    pub chain_a: Vec<ChainProfile>,
-    pub chain_b: Vec<ChainProfile>,
-    pub labels: HashMap<String, String>,
-    pub prompt_secrets: usize,
-    pub sent_prompt: String,
-    pub redactions: Vec<RedactionGroup>,
-    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
-    pub dropped_attachments: Vec<DroppedAttachment>,
-    pub timeout_s: u64,
-    pub fallback_on: FallbackOn,
+impl ChainImageSupport for (Vec<ChainProfile>, Vec<ChainProfile>) {
+    fn image_requirements(&self) -> (bool, bool) {
+        chain_image_requirements(self.0.iter().chain(self.1.iter()))
+    }
 }
 
-/// Prepara contexto, mascaramento de segredos, anexos e credenciais uma única vez para A/B.
-pub async fn prepare_ab_job(
-    job: AbRunJob,
-    cancel: CancellationToken,
-) -> Result<PreparedAbJob, Box<RunOutcome>> {
+struct PreparedStage<C> {
+    chains: C,
+    prepared: PreparedInputs,
+    attached: Attachments,
+    images: Vec<AttachedImage>,
+    labels: HashMap<String, String>,
+}
+
+async fn prepare_stage<C>(
+    text_inputs: OwnedTextInputs,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+    labels: HashMap<String, String>,
+    cancel: &CancellationToken,
+    build_chains: impl FnOnce() -> C + Send + 'static,
+) -> Result<PreparedStage<C>, Box<RunOutcome>>
+where
+    C: ChainImageSupport + Default + Send + 'static,
+{
     let runtime = promptlens_core::runtime::shared();
-    let env = EnvKeyFallback::new(job.allow_env);
-    let mut profiles = job.profiles;
-    if profiles.is_empty() {
-        profiles = profiles_from_clis(&job.clis);
-    }
-    if profiles.is_empty() {
-        profiles = env_profiles(0, job.allow_env, |v| env.get(v));
-    }
-    let labels: HashMap<String, String> = profiles
-        .iter()
-        .map(|p| (p.id.clone(), p.label.clone()))
-        .collect();
-
-    let text_inputs = OwnedTextInputs {
-        prompt: job.prompt,
-        prior_result: None,
-        refinement: None,
-        rules: job.rules,
-        structure: job.structure,
-        custom_instructions: job.custom_instructions,
-    };
-    let attachments_for_inputs = job.attachments.clone();
-    let mask_secrets = job.mask_secrets;
+    let attachments_for_inputs = attachments.to_vec();
     let cancel_for_inputs = cancel.clone();
     let prepared_task = runtime.spawn(async move {
         prepare_job_inputs_async(
@@ -983,35 +899,8 @@ pub async fn prepare_ab_job(
         .await
     });
 
-    let model_a = job.model_a;
-    let model_b = job.model_b;
-    let backend_for_keys = job.backend.clone();
-    let allow_env = job.allow_env;
-    let cancel_for_keys = cancel.clone();
-    let keys_task = runtime.spawn_blocking(move || {
-        let env = EnvKeyFallback::new(allow_env);
-        let build_single = |target_id: &str| {
-            let selected = candidates(&profiles, Some(target_id), false);
-            let mut chain = Vec::with_capacity(selected.len());
-            for profile in selected {
-                if cancel_for_keys.is_cancelled() {
-                    break;
-                }
-                let key = resolve_key(
-                    &profile,
-                    |k| backend_for_keys.secrets.get(k).ok().flatten(),
-                    |v| env.get(v),
-                    allow_env,
-                )
-                .key;
-                chain.push(ChainProfile { profile, key });
-            }
-            chain
-        };
-        (build_single(&model_a), build_single(&model_b))
-    });
-
-    let (chain_a, chain_b) = keys_task.await.unwrap_or_default();
+    let keys_task = runtime.spawn_blocking(build_chains);
+    let chains = keys_task.await.unwrap_or_default();
     if cancel.is_cancelled() {
         let prepared = match prepared_task.await {
             Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
@@ -1020,16 +909,10 @@ pub async fn prepare_ab_job(
         return Err(Box::new(cancelled_outcome(labels, prepared).await));
     }
 
-    let wants_data = chain_a
-        .iter()
-        .chain(chain_b.iter())
-        .any(|c| image_support(&c.profile) == ImageSupport::Data);
-    let wants_files = chain_a
-        .iter()
-        .chain(chain_b.iter())
-        .any(|c| image_support(&c.profile) == ImageSupport::File);
+    // Imagens: por dados (APIs) e/ou por caminho (Codex), conforme a cadeia aceita.
+    let (wants_data, wants_files) = chains.image_requirements();
     let Some((attached, images, dropped_images)) =
-        prepare_images(&job.attachments, wants_data, wants_files, &cancel).await
+        prepare_images(attachments, wants_data, wants_files, cancel).await
     else {
         let prepared = match prepared_task.await {
             Ok(PrepareOutcome::Ready(p) | PrepareOutcome::Cancelled(p)) => p,
@@ -1052,6 +935,136 @@ pub async fn prepare_ab_job(
         return Err(Box::new(cancelled_outcome(labels, prepared).await));
     }
 
+    Ok(PreparedStage {
+        chains,
+        prepared,
+        attached,
+        images,
+        labels,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct ChainExecOptions {
+    timeout_s: u64,
+    fallback_on: FallbackOn,
+}
+
+fn build_chain_options(timeout_s: u64, fallback_on: FallbackOn) -> ChainOptions {
+    ChainOptions {
+        timeout: Duration::from_secs(timeout_s.max(MIN_ENHANCE_TIMEOUT_SECS)),
+        total: None,
+        fallback_on,
+    }
+}
+
+async fn execute_enhance_chain(
+    backend: &Arc<Backend>,
+    input: &EnhanceInput,
+    chain: &[ChainProfile],
+    attached: &Attachments,
+    exec: ChainExecOptions,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
+) -> (Result<EnhanceOutput, EnhanceError>, Option<Telemetry>) {
+    let runtime = promptlens_core::runtime::shared();
+    match backend.http_client().map(DefaultCompleter::with_client) {
+        Ok(completer) => {
+            let telemetry = Mutex::new(Telemetry::default());
+            let opts = build_chain_options(exec.timeout_s, exec.fallback_on);
+            let result = run_enhance(
+                input,
+                chain,
+                &completer,
+                attached,
+                &opts,
+                cancel,
+                Some(&telemetry),
+                stream,
+            )
+            .await;
+            let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
+            let backend_save = Arc::clone(backend);
+            let snapshot = match runtime
+                .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
+                .await
+            {
+                Ok(Ok(merged)) => Some(merged),
+                _ => None,
+            };
+            (result, snapshot)
+        }
+        Err(error) => (
+            Err(EnhanceError {
+                error,
+                attempts: Vec::new(),
+            }),
+            None,
+        ),
+    }
+}
+
+/// Monta o pedido, resolve a cadeia (chaves no Credential Manager) e chama os modelos.
+pub async fn run_job(
+    job: RunJob,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
+    let (profiles, labels) = resolve_profiles_and_labels(job.profiles, &job.clis, job.allow_env);
+
+    let text_inputs = OwnedTextInputs {
+        prompt: job.prompt,
+        prior_result: job.prior_result,
+        refinement: job.refinement,
+        rules: job.rules,
+        structure: job.structure,
+        custom_instructions: job.custom_instructions,
+    };
+    let preferred = job.preferred;
+    let fallback = job.fallback;
+    let backend_for_keys = job.backend.clone();
+    let allow_env = job.allow_env;
+    let cancel_for_keys = cancel.clone();
+    let stage = match prepare_stage(
+        text_inputs,
+        &job.attachments,
+        job.mask_secrets,
+        labels,
+        &cancel,
+        move || {
+            let selected = candidates(&profiles, preferred.as_deref(), fallback);
+            let env = EnvKeyFallback::new(allow_env);
+            let mut chain = Vec::with_capacity(selected.len());
+            for profile in selected {
+                if cancel_for_keys.is_cancelled() {
+                    break;
+                }
+                let key = resolve_key(
+                    &profile,
+                    |k| backend_for_keys.secrets.get(k).ok().flatten(),
+                    |v| env.get(v),
+                    allow_env,
+                )
+                .key;
+                chain.push(ChainProfile { profile, key });
+            }
+            chain
+        },
+    )
+    .await
+    {
+        Ok(stage) => stage,
+        Err(outcome) => return *outcome,
+    };
+
+    let PreparedStage {
+        chains: chain,
+        prepared,
+        attached,
+        images,
+        labels,
+    } = stage;
+
     let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
     params.style = job.style;
     params.structure = prepared.structure.clone();
@@ -1061,7 +1074,179 @@ pub async fn prepare_ab_job(
     params.rules = prepared.rules.clone();
     params.images = &images;
     params.other_files = &prepared.other_files;
+    params.prior_result = prepared.prior_result.as_deref();
+    params.refinement = prepared.refinement.as_deref();
+    params.continuation = job.continuation;
     let input = build_enhance_input(&params);
+
+    let (result, updated_telemetry) = execute_enhance_chain(
+        &job.backend,
+        &input,
+        &chain,
+        &attached,
+        ChainExecOptions {
+            timeout_s: job.timeout_s,
+            fallback_on: job.fallback_on,
+        },
+        &cancel,
+        stream.as_ref(),
+    )
+    .await;
+    finish_outcome(result, labels, prepared, updated_telemetry).await
+}
+
+/// Resultado de `test_connection`: latência, catálogo de modelos e flag quando o catálogo online
+/// foi ignorado por `prefs.online_models == false` em um provedor remoto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestResult {
+    pub ms: u64,
+    pub models: Vec<ModelInfo>,
+    pub online_models_skipped: bool,
+}
+
+/// Especificação individual de um slot na comparação A/B (modelo, estilo e estrutura).
+#[derive(Debug, Clone)]
+pub struct AbSlotSpec {
+    pub profile_id: String,
+    pub style: Style,
+    pub structure: Option<Structure>,
+}
+
+/// Trabalho compartilhado para comparação A/B: coleta/mascara entradas uma única vez antes de
+/// disparar Slot A e Slot B em paralelo.
+pub struct AbRunJob {
+    pub backend: Arc<Backend>,
+    pub prompt: String,
+    pub context: ContextBlock,
+    pub slot_a: AbSlotSpec,
+    pub slot_b: AbSlotSpec,
+    pub agent: Option<String>,
+    pub output_language: String,
+    pub custom_instructions: String,
+    pub rules: Vec<String>,
+    pub attachments: Vec<SavedAttachment>,
+    pub mask_secrets: bool,
+    pub profiles: Vec<Profile>,
+    pub clis: Vec<DetectedCli>,
+    pub fallback_on: FallbackOn,
+    pub timeout_s: u64,
+    pub allow_env: bool,
+}
+
+/// Entradas preparadas uma única vez para os dois slots A/B.
+pub struct PreparedAbJob {
+    pub backend: Arc<Backend>,
+    pub input_a: EnhanceInput,
+    pub input_b: EnhanceInput,
+    pub attached: Attachments,
+    pub chain_a: Vec<ChainProfile>,
+    pub chain_b: Vec<ChainProfile>,
+    pub labels: HashMap<String, String>,
+    pub prompt_secrets: usize,
+    pub sent_prompt: String,
+    pub redactions: Vec<RedactionGroup>,
+    pub redacted_files: Vec<Arc<RedactedFileGuard>>,
+    pub dropped_attachments: Vec<DroppedAttachment>,
+    pub timeout_s: u64,
+    pub fallback_on: FallbackOn,
+}
+
+impl std::fmt::Debug for PreparedAbJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedAbJob")
+            .field("chain_a_len", &self.chain_a.len())
+            .field("chain_b_len", &self.chain_b.len())
+            .field("prompt_secrets", &self.prompt_secrets)
+            .field("timeout_s", &self.timeout_s)
+            .field("fallback_on", &self.fallback_on)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Prepara contexto, mascaramento de segredos, anexos e credenciais uma única vez para A/B.
+pub async fn prepare_ab_job(
+    job: AbRunJob,
+    cancel: CancellationToken,
+) -> Result<PreparedAbJob, Box<RunOutcome>> {
+    let (profiles, labels) = resolve_profiles_and_labels(job.profiles, &job.clis, job.allow_env);
+
+    let text_inputs = OwnedTextInputs {
+        prompt: job.prompt,
+        prior_result: None,
+        refinement: None,
+        rules: job.rules,
+        structure: None,
+        custom_instructions: job.custom_instructions,
+    };
+    let mask_secrets = job.mask_secrets;
+    let profile_a = job.slot_a.profile_id;
+    let profile_b = job.slot_b.profile_id;
+    let backend_for_keys = job.backend.clone();
+    let allow_env = job.allow_env;
+    let cancel_for_keys = cancel.clone();
+    let PreparedStage {
+        chains: (chain_a, chain_b),
+        mut prepared,
+        attached,
+        images,
+        labels,
+    } = prepare_stage(
+        text_inputs,
+        &job.attachments,
+        mask_secrets,
+        labels,
+        &cancel,
+        move || {
+            let env = EnvKeyFallback::new(allow_env);
+            let chain_a = resolve_single_profile_chain(
+                &profiles,
+                &profile_a,
+                &backend_for_keys,
+                &env,
+                allow_env,
+                &cancel_for_keys,
+            );
+            let chain_b = if profile_b == profile_a {
+                chain_a.clone()
+            } else {
+                resolve_single_profile_chain(
+                    &profiles,
+                    &profile_b,
+                    &backend_for_keys,
+                    &env,
+                    allow_env,
+                    &cancel_for_keys,
+                )
+            };
+            (chain_a, chain_b)
+        },
+    )
+    .await?;
+
+    let (structure_a, structure_b, struct_secrets, struct_entries) =
+        redact_ab_structures(job.slot_a.structure, job.slot_b.structure, mask_secrets);
+    if !struct_entries.is_empty() {
+        prepared.total_secrets += struct_secrets;
+        prepared.redactions.push(RedactionGroup {
+            source: RedactionSource::Structure,
+            entries: struct_entries,
+        });
+    }
+
+    let build_slot_input = |style: Style, structure: Option<Structure>| {
+        let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
+        params.style = style;
+        params.structure = structure;
+        params.agent = job.agent.as_deref();
+        params.output_language = &job.output_language;
+        params.custom_instructions = &prepared.custom_instructions;
+        params.rules = prepared.rules.clone();
+        params.images = &images;
+        params.other_files = &prepared.other_files;
+        build_enhance_input(&params)
+    };
+    let input_a = build_slot_input(job.slot_a.style, structure_a);
+    let input_b = build_slot_input(job.slot_b.style, structure_b);
 
     let redacted_files = prepared
         .redacted_files
@@ -1072,7 +1257,8 @@ pub async fn prepare_ab_job(
 
     Ok(PreparedAbJob {
         backend: job.backend,
-        input,
+        input_a,
+        input_b,
         attached,
         chain_a,
         chain_b,
@@ -1087,18 +1273,78 @@ pub async fn prepare_ab_job(
     })
 }
 
-/// Executa um único slot (Modelo A ou Modelo B) usando o [`PreparedAbJob`] compartilhado.
+/// Resolve a cadeia de credenciais de um único perfil A/B em segundo plano (sem recoletar contexto).
+pub async fn resolve_ab_slot_chain(
+    backend: Arc<Backend>,
+    profiles: Vec<Profile>,
+    clis: Vec<DetectedCli>,
+    target_profile_id: String,
+    allow_env: bool,
+    cancel: CancellationToken,
+) -> (Vec<ChainProfile>, HashMap<String, String>) {
+    let runtime = promptlens_core::runtime::shared();
+    runtime
+        .spawn_blocking(move || {
+            let (profiles, labels) = resolve_profiles_and_labels(profiles, &clis, allow_env);
+            let env = EnvKeyFallback::new(allow_env);
+            let chain = resolve_single_profile_chain(
+                &profiles,
+                &target_profile_id,
+                &backend,
+                &env,
+                allow_env,
+                &cancel,
+            );
+            (chain, labels)
+        })
+        .await
+        .unwrap_or_default()
+}
+
+/// Executa um único slot (Slot A ou Slot B) usando o [`PreparedAbJob`] compartilhado.
 pub async fn run_ab_slot(
     prepared: Arc<PreparedAbJob>,
     use_slot_b: bool,
     cancel: CancellationToken,
     stream: Option<StreamSender>,
 ) -> RunOutcome {
-    let runtime = promptlens_core::runtime::shared();
     let chain = if use_slot_b {
         &prepared.chain_b
     } else {
         &prepared.chain_a
+    };
+    run_ab_slot_with_chain(
+        &prepared,
+        use_slot_b,
+        chain,
+        None,
+        prepared.timeout_s,
+        prepared.fallback_on,
+        cancel,
+        stream,
+    )
+    .await
+}
+
+/// Executa um único slot A/B com cadeia, timeout e rótulos resolvidos para retry ou troca de modelo.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Executa um slot A/B individual com entrada preparada, cadeia resolvida, timeout e canal de streaming."
+)]
+pub async fn run_ab_slot_with_chain(
+    prepared: &PreparedAbJob,
+    use_slot_b: bool,
+    chain: &[ChainProfile],
+    labels_override: Option<&HashMap<String, String>>,
+    timeout_s: u64,
+    fallback_on: FallbackOn,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
+    let input = if use_slot_b {
+        &prepared.input_b
+    } else {
+        &prepared.input_a
     };
     let (result, updated_telemetry) = if cancel.is_cancelled() {
         (
@@ -1109,48 +1355,19 @@ pub async fn run_ab_slot(
             None,
         )
     } else {
-        match prepared
-            .backend
-            .http_client()
-            .map(DefaultCompleter::with_client)
-        {
-            Ok(completer) => {
-                let telemetry = Mutex::new(Telemetry::default());
-                let opts = ChainOptions {
-                    timeout: Duration::from_secs(prepared.timeout_s.max(5)),
-                    total: None,
-                    fallback_on: prepared.fallback_on,
-                };
-                let result = run_enhance(
-                    &prepared.input,
-                    chain,
-                    &completer,
-                    &prepared.attached,
-                    &opts,
-                    &cancel,
-                    Some(&telemetry),
-                    stream.as_ref(),
-                )
-                .await;
-                let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-                let backend_save = prepared.backend.clone();
-                let snapshot = match runtime
-                    .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
-                    .await
-                {
-                    Ok(Ok(merged)) => Some(merged),
-                    _ => None,
-                };
-                (result, snapshot)
-            }
-            Err(error) => (
-                Err(EnhanceError {
-                    error,
-                    attempts: Vec::new(),
-                }),
-                None,
-            ),
-        }
+        execute_enhance_chain(
+            &prepared.backend,
+            input,
+            chain,
+            &prepared.attached,
+            ChainExecOptions {
+                timeout_s,
+                fallback_on,
+            },
+            &cancel,
+            stream.as_ref(),
+        )
+        .await
     };
 
     let redacted_files = if result.is_ok() {
@@ -1161,7 +1378,7 @@ pub async fn run_ab_slot(
 
     RunOutcome {
         result,
-        labels: prepared.labels.clone(),
+        labels: labels_override.unwrap_or(&prepared.labels).clone(),
         prompt_secrets: prepared.prompt_secrets,
         sent_prompt: prepared.sent_prompt.clone(),
         redactions: prepared.redactions.clone(),
@@ -2453,5 +2670,298 @@ mod tests {
         assert_eq!(local_res.models.len(), 12);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_ab_job_builds_empty_chain_for_disabled_target_without_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-disabled-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        let mut enabled_first = Profile::from_preset("p-enabled", "openai");
+        enabled_first.enabled = true;
+        let mut disabled_target = Profile::from_preset("p-disabled", "anthropic");
+        disabled_target.enabled = false;
+
+        let job = AbRunJob {
+            backend,
+            prompt: "Improve this prompt".into(),
+            context: ContextBlock::default(),
+            slot_a: AbSlotSpec {
+                profile_id: "p-disabled".into(),
+                style: Style::Balanced,
+                structure: None,
+            },
+            slot_b: AbSlotSpec {
+                profile_id: "p-enabled".into(),
+                style: Style::Balanced,
+                structure: None,
+            },
+            agent: None,
+            output_language: "auto".into(),
+            custom_instructions: String::new(),
+            rules: Vec::new(),
+            attachments: Vec::new(),
+            mask_secrets: false,
+            profiles: vec![enabled_first, disabled_target],
+            clis: Vec::new(),
+            fallback_on: FallbackOn::default(),
+            timeout_s: 30,
+            allow_env: false,
+        };
+
+        let prepared = rt
+            .block_on(prepare_ab_job(job, CancellationToken::new()))
+            .unwrap_or_else(|_| panic!("expected prepare_ab_job to succeed"));
+
+        assert!(
+            prepared.chain_a.is_empty(),
+            "disabled target must not fall back to list[0]"
+        );
+        assert_eq!(prepared.chain_b.len(), 1);
+        assert_eq!(prepared.chain_b[0].profile.id, "p-enabled");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_ab_job_builds_distinct_slot_inputs_and_merges_structure_redactions_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-variants-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        let profile = Profile::from_preset("single-model", "openai");
+        let struct_a = Structure {
+            id: "custom-a".into(),
+            label: "Alpha Spec".into(),
+            sections: vec![
+                "Diagnosis".into(),
+                "Token sk-proj-12345678901234567890123456789012".into(),
+            ],
+        };
+        let struct_b = Structure {
+            id: "custom-b".into(),
+            label: "Beta Spec".into(),
+            sections: vec![
+                "Contract".into(),
+                "Auth ghp_123456789012345678901234567890123456".into(),
+            ],
+        };
+
+        let job = AbRunJob {
+            backend,
+            prompt: "Use key sk-ant-api03-1234567890123456789012345678901234567890".into(),
+            context: ContextBlock::default(),
+            slot_a: AbSlotSpec {
+                profile_id: "single-model".into(),
+                style: Style::Bugfix,
+                structure: Some(struct_a),
+            },
+            slot_b: AbSlotSpec {
+                profile_id: "single-model".into(),
+                style: Style::Detailed,
+                structure: Some(struct_b),
+            },
+            agent: None,
+            output_language: "en".into(),
+            custom_instructions: String::new(),
+            rules: Vec::new(),
+            attachments: Vec::new(),
+            mask_secrets: true,
+            profiles: vec![profile],
+            clis: Vec::new(),
+            fallback_on: FallbackOn::Transient,
+            timeout_s: 30,
+            allow_env: false,
+        };
+
+        let prepared = rt
+            .block_on(prepare_ab_job(job, CancellationToken::new()))
+            .unwrap_or_else(|_| panic!("prepare_ab_job should succeed"));
+
+        // Same single model profile resolved for both slots.
+        assert_eq!(prepared.chain_a.len(), 1);
+        assert_eq!(prepared.chain_b.len(), 1);
+        assert_eq!(prepared.chain_a[0].profile.id, "single-model");
+        assert_eq!(prepared.chain_b[0].profile.id, "single-model");
+
+        // Distinct per-slot inputs reflecting each slot's style and redacted structure.
+        assert_ne!(prepared.input_a.system, prepared.input_b.system);
+        assert!(prepared.input_a.system.contains("Diagnosis"));
+        assert!(
+            !prepared
+                .input_a
+                .system
+                .contains("sk-proj-12345678901234567890123456789012")
+        );
+        assert!(prepared.input_b.system.contains("Contract"));
+        assert!(
+            !prepared
+                .input_b
+                .system
+                .contains("ghp_123456789012345678901234567890123456")
+        );
+
+        // Prompt redacted once (1) + Slot A structure (1) + Slot B structure (1) = 3 total secrets.
+        assert!(!prepared.sent_prompt.contains("sk-ant-api03-"));
+        assert_eq!(prepared.prompt_secrets, 3);
+        let prompt_groups = prepared
+            .redactions
+            .iter()
+            .filter(|g| g.source == RedactionSource::Prompt)
+            .count();
+        let struct_groups = prepared
+            .redactions
+            .iter()
+            .filter(|g| g.source == RedactionSource::Structure)
+            .count();
+        assert_eq!(prompt_groups, 1);
+        assert_eq!(struct_groups, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_profiles_and_labels_follows_explicit_cli_then_env_fallback_order() {
+        let clis = vec![DetectedCli {
+            kind: CliKind::ClaudeCode,
+            binary: "claude".into(),
+            path: "/usr/bin/claude".into(),
+        }];
+        let fake_env = |var: &str| {
+            if var == "OPENAI_API_KEY" {
+                Some("sk-test-env-key".to_string())
+            } else {
+                None
+            }
+        };
+
+        // 1. Explicit profiles win over detected CLIs and env vars.
+        let mut explicit = Profile::from_preset("explicit-1", "anthropic");
+        explicit.label = "My Anthropic".into();
+        let (profiles, labels) =
+            resolve_profiles_and_labels_with(vec![explicit], &clis, true, fake_env);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, "explicit-1");
+        assert_eq!(
+            labels.get("explicit-1").map(String::as_str),
+            Some("My Anthropic")
+        );
+
+        // 2. Empty explicit profiles fall back to detected CLIs before env vars.
+        let (cli_profiles, cli_labels) =
+            resolve_profiles_and_labels_with(Vec::new(), &clis, true, fake_env);
+        assert_eq!(cli_profiles.len(), 1);
+        assert_eq!(cli_profiles[0].id, "auto-claude-code");
+        assert_eq!(
+            cli_labels.get("auto-claude-code"),
+            Some(&cli_profiles[0].label)
+        );
+
+        // 3. Empty explicit profiles and no CLIs fall back to env_profiles when allow_env is true.
+        let (env_resolved, env_labels) =
+            resolve_profiles_and_labels_with(Vec::new(), &[], true, fake_env);
+        assert!(!env_resolved.is_empty());
+        assert!(env_resolved.iter().any(|p| p.preset == "openai"));
+        for p in &env_resolved {
+            assert_eq!(env_labels.get(&p.id), Some(&p.label));
+        }
+
+        // 4. When allow_env is false, env fallback yields no profiles.
+        let (no_env_profiles, no_env_labels) =
+            resolve_profiles_and_labels_with(Vec::new(), &[], false, fake_env);
+        assert!(no_env_profiles.is_empty());
+        assert!(no_env_labels.is_empty());
+    }
+
+    #[test]
+    fn prepare_stage_cleans_up_redacted_temp_files_when_cancelled_during_chain_lookup() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-stage-cancel-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret = concat!("sk-proj-", "11223344556677889900aabbccdd");
+        let file_path = dir.join("creds.env");
+        let body = format!("OPENAI_API_KEY={secret}\n");
+        std::fs::write(&file_path, &body).unwrap();
+        let attachments = vec![SavedAttachment {
+            path: file_path.clone(),
+            name: "creds.env".into(),
+            bytes: body.len() as u64,
+            kind: AttachmentKind::Text,
+        }];
+
+        let rt = promptlens_core::runtime::shared();
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        let mut labels = HashMap::new();
+        labels.insert("p-1".into(), "Profile 1".into());
+
+        let outcome = rt
+            .block_on(prepare_stage::<Vec<ChainProfile>>(
+                OwnedTextInputs {
+                    prompt: format!("Check {secret}"),
+                    prior_result: None,
+                    refinement: None,
+                    rules: Vec::new(),
+                    structure: None,
+                    custom_instructions: String::new(),
+                },
+                &attachments,
+                true,
+                labels,
+                &cancel,
+                move || {
+                    // Let input preparation create a redacted temp file before cancelling.
+                    std::thread::sleep(Duration::from_millis(60));
+                    cancel_trigger.cancel();
+                    Vec::new()
+                },
+            ))
+            .err()
+            .expect("expected cancelled RunOutcome");
+
+        let err = outcome.result.unwrap_err();
+        assert_eq!(err.error.code, ErrorCode::Cancelled);
+        assert_eq!(err.error.message, "error.cancelled");
+        assert_eq!(
+            outcome.labels.get("p-1").map(String::as_str),
+            Some("Profile 1")
+        );
+        assert!(!outcome.sent_prompt.contains(secret));
+        assert!(outcome.redacted_files.is_empty());
+        assert!(file_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_chain_options_clamps_timeout_to_minimum_five_seconds() {
+        for raw in [0, 1, 4, 5] {
+            let opts = build_chain_options(raw, FallbackOn::Any);
+            assert_eq!(opts.timeout, Duration::from_secs(MIN_ENHANCE_TIMEOUT_SECS));
+            assert_eq!(opts.total, None);
+            assert_eq!(opts.fallback_on, FallbackOn::Any);
+        }
+
+        let opts = build_chain_options(30, FallbackOn::Transient);
+        assert_eq!(opts.timeout, Duration::from_secs(30));
+        assert_eq!(opts.total, None);
+        assert_eq!(opts.fallback_on, FallbackOn::Transient);
     }
 }

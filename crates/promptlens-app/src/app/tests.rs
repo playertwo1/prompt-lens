@@ -63,7 +63,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CancelEnhance
     );
@@ -77,7 +80,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Mini
+            false,
+            false,
+            Mode::Mini,
+            Tab::Improve,
         ),
         EscapeAction::CancelEnhance
     );
@@ -91,7 +97,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Workbench
+            false,
+            false,
+            Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::CancelEnhance
     );
@@ -105,7 +114,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
@@ -119,7 +131,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Mini
+            false,
+            false,
+            Mode::Mini,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
@@ -133,7 +148,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
-            Mode::Workbench
+            false,
+            false,
+            Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::None
     );
@@ -148,7 +166,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseQuickForm
     );
@@ -162,7 +183,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::ClosePop
     );
@@ -176,7 +200,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseDraft
     );
@@ -190,7 +217,10 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::StopEditingDraft
     );
@@ -204,9 +234,70 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             true,
             false,
             false,
-            Mode::Workbench
+            false,
+            false,
+            Mode::Workbench,
+            Tab::Rules,
         ),
         EscapeAction::CloseInlineEdit
+    );
+}
+
+#[test]
+fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
+    // Open popover dismisses before cancelling or closing A/B compare.
+    assert_eq!(
+        escape_action(
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
+            Mode::Workbench,
+            Tab::Improve,
+        ),
+        EscapeAction::ClosePop
+    );
+    // First Escape while A/B streams run cancels both slots without closing the panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            Mode::Workbench,
+            Tab::Improve,
+        ),
+        EscapeAction::CancelAbCompare
+    );
+    // Second Escape once A/B is idle dismisses the A/B comparison panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            true,
+            Mode::Workbench,
+            Tab::Improve,
+        ),
+        EscapeAction::DismissAbCompare
     );
 }
 
@@ -215,8 +306,10 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
     let all_open = InlineEditPresence {
         rule: true,
         structure: true,
+        eval_case: true,
         quick: true,
         folder: true,
+        custom_style: true,
     };
 
     // Floating and Mini modes never expose Workbench inline editors.
@@ -240,8 +333,10 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
             RulesTab::Rules,
             InlineEditPresence {
                 structure: true,
+                eval_case: true,
                 quick: true,
                 folder: true,
+                custom_style: true,
                 ..InlineEditPresence::default()
             },
         ),
@@ -258,8 +353,25 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
             RulesTab::Structures,
             InlineEditPresence {
                 rule: true,
+                eval_case: true,
                 quick: true,
                 folder: true,
+                custom_style: true,
+                ..InlineEditPresence::default()
+            },
+        ),
+        Some(VisibleInlineEdit::EvalCase)
+    );
+    assert_eq!(
+        visible_inline_edit(
+            Mode::Workbench,
+            Tab::Rules,
+            RulesTab::Structures,
+            InlineEditPresence {
+                rule: true,
+                quick: true,
+                folder: true,
+                custom_style: true,
                 ..InlineEditPresence::default()
             },
         ),
@@ -301,14 +413,40 @@ fn visible_inline_edit_scopes_to_active_mode_tab_and_rules_subtab() {
             InlineEditPresence {
                 rule: true,
                 structure: true,
+                eval_case: true,
+                custom_style: true,
                 ..InlineEditPresence::default()
             },
         ),
         None
     );
 
+    // Workbench Settings tab exposes custom_style_edit only.
+    for rules_tab in [RulesTab::Rules, RulesTab::Structures] {
+        assert_eq!(
+            visible_inline_edit(Mode::Workbench, Tab::Settings, rules_tab, all_open),
+            Some(VisibleInlineEdit::CustomStyle)
+        );
+        assert_eq!(
+            visible_inline_edit(
+                Mode::Workbench,
+                Tab::Settings,
+                rules_tab,
+                InlineEditPresence {
+                    rule: true,
+                    structure: true,
+                    eval_case: true,
+                    quick: true,
+                    folder: true,
+                    custom_style: false,
+                },
+            ),
+            None
+        );
+    }
+
     // Other Workbench tabs never expose inline editors.
-    for tab in [Tab::Improve, Tab::Models, Tab::History, Tab::Settings] {
+    for tab in [Tab::Improve, Tab::Models, Tab::History] {
         for rules_tab in [RulesTab::Rules, RulesTab::Structures] {
             assert_eq!(
                 visible_inline_edit(Mode::Workbench, tab, rules_tab, all_open),
@@ -396,8 +534,10 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
     let all_open = InlineEditPresence {
         rule: true,
         structure: true,
+        eval_case: true,
         quick: true,
         folder: true,
+        custom_style: true,
     };
 
     // Floating and Mini ignore hidden Workbench editors: cancel when busy, close when idle.
@@ -414,7 +554,10 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 true,
                 false,
                 false,
+                false,
+                false,
                 mode,
+                Tab::Rules,
             ),
             EscapeAction::CancelEnhance
         );
@@ -428,7 +571,10 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 false,
                 false,
+                false,
+                false,
                 mode,
+                Tab::Rules,
             ),
             EscapeAction::CloseWindow
         );
@@ -445,45 +591,57 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             false,
+            false,
+            false,
             true,
-            Mode::Mini
+            Mode::Mini,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
 
-    // Workbench tabs without visible editors ignore hidden inline editors and hidden draft.
-    for tab in [Tab::History, Tab::Models, Tab::Settings] {
-        let visible_edit = visible_inline_edit(Mode::Workbench, tab, RulesTab::Rules, all_open);
+    // Non-Improve Workbench tabs without visible editors ignore hidden inline editors,
+    // hidden draft, and hidden Improve-tab work.
+    for tab in [
+        Tab::Quick,
+        Tab::Models,
+        Tab::Rules,
+        Tab::History,
+        Tab::Settings,
+    ] {
+        let visible_edit = visible_inline_edit(
+            Mode::Workbench,
+            tab,
+            RulesTab::Rules,
+            InlineEditPresence::default(),
+        );
         let visible_draft = is_editing_draft_visible(true, Mode::Workbench, tab, true, false);
         assert_eq!(dirty_inline_confirm_id(visible_edit, true), None);
-        assert_eq!(
-            escape_action(
-                false,
-                false,
-                false,
-                visible_draft,
-                visible_edit.is_some(),
-                true,
-                false,
-                false,
-                Mode::Workbench,
-            ),
-            EscapeAction::CancelEnhance
-        );
-        assert_eq!(
-            escape_action(
-                false,
-                false,
-                false,
-                visible_draft,
-                visible_edit.is_some(),
-                false,
-                false,
-                false,
-                Mode::Workbench,
-            ),
-            EscapeAction::None
-        );
+        for (busy, ab_busy, ab_open, comparing) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+            (false, false, false, false),
+        ] {
+            assert_eq!(
+                escape_action(
+                    false,
+                    false,
+                    false,
+                    visible_draft,
+                    visible_edit.is_some(),
+                    busy,
+                    ab_busy,
+                    ab_open,
+                    comparing,
+                    true,
+                    Mode::Workbench,
+                    tab,
+                ),
+                EscapeAction::None
+            );
+        }
     }
 
     // Rules subtabs ignore the other subtab's open editor.
@@ -507,7 +665,10 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Workbench,
+            Tab::Rules,
         ),
         EscapeAction::None
     );
@@ -524,15 +685,18 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             false,
+            false,
+            false,
             true,
             Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::StopEditingDraft
     );
 }
 
 #[test]
-fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
+fn dirty_confirm_ids_cover_every_visible_inline_editor() {
     assert_eq!(
         dirty_inline_confirm_id(Some(VisibleInlineEdit::Rule), true),
         Some("discard-rule-edit")
@@ -546,6 +710,14 @@ fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
         Some("discard-struct-edit")
     );
     assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::EvalCase), true),
+        Some("discard-eval-case-edit")
+    );
+    assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::EvalCase), false),
+        None
+    );
+    assert_eq!(
         dirty_inline_confirm_id(Some(VisibleInlineEdit::Quick), true),
         Some("discard-quick-edit")
     );
@@ -553,57 +725,15 @@ fn dirty_confirm_and_clear_only_affect_the_visible_inline_editor() {
         dirty_inline_confirm_id(Some(VisibleInlineEdit::Folder), true),
         Some("discard-folder-edit")
     );
+    assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::CustomStyle), true),
+        Some("discard-custom-style-edit")
+    );
+    assert_eq!(
+        dirty_inline_confirm_id(Some(VisibleInlineEdit::CustomStyle), false),
+        None
+    );
     assert_eq!(dirty_inline_confirm_id(None, true), None);
-
-    // Closing Quick editor leaves Rule, Struct, and Folder intact.
-    let mut rule = Some("rule");
-    let mut structure = Some("struct");
-    let mut quick = Some("quick");
-    let mut folder = Some("folder");
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Quick),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(rule, Some("rule"));
-    assert_eq!(structure, Some("struct"));
-    assert_eq!(quick, None);
-    assert_eq!(folder, Some("folder"));
-
-    // Closing Rule editor leaves Struct and Folder intact.
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Rule),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(rule, None);
-    assert_eq!(structure, Some("struct"));
-    assert_eq!(folder, Some("folder"));
-
-    // Closing Struct editor leaves Folder intact.
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Struct),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(structure, None);
-    assert_eq!(folder, Some("folder"));
-
-    // Closing Folder editor clears Folder.
-    clear_visible_inline_edit(
-        Some(VisibleInlineEdit::Folder),
-        &mut rule,
-        &mut structure,
-        &mut quick,
-        &mut folder,
-    );
-    assert_eq!(folder, None);
 }
 
 #[test]
@@ -639,9 +769,12 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             true,
             true,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::ExitCompare
     );
@@ -654,8 +787,11 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             true,
-            Mode::Floating
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::ReturnToInput
     );
@@ -669,7 +805,10 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
-            Mode::Floating
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
         ),
         EscapeAction::CloseWindow
     );
@@ -681,9 +820,12 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
+            false,
             true,
             true,
-            Mode::Workbench
+            Mode::Workbench,
+            Tab::Improve,
         ),
         EscapeAction::ExitCompare
     );
@@ -1544,6 +1686,26 @@ fn quick_and_folder_edit_dirty_checks() {
         false, false, false
     ));
 
+    let mut trigger_state = InlineTriggerState {
+        token: Some(":rev".into()),
+        range: Some(6..10),
+        selected: 1,
+        dismissed: None,
+    };
+    trigger_state.dismiss("Check :rev before merge".into(), 10);
+    assert_eq!(trigger_state.token, None);
+    assert_eq!(trigger_state.range, None);
+    assert_eq!(trigger_state.selected, 0);
+    assert!(trigger_state.is_dismissed("Check :rev before merge", 10));
+    assert!(
+        !trigger_state.is_dismissed("Check :rev before merge", 11),
+        "moving the caret should re-enable inline trigger matching"
+    );
+    assert!(
+        !trigger_state.is_dismissed("Check :review before merge", 10),
+        "editing the draft should re-enable inline trigger matching"
+    );
+
     let folder_initial = FolderEditSnapshot {
         name: "Daily".into(),
         icon: "▣".into(),
@@ -1570,6 +1732,87 @@ fn quick_and_folder_edit_dirty_checks() {
     assert!(folder.is_dirty("Daily"));
     folder.project_only = false;
     assert!(!folder.is_dirty("Daily"));
+}
+
+#[test]
+fn custom_style_and_eval_case_edit_dirty_checks() {
+    use promptlens_core::storage::CustomStyleColor;
+
+    let mut style = CustomStyleEdit {
+        id: Some("cs1".into()),
+        color: CustomStyleColor::Amber,
+        name_error: None,
+        instructions_error: None,
+        initial_name: "Concise".into(),
+        initial_instructions: "Keep answers brief".into(),
+        initial_color: CustomStyleColor::Amber,
+    };
+    assert!(!style.is_dirty("Concise", "Keep answers brief"));
+    assert!(style.is_dirty("Concise v2", "Keep answers brief"));
+    assert!(style.is_dirty("Concise", "Keep answers very brief"));
+    style.color = CustomStyleColor::Emerald;
+    assert!(style.is_dirty("Concise", "Keep answers brief"));
+    style.color = CustomStyleColor::Amber;
+    assert!(!style.is_dirty("Concise", "Keep answers brief"));
+
+    let eval_case = EvalCaseEdit {
+        id: Some("ec1".into()),
+        name: "Case 1".into(),
+        enabled: true,
+        request_error: None,
+        regex_error: None,
+        max_chars_error: None,
+        initial: EvalCaseEditSnapshot {
+            request: "Fix login bug".into(),
+            must_keep: "OAuth, token".into(),
+            forbidden: "TODO".into(),
+            lead_cmd: "/fix".into(),
+            language: "en".into(),
+            max_chars: "1200".into(),
+        },
+    };
+    assert!(!eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix signup bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty("Fix login bug", "OAuth", "TODO", "/fix", "en", "1200"));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "FIXME",
+        "/fix",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/debug",
+        "en",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "pt-BR",
+        "1200"
+    ));
+    assert!(eval_case.is_dirty("Fix login bug", "OAuth, token", "TODO", "/fix", "en", "800"));
 }
 
 #[test]
@@ -1640,7 +1883,20 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
         );
         let scope = resolve_focus_scope(false, false, false, false, active, false);
         assert_eq!(scope, FocusScope::Main);
-        let esc = escape_action(false, false, false, active, false, false, true, false, mode);
+        let esc = escape_action(
+            false,
+            false,
+            false,
+            active,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            mode,
+            Tab::Improve,
+        );
         assert_eq!(esc, expected_escape);
         assert_eq!(
             resolve_delivery_source(active, "stale draft", None, "composer prompt"),
@@ -1679,7 +1935,10 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
             false,
             false,
             false,
+            false,
+            false,
             Mode::Workbench,
+            tab,
         );
         assert_eq!(esc, EscapeAction::None);
     }
@@ -2153,4 +2412,684 @@ fn followup_change_notifies_only_when_non_empty_state_toggles() {
     // Clearing an already-empty input does not notify.
     assert!(!should_notify_followup_change(&mut has_text, false));
     assert!(!has_text);
+}
+
+#[test]
+fn cached_diff_retains_alternating_ab_pairs_and_bounds_capacity_to_four() {
+    let cache: DiffCache = RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY));
+    let base = "Original prompt text for comparison";
+    let slot_a = "Enhanced prompt text from model A";
+    let slot_b = "Enhanced prompt text from model B";
+
+    // Alternating slot A and slot B hits must reuse the exact same Rc<DiffResult> pointers.
+    let a1 = cached_diff_in(&cache, base, slot_a);
+    let b1 = cached_diff_in(&cache, base, slot_b);
+    let a2 = cached_diff_in(&cache, base, slot_a);
+    let b2 = cached_diff_in(&cache, base, slot_b);
+    assert!(Rc::ptr_eq(&a1, &a2));
+    assert!(Rc::ptr_eq(&b1, &b2));
+    assert_eq!(cache.borrow().len(), 2);
+
+    // Filling to 4 entries keeps all 4 resident.
+    let c1 = cached_diff_in(&cache, base, "Variant C");
+    let d1 = cached_diff_in(&cache, base, "Variant D");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+
+    // Adding a 5th entry evicts the least-recently-used entry ("Variant C"), keeping A, B, D, E.
+    let e1 = cached_diff_in(&cache, base, "Variant E");
+    assert_eq!(cache.borrow().len(), DIFF_CACHE_CAPACITY);
+    assert!(Rc::ptr_eq(&a1, &cached_diff_in(&cache, base, slot_a)));
+    assert!(Rc::ptr_eq(&b1, &cached_diff_in(&cache, base, slot_b)));
+    assert!(Rc::ptr_eq(&d1, &cached_diff_in(&cache, base, "Variant D")));
+    assert!(Rc::ptr_eq(&e1, &cached_diff_in(&cache, base, "Variant E")));
+    assert!(!Rc::ptr_eq(&c1, &cached_diff_in(&cache, base, "Variant C")));
+}
+
+#[test]
+fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
+    // Collapsed Mini Mode never allows invisible inline trigger matching or confirmation.
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, true, false, true));
+
+    // Expanded Mini Mode renders the inline trigger popover (#151), so triggers are allowed
+    // only while no popover (e.g. Pop::Attachments) or dynamic form is open.
+    assert!(inline_triggers_allowed(Mode::Mini, false, false, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Mini, false, false, true));
+
+    // Floating and Workbench allow inline triggers only when no popover or form is open.
+    assert!(inline_triggers_allowed(Mode::Floating, false, false, false));
+    assert!(inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        false
+    ));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, true, false));
+    assert!(!inline_triggers_allowed(Mode::Floating, false, false, true));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        true,
+        false
+    ));
+    assert!(!inline_triggers_allowed(
+        Mode::Workbench,
+        false,
+        false,
+        true
+    ));
+}
+
+#[test]
+fn copy_packed_context_writes_clipboard_directly_and_copy_buttons_use_secondary_styling() {
+    let confirm_lock_src = include_str!("confirm_lock.rs");
+    let start = confirm_lock_src
+        .find("pub fn copy_packed_context(")
+        .expect("copy_packed_context definition");
+    let rest = &confirm_lock_src[start..];
+    let end = rest
+        .find("pub fn copy_delivery(")
+        .expect("copy_delivery delimiter");
+    let body = &rest[..end];
+    assert!(
+        body.contains("cx.write_to_clipboard(ClipboardItem::new_string(xml))"),
+        "copy_packed_context should write XML directly to the clipboard"
+    );
+    assert!(
+        !body.contains("self.copy_text("),
+        "copy_packed_context must not invoke copy_text (which triggers a duplicate ui.copied toast)"
+    );
+    assert_eq!(
+        body.matches("notify_user(").count(),
+        1,
+        "copy_packed_context must invoke notify_user exactly once"
+    );
+
+    let ctx_preview_src = include_str!("../views/shared/context_preview.rs");
+    let floating_start = ctx_preview_src
+        .find(".id(\"ctx-strip-copy-btn\")")
+        .expect("ctx-strip-copy-btn");
+    let floating_block = &ctx_preview_src[floating_start..floating_start + 500];
+    assert!(floating_block.contains("p.border_control()"));
+    assert!(floating_block.contains("p.surface()"));
+    assert!(!floating_block.contains("p.primary()"));
+    assert!(!floating_block.contains("p.on_primary()"));
+
+    let improve_src = include_str!("../views/improve.rs");
+    let wb_start = improve_src
+        .find(".id(\"workbench-copy-context-btn\")")
+        .expect("workbench-copy-context-btn");
+    let wb_block = &improve_src[wb_start..wb_start + 500];
+    assert!(wb_block.contains("p.border_control()"));
+    assert!(wb_block.contains("p.surface()"));
+    assert!(!wb_block.contains("p.primary()"));
+    assert!(!wb_block.contains("p.on_primary()"));
+}
+
+#[test]
+fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_drafts() {
+    use promptlens_core::storage::CustomStyleColor;
+
+    // RuleEdit
+    let mut rule_edit = Some(RuleEdit {
+        id: Some("r1".into()),
+        project_only: false,
+        error: None,
+        initial_text: "Always explain".into(),
+        initial_project_only: false,
+    });
+    assert!(!invalidate_rule_edit(&mut rule_edit, "r2"));
+    assert!(rule_edit.is_some());
+    assert!(invalidate_rule_edit(&mut rule_edit, "r1"));
+    assert!(rule_edit.is_none());
+    assert!(!invalidate_rule_edit(&mut rule_edit, "r1"));
+
+    let mut new_rule = Some(RuleEdit {
+        id: None,
+        project_only: false,
+        error: None,
+        initial_text: String::new(),
+        initial_project_only: false,
+    });
+    assert!(!invalidate_rule_edit(&mut new_rule, "r1"));
+    assert!(new_rule.is_some());
+
+    // StructEdit
+    let mut struct_edit = Some(StructEdit {
+        id: Some("s1".into()),
+        label_error: None,
+        sections_error: None,
+        initial_label: "Spec".into(),
+        initial_sections: "Context\nPlan".into(),
+    });
+    assert!(!invalidate_struct_edit(&mut struct_edit, "s2"));
+    assert!(struct_edit.is_some());
+    assert!(invalidate_struct_edit(&mut struct_edit, "s1"));
+    assert!(struct_edit.is_none());
+
+    let mut new_struct = Some(StructEdit {
+        id: None,
+        label_error: None,
+        sections_error: None,
+        initial_label: String::new(),
+        initial_sections: String::new(),
+    });
+    assert!(!invalidate_struct_edit(&mut new_struct, "s1"));
+    assert!(new_struct.is_some());
+
+    // EvalCaseEdit
+    let eval_snapshot = EvalCaseEditSnapshot {
+        request: "Fix login bug".into(),
+        must_keep: "OAuth".into(),
+        forbidden: "TODO".into(),
+        lead_cmd: "/fix".into(),
+        language: "en".into(),
+        max_chars: "1200".into(),
+    };
+    let mut eval_edit = Some(EvalCaseEdit {
+        id: Some("ec1".into()),
+        name: "Case 1".into(),
+        enabled: true,
+        request_error: None,
+        regex_error: None,
+        max_chars_error: None,
+        initial: eval_snapshot.clone(),
+    });
+    assert!(!invalidate_eval_case_edit(&mut eval_edit, "ec2"));
+    assert!(eval_edit.is_some());
+    assert!(invalidate_eval_case_edit(&mut eval_edit, "ec1"));
+    assert!(eval_edit.is_none());
+
+    let mut new_eval = Some(EvalCaseEdit {
+        id: None,
+        name: String::new(),
+        enabled: true,
+        request_error: None,
+        regex_error: None,
+        max_chars_error: None,
+        initial: eval_snapshot,
+    });
+    assert!(!invalidate_eval_case_edit(&mut new_eval, "ec1"));
+    assert!(new_eval.is_some());
+
+    // QuickEdit
+    let quick_snapshot = QuickEditSnapshot {
+        title: "Review".into(),
+        trigger: ":rev".into(),
+        text: "Review {{file}}".into(),
+        folder_id: Some("f1".into()),
+        slot: Some(1),
+        icon: "★".into(),
+        color: "blue".into(),
+        project_only: false,
+        confirm_2_clicks: false,
+        send: false,
+    };
+    let mut quick_edit = Some(QuickEdit {
+        id: Some("q1".into()),
+        folder_id: quick_snapshot.folder_id.clone(),
+        slot: quick_snapshot.slot,
+        icon: quick_snapshot.icon.clone(),
+        color: quick_snapshot.color.clone(),
+        project_only: quick_snapshot.project_only,
+        confirm_2_clicks: quick_snapshot.confirm_2_clicks,
+        send: quick_snapshot.send,
+        error: None,
+        trigger_error: None,
+        initial: quick_snapshot.clone(),
+    });
+    assert!(!invalidate_quick_edit(&mut quick_edit, "q2"));
+    assert!(quick_edit.is_some());
+    assert!(invalidate_quick_edit(&mut quick_edit, "q1"));
+    assert!(quick_edit.is_none());
+
+    let mut new_quick = Some(QuickEdit {
+        id: None,
+        folder_id: None,
+        slot: None,
+        icon: String::new(),
+        color: String::new(),
+        project_only: false,
+        confirm_2_clicks: false,
+        send: false,
+        error: None,
+        trigger_error: None,
+        initial: quick_snapshot,
+    });
+    assert!(!invalidate_quick_edit(&mut new_quick, "q1"));
+    assert!(new_quick.is_some());
+
+    // FolderEdit
+    let folder_snapshot = FolderEditSnapshot {
+        name: "Daily".into(),
+        icon: "▣".into(),
+        color: String::new(),
+        project_only: false,
+    };
+    let mut folder_edit = Some(FolderEdit {
+        id: Some("f1".into()),
+        icon: folder_snapshot.icon.clone(),
+        color: folder_snapshot.color.clone(),
+        project_only: folder_snapshot.project_only,
+        error: None,
+        initial: folder_snapshot.clone(),
+    });
+    let mut no_quick_edit: Option<QuickEdit> = None;
+    assert!(!invalidate_folder_edit(
+        &mut folder_edit,
+        &mut no_quick_edit,
+        "f2"
+    ));
+    assert!(folder_edit.is_some());
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut no_quick_edit,
+        "f1"
+    ));
+    assert!(folder_edit.is_none());
+
+    let mut new_folder = Some(FolderEdit {
+        id: None,
+        icon: String::new(),
+        color: String::new(),
+        project_only: false,
+        error: None,
+        initial: folder_snapshot,
+    });
+    assert!(!invalidate_folder_edit(
+        &mut new_folder,
+        &mut no_quick_edit,
+        "f1"
+    ));
+    assert!(new_folder.is_some());
+
+    // CustomStyleEdit
+    let mut style_edit = Some(CustomStyleEdit {
+        id: Some("cs1".into()),
+        color: CustomStyleColor::Amber,
+        name_error: None,
+        instructions_error: None,
+        initial_name: "Concise".into(),
+        initial_instructions: "Keep answers brief".into(),
+        initial_color: CustomStyleColor::Amber,
+    });
+    assert!(!invalidate_custom_style_edit(&mut style_edit, "cs2"));
+    assert!(style_edit.is_some());
+    assert!(invalidate_custom_style_edit(&mut style_edit, "cs1"));
+    assert!(style_edit.is_none());
+
+    let mut new_style = Some(CustomStyleEdit {
+        id: None,
+        color: CustomStyleColor::Amber,
+        name_error: None,
+        instructions_error: None,
+        initial_name: String::new(),
+        initial_instructions: String::new(),
+        initial_color: CustomStyleColor::Amber,
+    });
+    assert!(!invalidate_custom_style_edit(&mut new_style, "cs1"));
+    assert!(new_style.is_some());
+}
+
+#[test]
+fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_editor() {
+    let make_quick =
+        |id: Option<&str>, folder_id: Option<&str>, initial_folder_id: Option<&str>| {
+            let initial = QuickEditSnapshot {
+                title: "Review".into(),
+                trigger: ":rev".into(),
+                text: "Review {{file}}".into(),
+                folder_id: initial_folder_id.map(str::to_string),
+                slot: None,
+                icon: "★".into(),
+                color: "blue".into(),
+                project_only: false,
+                confirm_2_clicks: false,
+                send: false,
+            };
+            QuickEdit {
+                id: id.map(str::to_string),
+                folder_id: folder_id.map(str::to_string),
+                slot: initial.slot,
+                icon: initial.icon.clone(),
+                color: initial.color.clone(),
+                project_only: initial.project_only,
+                confirm_2_clicks: initial.confirm_2_clicks,
+                send: initial.send,
+                error: None,
+                trigger_error: None,
+                initial,
+            }
+        };
+
+    // Deleting an unrelated folder leaves quick_edit.folder_id untouched.
+    let mut folder_edit: Option<FolderEdit> = None;
+    let mut quick_edit = Some(make_quick(Some("q1"), Some("f1"), Some("f1")));
+    assert!(!invalidate_folder_edit(
+        &mut folder_edit,
+        &mut quick_edit,
+        "f2"
+    ));
+    assert_eq!(
+        quick_edit.as_ref().and_then(|e| e.folder_id.as_deref()),
+        Some("f1")
+    );
+
+    // Deleting the referenced folder clears both folder_id and initial.folder_id while keeping
+    // the Quick Prompt editor open and clean.
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut quick_edit,
+        "f1"
+    ));
+    let edit = quick_edit
+        .as_ref()
+        .expect("quick_edit should remain open when its folder is deleted");
+    assert_eq!(edit.folder_id, None);
+    assert_eq!(edit.initial.folder_id, None);
+    assert!(!edit.is_dirty("Review", ":rev", "Review {{file}}"));
+
+    // Deleting the folder referenced by a new Quick Prompt draft (id: None) also clears folder_id.
+    let mut new_quick = Some(make_quick(None, Some("f1"), Some("f1")));
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut new_quick,
+        "f1"
+    ));
+    let draft = new_quick
+        .as_ref()
+        .expect("new quick draft should stay open");
+    assert_eq!(draft.id, None);
+    assert_eq!(draft.folder_id, None);
+    assert_eq!(draft.initial.folder_id, None);
+
+    // When the user had reassigned the prompt from f2 to f1 and then deletes f1, folder_id resets
+    // to None while initial.folder_id remains f2 so unsaved-changes detection stays accurate.
+    let mut reassigned = Some(make_quick(Some("q2"), Some("f1"), Some("f2")));
+    assert!(invalidate_folder_edit(
+        &mut folder_edit,
+        &mut reassigned,
+        "f1"
+    ));
+    let reassigned_ref = reassigned.as_ref().expect("quick_edit should stay open");
+    assert_eq!(reassigned_ref.folder_id, None);
+    assert_eq!(reassigned_ref.initial.folder_id.as_deref(), Some("f2"));
+    assert!(reassigned_ref.is_dirty("Review", ":rev", "Review {{file}}"));
+
+    // Deleting f1 while both folder_edit(f1) and quick_edit(folder=f1) are open clears both.
+    let mut open_folder = Some(FolderEdit {
+        id: Some("f1".into()),
+        icon: "▣".into(),
+        color: String::new(),
+        project_only: false,
+        error: None,
+        initial: FolderEditSnapshot {
+            name: "Daily".into(),
+            icon: "▣".into(),
+            color: String::new(),
+            project_only: false,
+        },
+    });
+    let mut linked_quick = Some(make_quick(Some("q3"), Some("f1"), Some("f1")));
+    assert!(invalidate_folder_edit(
+        &mut open_folder,
+        &mut linked_quick,
+        "f1"
+    ));
+    assert!(open_folder.is_none());
+    assert_eq!(
+        linked_quick.as_ref().and_then(|e| e.folder_id.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn persistent_entity_deletes_use_confirm_buttons_and_centralized_helpers() {
+    let settings_src = include_str!("../views/settings.rs");
+    assert!(settings_src.contains("this.is_armed(&del_key)"));
+    assert!(settings_src.contains("this.delete_custom_style_confirmed(&id_for_delete, cx)"));
+    assert!(!settings_src.contains("s.delete_custom_style("));
+
+    let rules_src = include_str!("../views/rules.rs");
+    assert!(rules_src.contains("this.is_armed(&format!(\"eval-case-del:{id_delete}\"))"));
+    assert!(rules_src.contains("this.delete_rule_confirmed(&id_delete, cx)"));
+    assert!(rules_src.contains("this.delete_structure_confirmed(&id_delete, cx)"));
+    assert!(rules_src.contains("this.delete_eval_case_confirmed(&id_delete, cx)"));
+    assert!(!rules_src.contains("s.delete_rule("));
+    assert!(!rules_src.contains("s.delete_structure("));
+    assert!(!rules_src.contains("s.delete_eval_case("));
+
+    let quick_src = include_str!("../views/quick.rs");
+    assert!(quick_src.contains("this.delete_quick_prompt_confirmed(&del_id, cx)"));
+    assert!(quick_src.contains("this.delete_quick_folder_confirmed(&id_del, cx)"));
+    assert!(!quick_src.contains("s.delete_quick_prompt("));
+    assert!(!quick_src.contains("s.delete_quick_folder("));
+}
+
+fn make_ctx_entry(
+    id: &str,
+    kind: &str,
+    label: &str,
+    note: Option<&str>,
+    content: &str,
+) -> crate::state::CtxEntry {
+    crate::state::CtxEntry {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        label: label.to_string(),
+        note: note.map(str::to_string),
+        content: content.to_string(),
+        chars: content.len(),
+        pinned: false,
+        masked: false,
+        secrets_masked: 0,
+        masked_secrets: Vec::new(),
+    }
+}
+
+#[test]
+fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutations() {
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut s = AppState::new();
+    s.context = vec![
+        make_ctx_entry(
+            "file:src/main.rs",
+            "file",
+            "src/main.rs",
+            None,
+            "let key = \"[REDACTED_API_KEY]\";\nfn main() {}",
+        ),
+        make_ctx_entry(
+            "git:diff",
+            "git",
+            "git diff",
+            Some("trimmed"),
+            "+let x = 1;",
+        ),
+    ];
+
+    let mut builds = 0usize;
+    let build = |state: &AppState, counter: &mut usize| {
+        *counter += 1;
+        let xml = state.packed_context_preview();
+        let preview = parse_code_preview(&xml);
+        CachedPackedContextPreview { xml, preview }
+    };
+
+    let first = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    let second = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 1);
+    assert!(Rc::ptr_eq(&first, &second));
+    assert_eq!(first.xml, s.packed_context_preview());
+    assert_eq!(first.preview.total_lines, first.xml.lines().count());
+
+    // Excluding an item invalidates the cache on the next render.
+    s.excluded.insert("git:diff".into());
+    let after_exclude = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 2);
+    assert!(!Rc::ptr_eq(&first, &after_exclude));
+    assert_eq!(after_exclude.xml, s.packed_context_preview());
+    assert!(!after_exclude.xml.contains("git diff"));
+
+    // Restoring excluded set (as SessionSnapshot restore does) invalidates again.
+    s.excluded = HashSet::new();
+    let after_restore = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 3);
+    assert_eq!(after_restore.xml, s.packed_context_preview());
+    assert!(after_restore.xml.contains("git diff"));
+
+    // Mutating each serialized field invalidates the fingerprint.
+    s.context[0].note = Some("pinned".into());
+    let after_note = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 4);
+    assert_eq!(after_note.xml, s.packed_context_preview());
+
+    s.context[0].label = "src/lib.rs".into();
+    let after_label = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 5);
+    assert_eq!(after_label.xml, s.packed_context_preview());
+
+    s.context[0].kind = "spec".into();
+    let after_kind = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 6);
+    assert_eq!(after_kind.xml, s.packed_context_preview());
+
+    s.context[0].content.push_str("\n// updated");
+    let after_content = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 7);
+    assert_eq!(after_content.xml, s.packed_context_preview());
+
+    s.context[0].id = "spec:src/lib.rs".into();
+    let after_id = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 8);
+    assert_eq!(after_id.xml, s.packed_context_preview());
+
+    // Excluding all active items caches the empty XML snapshot cleanly.
+    s.excluded.insert("spec:src/lib.rs".into());
+    s.excluded.insert("git:diff".into());
+    let empty_one = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    let empty_two = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 9);
+    assert!(Rc::ptr_eq(&empty_one, &empty_two));
+    assert!(empty_one.xml.is_empty());
+    assert_eq!(empty_one.preview.total_lines, 0);
+}
+
+#[test]
+fn packed_context_xml_reuses_warm_cache_and_falls_back_without_populating_cold_cache() {
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut s = AppState::new();
+    s.context = vec![make_ctx_entry(
+        "file:a.rs",
+        "file",
+        "a.rs",
+        None,
+        "pub fn alpha() {}",
+    )];
+
+    // Cold cache falls back to AppState::packed_context_preview without populating parsed preview rows.
+    let cold_xml = packed_context_xml_in(&cache, &s);
+    assert_eq!(cold_xml, s.packed_context_preview());
+    assert!(cache.borrow().is_none());
+
+    // Warm cache returns the cached XML string when fingerprint matches.
+    let warmed = cached_packed_context_preview_in(&cache, &s);
+    let warm_xml = packed_context_xml_in(&cache, &s);
+    assert_eq!(warm_xml, warmed.xml);
+
+    // Mutating context invalidates warm XML reuse and falls back to exact current XML.
+    s.context[0].content = "pub fn beta() {}".into();
+    let stale_fallback = packed_context_xml_in(&cache, &s);
+    assert_eq!(stale_fallback, s.packed_context_preview());
+    assert!(stale_fallback.contains("beta"));
+}
+
+#[test]
+fn item_code_preview_cache_reuses_rows_and_invalidates_on_id_or_content_change() {
+    let cache: ItemPreviewCache = RefCell::new(None);
+    let mut builds = 0usize;
+    let build = |content: &str, counter: &mut usize| {
+        *counter += 1;
+        parse_code_preview(content)
+    };
+
+    let p1 = cached_item_code_preview_with(&cache, "file:a.rs", "let a = [REDACTED];", |c| {
+        build(c, &mut builds)
+    });
+    let p2 = cached_item_code_preview_with(&cache, "file:a.rs", "let a = [REDACTED];", |c| {
+        build(c, &mut builds)
+    });
+    assert_eq!(builds, 1);
+    assert!(Rc::ptr_eq(&p1, &p2));
+
+    let p3 =
+        cached_item_code_preview_with(&cache, "file:a.rs", "let a = 2;", |c| build(c, &mut builds));
+    assert_eq!(builds, 2);
+    assert!(!Rc::ptr_eq(&p1, &p3));
+
+    let p4 =
+        cached_item_code_preview_with(&cache, "file:b.rs", "let a = 2;", |c| build(c, &mut builds));
+    assert_eq!(builds, 3);
+    assert!(!Rc::ptr_eq(&p3, &p4));
+}
+
+#[test]
+fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget() {
+    let budget = Level::Max.budget();
+    assert_eq!(budget, 45_000);
+
+    let line = "pub fn handler(token: &str) { /* [REDACTED_API_KEY] <item> payload */ }\n";
+    let mut content = String::with_capacity(budget + line.len());
+    while content.len() < budget {
+        content.push_str(line);
+    }
+    content.truncate(budget);
+
+    let mut s = AppState::new();
+    s.context = vec![make_ctx_entry(
+        "file:src/large.rs",
+        "file",
+        "src/large.rs",
+        None,
+        &content,
+    )];
+
+    const FRAMES: usize = 60;
+    let uncached_start = Instant::now();
+    let mut uncached_lines = 0usize;
+    for _ in 0..FRAMES {
+        let xml = s.packed_context_preview();
+        let parsed = parse_code_preview(&xml);
+        uncached_lines = parsed.total_lines;
+    }
+    let uncached_elapsed = uncached_start.elapsed();
+
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut builds = 0usize;
+    let cached_start = Instant::now();
+    let mut cached_lines = 0usize;
+    for _ in 0..FRAMES {
+        let snap = cached_packed_context_preview_with(&cache, &s, |state| {
+            builds += 1;
+            let xml = state.packed_context_preview();
+            let preview = parse_code_preview(&xml);
+            CachedPackedContextPreview { xml, preview }
+        });
+        cached_lines = snap.preview.total_lines;
+    }
+    let cached_elapsed = cached_start.elapsed();
+
+    assert_eq!(builds, 1);
+    assert_eq!(cached_lines, uncached_lines);
+    assert!(
+        cached_elapsed < uncached_elapsed,
+        "expected cached 60-frame preview prep ({cached_elapsed:?}) to be faster than uncached ({uncached_elapsed:?})"
+    );
+    eprintln!(
+        "Level::Max (45,000 chars) x {FRAMES} frames: uncached={uncached_elapsed:?}, cached={cached_elapsed:?} (builds={builds}, lines={cached_lines})"
+    );
 }

@@ -265,16 +265,20 @@ pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) ->
 pub(super) enum VisibleInlineEdit {
     Rule,
     Struct,
+    EvalCase,
     Quick,
     Folder,
+    CustomStyle,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct InlineEditPresence {
     pub(super) rule: bool,
     pub(super) structure: bool,
+    pub(super) eval_case: bool,
     pub(super) quick: bool,
     pub(super) folder: bool,
+    pub(super) custom_style: bool,
 }
 
 pub(super) fn visible_inline_edit(
@@ -290,6 +294,7 @@ pub(super) fn visible_inline_edit(
         Tab::Rules => match rules_tab {
             RulesTab::Rules if open.rule => Some(VisibleInlineEdit::Rule),
             RulesTab::Structures if open.structure => Some(VisibleInlineEdit::Struct),
+            RulesTab::Structures if open.eval_case => Some(VisibleInlineEdit::EvalCase),
             _ => None,
         },
         Tab::Quick => {
@@ -301,6 +306,7 @@ pub(super) fn visible_inline_edit(
                 None
             }
         }
+        Tab::Settings if open.custom_style => Some(VisibleInlineEdit::CustomStyle),
         Tab::Improve | Tab::Models | Tab::History | Tab::Settings => None,
     }
 }
@@ -326,24 +332,10 @@ pub(super) fn dirty_inline_confirm_id(
     match visible_edit? {
         VisibleInlineEdit::Rule => Some("discard-rule-edit"),
         VisibleInlineEdit::Struct => Some("discard-struct-edit"),
+        VisibleInlineEdit::EvalCase => Some("discard-eval-case-edit"),
         VisibleInlineEdit::Quick => Some("discard-quick-edit"),
         VisibleInlineEdit::Folder => Some("discard-folder-edit"),
-    }
-}
-
-pub(super) fn clear_visible_inline_edit<R, S, Q, F>(
-    visible_edit: Option<VisibleInlineEdit>,
-    rule_edit: &mut Option<R>,
-    struct_edit: &mut Option<S>,
-    quick_edit: &mut Option<Q>,
-    folder_edit: &mut Option<F>,
-) {
-    match visible_edit {
-        Some(VisibleInlineEdit::Rule) => *rule_edit = None,
-        Some(VisibleInlineEdit::Struct) => *struct_edit = None,
-        Some(VisibleInlineEdit::Quick) => *quick_edit = None,
-        Some(VisibleInlineEdit::Folder) => *folder_edit = None,
-        None => {}
+        VisibleInlineEdit::CustomStyle => Some("discard-custom-style-edit"),
     }
 }
 
@@ -355,6 +347,8 @@ pub(super) enum EscapeAction {
     StopEditingDraft,
     CloseInlineEdit,
     CancelEnhance,
+    CancelAbCompare,
+    DismissAbCompare,
     ExitCompare,
     ReturnToInput,
     CloseWindow,
@@ -382,10 +376,14 @@ pub(super) fn escape_action(
     editing_draft: bool,
     inline_edit_open: bool,
     busy: bool,
+    ab_busy: bool,
+    ab_open: bool,
     comparing: bool,
     has_visible_result: bool,
     mode: Mode,
+    tab: Tab,
 ) -> EscapeAction {
+    let improve_surface_active = mode != Mode::Workbench || tab == Tab::Improve;
     if quick_form_open {
         EscapeAction::CloseQuickForm
     } else if pop_open {
@@ -396,9 +394,13 @@ pub(super) fn escape_action(
         EscapeAction::StopEditingDraft
     } else if inline_edit_open {
         EscapeAction::CloseInlineEdit
-    } else if busy {
+    } else if improve_surface_active && busy {
         EscapeAction::CancelEnhance
-    } else if comparing && has_visible_result {
+    } else if improve_surface_active && ab_busy {
+        EscapeAction::CancelAbCompare
+    } else if improve_surface_active && ab_open {
+        EscapeAction::DismissAbCompare
+    } else if improve_surface_active && comparing && has_visible_result {
         EscapeAction::ExitCompare
     } else if mode == Mode::Floating && has_visible_result {
         EscapeAction::ReturnToInput

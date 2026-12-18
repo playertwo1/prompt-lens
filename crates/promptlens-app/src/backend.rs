@@ -8,6 +8,7 @@ use promptlens_core::attachments::{AttachmentStore, RedactedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
 use promptlens_core::error::LlmError;
+use promptlens_core::eval_structure::EvalCase;
 use promptlens_core::fallback::Telemetry;
 use promptlens_core::presets::{
     EnvKeyFallback, KeySource, Profile, detect_present_env_vars, resolve_key,
@@ -98,6 +99,7 @@ pub struct StorageFileStamps {
     pub profiles: Option<FileStamp>,
     pub rules: Option<FileStamp>,
     pub structures: Option<FileStamp>,
+    pub eval_cases: Option<FileStamp>,
     pub quick: Option<FileStamp>,
     pub telemetry: Option<FileStamp>,
 }
@@ -112,6 +114,7 @@ impl StorageFileStamps {
             profiles: FileStamp::read(&dir.join("profiles.json")),
             rules: FileStamp::read(&dir.join("rules.json")),
             structures: FileStamp::read(&dir.join("structures.json")),
+            eval_cases: FileStamp::read(&dir.join("eval_cases.json")),
             quick: FileStamp::read(&dir.join("quick.json")),
             telemetry: FileStamp::read(&dir.join("telemetry.json")),
         }
@@ -134,6 +137,7 @@ pub enum StorageDomain {
     ProjectFilters,
     Rules,
     Structures,
+    EvalCases,
     Quick,
     Telemetry,
     History,
@@ -180,6 +184,7 @@ pub struct Snapshot {
     pub profiles: Vec<Profile>,
     pub rules: Vec<Rule>,
     pub structures: Vec<Structure>,
+    pub eval_cases: Vec<EvalCase>,
     pub quick: QuickLibrary,
     pub clis: Vec<DetectedCli>,
     pub telemetry: Telemetry,
@@ -202,6 +207,7 @@ pub struct RevalidationDelta {
     pub detected_env_vars: Option<Vec<&'static str>>,
     pub rules: Option<Vec<Rule>>,
     pub structures: Option<Vec<Structure>>,
+    pub eval_cases: Option<Vec<EvalCase>>,
     pub quick: Option<QuickLibrary>,
     pub telemetry: Option<Telemetry>,
     pub clis: Vec<DetectedCli>,
@@ -342,6 +348,14 @@ impl Backend {
                 &mut delta.warnings,
             ));
         }
+        if file_stamps.eval_cases != prev_stamps.eval_cases {
+            delta.eval_cases = Some(self.load_store(
+                Some("eval_cases.json"),
+                StorageDomain::EvalCases,
+                || self.storage.eval_cases(),
+                &mut delta.warnings,
+            ));
+        }
         if file_stamps.quick != prev_stamps.quick {
             delta.quick = Some(self.load_store(
                 Some("quick.json"),
@@ -427,8 +441,18 @@ impl Backend {
 
     /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`, `project_filters`).
     pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
+        self.synced_domains_for_reload(scope, scope.any())
+    }
+
+    /// Relê os domínios sincronizados ativos em `scope` e, independentemente, `project_filters`
+    /// quando `include_project_filters` é `true`.
+    pub fn synced_domains_for_reload(
+        &self,
+        scope: SyncScope,
+        include_project_filters: bool,
+    ) -> SyncedDomains {
         let mut warnings = Vec::new();
-        let project_filters = scope.any().then(|| {
+        let project_filters = include_project_filters.then(|| {
             self.load_store(
                 Some("project_filters.json"),
                 StorageDomain::ProjectFilters,
@@ -502,6 +526,12 @@ impl Backend {
         backfill_project_keys(&mut projects);
         let synced = self.synced_domains();
         warnings.extend(synced.warnings);
+        let eval_cases = self.load_store(
+            Some("eval_cases.json"),
+            StorageDomain::EvalCases,
+            || self.storage.eval_cases(),
+            &mut warnings,
+        );
         let telemetry = self.load_store(
             Some("telemetry.json"),
             StorageDomain::Telemetry,
@@ -520,6 +550,7 @@ impl Backend {
             project_filters: synced.project_filters.unwrap_or_default(),
             rules: synced.rules.unwrap_or_default(),
             structures: synced.structures.unwrap_or_default(),
+            eval_cases,
             quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,
@@ -1078,6 +1109,69 @@ mod tests {
         assert!(reloaded.rules.is_some());
         assert!(reloaded.structures.is_none());
         assert!(reloaded.quick.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synced_domains_for_reload_loads_project_filters_independently() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-reload-filters-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        storage
+            .save_rules(vec![Rule {
+                id: "r1".into(),
+                text: "keep diffs clean".into(),
+                scope: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        storage
+            .save_project_filters_by_key(
+                "c:/repo/app",
+                ProjectFilters {
+                    always_include: vec!["AGENTS.md".into()],
+                    exclude_patterns: vec!["dist/**".into()],
+                    use_default_excludes: true,
+                },
+            )
+            .unwrap();
+        let backend = Backend::for_test(storage);
+
+        let empty_scope = SyncScope {
+            rules: false,
+            structures: false,
+            quick_prompts: false,
+        };
+        let filters_only = backend.synced_domains_for_reload(empty_scope, true);
+        assert!(filters_only.rules.is_none());
+        assert!(filters_only.structures.is_none());
+        assert!(filters_only.quick.is_none());
+        let loaded_filters = filters_only
+            .project_filters
+            .expect("project_filters loaded");
+        assert_eq!(
+            loaded_filters
+                .get("c:/repo/app")
+                .map(|f| f.always_include.as_slice()),
+            Some(["AGENTS.md".to_string()].as_slice())
+        );
+
+        let rules_only = backend.synced_domains_for_reload(
+            SyncScope {
+                rules: true,
+                structures: false,
+                quick_prompts: false,
+            },
+            false,
+        );
+        assert!(rules_only.rules.is_some());
+        assert!(rules_only.structures.is_none());
+        assert!(rules_only.quick.is_none());
+        assert!(rules_only.project_filters.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

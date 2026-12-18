@@ -1,13 +1,51 @@
 //! Aba **Configurações & Privacidade** (T7).
 
-use crate::app::{HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state};
+use crate::app::{
+    CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state,
+};
 use crate::prefs::MiniCorner;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
+use crate::views::shared::editor_action_buttons;
 use crate::widgets::{KeyboardControl, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui_component::input::Textarea;
 use promptlens_core::i18n::Lang;
-use promptlens_platform::traits::{CaptureError, HotkeySpec, PRESET_HOTKEYS};
+use promptlens_core::storage::{CustomStyle, CustomStyleColor, new_id};
+use promptlens_platform::traits::{
+    CaptureError, HotkeySpec, PRESET_HOTKEYS, PastePolicy, format_paste_override_apps,
+    parse_paste_override_apps,
+};
+
+fn custom_style_color_key(color: CustomStyleColor) -> &'static str {
+    match color {
+        CustomStyleColor::Tangerine => "style.color.tangerine",
+        CustomStyleColor::Amber => "style.color.amber",
+        CustomStyleColor::Emerald => "style.color.emerald",
+        CustomStyleColor::Coral => "style.color.coral",
+        CustomStyleColor::Slate => "style.color.slate",
+    }
+}
+
+pub(crate) type CustomStyleFieldErrors = (Option<&'static str>, Option<&'static str>);
+
+pub(crate) fn validate_custom_style_input(
+    name: &str,
+    instructions: &str,
+) -> Result<(String, String), CustomStyleFieldErrors> {
+    let trimmed_name = name.trim();
+    let trimmed_instructions = instructions.trim();
+    let name_error = trimmed_name
+        .is_empty()
+        .then_some("style.custom_name_required");
+    let instructions_error = trimmed_instructions
+        .is_empty()
+        .then_some("style.custom_instructions_required");
+    if name_error.is_some() || instructions_error.is_some() {
+        return Err((name_error, instructions_error));
+    }
+    Ok((trimmed_name.to_string(), trimmed_instructions.to_string()))
+}
 
 fn section(ui: &Ui, title: &'static str) -> gpui::Div {
     div()
@@ -39,16 +77,39 @@ fn toggle_row(
         )
 }
 
+pub(crate) fn is_text_setting_dirty(input_raw: &str, saved: &str) -> bool {
+    input_raw.trim() != saved.trim()
+}
+
+pub(crate) fn pending_sync_path_to_apply(
+    input_raw: &str,
+    saved: Option<&str>,
+) -> Option<Option<String>> {
+    let trimmed = input_raw.trim();
+    let saved_trimmed = saved.map(str::trim).unwrap_or("");
+    if trimmed == saved_trimmed {
+        return None;
+    }
+    Some((!trimmed.is_empty()).then(|| trimmed.to_string()))
+}
+
 fn text_row(
     this: &PromptLens,
     ui: &Ui,
-    (id, label): (&'static str, &'static str),
+    (id, label, dirty): (&'static str, &'static str, bool),
     input: &gpui::Entity<gpui_component::input::InputState>,
     note: Option<String>,
     on_apply: impl Fn(&mut PromptLens, &mut gpui::Window, &mut Context<PromptLens>) + 'static,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let apply_focus = this.focus.get(id, cx);
+    let apply_btn = if dirty {
+        ui.btn_primary(id, ui.l.t("ui.apply"), None, apply_focus)
+    } else {
+        ui.btn_secondary(id, ui.l.t("ui.apply"), apply_focus)
+    }
+    .on_activate(cx, on_apply);
     div()
         .flex()
         .flex_col()
@@ -62,10 +123,7 @@ fn text_row(
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().child(framed_input(ui, input)))
-                .child(
-                    ui.btn_secondary(id, ui.l.t("ui.apply"), this.focus.get(id, cx))
-                        .on_activate(cx, on_apply),
-                ),
+                .child(apply_btn),
         )
         .children(note.map(|n| ui.micro(n).text_color(p.muted())))
 }
@@ -86,6 +144,226 @@ impl PromptLens {
     /// Atalho global realmente ativo (pode ser o de reserva `Ctrl+Alt+P`).
     pub fn hotkey_hint(&self) -> String {
         crate::app::active_hotkey().unwrap_or_else(|| HotkeySpec::default_hotkey().to_string())
+    }
+
+    pub(crate) fn start_new_custom_style(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.confirm_discard_if_dirty(
+            self.is_custom_style_edit_dirty(cx),
+            "discard-custom-style-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
+            return;
+        }
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp
+            .custom_style_instructions
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.focus(window, cx));
+        self.custom_style_edit = Some(CustomStyleEdit {
+            id: None,
+            color: CustomStyleColor::Amber,
+            name_error: None,
+            instructions_error: None,
+            initial_name: String::new(),
+            initial_instructions: String::new(),
+            initial_color: CustomStyleColor::Amber,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn edit_custom_style(
+        &mut self,
+        preset: &CustomStyle,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.confirm_discard_if_dirty(
+            self.is_custom_style_edit_dirty(cx),
+            "discard-custom-style-edit",
+            "ui.confirm_discard_edit",
+            cx,
+        ) {
+            return;
+        }
+        let name = preset.name.clone();
+        let instructions = preset.instructions.clone();
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.set_value(name.clone(), window, cx));
+        self.inp
+            .custom_style_instructions
+            .update(cx, |i, cx| i.set_value(instructions.clone(), window, cx));
+        self.inp
+            .custom_style_name
+            .update(cx, |i, cx| i.focus(window, cx));
+        self.custom_style_edit = Some(CustomStyleEdit {
+            id: Some(preset.id.clone()),
+            color: preset.color,
+            name_error: None,
+            instructions_error: None,
+            initial_name: name,
+            initial_instructions: instructions,
+            initial_color: preset.color,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_custom_style_edit(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self.is_custom_style_edit_dirty(cx);
+        self.cancel_inline_edit(
+            dirty,
+            "discard-custom-style-edit",
+            |this| this.custom_style_edit = None,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn save_custom_style_edit(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.custom_style_edit.as_mut() else {
+            return;
+        };
+        let name_raw = self.inp.custom_style_name.read(cx).value().to_string();
+        let instr_raw = self
+            .inp
+            .custom_style_instructions
+            .read(cx)
+            .value()
+            .to_string();
+        let (name, instructions) = match validate_custom_style_input(&name_raw, &instr_raw) {
+            Ok(valid) => valid,
+            Err((name_err, instr_err)) => {
+                edit.name_error = name_err;
+                edit.instructions_error = instr_err;
+                if name_err.is_some() {
+                    self.inp
+                        .custom_style_name
+                        .update(cx, |i, cx| i.focus(window, cx));
+                } else {
+                    self.inp
+                        .custom_style_instructions
+                        .update(cx, |i, cx| i.focus(window, cx));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let style = CustomStyle {
+            id: edit.id.clone().unwrap_or_else(new_id),
+            name,
+            instructions,
+            color: edit.color,
+        };
+        self.custom_style_edit = None;
+        self.st.update(cx, |s, cx| s.upsert_custom_style(style, cx));
+        self.refocus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_terminal_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = self.inp.terminal.read(cx).value().trim().to_string();
+        self.inp
+            .terminal
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.external_terminal = v;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.external_terminal_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_editor_input(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let v = self.inp.editor.read(cx).value().trim().to_string();
+        self.inp
+            .editor
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.editor = v;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.editor_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_cli_template_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = self.inp.cli_template.read(cx).value().trim().to_string();
+        self.inp
+            .cli_template
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.cli_template = v;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.cli_template_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_sync_path_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = self.inp.sync_path.read(cx).value().trim().to_string();
+        self.inp
+            .sync_path
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.set_sync_path(Some(v), cx);
+            let msg = s.l().t("ui.sync_file_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn sync_now(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let raw = self.inp.sync_path.read(cx).value().to_string();
+        let pending = {
+            let saved = self.st.read(cx).settings.sync_file_path.as_deref();
+            pending_sync_path_to_apply(&raw, saved)
+        };
+        if let Some(next_path) = pending {
+            let normalized = next_path.clone().unwrap_or_default();
+            self.inp
+                .sync_path
+                .update(cx, |i, cx| i.set_value(normalized, window, cx));
+            self.st.update(cx, |s, cx| {
+                s.set_sync_path(next_path, cx);
+                s.run_sync(SyncAction::Now, true, cx);
+            });
+            cx.notify();
+            return;
+        }
+        self.st
+            .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx));
     }
 
     fn export_sync(&mut self, cx: &mut Context<Self>) {
@@ -400,9 +678,138 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .into_any_element()
 }
 
+fn paste_shortcut_row(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let policy = PastePolicy::from_pref(&s.prefs.paste_shortcut);
+    let pills = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(
+            ui.pill(
+                "paste-auto",
+                ui.l.t("ui.paste_auto"),
+                policy == PastePolicy::Auto,
+                this.focus.get("paste-auto", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.paste_shortcut = PastePolicy::Auto.as_pref().into();
+                    s.save_prefs(cx);
+                })
+            }),
+        )
+        .child(
+            ui.pill(
+                "paste-v",
+                "Ctrl+V",
+                policy == PastePolicy::CtrlV,
+                this.focus.get("paste-v", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.paste_shortcut = PastePolicy::CtrlV.as_pref().into();
+                    s.save_prefs(cx);
+                })
+            }),
+        )
+        .child(
+            ui.pill(
+                "paste-sv",
+                "Ctrl+Shift+V",
+                policy == PastePolicy::CtrlShiftV,
+                this.focus.get("paste-sv", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.paste_shortcut = PastePolicy::CtrlShiftV.as_pref().into();
+                    s.save_prefs(cx);
+                })
+            }),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.label(ui.l.t("ui.paste_shortcut")))
+                .child(pills),
+        )
+        .child(
+            ui.micro(ui.l.t("ui.paste_shortcut_hint"))
+                .text_color(p.muted()),
+        )
+        .when(policy == PastePolicy::Auto, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .pt(px(4.))
+                    .child(ui.field_label(ui.l.t("ui.paste_custom_apps")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(framed_input(ui, &this.inp.paste_ctrl_shift_apps)),
+                            )
+                            .child(
+                                ui.btn_secondary(
+                                    "apply-paste-apps",
+                                    ui.l.t("ui.apply"),
+                                    this.focus.get("apply-paste-apps", cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    |this, window, cx| {
+                                        let raw = this
+                                            .inp
+                                            .paste_ctrl_shift_apps
+                                            .read(cx)
+                                            .value()
+                                            .to_string();
+                                        let apps = parse_paste_override_apps(&raw);
+                                        let normalized = format_paste_override_apps(&apps);
+                                        this.inp.paste_ctrl_shift_apps.update(cx, |i, cx| {
+                                            i.set_value(normalized, window, cx)
+                                        });
+                                        this.st.update(cx, |s, cx| {
+                                            s.prefs.paste_ctrl_shift_apps = apps;
+                                            s.save_prefs(cx);
+                                        });
+                                    },
+                                ),
+                            ),
+                    )
+                    .child(
+                        ui.micro(ui.l.t("ui.paste_custom_apps_hint"))
+                            .text_color(p.muted()),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
-    let ctrl_shift = s.prefs.paste_shortcut == "ctrl-shift-v";
     let theme = s.theme;
     let lang = s.lang;
 
@@ -410,47 +817,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let windows: Vec<AnyElement> = vec![
         hotkey_row(this, ui, cx),
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(14.))
-            .py(px(10.))
-            .child(ui.label(ui.l.t("ui.paste_shortcut")))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        ui.pill(
-                            "paste-v",
-                            "Ctrl+V",
-                            !ctrl_shift,
-                            this.focus.get("paste-v", cx),
-                        )
-                        .on_activate(cx, |this, _w, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.prefs.paste_shortcut = "ctrl-v".into();
-                                s.save_prefs(cx);
-                            })
-                        }),
-                    )
-                    .child(
-                        ui.pill(
-                            "paste-sv",
-                            "Ctrl+Shift+V",
-                            ctrl_shift,
-                            this.focus.get("paste-sv", cx),
-                        )
-                        .on_activate(cx, |this, _w, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.prefs.paste_shortcut = "ctrl-shift-v".into();
-                                s.save_prefs(cx);
-                            })
-                        }),
-                    ),
-            )
-            .into_any_element(),
+        paste_shortcut_row(this, ui, s, cx),
         toggle_row(
             this,
             ui,
@@ -484,48 +851,48 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            ("apply-terminal", "ui.external_terminal"),
+            (
+                "apply-terminal",
+                "ui.external_terminal",
+                is_text_setting_dirty(
+                    &this.inp.terminal.read(cx).value(),
+                    &s.prefs.external_terminal,
+                ),
+            ),
             &this.inp.terminal,
             None,
-            |this, _w, cx| {
-                let v = this.inp.terminal.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.prefs.external_terminal = v;
-                    s.save_prefs(cx);
-                })
-            },
+            |this, window, cx| this.apply_terminal_input(window, cx),
             cx,
         )
         .into_any_element(),
         text_row(
             this,
             ui,
-            ("apply-editor", "ui.editor"),
+            (
+                "apply-editor",
+                "ui.editor",
+                is_text_setting_dirty(&this.inp.editor.read(cx).value(), &s.prefs.editor),
+            ),
             &this.inp.editor,
             None,
-            |this, _w, cx| {
-                let v = this.inp.editor.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.prefs.editor = v;
-                    s.save_prefs(cx);
-                })
-            },
+            |this, window, cx| this.apply_editor_input(window, cx),
             cx,
         )
         .into_any_element(),
         text_row(
             this,
             ui,
-            ("apply-cli-template", "ui.cli_template"),
+            (
+                "apply-cli-template",
+                "ui.cli_template",
+                is_text_setting_dirty(
+                    &this.inp.cli_template.read(cx).value(),
+                    &s.prefs.cli_template,
+                ),
+            ),
             &this.inp.cli_template,
             Some(ui.l.t("ui.cli_template_note").to_string()),
-            |this, _w, cx| {
-                let v = this.inp.cli_template.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.prefs.cli_template = v;
-                    s.save_prefs(cx);
-                })
-            },
+            |this, window, cx| this.apply_cli_template_input(window, cx),
             cx,
         )
         .into_any_element(),
@@ -722,13 +1089,17 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            ("apply-sync", "ui.sync_file"),
+            (
+                "apply-sync",
+                "ui.sync_file",
+                is_text_setting_dirty(
+                    &this.inp.sync_path.read(cx).value(),
+                    s.settings.sync_file_path.as_deref().unwrap_or(""),
+                ),
+            ),
             &this.inp.sync_path,
             Some(ui.l.t("ui.sync_note").to_string()),
-            |this, _w, cx| {
-                let v = this.inp.sync_path.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| s.set_sync_path(Some(v), cx));
-            },
+            |this, window, cx| this.apply_sync_path_input(window, cx),
             cx,
         )
         .into_any_element(),
@@ -787,10 +1158,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     None,
                     this.focus.get("sync-now", cx),
                 )
-                .on_activate(cx, |this, _w, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx))
-                }),
+                .on_activate(cx, |this, window, cx| this.sync_now(window, cx)),
             )
             .child(
                 ui.btn_secondary(
@@ -815,6 +1183,254 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .to_string_lossy()
         .into_owned();
 
+    let render_custom_style_editor = |title: String, edit: &CustomStyleEdit| -> AnyElement {
+        let selected_color = edit.color;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(14.))
+            .bg(p.hover())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .h(px(10.))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(p.custom_style_color(selected_color)),
+                    )
+                    .child(ui.label(title)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(ui.field_label(ui.l.t("style.custom_name")))
+                    .child(framed_input_state(
+                        ui,
+                        &this.inp.custom_style_name,
+                        edit.name_error.is_some(),
+                    ))
+                    .when_some(edit.name_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(ui.field_label(ui.l.t("style.custom_instructions")))
+                    .child(
+                        ui.field_frame_state(edit.instructions_error.is_some())
+                            .child(
+                                Textarea::new(&this.inp.custom_style_instructions)
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                    )
+                    .when_some(edit.instructions_error, |d, key| {
+                        d.child(ui.field_error(ui.l.t(key)))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(ui.micro(ui.l.t("style.custom_color")).text_color(p.muted()))
+                            .children(CustomStyleColor::ALL.into_iter().map(|c| {
+                                let active = c == selected_color;
+                                let swatch_id = format!("custom-style-color-{}", c.as_str());
+                                let color_label = ui.l.t(custom_style_color_key(c));
+                                div()
+                                    .id(gpui::SharedString::from(swatch_id.clone()))
+                                    .w(px(20.))
+                                    .h(px(20.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(p.custom_style_color(c))
+                                    .border_2()
+                                    .border_color(if active { p.text() } else { p.border() })
+                                    .focusable_ring(this.focus.get(swatch_id, cx), p)
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(color_label.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_activate(cx, move |this, _w, cx| {
+                                        if let Some(e) = &mut this.custom_style_edit {
+                                            e.color = c;
+                                            cx.notify();
+                                        }
+                                    })
+                            }))
+                            .child(
+                                ui.micro(ui.l.t(custom_style_color_key(selected_color)))
+                                    .text_color(p.muted()),
+                            ),
+                    )
+                    .child(editor_action_buttons(
+                        this,
+                        ui,
+                        "discard-custom-style-edit",
+                        "custom-style-cancel",
+                        "custom-style-save",
+                        ui.l.t("ui.save"),
+                        this.focus.get("custom-style-cancel", cx),
+                        this.focus.get("custom-style-save", cx),
+                        |this, window, cx| this.cancel_custom_style_edit(window, cx),
+                        |this, window, cx| this.save_custom_style_edit(window, cx),
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    };
+
+    let mut custom_style_rows: Vec<AnyElement> = vec![
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(ui.label(ui.l.t("style.custom_section")))
+            .child(
+                ui.btn_primary(
+                    "custom-style-new",
+                    ui.l.t("style.custom_new"),
+                    None,
+                    this.focus.get("custom-style-new", cx),
+                )
+                .on_activate(cx, |this, window, cx| {
+                    this.start_new_custom_style(window, cx)
+                }),
+            )
+            .into_any_element(),
+    ];
+
+    if s.settings.custom_styles.is_empty() && this.custom_style_edit.is_none() {
+        custom_style_rows.push(
+            div()
+                .px(px(14.))
+                .py(px(12.))
+                .child(
+                    ui.body_sm(ui.l.t("style.custom_empty"))
+                        .text_color(p.muted()),
+                )
+                .into_any_element(),
+        );
+    } else {
+        for preset in &s.settings.custom_styles {
+            if let Some(edit) = &this.custom_style_edit
+                && edit.id.as_deref() == Some(preset.id.as_str())
+            {
+                custom_style_rows.push(render_custom_style_editor(preset.name.clone(), edit));
+                continue;
+            }
+            let preset_for_edit = preset.clone();
+            let id_for_delete = preset.id.clone();
+            let edit_key = format!("custom-style-edit:{}", preset.id);
+            let del_key = format!("custom-style-del:{}", preset.id);
+            custom_style_rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .h(px(10.))
+                                    .rounded_full()
+                                    .flex_none()
+                                    .bg(p.custom_style_color(preset.color)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(ui.label(preset.name.clone()).truncate())
+                                    .child(
+                                        ui.body_sm(preset.instructions.clone())
+                                            .text_color(p.muted())
+                                            .truncate(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_none()
+                            .child(
+                                ui.btn_ghost(
+                                    gpui::SharedString::from(edit_key.clone()),
+                                    ui.l.t("style.custom_edit"),
+                                    this.focus.get(edit_key, cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, window, cx| {
+                                        this.edit_custom_style(&preset_for_edit, window, cx)
+                                    },
+                                ),
+                            )
+                            .child(
+                                ui.btn_confirm(
+                                    gpui::SharedString::from(del_key.clone()),
+                                    ui.l.t("style.custom_delete"),
+                                    this.is_armed(&del_key),
+                                    this.focus.get(del_key, cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, _w, cx| {
+                                        this.delete_custom_style_confirmed(&id_for_delete, cx);
+                                    },
+                                ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+    }
+
+    if let Some(edit) = &this.custom_style_edit
+        && edit.id.is_none()
+    {
+        custom_style_rows.push(render_custom_style_editor(
+            ui.l.t("style.custom_new").to_string(),
+            edit,
+        ));
+    }
+
     div()
         .id("settings-scroll")
         .track_scroll(&this.settings_scroll)
@@ -833,6 +1449,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .child(ui.headline_lg(ui.l.t("ui.settings_title")))
                 .child(ui.body_sm(ui.l.t("ui.settings_sub"))),
         )
+        .child(section(ui, "style.custom_section").child(divided(ui, custom_style_rows)))
         .child(section(ui, "ui.sec_limits").child(divided(ui, limits)))
         .child(section(ui, "ui.sec_windows").child(divided(ui, windows)))
         .child(section(ui, "ui.sec_mini").child(divided(ui, mini)))
@@ -856,8 +1473,97 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_timeout_value, clear_timeout_error, parse_timeout_seconds};
+    use super::{
+        apply_timeout_value, clear_timeout_error, is_text_setting_dirty, parse_timeout_seconds,
+        pending_sync_path_to_apply, validate_custom_style_input,
+    };
+    use crate::i18n::L;
     use crate::state::{MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
+    use promptlens_core::i18n::Lang;
+
+    #[test]
+    fn is_text_setting_dirty_compares_trimmed_values() {
+        assert!(!is_text_setting_dirty(
+            "Windows Terminal",
+            "Windows Terminal"
+        ));
+        assert!(!is_text_setting_dirty(
+            "  Windows Terminal  ",
+            "Windows Terminal"
+        ));
+        assert!(!is_text_setting_dirty("   ", ""));
+        assert!(is_text_setting_dirty("wt.exe", "Windows Terminal"));
+        assert!(is_text_setting_dirty("", "Windows Terminal"));
+        assert!(is_text_setting_dirty("  code  ", ""));
+    }
+
+    #[test]
+    fn pending_sync_path_to_apply_commits_dirty_and_skips_clean() {
+        assert_eq!(pending_sync_path_to_apply("", None), None);
+        assert_eq!(pending_sync_path_to_apply("   ", None), None);
+        assert_eq!(
+            pending_sync_path_to_apply(
+                r"  C:\OneDrive\sync.json  ",
+                Some(r"C:\OneDrive\sync.json"),
+            ),
+            None
+        );
+        assert_eq!(
+            pending_sync_path_to_apply(r"  C:\OneDrive\sync.json  ", None),
+            Some(Some(r"C:\OneDrive\sync.json".to_string()))
+        );
+        assert_eq!(
+            pending_sync_path_to_apply(r"C:\New\sync.json", Some(r"C:\Old\sync.json")),
+            Some(Some(r"C:\New\sync.json".to_string()))
+        );
+        assert_eq!(
+            pending_sync_path_to_apply("   ", Some(r"C:\Old\sync.json")),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn settings_save_toast_strings_exist_in_both_languages() {
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            for key in [
+                "ui.external_terminal_saved",
+                "ui.editor_saved",
+                "ui.cli_template_saved",
+                "ui.sync_file_saved",
+            ] {
+                let text = l.t(key);
+                assert_ne!(text.as_ref(), key, "missing translation for {key}");
+                assert!(!text.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn validate_custom_style_input_rejects_blank_name_or_instructions() {
+        assert_eq!(
+            validate_custom_style_input("  PR Review  ", "  List risks by severity.  "),
+            Ok((
+                "PR Review".to_string(),
+                "List risks by severity.".to_string()
+            ))
+        );
+        assert_eq!(
+            validate_custom_style_input("   ", "Valid instructions"),
+            Err((Some("style.custom_name_required"), None))
+        );
+        assert_eq!(
+            validate_custom_style_input("Valid name", " \n\t "),
+            Err((None, Some("style.custom_instructions_required")))
+        );
+        assert_eq!(
+            validate_custom_style_input("", ""),
+            Err((
+                Some("style.custom_name_required"),
+                Some("style.custom_instructions_required")
+            ))
+        );
+    }
 
     #[test]
     fn parse_timeout_seconds_clamps_and_rejects_invalid() {
@@ -908,5 +1614,25 @@ mod tests {
         assert!(clear_timeout_error(&mut timeout_error));
         assert_eq!(timeout_error, None);
         assert!(!clear_timeout_error(&mut timeout_error));
+    }
+
+    #[test]
+    fn paste_override_apps_round_trip_normalizes_paths_and_duplicates() {
+        let apps = super::parse_paste_override_apps(
+            r#" C:\Apps\MyTerm.exe , myterm.exe ;  CustomTerm.EXE ,  "#,
+        );
+        assert_eq!(apps, vec!["MyTerm.exe", "CustomTerm.EXE"]);
+        assert_eq!(
+            super::format_paste_override_apps(&apps),
+            "MyTerm.exe, CustomTerm.EXE"
+        );
+        assert_eq!(
+            super::PastePolicy::Auto.resolve(Some("MYTERM.EXE"), &apps),
+            promptlens_platform::traits::PasteMode::CtrlShiftV
+        );
+        assert_eq!(
+            super::PastePolicy::CtrlV.resolve(Some("MYTERM.EXE"), &apps),
+            promptlens_platform::traits::PasteMode::CtrlV
+        );
     }
 }

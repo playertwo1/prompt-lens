@@ -528,6 +528,12 @@ impl PromptLens {
             rule_body: textarea(window, cx, &lang.t("rules.placeholder"), (6, 12)),
             struct_label: input(window, cx, &lang.t("ui.struct_name")),
             struct_sections: textarea(window, cx, "", (6, 12)),
+            eval_case_request: input(window, cx, &lang.t("rules.eval_case_request_ph")),
+            eval_case_must_keep: input(window, cx, &lang.t("rules.eval_case_terms_ph")),
+            eval_case_forbidden: input(window, cx, &lang.t("rules.eval_case_regex_ph")),
+            eval_case_lead_cmd: input(window, cx, &lang.t("rules.eval_case_cmd_ph")),
+            eval_case_language: input(window, cx, &lang.t("rules.eval_case_lang_ph")),
+            eval_case_max_chars: input(window, cx, &lang.t("rules.eval_case_max_ph")),
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
@@ -544,7 +550,15 @@ impl PromptLens {
             editor: input(window, cx, "VS Code"),
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
+            paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
+            custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
+            custom_style_instructions: textarea(
+                window,
+                cx,
+                &lang.t("style.custom_instructions_placeholder"),
+                (3, 6),
+            ),
         };
         let fonts = Fonts::cached(cx);
         let mut subs = Vec::new();
@@ -560,6 +574,9 @@ impl PromptLens {
             }
             if s.context.is_empty() {
                 this.preview_context_payload = false;
+            }
+            if s.omitted_context.is_empty() {
+                this.show_omitted_context = false;
             }
             cx.notify();
         }));
@@ -634,6 +651,9 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        subs.push(cx.observe(&inp.composer, |this, _, cx| {
+            this.sync_inline_triggers(cx);
+        }));
         subs.push(cx.subscribe_in(
             &inp.followup,
             window,
@@ -741,6 +761,9 @@ impl PromptLens {
         // Digitar em um campo apaga o erro inline dele.
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
+            ("eval_case_request", &inp.eval_case_request),
+            ("eval_case_forbidden", &inp.eval_case_forbidden),
+            ("eval_case_max_chars", &inp.eval_case_max_chars),
             ("quick_trigger", &inp.quick_trigger),
             ("quick_folder", &inp.quick_folder),
             ("prov_url", &inp.prov_url),
@@ -749,6 +772,7 @@ impl PromptLens {
             ("prov_cmd", &inp.prov_cmd),
             ("prov_args", &inp.prov_args),
             ("prov_max_tokens", &inp.prov_max_tokens),
+            ("custom_style_name", &inp.custom_style_name),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -779,10 +803,34 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for (entity, apply) in [
+            (
+                &inp.terminal,
+                PromptLens::apply_terminal_input
+                    as fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>),
+            ),
+            (&inp.editor, PromptLens::apply_editor_input),
+            (&inp.cli_template, PromptLens::apply_cli_template_input),
+            (&inp.sync_path, PromptLens::apply_sync_path_input),
+        ] {
+            subs.push(cx.subscribe_in(
+                entity,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => apply(this, window, cx),
+                    _ => {}
+                },
+            ));
+        }
         for (field, entity) in [
             ("rule_body", &inp.rule_body),
             ("struct_sections", &inp.struct_sections),
             ("quick_text", &inp.quick_text),
+            ("custom_style_instructions", &inp.custom_style_instructions),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -810,12 +858,14 @@ impl PromptLens {
             quick_form: None,
             inline_triggers: InlineTriggerState::default(),
             comparing: false,
-            ab_show_diff: true,
+            ab_panel_open: false,
+            ab_diff_mode: AbDiffMode::VsOriginal,
             history_diff: false,
             filters_open: false,
             context_strip_expanded: false,
             preview_context_id: None,
             preview_context_payload: false,
+            show_omitted_context: false,
             inspect_pre_send_secrets: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),
@@ -826,9 +876,11 @@ impl PromptLens {
             inspect_dropped: false,
             rule_edit: None,
             struct_edit: None,
+            eval_case_edit: None,
             show_prompt_preview: false,
             quick_edit: None,
             folder_edit: None,
+            custom_style_edit: None,
             rules_scroll: ScrollHandle::new(),
             quick_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
@@ -850,7 +902,9 @@ impl PromptLens {
             result_list,
             result_list_sync: Cell::new(None),
             followup_has_text: false,
-            diff_cache: RefCell::new(None),
+            diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
+            packed_preview_cache: RefCell::new(None),
+            item_preview_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

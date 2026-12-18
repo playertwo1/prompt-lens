@@ -9,6 +9,7 @@
 
 use crate::variables::{Variables, expand, extract_cursor};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -453,71 +454,13 @@ impl QuickSearchIndex {
         scope: QuickScopeFilter,
         query: &str,
     ) -> Vec<QuickPromptMatch<'a>> {
-        if !self.matches_library(lib) {
-            return search_quick_prompts(lib, project_key, scope, query);
-        }
-
-        let query_folded = fold_text(query);
-        let terms: Vec<&str> = query_folded.split_whitespace().collect();
-        if terms.is_empty() {
-            return search_empty_query(lib, project_key, scope);
-        }
-
-        let folder_map: HashMap<&str, (&str, &str)> = lib
-            .folders
-            .iter()
-            .zip(&self.folders)
-            .filter(|(f, _)| f.scope.applies_to(project_key))
-            .map(|(f, idx)| (f.id.as_str(), (f.name.as_str(), idx.name_folded.as_str())))
-            .collect();
-
-        let normalized_query = terms.join(" ");
-
-        let mut matches: Vec<QuickPromptMatch<'a>> = lib
-            .prompts
-            .iter()
-            .zip(&self.prompts)
-            .filter(|(p, _)| p.scope.applies_to(project_key) && scope.matches(&p.scope))
-            .filter_map(|(prompt, indexed)| {
-                let folder_info = prompt
-                    .folder_id
-                    .as_deref()
-                    .and_then(|id| folder_map.get(id));
-                let folder_name = folder_info.map(|(name, _)| *name);
-                let folder_folded = folder_info.map_or("", |(_, folded)| *folded);
-
-                let mut score = 0i32;
-                for term in &terms {
-                    let mut term_score = score_term_in_trigger(&indexed.trigger_folded, term);
-                    if term_score == 0 {
-                        term_score = score_term_in_title(&indexed.title_folded, term);
-                    }
-                    if term_score == 0 {
-                        term_score = score_term_in_folder(folder_folded, term);
-                    }
-                    if term_score == 0 && indexed.text_folded.contains(term) {
-                        term_score = 20;
-                    }
-                    if term_score == 0 {
-                        return None;
-                    }
-                    score += term_score;
-                }
-
-                score += title_phrase_bonus(&indexed.title_folded, &normalized_query)
-                    + project_boost(prompt)
-                    + slot_boost(prompt);
-
-                Some(QuickPromptMatch {
-                    prompt,
-                    folder_name,
-                    score,
-                })
-            })
-            .collect();
-
-        sort_matches(&mut matches);
-        matches
+        search_quick_prompts_impl(
+            lib,
+            self.matches_library(lib).then_some(self),
+            project_key,
+            scope,
+            query,
+        )
     }
 }
 
@@ -635,13 +578,9 @@ fn search_empty_query<'a>(
     matches
 }
 
-/// Busca pura e local sobre Quick Prompts visíveis no projeto atual.
-///
-/// Filtra por `scope` (`All`, `Project`, `Global`), casa termos de forma insensível a maiúsculas
-/// e acentos em título, pasta e corpo, e ranqueia priorizando prefixo no título, prompts do
-/// projeto ativo e slots fixos `1–8`.
-pub fn search_quick_prompts<'a>(
+fn search_quick_prompts_impl<'a>(
     lib: &'a QuickLibrary,
+    index: Option<&QuickSearchIndex>,
     project_key: Option<&str>,
     scope: QuickScopeFilter,
     query: &str,
@@ -652,11 +591,18 @@ pub fn search_quick_prompts<'a>(
         return search_empty_query(lib, project_key, scope);
     }
 
-    let folder_map: HashMap<&str, (&str, String)> = lib
+    let folder_map: HashMap<&'a str, (&'a str, Cow<'_, str>)> = lib
         .folders
         .iter()
-        .filter(|f| f.scope.applies_to(project_key))
-        .map(|f| (f.id.as_str(), (f.name.as_str(), fold_text(&f.name))))
+        .enumerate()
+        .filter(|(_, f)| f.scope.applies_to(project_key))
+        .map(|(i, f)| {
+            let name_folded = match index {
+                Some(idx) => Cow::Borrowed(idx.folders[i].name_folded.as_str()),
+                None => Cow::Owned(fold_text(&f.name)),
+            };
+            (f.id.as_str(), (f.name.as_str(), name_folded))
+        })
         .collect();
 
     let normalized_query = terms.join(" ");
@@ -664,17 +610,28 @@ pub fn search_quick_prompts<'a>(
     let mut matches: Vec<QuickPromptMatch<'a>> = lib
         .prompts
         .iter()
-        .filter(|p| p.scope.applies_to(project_key) && scope.matches(&p.scope))
-        .filter_map(|prompt| {
+        .enumerate()
+        .filter(|(_, p)| p.scope.applies_to(project_key) && scope.matches(&p.scope))
+        .filter_map(|(i, prompt)| {
             let folder_info = prompt
                 .folder_id
                 .as_deref()
                 .and_then(|id| folder_map.get(id));
             let folder_name = folder_info.map(|(name, _)| *name);
-            let folder_folded = folder_info.map_or("", |(_, folded)| folded.as_str());
+            let folder_folded = folder_info.map_or("", |(_, folded)| folded.as_ref());
 
-            let title_folded = fold_text(&prompt.title);
-            let trigger_folded = prompt.trigger.as_deref().map(fold_text).unwrap_or_default();
+            let indexed = index.map(|idx| &idx.prompts[i]);
+            let title_folded: Cow<'_, str> = match indexed {
+                Some(ip) => Cow::Borrowed(ip.title_folded.as_str()),
+                None => Cow::Owned(fold_text(&prompt.title)),
+            };
+            let trigger_folded: Cow<'_, str> = match indexed {
+                Some(ip) => Cow::Borrowed(ip.trigger_folded.as_str()),
+                None => match prompt.trigger.as_deref() {
+                    Some(t) => Cow::Owned(fold_text(t)),
+                    None => Cow::Borrowed(""),
+                },
+            };
             let mut text_folded: Option<String> = None;
 
             let mut score = 0i32;
@@ -687,7 +644,12 @@ pub fn search_quick_prompts<'a>(
                     term_score = score_term_in_folder(folder_folded, term);
                 }
                 if term_score == 0 {
-                    let body = text_folded.get_or_insert_with(|| fold_text(&prompt.text));
+                    let body: &str = match indexed {
+                        Some(ip) => ip.text_folded.as_str(),
+                        None => text_folded
+                            .get_or_insert_with(|| fold_text(&prompt.text))
+                            .as_str(),
+                    };
                     if body.contains(term) {
                         term_score = 20;
                     }
@@ -715,6 +677,20 @@ pub fn search_quick_prompts<'a>(
     matches
 }
 
+/// Busca pura e local sobre Quick Prompts visíveis no projeto atual.
+///
+/// Filtra por `scope` (`All`, `Project`, `Global`), casa termos de forma insensível a maiúsculas
+/// e acentos em título, pasta e corpo, e ranqueia priorizando prefixo no título, prompts do
+/// projeto ativo e slots fixos `1–8`.
+pub fn search_quick_prompts<'a>(
+    lib: &'a QuickLibrary,
+    project_key: Option<&str>,
+    scope: QuickScopeFilter,
+    query: &str,
+) -> Vec<QuickPromptMatch<'a>> {
+    search_quick_prompts_impl(lib, None, project_key, scope, query)
+}
+
 /// Correspondência individual de gatilho inline no composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineTriggerMatch<'a> {
@@ -731,33 +707,73 @@ pub struct InlineTriggerLookup<'a> {
     pub matches: Vec<InlineTriggerMatch<'a>>,
 }
 
+/// Extrai o token de gatilho terminado em `cursor_byte` quando ele começa no início do texto ou
+/// logo após espaço em branco e `cursor_byte` está no fim de `draft` ou logo antes de espaço em
+/// branco, retornando `(token, faixa_em_bytes)`.
+///
+/// Offsets fora de fronteira UTF-8 ou além de `draft.len()` são ajustados com segurança para baixo
+/// até uma fronteira válida. Retorna `None` quando o cursor está no início do texto, logo após
+/// espaço em branco ou no meio de uma palavra.
+pub fn extract_trigger_token_at_cursor(
+    draft: &str,
+    cursor_byte: usize,
+) -> Option<(&str, Range<usize>)> {
+    let mut end = cursor_byte.min(draft.len());
+    while end > 0 && !draft.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let suffix = &draft[end..];
+    if !suffix.is_empty() && !suffix.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let prefix = &draft[..end];
+    if prefix.chars().last().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let start = prefix.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + prefix[idx..].chars().next().map_or(1, char::len_utf8)
+    });
+    let token = &prefix[start..];
+    (!token.is_empty()).then_some((token, start..end))
+}
+
 /// Extrai o token final do rascunho quando ele começa no início do texto ou logo após espaço em
 /// branco, retornando `(token, faixa_em_bytes)`. Retorna `None` se o rascunho estiver vazio ou
 /// terminar com espaço em branco.
 pub fn extract_trailing_trigger_token(draft: &str) -> Option<(&str, Range<usize>)> {
-    if draft.is_empty() || draft.chars().last().is_some_and(char::is_whitespace) {
-        return None;
-    }
-    let start = draft.rfind(char::is_whitespace).map_or(0, |idx| {
-        idx + draft[idx..].chars().next().map_or(1, char::len_utf8)
-    });
-    let token = &draft[start..];
-    (!token.is_empty()).then_some((token, start..draft.len()))
+    extract_trigger_token_at_cursor(draft, draft.len())
 }
 
 /// Busca pura e local de gatilhos inline a partir do token final de `draft`.
+///
+/// Delega para [`match_inline_triggers_at`] com `cursor_byte = draft.len()`.
+pub fn match_inline_triggers<'a>(
+    prompts: &'a [QuickPrompt],
+    project_key: Option<&str>,
+    draft: &'a str,
+) -> Option<InlineTriggerLookup<'a>> {
+    match_inline_triggers_at(prompts, project_key, draft, draft.len())
+}
+
+/// Busca pura e local de gatilhos inline a partir do token terminado em `cursor_byte`.
 ///
 /// - Só considera prompts aplicáveis a `project_key` que tenham `trigger`.
 /// - Gatilhos do projeto ativo têm prioridade sobre gatilhos globais e sobrepõem gatilhos globais
 ///   com o mesmo texto (insensível a maiúsculas).
 /// - Tokens iniciados por símbolo (como `:f` ou `/rev`) casam desde o 1º caractere; tokens
 ///   alfanuméricos exigem ao menos 2 caracteres (ou correspondência exata) para evitar ruído.
-pub fn match_inline_triggers<'a>(
+/// - Exige que `cursor_byte` esteja no fim de `draft` ou imediatamente antes de espaço em branco
+///   para evitar disparos falsos durante edições no meio de uma palavra.
+pub fn match_inline_triggers_at<'a>(
     prompts: &'a [QuickPrompt],
     project_key: Option<&str>,
     draft: &'a str,
+    cursor_byte: usize,
 ) -> Option<InlineTriggerLookup<'a>> {
-    let (token, range) = extract_trailing_trigger_token(draft)?;
+    let (token, range) = extract_trigger_token_at_cursor(draft, cursor_byte)?;
     let token_lower = token.to_lowercase();
     let token_chars = token.chars().count();
     let starts_with_symbol = token.chars().next().is_some_and(|c| !c.is_alphanumeric());
@@ -1004,6 +1020,43 @@ pub fn merge_imported_library(
     (sanitized, added)
 }
 
+/// Resultado de mesclar uma biblioteca importada na biblioteca existente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickMergeReport {
+    pub library: QuickLibrary,
+    pub added: usize,
+    pub dropped_triggers: usize,
+}
+
+/// Mescla `imported` em `existing` e informa quantos gatilhos importados foram descartados
+/// por colisão de escopo durante a sanitização.
+pub fn merge_imported_library_with_report(
+    existing: QuickLibrary,
+    imported: QuickLibrary,
+) -> QuickMergeReport {
+    let existing_prompt_ids: HashSet<String> =
+        existing.prompts.iter().map(|p| p.id.clone()).collect();
+    let imported_with_trigger_ids: HashSet<String> = imported
+        .prompts
+        .iter()
+        .filter(|p| !existing_prompt_ids.contains(&p.id) && p.trigger.is_some())
+        .map(|p| p.id.clone())
+        .collect();
+
+    let (library, added) = merge_imported_library(existing, imported);
+    let dropped_triggers = library
+        .prompts
+        .iter()
+        .filter(|p| imported_with_trigger_ids.contains(&p.id) && p.trigger.is_none())
+        .count();
+
+    QuickMergeReport {
+        library,
+        added,
+        dropped_triggers,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SimpleSnippetItem {
@@ -1013,6 +1066,8 @@ struct SimpleSnippetItem {
     title: String,
     #[serde(default, alias = "replace", alias = "content")]
     text: String,
+    #[serde(default, alias = "keyword")]
+    trigger: Option<String>,
 }
 
 /// Resultado da exportação de snippets (JSON ou Espanso YAML).
@@ -1086,41 +1141,236 @@ fn yaml_double_quoted(raw: &str) -> String {
     out
 }
 
-fn espanso_trigger_slug(prompt: &QuickPrompt, used: &mut HashSet<String>) -> String {
-    let source = if prompt.title.trim().is_empty() {
-        prompt.id.as_str()
-    } else {
-        prompt.title.as_str()
-    };
-    let mut base = String::new();
-    let mut prev_dash = false;
-    for ch in source.chars() {
-        if ch.is_ascii_alphanumeric() {
-            base.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !base.is_empty() {
-            base.push('-');
-            prev_dash = true;
-        }
-        if base.len() >= 32 {
-            break;
-        }
-    }
-    while base.ends_with('-') {
-        base.pop();
-    }
-    if base.is_empty() {
-        base.push_str("snippet");
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct EspansoFormField {
+    field_type: Option<String>,
+    multiline: bool,
+    default: Option<String>,
+    values: Vec<String>,
+}
+
+impl EspansoFormField {
+    fn is_choice(&self) -> bool {
+        self.field_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("choice") || t.eq_ignore_ascii_case("list"))
+            || !self.values.is_empty()
     }
 
-    let mut candidate = format!(":{base}");
-    if used.insert(candidate.clone()) {
-        return candidate;
+    fn is_unknown_type(&self) -> bool {
+        self.field_type.as_deref().is_some_and(|t| {
+            !t.is_empty()
+                && !t.eq_ignore_ascii_case("text")
+                && !t.eq_ignore_ascii_case("choice")
+                && !t.eq_ignore_ascii_case("list")
+        })
+    }
+
+    fn needs_yaml_entry(&self) -> bool {
+        self.multiline || self.default.is_some() || (self.is_choice() && !self.values.is_empty())
+    }
+}
+
+struct EspansoTranslatedBody {
+    text: String,
+    is_form: bool,
+    fields: Vec<(String, EspansoFormField)>,
+}
+
+fn parse_promptlens_input_token(token: &str) -> Option<(&str, Option<&str>, bool)> {
+    let (multiline, body) = if let Some(rest) = token.strip_prefix("input:") {
+        (false, rest)
+    } else if let Some(rest) = token.strip_prefix("input?:") {
+        (false, rest)
+    } else if let Some(rest) = token.strip_prefix("textarea:") {
+        (true, rest)
+    } else {
+        let rest = token.strip_prefix("textarea?:")?;
+        (true, rest)
+    };
+
+    let (raw_name, raw_default) = match body.split_once('=') {
+        Some((name, default)) => (name, Some(default)),
+        None => (body, None),
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let default = raw_default.map(str::trim).filter(|d| !d.is_empty());
+    Some((name, default, multiline))
+}
+
+fn parse_promptlens_select_token(token: &str) -> Option<(Option<&str>, Vec<String>)> {
+    let raw = token.strip_prefix("select:")?;
+    let (label, options_raw) = match raw.split_once('=') {
+        Some((lhs, rhs)) if !lhs.contains(',') && !lhs.trim().is_empty() => (Some(lhs.trim()), rhs),
+        _ => (None, raw),
+    };
+    let options: Vec<String> = options_raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if options.is_empty() {
+        return None;
+    }
+    Some((label, options))
+}
+
+fn sanitize_espanso_field_key(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        fallback.to_string()
+    } else {
+        out
+    }
+}
+
+fn register_espanso_field(
+    fields: &mut Vec<(String, EspansoFormField)>,
+    base_key: String,
+    def: EspansoFormField,
+) -> String {
+    if let Some((existing_key, existing_def)) = fields.iter().find(|(k, _)| k == &base_key)
+        && existing_def == &def
+    {
+        return existing_key.clone();
+    }
+    if !fields.iter().any(|(k, _)| k == &base_key) {
+        fields.push((base_key.clone(), def));
+        return base_key;
     }
     let mut suffix = 2usize;
     loop {
-        candidate = format!(":{base}-{suffix}");
-        if used.insert(candidate.clone()) {
+        let candidate = format!("{base_key}_{suffix}");
+        if let Some((existing_key, existing_def)) = fields.iter().find(|(k, _)| k == &candidate) {
+            if existing_def == &def {
+                return existing_key.clone();
+            }
+            suffix += 1;
+            continue;
+        }
+        fields.push((candidate.clone(), def));
+        return candidate;
+    }
+}
+
+fn translate_prompt_to_espanso(text: &str) -> EspansoTranslatedBody {
+    let mut out = String::with_capacity(text.len());
+    let mut fields: Vec<(String, EspansoFormField)> = Vec::new();
+    let mut is_form = false;
+    let mut rest = text;
+
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let token = after[..end].trim();
+        if token.eq_ignore_ascii_case("cursor") {
+            out.push_str("$|$");
+        } else if let Some((name, default, multiline)) = parse_promptlens_input_token(token) {
+            is_form = true;
+            let base_key = sanitize_espanso_field_key(name, "field");
+            let def = EspansoFormField {
+                field_type: None,
+                multiline,
+                default: default.map(str::to_string),
+                values: Vec::new(),
+            };
+            let key = register_espanso_field(&mut fields, base_key, def);
+            out.push_str("[[");
+            out.push_str(&key);
+            out.push_str("]]");
+        } else if let Some((label, options)) = parse_promptlens_select_token(token) {
+            is_form = true;
+            let base_key = label.map_or_else(
+                || "choice".to_string(),
+                |l| sanitize_espanso_field_key(l, "choice"),
+            );
+            let def = EspansoFormField {
+                field_type: Some("choice".to_string()),
+                multiline: false,
+                default: None,
+                values: options,
+            };
+            let key = register_espanso_field(&mut fields, base_key, def);
+            out.push_str("[[");
+            out.push_str(&key);
+            out.push_str("]]");
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 2]);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+
+    EspansoTranslatedBody {
+        text: out,
+        is_form,
+        fields,
+    }
+}
+
+fn espanso_trigger_slug(prompt: &QuickPrompt, used: &mut HashSet<String>) -> String {
+    let base_trigger = prompt
+        .trigger
+        .as_deref()
+        .and_then(sanitize_trigger)
+        .unwrap_or_else(|| {
+            let source = if prompt.title.trim().is_empty() {
+                prompt.id.as_str()
+            } else {
+                prompt.title.as_str()
+            };
+            let mut base = String::new();
+            let mut prev_dash = false;
+            for ch in source.chars() {
+                if ch.is_ascii_alphanumeric() {
+                    base.push(ch.to_ascii_lowercase());
+                    prev_dash = false;
+                } else if !prev_dash && !base.is_empty() {
+                    base.push('-');
+                    prev_dash = true;
+                }
+                if base.len() >= 32 {
+                    break;
+                }
+            }
+            while base.ends_with('-') {
+                base.pop();
+            }
+            if base.is_empty() {
+                base.push_str("snippet");
+            }
+            format!(":{base}")
+        });
+
+    if used.insert(base_trigger.to_lowercase()) {
+        return base_trigger;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base_trigger}-{suffix}");
+        if used.insert(candidate.to_lowercase()) {
             return candidate;
         }
         suffix += 1;
@@ -1132,6 +1382,29 @@ fn can_use_yaml_block_scalar(text: &str) -> bool {
         && !text.contains('\r')
         && !text.ends_with('\n')
         && !text.starts_with([' ', '\t', '\n'])
+}
+
+fn write_yaml_text_field(out: &mut String, key: &str, text: &str) {
+    if can_use_yaml_block_scalar(text) {
+        out.push_str("    ");
+        out.push_str(key);
+        out.push_str(": |-\n");
+        for line in text.split('\n') {
+            if line.is_empty() {
+                out.push('\n');
+            } else {
+                out.push_str("      ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    } else {
+        out.push_str("    ");
+        out.push_str(key);
+        out.push_str(": ");
+        out.push_str(&yaml_double_quoted(text));
+        out.push('\n');
+    }
 }
 
 /// Serializa a biblioteca de Quick Prompts no formato Espanso (`matches:`), compatível com
@@ -1148,6 +1421,10 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
         }
         if crate::context::secrets::contains_secret(&prompt.title)
             || crate::context::secrets::contains_secret(&prompt.text)
+            || prompt
+                .trigger
+                .as_deref()
+                .is_some_and(crate::context::secrets::contains_secret)
         {
             skipped_secrets += 1;
             continue;
@@ -1165,21 +1442,40 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
             out.push('\n');
         }
 
-        if can_use_yaml_block_scalar(&prompt.text) {
-            out.push_str("    replace: |-\n");
-            for line in prompt.text.split('\n') {
-                if line.is_empty() {
-                    out.push('\n');
-                } else {
+        let translated = translate_prompt_to_espanso(&prompt.text);
+        if translated.is_form {
+            write_yaml_text_field(&mut out, "form", &translated.text);
+            if translated.fields.iter().any(|(_, f)| f.needs_yaml_entry()) {
+                out.push_str("    form_fields:\n");
+                for (key, field) in &translated.fields {
+                    if !field.needs_yaml_entry() {
+                        continue;
+                    }
                     out.push_str("      ");
-                    out.push_str(line);
-                    out.push('\n');
+                    out.push_str(key);
+                    out.push_str(":\n");
+                    if field.is_choice() && !field.values.is_empty() {
+                        out.push_str("        type: choice\n");
+                        out.push_str("        values:\n");
+                        for val in &field.values {
+                            out.push_str("          - ");
+                            out.push_str(&yaml_double_quoted(val));
+                            out.push('\n');
+                        }
+                    } else {
+                        if field.multiline {
+                            out.push_str("        multiline: true\n");
+                        }
+                        if let Some(default) = &field.default {
+                            out.push_str("        default: ");
+                            out.push_str(&yaml_double_quoted(default));
+                            out.push('\n');
+                        }
+                    }
                 }
             }
         } else {
-            out.push_str("    replace: ");
-            out.push_str(&yaml_double_quoted(&prompt.text));
-            out.push('\n');
+            write_yaml_text_field(&mut out, "replace", &translated.text);
         }
 
         exported += 1;
@@ -1200,16 +1496,40 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
     }
 }
 
+/// Resultado da importação de snippets com contadores de avisos de conversão.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuickImportReport {
+    pub library: QuickLibrary,
+    pub dropped_triggers: usize,
+    pub unsupported_placeholders: usize,
+}
+
+impl QuickImportReport {
+    pub fn warning_count(&self) -> usize {
+        self.dropped_triggers + self.unsupported_placeholders
+    }
+}
+
 /// Parses imported snippets from:
 /// - PromptLens Sync JSON (`SyncFile` with `quickFolders` / `quickPrompts`)
 /// - PromptLens `QuickLibrary` JSON (`{ "folders": [...], "prompts": [...] }`)
-/// - Simple JSON snippet array (`[{ "title" | "name", "text" }]`)
+/// - Simple JSON snippet array (`[{ "title" | "name", "text", "trigger" | "keyword" }]`)
 /// - Espanso YAML match files (`matches:` with `trigger`/`triggers`, optional `label`, `replace`)
 pub fn parse_imported_snippets(
     raw: &str,
     filename_hint: Option<&str>,
     now: i64,
 ) -> std::result::Result<QuickLibrary, String> {
+    parse_imported_snippets_with_report(raw, filename_hint, now).map(|report| report.library)
+}
+
+/// Parses imported snippets and returns conversion warnings (dropped triggers and
+/// unsupported Raycast placeholders).
+pub fn parse_imported_snippets_with_report(
+    raw: &str,
+    filename_hint: Option<&str>,
+    now: i64,
+) -> std::result::Result<QuickImportReport, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("empty snippet file".into());
@@ -1221,22 +1541,35 @@ pub fn parse_imported_snippets(
     });
 
     if !is_yaml_hint && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
-        return parse_json_snippets(trimmed, now);
+        return parse_json_snippets_with_report(trimmed, now);
     }
 
     if is_yaml_hint || trimmed.contains("matches:") {
         let lib = parse_espanso_yaml(trimmed, now)?;
         if !lib.prompts.is_empty() {
-            return Ok(lib);
+            return Ok(QuickImportReport {
+                library: lib,
+                dropped_triggers: 0,
+                unsupported_placeholders: 0,
+            });
         }
         return Err("no valid Espanso matches found".into());
     }
 
     // Fallback: attempt JSON even if leading BOM/whitespace differed, then Espanso YAML.
-    parse_json_snippets(trimmed, now).or_else(|_| parse_espanso_yaml(trimmed, now))
+    parse_json_snippets_with_report(trimmed, now).or_else(|_| {
+        parse_espanso_yaml(trimmed, now).map(|library| QuickImportReport {
+            library,
+            dropped_triggers: 0,
+            unsupported_placeholders: 0,
+        })
+    })
 }
 
-fn parse_json_snippets(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
+fn parse_json_snippets_with_report(
+    raw: &str,
+    now: i64,
+) -> std::result::Result<QuickImportReport, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
 
@@ -1255,39 +1588,296 @@ fn parse_json_snippets(raw: &str, now: i64) -> std::result::Result<QuickLibrary,
             .filter(|e| !e.deleted)
             .filter_map(|e| e.value)
             .collect();
-        return Ok(sanitize_library(QuickLibrary { folders, prompts }));
+        return Ok(QuickImportReport {
+            library: sanitize_library(QuickLibrary { folders, prompts }),
+            dropped_triggers: 0,
+            unsupported_placeholders: 0,
+        });
     }
 
     if value.get("prompts").is_some() || value.get("folders").is_some() {
         let lib: QuickLibrary =
             serde_json::from_value(value).map_err(|e| format!("invalid QuickLibrary JSON: {e}"))?;
-        return Ok(sanitize_library(lib));
+        return Ok(QuickImportReport {
+            library: sanitize_library(lib),
+            dropped_triggers: 0,
+            unsupported_placeholders: 0,
+        });
     }
 
     if value.is_array() {
         let items: Vec<SimpleSnippetItem> = serde_json::from_value(value)
             .map_err(|e| format!("invalid snippet array JSON: {e}"))?;
-        let prompts = items
-            .into_iter()
-            .enumerate()
-            .filter(|(_, item)| !item.text.trim().is_empty())
-            .map(|(idx, item)| {
-                let id = item.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-                    format!(
-                        "imported-json-{}-{idx}",
-                        short_hash(&item.title, &item.text)
-                    )
-                });
-                QuickPrompt::new(id, item.title, item.text, now)
-            })
-            .collect();
-        return Ok(sanitize_library(QuickLibrary {
-            folders: Vec::new(),
-            prompts,
-        }));
+        let mut dropped_triggers = 0usize;
+        let mut unsupported_placeholders = 0usize;
+        let mut taken_triggers: HashSet<String> = HashSet::new();
+        let mut prompts = Vec::new();
+        for (idx, item) in items.into_iter().enumerate() {
+            if item.text.trim().is_empty() {
+                continue;
+            }
+            let (translated_text, unsupported) = translate_raycast_placeholders(&item.text);
+            unsupported_placeholders += unsupported;
+            let id = item.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                format!(
+                    "imported-json-{}-{idx}",
+                    short_hash(&item.title, &translated_text)
+                )
+            });
+            let mut prompt = QuickPrompt::new(id, item.title, translated_text, now);
+            if let Some(raw_trigger) = item.trigger.as_deref() {
+                let trimmed = raw_trigger.trim();
+                if !trimmed.is_empty() {
+                    match sanitize_trigger(trimmed) {
+                        Some(valid) if taken_triggers.insert(valid.to_lowercase()) => {
+                            prompt.trigger = Some(valid);
+                        }
+                        Some(_) | None => {
+                            dropped_triggers += 1;
+                        }
+                    }
+                }
+            }
+            prompts.push(prompt);
+        }
+        return Ok(QuickImportReport {
+            library: sanitize_library(QuickLibrary {
+                folders: Vec::new(),
+                prompts,
+            }),
+            dropped_triggers,
+            unsupported_placeholders,
+        });
     }
 
     Err("unrecognized JSON snippet format".into())
+}
+
+fn is_recognized_raycast_placeholder(name: &str) -> bool {
+    matches!(
+        name,
+        "clipboard"
+            | "cursor"
+            | "date"
+            | "time"
+            | "datetime"
+            | "selection"
+            | "argument"
+            | "uuid"
+            | "snippet"
+            | "day"
+    )
+}
+
+fn find_raycast_placeholder_end(rest_after_open: &str) -> Option<usize> {
+    let bytes = rest_after_open.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            } else if matches!(b, b'\n' | b'\r') {
+                return None;
+            }
+        } else {
+            match b {
+                b'}' => return Some(i),
+                b'"' | b'\'' => quote = Some(b),
+                b'{' | b'\n' | b'\r' => return None,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_raycast_argument_token(attrs: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0usize;
+    let mut name: Option<String> = None;
+    let mut default: Option<String> = None;
+    let mut options: Option<String> = None;
+
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+
+        let key_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+        {
+            i += 1;
+        }
+        if i == key_start || i >= bytes.len() || bytes[i] != b'=' {
+            return None;
+        }
+        let key = &attrs[key_start..i];
+        i += 1; // consume '='
+
+        if i >= bytes.len() || !matches!(bytes[i], b'"' | b'\'') {
+            return None;
+        }
+        let quote = bytes[i] as char;
+        i += 1;
+
+        let mut value = String::new();
+        let mut closed = false;
+        let mut chars = attrs[i..].char_indices();
+        while let Some((rel, ch)) = chars.next() {
+            if ch == '\\' {
+                let (_, next_ch) = chars.next()?;
+                value.push(next_ch);
+            } else if ch == quote {
+                i += rel + ch.len_utf8();
+                closed = true;
+                break;
+            } else {
+                value.push(ch);
+            }
+        }
+        if !closed {
+            return None;
+        }
+
+        if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            return None;
+        }
+
+        match key {
+            "name" => name = Some(value),
+            "default" => default = Some(value),
+            "options" => options = Some(value),
+            _ => return None,
+        }
+    }
+
+    if let Some(raw_options) = options {
+        let parsed_options: Vec<String> = raw_options
+            .split(',')
+            .map(sanitize_imported_form_part)
+            .filter(|opt| !opt.is_empty())
+            .collect();
+        if !parsed_options.is_empty() {
+            let clean_name = name
+                .as_deref()
+                .map(sanitize_imported_form_part)
+                .filter(|s| !s.is_empty());
+            return Some(match clean_name {
+                Some(label) => format!("{{{{select:{label}={}}}}}", parsed_options.join(",")),
+                None => format!("{{{{select:{}}}}}", parsed_options.join(",")),
+            });
+        }
+    }
+
+    let clean_name = name
+        .as_deref()
+        .map(sanitize_imported_form_part)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "argument".to_string());
+    let clean_default = default
+        .as_deref()
+        .map(sanitize_imported_default)
+        .filter(|d| !d.is_empty());
+    Some(match clean_default {
+        Some(def) => format!("{{{{input:{clean_name}={def}}}}}"),
+        None => format!("{{{{input:{clean_name}}}}}"),
+    })
+}
+
+fn translate_raycast_placeholders(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut unsupported = 0usize;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let Some(rel_brace) = text[i..].find('{') else {
+            out.push_str(&text[i..]);
+            break;
+        };
+        let brace = i + rel_brace;
+        out.push_str(&text[i..brace]);
+
+        // Preserve existing PromptLens double-brace tokens verbatim.
+        if bytes.get(brace + 1) == Some(&b'{') {
+            if let Some(rel_close) = text[brace + 2..].find("}}") {
+                let end = brace + 2 + rel_close + 2;
+                out.push_str(&text[brace..end]);
+                i = end;
+            } else {
+                out.push_str("{{");
+                i = brace + 2;
+            }
+            continue;
+        }
+
+        let after_open = &text[brace + 1..];
+        let name_len = after_open
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        let name = &after_open[..name_len];
+        let next_byte = after_open.as_bytes().get(name_len).copied();
+        let valid_boundary = matches!(next_byte, Some(b'}' | b'|'))
+            || next_byte.is_some_and(|b| b.is_ascii_whitespace());
+
+        if !valid_boundary || !is_recognized_raycast_placeholder(name) {
+            out.push('{');
+            i = brace + 1;
+            continue;
+        }
+
+        let Some(rel_end) = find_raycast_placeholder_end(after_open) else {
+            out.push('{');
+            i = brace + 1;
+            continue;
+        };
+
+        let raw_token = &text[brace..brace + 1 + rel_end + 1];
+        let tail = after_open[name_len..rel_end].trim();
+
+        match name {
+            "clipboard" | "cursor" | "date" | "time" | "datetime" | "selection" => {
+                if tail.is_empty() {
+                    out.push_str("{{");
+                    out.push_str(name);
+                    out.push_str("}}");
+                } else {
+                    out.push_str(raw_token);
+                    unsupported += 1;
+                }
+            }
+            "argument" => {
+                if let Some(translated) = parse_raycast_argument_token(tail) {
+                    out.push_str(&translated);
+                } else {
+                    out.push_str(raw_token);
+                    unsupported += 1;
+                }
+            }
+            _ => {
+                out.push_str(raw_token);
+                unsupported += 1;
+            }
+        }
+
+        i = brace + 1 + rel_end + 1;
+    }
+
+    (out, unsupported)
 }
 
 fn short_hash(a: &str, b: &str) -> String {
@@ -1336,12 +1926,388 @@ fn unquote_yaml_scalar(raw: &str) -> String {
     }
 }
 
-fn parse_inline_yaml_list_first(raw: &str) -> Option<String> {
+fn parse_inline_yaml_list(raw: &str) -> Option<Vec<String>> {
     let s = raw.trim();
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
-    let first = inner.split(',').next()?.trim();
-    let val = unquote_yaml_scalar(first);
-    (!val.is_empty()).then_some(val)
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in inner.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_double && ch == '\\' {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            current.push(ch);
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            current.push(ch);
+            continue;
+        }
+        if ch == ',' && !in_single && !in_double {
+            let val = unquote_yaml_scalar(&current);
+            if !val.is_empty() {
+                items.push(val);
+            }
+            current.clear();
+            continue;
+        }
+        current.push(ch);
+    }
+    let val = unquote_yaml_scalar(&current);
+    if !val.is_empty() {
+        items.push(val);
+    }
+    Some(items)
+}
+
+fn parse_inline_yaml_list_first(raw: &str) -> Option<String> {
+    parse_inline_yaml_list(raw)?.into_iter().next()
+}
+
+fn is_yaml_block_indicator(val: &str) -> Option<&str> {
+    let clean = val
+        .split_once(" #")
+        .map_or(val.trim(), |(head, _)| head.trim());
+    matches!(clean, "|" | "|-" | "|+" | ">" | ">-" | ">+").then_some(clean)
+}
+
+fn parse_yaml_block_scalar(
+    lines: &[&str],
+    i: &mut usize,
+    indicator: &str,
+    field_indent: usize,
+) -> Option<String> {
+    let folded = indicator.starts_with('>');
+    let mut block_lines: Vec<String> = Vec::new();
+    let mut block_indent: Option<usize> = None;
+    *i += 1;
+    while *i < lines.len() {
+        let bline = lines[*i];
+        if bline.trim().is_empty() {
+            block_lines.push(String::new());
+            *i += 1;
+            continue;
+        }
+        let bindent = bline.len() - bline.trim_start_matches(' ').len();
+        if bindent <= field_indent {
+            break;
+        }
+        let base = *block_indent.get_or_insert(bindent);
+        // Nunca corta além do recuo real da linha: um recuo menor que o da
+        // primeira linha cairia no meio de um caractere UTF-8.
+        let cut = base.min(bindent);
+        block_lines.push(bline[cut..].to_string());
+        *i += 1;
+    }
+    while block_lines.last().is_some_and(|l| l.is_empty()) {
+        block_lines.pop();
+    }
+    let joined = if folded {
+        block_lines.join(" ")
+    } else {
+        block_lines.join("\n")
+    };
+    (!joined.trim().is_empty()).then_some(joined)
+}
+
+fn parse_yaml_scalar_or_block(
+    lines: &[&str],
+    i: &mut usize,
+    val: &str,
+    field_indent: usize,
+) -> (Option<String>, bool) {
+    if let Some(indicator) = is_yaml_block_indicator(val) {
+        (
+            parse_yaml_block_scalar(lines, i, indicator, field_indent),
+            true,
+        )
+    } else {
+        let v = unquote_yaml_scalar(val);
+        ((!v.is_empty()).then_some(v), false)
+    }
+}
+
+fn skip_yaml_nested_block(lines: &[&str], i: &mut usize, key_indent: usize, item_indent: usize) {
+    *i += 1;
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent > key_indent
+            || (indent == key_indent && indent > item_indent && trimmed.starts_with('-'))
+        {
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn parse_yaml_multiline_list(
+    lines: &[&str],
+    i: &mut usize,
+    key_indent: usize,
+    item_indent: usize,
+) -> Vec<String> {
+    let mut values = Vec::new();
+    *i += 1;
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent > key_indent
+            || (indent == key_indent && indent > item_indent && trimmed.starts_with('-'))
+        {
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                let v = unquote_yaml_scalar(rest);
+                if !v.is_empty() {
+                    values.push(v);
+                }
+            }
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+    values
+}
+
+fn parse_espanso_form_fields_block(
+    lines: &[&str],
+    i: &mut usize,
+    form_fields_indent: usize,
+) -> HashMap<String, EspansoFormField> {
+    let mut fields: HashMap<String, EspansoFormField> = HashMap::new();
+    let mut field_entry_indent: Option<usize> = None;
+    let mut current_field_name: Option<String> = None;
+
+    *i += 1;
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *i += 1;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent <= form_fields_indent {
+            break;
+        }
+        let entry_indent = *field_entry_indent.get_or_insert(indent);
+        if indent == entry_indent {
+            if let Some((raw_name, _)) = trimmed.split_once(':') {
+                let name = unquote_yaml_scalar(raw_name);
+                if !name.is_empty() {
+                    fields.entry(name.clone()).or_default();
+                    current_field_name = Some(name);
+                } else {
+                    current_field_name = None;
+                }
+            }
+            *i += 1;
+            continue;
+        }
+
+        if let Some(field_name) = current_field_name.as_ref()
+            && let Some((prop_key, prop_rest)) = trimmed.split_once(':')
+        {
+            let prop_key = prop_key.trim();
+            let prop_val = prop_rest.trim();
+            let prop_indent = indent;
+            if let Some(field) = fields.get_mut(field_name) {
+                match prop_key {
+                    "type" => {
+                        let v = unquote_yaml_scalar(prop_val);
+                        if !v.is_empty() {
+                            field.field_type = Some(v);
+                        }
+                    }
+                    "multiline" => {
+                        let v = unquote_yaml_scalar(prop_val);
+                        field.multiline = v.eq_ignore_ascii_case("true");
+                    }
+                    "default" => {
+                        let (parsed, consumed_block) =
+                            parse_yaml_scalar_or_block(lines, i, prop_val, prop_indent);
+                        if let Some(v) = parsed {
+                            field.default = Some(v);
+                        }
+                        if consumed_block {
+                            continue;
+                        }
+                    }
+                    "values" => {
+                        if let Some(list) = parse_inline_yaml_list(prop_val) {
+                            field.values = list;
+                        } else if let Some(indicator) = is_yaml_block_indicator(prop_val) {
+                            if let Some(block) =
+                                parse_yaml_block_scalar(lines, i, indicator, prop_indent)
+                            {
+                                field.values = block
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                            }
+                            continue;
+                        } else if prop_val.is_empty() {
+                            field.values =
+                                parse_yaml_multiline_list(lines, i, prop_indent, entry_indent);
+                            continue;
+                        } else {
+                            let v = unquote_yaml_scalar(prop_val);
+                            field.values = v
+                                .lines()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .collect();
+                        }
+                    }
+                    _ => {
+                        if prop_val.is_empty() {
+                            skip_yaml_nested_block(lines, i, prop_indent, entry_indent);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        *i += 1;
+    }
+
+    fields
+}
+
+fn sanitize_imported_form_part(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let replace_with_space = matches!(ch, ',' | '=' | '{' | '}' | '\r' | '\n');
+        if replace_with_space || ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn sanitize_imported_default(raw: &str) -> String {
+    raw.replace(['{', '}', '\r', '\n'], " ").trim().to_string()
+}
+
+fn translate_espanso_cursor(text: &str) -> String {
+    text.replace("$|$", "{{cursor}}")
+}
+
+fn translate_espanso_form_to_promptlens(
+    form: &str,
+    fields: &HashMap<String, EspansoFormField>,
+) -> String {
+    let mut out = String::with_capacity(form.len());
+    let mut rest = form;
+
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let raw_token = &rest[start..start + 2 + end + 2];
+        let raw_name = after[..end].trim();
+
+        let valid_placeholder =
+            !raw_name.is_empty() && !raw_name.contains(['[', ']', '{', '}', '\r', '\n']);
+        if !valid_placeholder {
+            out.push_str(raw_token);
+            rest = &after[end + 2..];
+            continue;
+        }
+
+        let field_def = fields.get(raw_name);
+        if field_def.is_some_and(EspansoFormField::is_unknown_type) {
+            out.push_str(raw_token);
+            rest = &after[end + 2..];
+            continue;
+        }
+
+        let clean_name = sanitize_imported_form_part(raw_name);
+        if clean_name.is_empty() {
+            out.push_str(raw_token);
+            rest = &after[end + 2..];
+            continue;
+        }
+
+        match field_def {
+            Some(def) if def.is_choice() => {
+                let options: Vec<String> = def
+                    .values
+                    .iter()
+                    .map(|v| sanitize_imported_form_part(v))
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                if options.is_empty() {
+                    out.push_str(&format!("{{{{input:{clean_name}}}}}"));
+                } else {
+                    out.push_str(&format!(
+                        "{{{{select:{clean_name}={}}}}}",
+                        options.join(",")
+                    ));
+                }
+            }
+            Some(def) => {
+                let kind = if def.multiline { "textarea" } else { "input" };
+                let clean_default = def
+                    .default
+                    .as_deref()
+                    .map(sanitize_imported_default)
+                    .filter(|d| !d.is_empty());
+                if let Some(default) = clean_default {
+                    out.push_str(&format!("{{{{{kind}:{clean_name}={default}}}}}"));
+                } else {
+                    out.push_str(&format!("{{{{{kind}:{clean_name}}}}}"));
+                }
+            }
+            None => {
+                out.push_str(&format!("{{{{input:{clean_name}}}}}"));
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    translate_espanso_cursor(&out)
 }
 
 #[derive(Default)]
@@ -1349,12 +2315,15 @@ struct EspansoMatch {
     trigger: Option<String>,
     label: Option<String>,
     replace: Option<String>,
+    form: Option<String>,
+    form_fields: HashMap<String, EspansoFormField>,
 }
 
 fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
     let lines: Vec<&str> = raw.lines().collect();
     let mut in_matches = false;
     let mut matches_indent = 0usize;
+    let mut match_item_indent: Option<usize> = None;
     let mut items: Vec<EspansoMatch> = Vec::new();
     let mut current: Option<EspansoMatch> = None;
 
@@ -1383,21 +2352,27 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
             break;
         }
 
-        let field_line = if let Some(rest) = trimmed.strip_prefix("- ") {
-            if let Some(prev) = current.take() {
-                items.push(prev);
-            }
-            current = Some(EspansoMatch::default());
-            rest.trim_start()
-        } else if trimmed == "-" {
-            if let Some(prev) = current.take() {
-                items.push(prev);
-            }
-            current = Some(EspansoMatch::default());
-            i += 1;
-            continue;
+        let is_list_item = trimmed.starts_with("- ") || trimmed == "-";
+        let item_indent = if is_list_item {
+            *match_item_indent.get_or_insert(indent)
         } else {
-            trimmed
+            match_item_indent.unwrap_or(matches_indent)
+        };
+
+        let (field_line, key_indent) = if is_list_item && indent == item_indent {
+            if let Some(prev) = current.take() {
+                items.push(prev);
+            }
+            current = Some(EspansoMatch::default());
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                let extra = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+                (rest.trim_start(), indent + 2 + extra)
+            } else {
+                i += 1;
+                continue;
+            }
+        } else {
+            (trimmed, indent)
         };
 
         let Some(entry) = current.as_mut() else {
@@ -1418,6 +2393,15 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
                 "triggers" => {
                     if let Some(v) = parse_inline_yaml_list_first(val) {
                         entry.trigger = Some(v);
+                    } else if val.is_empty() {
+                        let list =
+                            parse_yaml_multiline_list(&lines, &mut i, key_indent, item_indent);
+                        if entry.trigger.is_none()
+                            && let Some(first) = list.into_iter().next()
+                        {
+                            entry.trigger = Some(first);
+                        }
+                        continue;
                     }
                 }
                 "label" => {
@@ -1427,50 +2411,38 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
                     }
                 }
                 "replace" => {
-                    if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
-                        let folded = val.starts_with('>');
-                        let field_indent = indent;
-                        let mut block_lines: Vec<String> = Vec::new();
-                        let mut block_indent: Option<usize> = None;
-                        i += 1;
-                        while i < lines.len() {
-                            let bline = lines[i];
-                            if bline.trim().is_empty() {
-                                block_lines.push(String::new());
-                                i += 1;
-                                continue;
-                            }
-                            let bindent = bline.len() - bline.trim_start_matches(' ').len();
-                            if bindent <= field_indent {
-                                break;
-                            }
-                            let base = *block_indent.get_or_insert(bindent);
-                            // Nunca corta além do recuo real da linha: um recuo menor que o da
-                            // primeira linha cairia no meio de um caractere UTF-8.
-                            let cut = base.min(bindent);
-                            block_lines.push(bline[cut..].to_string());
-                            i += 1;
-                        }
-                        while block_lines.last().is_some_and(|l| l.is_empty()) {
-                            block_lines.pop();
-                        }
-                        let joined = if folded {
-                            block_lines.join(" ")
-                        } else {
-                            block_lines.join("\n")
-                        };
-                        if !joined.trim().is_empty() {
-                            entry.replace = Some(joined);
-                        }
+                    let (parsed, consumed_block) =
+                        parse_yaml_scalar_or_block(&lines, &mut i, val, key_indent);
+                    if let Some(v) = parsed {
+                        entry.replace = Some(v);
+                    }
+                    if consumed_block {
                         continue;
-                    } else {
-                        let v = unquote_yaml_scalar(val);
-                        if !v.is_empty() {
-                            entry.replace = Some(v);
-                        }
                     }
                 }
-                _ => {}
+                "form" => {
+                    let (parsed, consumed_block) =
+                        parse_yaml_scalar_or_block(&lines, &mut i, val, key_indent);
+                    if let Some(v) = parsed {
+                        entry.form = Some(v);
+                    }
+                    if consumed_block {
+                        continue;
+                    }
+                }
+                "form_fields" => {
+                    if val.is_empty() {
+                        let parsed = parse_espanso_form_fields_block(&lines, &mut i, key_indent);
+                        entry.form_fields.extend(parsed);
+                        continue;
+                    }
+                }
+                _ => {
+                    if val.is_empty() {
+                        skip_yaml_nested_block(&lines, &mut i, key_indent, item_indent);
+                        continue;
+                    }
+                }
             }
         }
         i += 1;
@@ -1484,7 +2456,12 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
         .into_iter()
         .enumerate()
         .filter_map(|(idx, m)| {
-            let text = m.replace?;
+            let text = if let Some(form) = m.form {
+                translate_espanso_form_to_promptlens(&form, &m.form_fields)
+            } else {
+                let replace = m.replace?;
+                translate_espanso_cursor(&replace)
+            };
             if text.trim().is_empty() {
                 return None;
             }
@@ -1985,6 +2962,17 @@ mod tests {
                 ..QuickPrompt::new("p5", "Ação outro", "Não deve aparecer em c:/app", 300)
             },
             QuickPrompt::new("p6", "Sem pasta", "Corpo com acento: coração e ação", 150),
+            QuickPrompt {
+                folder_id: Some("f-proj".into()),
+                scope: QuickScope::project("c:/app"),
+                trigger: Some(":revisão-sql".into()),
+                ..QuickPrompt::new(
+                    "p7",
+                    "Auditoria de Índices",
+                    "Verificar chaves estrangeiras e planos lentos",
+                    180,
+                )
+            },
         ];
 
         let lib = QuickLibrary {
@@ -2010,6 +2998,8 @@ mod tests {
             "codigo migracoes",
             "coracao",
             "migracoes checklist",
+            ":revisao-sql",
+            ":rev",
             "zzz-no-match",
         ];
 
@@ -2339,6 +3329,155 @@ matches:
     }
 
     #[test]
+    fn export_espanso_yaml_preserves_saved_triggers_deduplicates_and_skips_secret_triggers() {
+        let secret = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        let mut p_custom = QuickPrompt::new("p1", "Code Review", "Review diff", 10);
+        p_custom.trigger = Some(":Rev".into());
+
+        let mut p_dup = QuickPrompt::new("p2", "Another Review", "Review tests", 10);
+        p_dup.trigger = Some(":rev".into());
+
+        let mut p_dup2 = QuickPrompt::new("p3", "Third Review", "Review docs", 10);
+        p_dup2.trigger = Some(":Rev".into());
+
+        let p_fallback = QuickPrompt::new("p4", "Bug Triage", "Check logs", 10);
+
+        let mut p_secret_trig = QuickPrompt::new("p5", "Safe Title", "Safe body", 10);
+        p_secret_trig.trigger = Some(secret.into());
+
+        let lib = QuickLibrary {
+            folders: vec![],
+            prompts: vec![p_custom, p_dup, p_dup2, p_fallback, p_secret_trig],
+        };
+
+        let exported = export_espanso_yaml(&lib);
+        assert_eq!(exported.exported, 4);
+        assert_eq!(exported.skipped_secrets, 1);
+        assert!(!exported.content.contains("sk-proj"));
+        assert!(exported.content.contains("trigger: \":Rev\""));
+        assert!(exported.content.contains("trigger: \":rev-2\""));
+        assert!(exported.content.contains("trigger: \":Rev-3\""));
+        assert!(exported.content.contains("trigger: \":bug-triage\""));
+
+        let parsed = parse_imported_snippets(&exported.content, Some("triggers.yml"), 20).unwrap();
+        assert_eq!(parsed.prompts.len(), 4);
+        assert_eq!(parsed.prompts[0].trigger.as_deref(), Some(":Rev"));
+        assert_eq!(parsed.prompts[1].trigger.as_deref(), Some(":rev-2"));
+        assert_eq!(parsed.prompts[2].trigger.as_deref(), Some(":Rev-3"));
+        assert_eq!(parsed.prompts[3].trigger.as_deref(), Some(":bug-triage"));
+    }
+
+    #[test]
+    fn export_espanso_yaml_round_trips_cursor_and_forms() {
+        let mut p_cursor_plain =
+            QuickPrompt::new("p1", "Quick Reply", "Hello {{cursor}} on {{branch}}", 10);
+        p_cursor_plain.trigger = Some(":reply".into());
+
+        let mut p_form = QuickPrompt::new(
+            "p2",
+            "PR Template",
+            "Branch: {{branch}}\nAuthor: {{input:author}}\nTarget: {{input?:target=main}}\nPriority: {{select:priority=Low,Medium,High}}\nCategory: {{select:Bug,Feat}}\nNotes:\n{{textarea:notes}}\nExtra:\n{{textarea?:extra=None}}\n{{cursor}}",
+            10,
+        );
+        p_form.trigger = Some(":pr".into());
+
+        let lib = QuickLibrary {
+            folders: vec![],
+            prompts: vec![p_cursor_plain, p_form],
+        };
+
+        let exported = export_espanso_yaml(&lib);
+        assert_eq!(exported.exported, 2);
+        assert_eq!(exported.skipped_secrets, 0);
+
+        // Plain prompt with {{cursor}} stays on replace: and emits $|$.
+        assert!(
+            exported
+                .content
+                .contains("replace: \"Hello $|$ on {{branch}}\"")
+        );
+        // Form prompt emits form:, form_fields:, $|$, multiline: true, default, and type: choice.
+        assert!(exported.content.contains("form: |-\n"));
+        assert!(exported.content.contains("form_fields:\n"));
+        assert!(exported.content.contains("Author: [[author]]"));
+        assert!(exported.content.contains("Target: [[target]]"));
+        assert!(exported.content.contains("Priority: [[priority]]"));
+        assert!(exported.content.contains("Category: [[choice]]"));
+        assert!(exported.content.contains("multiline: true"));
+        assert!(exported.content.contains("default: \"main\""));
+        assert!(exported.content.contains("default: \"None\""));
+        assert!(exported.content.contains("type: choice"));
+
+        let parsed = parse_imported_snippets(&exported.content, Some("forms.yaml"), 20).unwrap();
+        assert_eq!(parsed.prompts.len(), 2);
+        assert_eq!(parsed.prompts[0].trigger.as_deref(), Some(":reply"));
+        assert_eq!(parsed.prompts[0].text, "Hello {{cursor}} on {{branch}}");
+
+        assert_eq!(parsed.prompts[1].trigger.as_deref(), Some(":pr"));
+        assert_eq!(
+            parsed.prompts[1].text,
+            "Branch: {{branch}}\nAuthor: {{input:author}}\nTarget: {{input:target=main}}\nPriority: {{select:priority=Low,Medium,High}}\nCategory: {{select:choice=Bug,Feat}}\nNotes:\n{{textarea:notes}}\nExtra:\n{{textarea:extra=None}}\n{{cursor}}"
+        );
+    }
+
+    #[test]
+    fn parse_espanso_yaml_handles_nested_lists_vars_and_form_edge_cases() {
+        let yaml = r#"
+matches:
+  - triggers:
+      - ":daily"
+      - ":standup"
+    label: "Daily Standup"
+    vars:
+      - name: today
+        type: date
+        params:
+          format: "%Y-%m-%d"
+    replace: "Date: {{today}} — [[keep_literal]] $|$"
+  - trigger: ":triage"
+    label: "Triage Form"
+    form: |
+      Owner: [[owner=lead,ops]]
+      Env: [[env]]
+      Empty: [[]]
+      Custom: [[custom_widget]]
+      Cursor: $|$
+    form_fields:
+      "owner=lead,ops":
+        default: "alice"
+      env:
+        type: list
+        values: ["prod, us-east", "stage=1", "dev"]
+      custom_widget:
+        type: date
+  - trigger: ":after"
+    replace: "Still parsed cleanly"
+"#;
+        let lib = parse_imported_snippets(yaml, Some("complex.yml"), 42).unwrap();
+        assert_eq!(lib.prompts.len(), 3);
+
+        // Multi-line triggers and vars block do not split the match; [[...]] in replace stays literal.
+        assert_eq!(lib.prompts[0].trigger.as_deref(), Some(":daily"));
+        assert_eq!(lib.prompts[0].title, "Daily Standup");
+        assert_eq!(
+            lib.prompts[0].text,
+            "Date: {{today}} — [[keep_literal]] {{cursor}}"
+        );
+
+        // Form fields sanitize `,` and `=` in names/values and preserve unknown [[...]] tokens.
+        assert_eq!(lib.prompts[1].trigger.as_deref(), Some(":triage"));
+        assert_eq!(lib.prompts[1].title, "Triage Form");
+        assert_eq!(
+            lib.prompts[1].text,
+            "Owner: {{input:owner lead ops=alice}}\nEnv: {{select:env=prod us-east,stage 1,dev}}\nEmpty: [[]]\nCustom: [[custom_widget]]\nCursor: {{cursor}}"
+        );
+
+        // Subsequent match is still parsed after nested form_fields.
+        assert_eq!(lib.prompts[2].trigger.as_deref(), Some(":after"));
+        assert_eq!(lib.prompts[2].text, "Still parsed cleanly");
+    }
+
+    #[test]
     fn export_snippets_handles_empty_and_all_secret_libraries() {
         let empty = QuickLibrary::default();
         let json_empty = export_quick_library_json(&empty);
@@ -2473,5 +3612,257 @@ matches:
         let (out2, cursor2) = replace_trigger_token("prefix :f suffix", 7..9, "FIXED");
         assert_eq!(out2, "prefix FIXED suffix");
         assert_eq!(cursor2, Some(7 + "FIXED".len()));
+
+        // Mid-draft replacement with {{cursor}} preserves trailing text and places cursor inside replacement.
+        let mid_draft = "Check :rev before merge";
+        let (out3, cursor3) =
+            replace_trigger_token(mid_draft, 6..10, "review {{cursor}} carefully");
+        assert_eq!(out3, "Check review  carefully before merge");
+        assert_eq!(cursor3, Some(6 + "review ".len()));
+    }
+
+    #[test]
+    fn extract_and_match_inline_triggers_at_mid_draft_cursor() {
+        let mut rev = QuickPrompt::new("rev", "Review Diff", "Review changes", 10);
+        rev.trigger = Some(":review".into());
+        let mut rev_sec = QuickPrompt::new("rev-sec", "Security Review", "Audit auth", 5);
+        rev_sec.trigger = Some(":rev-sec".into());
+        let prompts = vec![rev, rev_sec];
+
+        let draft = "Check :rev before merge";
+        let caret = "Check :rev".len();
+
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, caret),
+            Some((":rev", 6..10))
+        );
+        let lookup = match_inline_triggers_at(&prompts, None, draft, caret).unwrap();
+        assert_eq!(lookup.token, ":rev");
+        assert_eq!(lookup.range, 6..10);
+        let ids: Vec<&str> = lookup
+            .matches
+            .iter()
+            .map(|m| m.prompt.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["rev", "rev-sec"]);
+
+        // Caret right before a newline also counts as a whitespace boundary.
+        let multiline = "Check :rev\nbefore merge";
+        let lookup_nl =
+            match_inline_triggers_at(&prompts, None, multiline, "Check :rev".len()).unwrap();
+        assert_eq!(lookup_nl.token, ":rev");
+        assert_eq!(lookup_nl.range, 6..10);
+
+        // Mid-word caret (followed by non-whitespace) must NOT match.
+        assert!(extract_trigger_token_at_cursor("Check :review before", 10).is_none());
+        assert!(match_inline_triggers_at(&prompts, None, "Check :review before", 10).is_none());
+        assert!(extract_trigger_token_at_cursor("Check :rev before", 8).is_none());
+
+        // Caret right after whitespace or at index 0 must NOT match.
+        assert!(extract_trigger_token_at_cursor(draft, 0).is_none());
+        assert!(extract_trigger_token_at_cursor(draft, 6).is_none());
+        assert!(extract_trigger_token_at_cursor(draft, 11).is_none());
+    }
+
+    #[test]
+    fn extract_trigger_token_at_cursor_clamps_utf8_boundaries() {
+        // Multi-byte UTF-8 characters before and after the trigger token.
+        let draft = "ação :rev\u{00A0}fim";
+        let token_start = "ação ".len();
+        let token_end = "ação :rev".len();
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, token_end),
+            Some((":rev", token_start..token_end))
+        );
+
+        // Non-boundary offset inside the 2-byte NBSP after ":rev" clamps down to token_end.
+        assert_eq!(
+            extract_trigger_token_at_cursor(draft, token_end + 1),
+            Some((":rev", token_start..token_end))
+        );
+
+        // Non-boundary offset inside multi-byte char 'ç' (mid-word) clamps without panicking and returns None.
+        let inside_cedilla = "a".len() + 1;
+        assert!(!draft.is_char_boundary(inside_cedilla));
+        assert!(extract_trigger_token_at_cursor(draft, inside_cedilla).is_none());
+
+        // Offset past draft.len() clamps safely to draft.len().
+        assert_eq!(
+            extract_trigger_token_at_cursor("Check :rev", usize::MAX),
+            Some((":rev", 6..10))
+        );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_preserves_keywords_and_basic_placeholders() {
+        let raw = r#"[
+            {
+                "name": "Email Signature",
+                "keyword": ";sig",
+                "text": "Best,\n{clipboard}\nSent on {date} at {time} ({datetime}) — {selection}{cursor}"
+            },
+            {
+                "title": "Explicit Trigger",
+                "trigger": "  :rev  ",
+                "text": "Review {selection}"
+            },
+            {
+                "name": "No Keyword",
+                "keyword": "   ",
+                "text": "Plain snippet"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 0);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(report.warning_count(), 0);
+        assert_eq!(report.library.prompts.len(), 3);
+
+        assert_eq!(report.library.prompts[0].title, "Email Signature");
+        assert_eq!(report.library.prompts[0].trigger.as_deref(), Some(";sig"));
+        assert_eq!(
+            report.library.prompts[0].text,
+            "Best,\n{{clipboard}}\nSent on {{date}} at {{time}} ({{datetime}}) — {{selection}}{{cursor}}"
+        );
+        assert_eq!(report.library.prompts[1].trigger.as_deref(), Some(":rev"));
+        assert_eq!(report.library.prompts[1].text, "Review {{selection}}");
+        assert_eq!(report.library.prompts[2].trigger, None);
+
+        // Verify translated placeholders expand natively with `run_quick`.
+        let vars = Variables {
+            clipboard: Some("Alice".into()),
+            date: Some("2026-12-17".into()),
+            time: Some("18:30".into()),
+            datetime: Some("2026-12-17 18:30".into()),
+            selection: Some("selected".into()),
+            ..Default::default()
+        };
+        let expanded = run_quick(&report.library.prompts[0], &vars);
+        let (clean_text, cursor_offset) = extract_cursor(&expanded.text);
+        assert_eq!(
+            clean_text,
+            "Best,\nAlice\nSent on 2026-12-17 at 18:30 (2026-12-17 18:30) — selected"
+        );
+        assert_eq!(cursor_offset, Some(clean_text.len()));
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_translates_argument_forms() {
+        let raw = r#"[
+            {
+                "name": "Outreach",
+                "keyword": ";hi",
+                "text": "Hi {argument name=\"Recipient\" default=\"Team\"},\nTopic: {argument name=\"Topic\"}\nPriority: {argument name=\"Priority\" options=\"Low, Medium, High\"}\nKind: {argument options=\"Bug, Feature\"}\nFallback: {argument}\nSanitized: {argument name=\"a=b,c\" default=\"x{y}\"}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 0);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(report.library.prompts.len(), 1);
+        assert_eq!(
+            report.library.prompts[0].text,
+            "Hi {{input:Recipient=Team}},\nTopic: {{input:Topic}}\nPriority: {{select:Priority=Low,Medium,High}}\nKind: {{select:Bug,Feature}}\nFallback: {{input:argument}}\nSanitized: {{input:a b c=x y}}"
+        );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_preserves_literal_braces_and_native_tokens() {
+        let raw = r#"[
+            {
+                "name": "Code Snippet",
+                "keyword": ";code",
+                "text": "const cfg = { date: 1, foo: \"{clipboard}\", keep: {{branch}} };\nfunction f() { return {selection}; }\nKeep {{clipboard}} and {{input:name=ok}} and {unknown_var}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("code.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 0);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(
+            report.library.prompts[0].text,
+            "const cfg = { date: 1, foo: \"{{clipboard}}\", keep: {{branch}} };\nfunction f() { return {{selection}}; }\nKeep {{clipboard}} and {{input:name=ok}} and {unknown_var}"
+        );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_counts_invalid_duplicate_triggers_and_unsupported_placeholders()
+    {
+        let raw = r#"[
+            {
+                "name": "First",
+                "keyword": ";dup",
+                "text": "Tomorrow: {date offset=\"+1d\"} and {uuid}"
+            },
+            {
+                "name": "Duplicate Trigger",
+                "keyword": ";DUP",
+                "text": "Nested {snippet name=\"sig\"} and {clipboard | uppercase}"
+            },
+            {
+                "name": "Invalid Trigger",
+                "keyword": "has space",
+                "text": "Encoded {argument name=\"q\" percent-encoded=\"true\"} ok {date}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.library.prompts.len(), 3);
+        assert_eq!(report.library.prompts[0].trigger.as_deref(), Some(";dup"));
+        assert_eq!(report.library.prompts[1].trigger, None);
+        assert_eq!(report.library.prompts[2].trigger, None);
+        assert_eq!(report.dropped_triggers, 2);
+        assert_eq!(report.unsupported_placeholders, 5);
+        assert_eq!(report.warning_count(), 7);
+
+        // Unsupported placeholders remain raw while supported ones still translate.
+        assert_eq!(
+            report.library.prompts[0].text,
+            "Tomorrow: {date offset=\"+1d\"} and {uuid}"
+        );
+        assert_eq!(
+            report.library.prompts[1].text,
+            "Nested {snippet name=\"sig\"} and {clipboard | uppercase}"
+        );
+        assert_eq!(
+            report.library.prompts[2].text,
+            "Encoded {argument name=\"q\" percent-encoded=\"true\"} ok {{date}}"
+        );
+    }
+
+    #[test]
+    fn merge_imported_library_with_report_counts_colliding_triggers() {
+        let mut existing_prompt = QuickPrompt::new("existing-1", "Existing", "body", 1);
+        existing_prompt.trigger = Some(";sig".into());
+        let existing = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![existing_prompt],
+        };
+
+        let mut colliding = QuickPrompt::new("new-1", "Imported Sig", "new body", 2);
+        colliding.trigger = Some(";SIG".into());
+        let mut unique = QuickPrompt::new("new-2", "Imported OK", "ok body", 2);
+        unique.trigger = Some(";ok".into());
+        let mut project_same = QuickPrompt::new("new-3", "Project Sig", "proj body", 2);
+        project_same.scope = QuickScope::project("c:/repo");
+        project_same.trigger = Some(";sig".into());
+        let mut skipped_same_id = QuickPrompt::new("existing-1", "Dup ID", "ignored", 2);
+        skipped_same_id.trigger = Some(";sig".into());
+
+        let imported = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![colliding, unique, project_same, skipped_same_id],
+        };
+
+        let merge = merge_imported_library_with_report(existing, imported);
+        assert_eq!(merge.added, 3);
+        assert_eq!(merge.dropped_triggers, 1);
+
+        let by_id = |id: &str| merge.library.prompts.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(by_id("existing-1").trigger.as_deref(), Some(";sig"));
+        assert_eq!(by_id("new-1").trigger, None);
+        assert_eq!(by_id("new-2").trigger.as_deref(), Some(";ok"));
+        assert_eq!(by_id("new-3").trigger.as_deref(), Some(";sig"));
     }
 }

@@ -9,7 +9,10 @@ use serde::Serialize;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
+
+const NO_MAX_ID: i64 = i64::MIN;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS history (
@@ -41,13 +44,13 @@ END;
 CREATE TRIGGER IF NOT EXISTS history_ad AFTER DELETE ON history BEGIN
     INSERT INTO history_fts(history_fts, rowid, original, enhanced) VALUES ('delete', old.id, old.original, old.enhanced);
 END;
-CREATE TRIGGER IF NOT EXISTS history_au AFTER UPDATE ON history BEGIN
+CREATE TRIGGER IF NOT EXISTS history_au AFTER UPDATE OF original, enhanced ON history BEGIN
     INSERT INTO history_fts(history_fts, rowid, original, enhanced) VALUES ('delete', old.id, old.original, old.enhanced);
     INSERT INTO history_fts(rowid, original, enhanced) VALUES (new.id, new.original, new.enhanced);
 END;
 ";
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const PINNED_MIGRATION_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS history_pinned_created_id ON history(pinned DESC, created_ms DESC, id DESC);
@@ -56,6 +59,30 @@ CREATE INDEX IF NOT EXISTS history_model_pinned_created ON history(model, pinned
 CREATE INDEX IF NOT EXISTS history_project_model_pinned_created ON history(project, model, pinned DESC, created_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS history_style ON history(style);
 ";
+
+const ORIGINAL_HASH_MIGRATION_INDEX: &str = "
+CREATE INDEX IF NOT EXISTS history_original_hash_created_id ON history(original_hash, created_ms DESC, id DESC);
+";
+
+const UPGRADE_HISTORY_AU_TRIGGER: &str = "
+DROP TRIGGER IF EXISTS history_au;
+CREATE TRIGGER history_au AFTER UPDATE OF original, enhanced ON history BEGIN
+    INSERT INTO history_fts(history_fts, rowid, original, enhanced) VALUES ('delete', old.id, old.original, old.enhanced);
+    INSERT INTO history_fts(rowid, original, enhanced) VALUES (new.id, new.original, new.enhanced);
+END;
+";
+
+/// Hash determinístico FNV-1a de 64 bits sobre os bytes UTF-8 de `text`.
+fn original_hash(text: &str) -> i64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for &byte in text.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    i64::from_le_bytes(hash.to_le_bytes())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewEntry {
@@ -89,6 +116,7 @@ pub struct EntrySummary {
     pub created_ms: i64,
     pub project: Option<String>,
     pub model: String,
+    pub style: String,
     pub original_preview: String,
     pub pinned: bool,
 }
@@ -121,6 +149,7 @@ impl Query {
 
 pub struct History {
     conn: Mutex<Connection>,
+    max_id: AtomicI64,
 }
 
 fn row_to_entry(r: &Row<'_>) -> rusqlite::Result<Entry> {
@@ -144,14 +173,15 @@ fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<EntrySummary> {
         created_ms: r.get(1)?,
         project: r.get(2)?,
         model: r.get(3)?,
-        original_preview: r.get(4)?,
-        pinned: r.get::<_, i64>(5)? != 0,
+        style: r.get(4)?,
+        original_preview: r.get(5)?,
+        pinned: r.get::<_, i64>(6)? != 0,
     })
 }
 
 const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms, h.pinned";
 const SUMMARY_COLUMNS: &str =
-    "h.id, h.created_ms, h.project, h.model, substr(h.original, 1, 240), h.pinned";
+    "h.id, h.created_ms, h.project, h.model, h.style, substr(h.original, 1, 240), h.pinned";
 
 fn append_project_model_filters(
     clauses: &mut Vec<&'static str>,
@@ -321,6 +351,40 @@ fn build_clear_delete_sql(q: &Query, max_id: Option<i64>) -> (String, Vec<Value>
     (format!("DELETE FROM history{where_sql}"), values)
 }
 
+fn build_find_by_original_sql(original: &str, limit: usize) -> (String, Vec<Value>) {
+    let limit = i64::try_from(if limit == 0 { 20 } else { limit }).unwrap_or(20);
+    let redacted = redact_secrets(original);
+    let orig_hash = original_hash(original);
+    if redacted == original {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM history h \
+             WHERE h.original_hash = ?1 AND h.original = ?2 \
+             ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3"
+        );
+        let values = vec![
+            Value::Integer(orig_hash),
+            Value::Text(original.to_owned()),
+            Value::Integer(limit),
+        ];
+        (sql, values)
+    } else {
+        let redacted_hash = original_hash(&redacted);
+        let sql = format!(
+            "SELECT {COLUMNS} FROM history h \
+             WHERE h.original_hash IN (?1, ?2) AND (h.original = ?3 OR h.original = ?4) \
+             ORDER BY h.created_ms DESC, h.id DESC LIMIT ?5"
+        );
+        let values = vec![
+            Value::Integer(orig_hash),
+            Value::Integer(redacted_hash),
+            Value::Text(original.to_owned()),
+            Value::Text(redacted),
+            Value::Integer(limit),
+        ];
+        (sql, values)
+    }
+}
+
 /// Palavras da busca viram `"palavra"*` (todas obrigatórias, prefixo). Sem palavras = `None`.
 pub fn fts_query(text: &str) -> Option<String> {
     let terms: Vec<String> = text
@@ -349,29 +413,62 @@ impl History {
         }
         conn.execute_batch(SCHEMA)?;
         Self::migrate(&conn)?;
+        let initial_max_id: Option<i64> =
+            conn.query_row("SELECT MAX(id) FROM history", [], |r| r.get(0))?;
         Ok(Self {
             conn: Mutex::new(conn),
+            max_id: AtomicI64::new(initial_max_id.unwrap_or(NO_MAX_ID)),
         })
+    }
+
+    fn refresh_max_id(&self, conn: &Connection) -> Result<()> {
+        let current: Option<i64> =
+            conn.query_row("SELECT MAX(id) FROM history", [], |r| r.get(0))?;
+        self.max_id
+            .store(current.unwrap_or(NO_MAX_ID), Ordering::Release);
+        Ok(())
     }
 
     fn migrate(conn: &Connection) -> Result<()> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             let tx = conn.unchecked_transaction()?;
-            let has_pinned = {
+            let cols: Vec<String> = {
                 let mut stmt = tx.prepare("PRAGMA table_info(history)")?;
-                let cols = stmt
-                    .query_map([], |r| r.get::<_, String>(1))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                cols.iter().any(|name| name == "pinned")
+                stmt.query_map([], |r| r.get::<_, String>(1))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
             };
-            if !has_pinned {
-                tx.execute(
-                    "ALTER TABLE history ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-                    [],
-                )?;
+            if version < 1 {
+                if !cols.iter().any(|name| name == "pinned") {
+                    tx.execute(
+                        "ALTER TABLE history ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
+                tx.execute_batch(PINNED_MIGRATION_INDEXES)?;
             }
-            tx.execute_batch(PINNED_MIGRATION_INDEXES)?;
+            if version < 2 {
+                tx.execute_batch(UPGRADE_HISTORY_AU_TRIGGER)?;
+                if !cols.iter().any(|name| name == "original_hash") {
+                    tx.execute(
+                        "ALTER TABLE history ADD COLUMN original_hash INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
+                let rows: Vec<(i64, String)> = {
+                    let mut stmt = tx.prepare("SELECT id, original FROM history")?;
+                    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                {
+                    let mut update =
+                        tx.prepare("UPDATE history SET original_hash = ?1 WHERE id = ?2")?;
+                    for (id, original) in rows {
+                        update.execute(params![original_hash(&original), id])?;
+                    }
+                }
+                tx.execute_batch(ORIGINAL_HASH_MIGRATION_INDEX)?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -383,22 +480,28 @@ impl History {
     }
 
     pub fn add_at(&self, entry: &NewEntry, created_ms: i64) -> Result<i64> {
+        let redacted_original = redact_secrets(&entry.original);
+        let redacted_enhanced = redact_secrets(&entry.enhanced);
+        let orig_hash = original_hash(&redacted_original);
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO history (created_ms, project, model, profile_id, style, original, enhanced, duration_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO history (created_ms, project, model, profile_id, style, original, enhanced, duration_ms, original_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 created_ms,
                 entry.project,
                 entry.model,
                 entry.profile_id,
                 entry.style,
-                redact_secrets(&entry.original),
-                redact_secrets(&entry.enhanced),
-                entry.duration_ms
+                redacted_original,
+                redacted_enhanced,
+                entry.duration_ms,
+                orig_hash
             ],
         )?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        self.max_id.fetch_max(id, Ordering::AcqRel);
+        Ok(id)
     }
 
     pub fn get(&self, id: i64) -> Result<Entry> {
@@ -439,7 +542,11 @@ impl History {
     /// Exclui um item (e a entrada correspondente no índice). `false` se não existia.
     pub fn delete(&self, id: i64) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("DELETE FROM history WHERE id = ?1", [id])? > 0)
+        let deleted = conn.execute("DELETE FROM history WHERE id = ?1", [id])? > 0;
+        if deleted {
+            self.refresh_max_id(&conn)?;
+        }
+        Ok(deleted)
     }
 
     /// Conta itens que casam com os filtros de `q` (ignora `limit` e `offset`).
@@ -468,6 +575,9 @@ impl History {
                         "DELETE FROM history WHERE pinned = 0 AND id <= ?1",
                         [max_id],
                     )?;
+                    if n > 0 {
+                        self.refresh_max_id(&conn)?;
+                    }
                     Ok(n)
                 }
                 None => self.clear(),
@@ -495,6 +605,9 @@ impl History {
                 }
             }
             tx.commit()?;
+            if deleted > 0 {
+                self.refresh_max_id(&conn)?;
+            }
             Ok(deleted)
         } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
             Ok(0)
@@ -502,7 +615,18 @@ impl History {
             let (sql, values) = build_clear_delete_sql(q, max_id);
             let conn = self.conn.lock().unwrap();
             let n = conn.execute(&sql, params_from_iter(values))?;
+            if n > 0 {
+                self.refresh_max_id(&conn)?;
+            }
             Ok(n)
+        }
+    }
+
+    /// Maior `id` conhecido em memória (sem adquirir o lock do SQLite).
+    pub fn max_id_watermark(&self) -> Option<i64> {
+        match self.max_id.load(Ordering::Acquire) {
+            NO_MAX_ID => None,
+            id => Some(id),
         }
     }
 
@@ -520,6 +644,9 @@ impl History {
             "INSERT INTO history_fts(history_fts) VALUES ('rebuild')",
             [],
         )?;
+        if n > 0 {
+            self.refresh_max_id(&conn)?;
+        }
         Ok(n)
     }
 
@@ -556,16 +683,11 @@ impl History {
         if original.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let limit = i64::try_from(if limit == 0 { 20 } else { limit }).unwrap_or(20);
-        let redacted = redact_secrets(original);
+        let (sql, values) = build_find_by_original_sql(original, limit);
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM history h \
-             WHERE h.original = ?1 OR h.original = ?2 \
-             ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3"
-        ))?;
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params![original, redacted, limit], row_to_entry)?
+            .query_map(params_from_iter(values), row_to_entry)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -2179,5 +2301,305 @@ mod tests {
         assert_eq!(matches[1].enhanced, "First enhanced");
         assert_eq!(matches[1].model, "claude-sonnet-4");
         assert!(reopened.find_by_original("   ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_summaries_includes_style_and_tracks_max_id_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+
+        let h = History::open(&db).unwrap();
+        assert_eq!(h.max_id_watermark(), None);
+
+        let mut e1 = entry(Some("proj"), "gpt-4.1", "first", "First");
+        e1.style = "concise".into();
+        let id1 = h.add_at(&e1, 100).unwrap();
+        assert_eq!(h.max_id_watermark(), Some(id1));
+
+        let mut e2 = entry(Some("proj"), "gpt-4.1", "second", "Second");
+        e2.style = "detailed".into();
+        let id2 = h.add_at(&e2, 200).unwrap();
+        assert_eq!(h.max_id_watermark(), Some(id2));
+
+        let summaries = h.search_summaries(&Query::default()).unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].id, id2);
+        assert_eq!(summaries[0].style, "detailed");
+        assert_eq!(summaries[1].id, id1);
+        assert_eq!(summaries[1].style, "concise");
+
+        // Reopening initializes watermark from SQLite.
+        drop(h);
+        let reopened = History::open(&db).unwrap();
+        assert_eq!(reopened.max_id_watermark(), Some(id2));
+
+        // Deleting highest row updates watermark so subsequent clears don't overestimate.
+        assert!(reopened.delete(id2).unwrap());
+        assert_eq!(reopened.max_id_watermark(), Some(id1));
+
+        // Clearing remaining unpinned rows resets watermark to None.
+        assert_eq!(reopened.clear().unwrap(), 1);
+        assert_eq!(reopened.max_id_watermark(), None);
+    }
+
+    #[test]
+    fn original_hash_is_deterministic_fnv1a_64() {
+        assert_eq!(
+            original_hash(""),
+            i64::from_le_bytes(0xcbf2_9ce4_8422_2325_u64.to_le_bytes())
+        );
+        assert_eq!(
+            original_hash("a"),
+            i64::from_le_bytes(0xaf63_dc4c_8601_ec8c_u64.to_le_bytes())
+        );
+        assert_eq!(
+            original_hash("foobar"),
+            i64::from_le_bytes(0x8594_4171_f739_67e8_u64.to_le_bytes())
+        );
+        assert_eq!(
+            original_hash("corrigir validação UTF-8 🚀"),
+            original_hash("corrigir validação UTF-8 🚀")
+        );
+        assert_ne!(original_hash("prompt a"), original_hash("prompt b"));
+    }
+
+    #[test]
+    fn migration_v1_to_v2_backfills_original_hash_and_passes_fts_integrity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute(
+                "ALTER TABLE history ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(PINNED_MIGRATION_INDEXES).unwrap();
+            conn.pragma_update(None, "user_version", 1i64).unwrap();
+
+            conn.execute(
+                "INSERT INTO history (created_ms, project, model, style, original, enhanced, duration_ms, pinned)
+                 VALUES (100, 'c:/work/app', 'claude-haiku-4-5', 'concise', 'fix paste bug', 'Fix paste bug v1.', 850, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO history (created_ms, project, model, style, original, enhanced, duration_ms, pinned)
+                 VALUES (200, 'c:/work/app', 'gpt-4o-mini', 'balanced', 'fix paste bug', 'Fix paste bug v2.', 920, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO history (created_ms, project, model, style, original, enhanced, duration_ms, pinned)
+                 VALUES (300, 'c:/work/api', 'gpt-4o-mini', 'balanced', 'add retry logic', 'Add exponential backoff.', 700, 0)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let h = History::open(&path).unwrap();
+        {
+            let conn = h.conn.lock().unwrap();
+            let v: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, SCHEMA_VERSION);
+
+            let has_index: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'index' AND name = 'history_original_hash_created_id'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(has_index);
+
+            let mut stmt = conn
+                .prepare("SELECT original, original_hash FROM history ORDER BY id ASC")
+                .unwrap();
+            let stored: Vec<(String, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(stored.len(), 3);
+            for (orig, hash) in stored {
+                assert_eq!(hash, original_hash(&orig));
+            }
+        }
+
+        let matches = h.find_by_original("fix paste bug", 10).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].enhanced, "Fix paste bug v2.");
+        assert_eq!(matches[1].enhanced, "Fix paste bug v1.");
+        assert!(matches[1].pinned);
+        assert!(fts_integrity_ok(&h).unwrap());
+
+        // Reopening is idempotent.
+        drop(h);
+        let h2 = History::open(&path).unwrap();
+        assert_eq!(h2.count().unwrap(), 3);
+        assert_eq!(h2.find_by_original("fix paste bug", 10).unwrap().len(), 2);
+        assert!(fts_integrity_ok(&h2).unwrap());
+    }
+
+    #[test]
+    fn find_by_original_uses_hash_index_and_handles_redaction_and_collisions() {
+        let h = History::open_in_memory().unwrap();
+        let secret_prompt = "use OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456 to call it";
+        let redacted_prompt = redact_secrets(secret_prompt);
+        assert_ne!(secret_prompt, redacted_prompt);
+
+        h.add_at(&entry(Some("p"), "m1", "prompt alpha", "enh alpha 1"), 100)
+            .unwrap();
+        h.add_at(&entry(Some("p"), "m2", "prompt alpha", "enh alpha 2"), 200)
+            .unwrap();
+        let beta_id = h
+            .add_at(&entry(Some("p"), "m1", "prompt beta", "enh beta"), 150)
+            .unwrap();
+        h.add_at(&entry(Some("p"), "m1", secret_prompt, "enh secret"), 300)
+            .unwrap();
+
+        // Unredacted query plan seeks history_original_hash_created_id without a temp B-tree.
+        let (sql, values) = build_find_by_original_sql("prompt alpha", 20);
+        let plan = explain_sql(&h, &sql, values);
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH")
+                    && line.contains("history_original_hash_created_id")),
+            "expected SEARCH using history_original_hash_created_id, got: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "unexpected temp B-tree in unredacted find_by_original plan: {plan:?}"
+        );
+
+        // Redacted query plan also seeks history_original_hash_created_id.
+        let (redacted_sql, redacted_values) = build_find_by_original_sql(secret_prompt, 20);
+        let redacted_plan = explain_sql(&h, &redacted_sql, redacted_values);
+        assert!(
+            redacted_plan
+                .iter()
+                .any(|line| line.contains("SEARCH")
+                    && line.contains("history_original_hash_created_id")),
+            "expected SEARCH using history_original_hash_created_id for redacted prompt, got: {redacted_plan:?}"
+        );
+
+        // Secret-redacted matching works with both raw and redacted inputs.
+        let raw_matches = h.find_by_original(secret_prompt, 10).unwrap();
+        assert_eq!(raw_matches.len(), 1);
+        assert_eq!(raw_matches[0].original, redacted_prompt);
+        let redacted_matches = h.find_by_original(&redacted_prompt, 10).unwrap();
+        assert_eq!(redacted_matches.len(), 1);
+        assert_eq!(redacted_matches[0].id, raw_matches[0].id);
+
+        // Forced hash collision: set prompt beta's hash to prompt alpha's hash.
+        {
+            let conn = h.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE history SET original_hash = ?1 WHERE id = ?2",
+                params![original_hash("prompt alpha"), beta_id],
+            )
+            .unwrap();
+        }
+        let alpha_matches = h.find_by_original("prompt alpha", 10).unwrap();
+        assert_eq!(alpha_matches.len(), 2);
+        assert!(alpha_matches.iter().all(|e| e.original == "prompt alpha"));
+        assert_eq!(alpha_matches[0].enhanced, "enh alpha 2");
+        assert_eq!(alpha_matches[1].enhanced, "enh alpha 1");
+
+        // Removing the index makes the plan stop using history_original_hash_created_id.
+        {
+            let conn = h.conn.lock().unwrap();
+            conn.execute("DROP INDEX history_original_hash_created_id", [])
+                .unwrap();
+        }
+        let (sql_after_drop, values_after_drop) = build_find_by_original_sql("prompt alpha", 20);
+        let plan_after_drop = explain_sql(&h, &sql_after_drop, values_after_drop);
+        assert!(
+            !plan_after_drop
+                .iter()
+                .any(|line| line.contains("history_original_hash_created_id")),
+            "expected plan without index to stop referencing history_original_hash_created_id, got: {plan_after_drop:?}"
+        );
+    }
+
+    #[test]
+    fn find_by_original_50k_row_benchmark_outperforms_unindexed_scan() {
+        let h = History::open_in_memory().unwrap();
+        let target_original =
+            "Refactor the authentication middleware to support refresh token rotation cleanly.";
+        let target_hash = original_hash(target_original);
+        let padding = "x".repeat(200);
+        {
+            let conn = h.conn.lock().unwrap();
+            conn.execute_batch("BEGIN").unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO history (created_ms, project, model, profile_id, style, original, enhanced, duration_ms, original_hash) \
+                     VALUES (?1, 'c:/work/app', 'gpt-4.1-mini', 'p1', 'balanced', ?2, 'enhanced body', 120, ?3)",
+                )
+                .unwrap();
+            for i in 0..50_000i64 {
+                let (orig, hash) = if i == 12_345 || i == 42_000 {
+                    (target_original.to_owned(), target_hash)
+                } else {
+                    let s = format!("prompt number {i} {padding}");
+                    let hval = original_hash(&s);
+                    (s, hval)
+                };
+                stmt.execute(params![1_700_000_000_000i64 + i * 1000, orig, hash])
+                    .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+
+        let unindexed_sql = format!(
+            "SELECT {COLUMNS} FROM history h \
+             WHERE h.original = ?1 OR h.original = ?2 \
+             ORDER BY h.created_ms DESC, h.id DESC LIMIT ?3"
+        );
+        let missing_original = "this prompt does not exist in the 50k table";
+
+        let run_unindexed = |query_text: &str| -> (Vec<Entry>, f64) {
+            let conn = h.conn.lock().unwrap();
+            let mut stmt = conn.prepare(&unindexed_sql).unwrap();
+            let t0 = std::time::Instant::now();
+            let rows = stmt
+                .query_map(params![query_text, query_text, 20i64], row_to_entry)
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            (rows, t0.elapsed().as_secs_f64() * 1000.0)
+        };
+
+        let (legacy_hit, legacy_hit_ms) = run_unindexed(target_original);
+        let (legacy_miss, legacy_miss_ms) = run_unindexed(missing_original);
+        assert_eq!(legacy_hit.len(), 2);
+        assert!(legacy_miss.is_empty());
+
+        let t_hit = std::time::Instant::now();
+        let indexed_hit = h.find_by_original(target_original, 20).unwrap();
+        let indexed_hit_ms = t_hit.elapsed().as_secs_f64() * 1000.0;
+
+        let t_miss = std::time::Instant::now();
+        let indexed_miss = h.find_by_original(missing_original, 20).unwrap();
+        let indexed_miss_ms = t_miss.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(indexed_hit, legacy_hit);
+        assert!(indexed_miss.is_empty());
+
+        eprintln!(
+            "50k find_by_original benchmark: hit {legacy_hit_ms:.3}ms -> {indexed_hit_ms:.3}ms | miss {legacy_miss_ms:.3}ms -> {indexed_miss_ms:.3}ms"
+        );
+        assert!(
+            indexed_hit_ms < legacy_hit_ms,
+            "expected indexed hit ({indexed_hit_ms:.3}ms) to beat unindexed scan ({legacy_hit_ms:.3}ms)"
+        );
+        assert!(
+            indexed_miss_ms < legacy_miss_ms,
+            "expected indexed miss ({indexed_miss_ms:.3}ms) to beat unindexed scan ({legacy_miss_ms:.3}ms)"
+        );
     }
 }

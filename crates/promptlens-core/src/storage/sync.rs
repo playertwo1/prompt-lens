@@ -104,6 +104,8 @@ pub struct SyncReport {
     pub structures: DomainSyncReport,
     /// Contadores de Quick Prompts e pastas (inclui slots fixos).
     pub quick_prompts: DomainSyncReport,
+    /// Contadores apenas de filtros por projeto.
+    pub project_filters: DomainSyncReport,
 }
 
 fn fnv(text: &str) -> String {
@@ -403,6 +405,48 @@ struct PreparedSync {
     write_remote: bool,
 }
 
+struct DomainAdapter<T> {
+    load: fn(&Storage) -> Result<Vec<T>>,
+    save: fn(&Storage, Vec<T>) -> Result<()>,
+    id_of: fn(&T) -> String,
+    meta_map: fn(&mut SyncMeta) -> &mut BTreeMap<String, Stamp>,
+    set_file_entries: fn(&mut SyncFile, Vec<SyncEntry<T>>),
+    take_remote_entries: fn(SyncFile) -> Vec<SyncEntry<T>>,
+    build_report: fn(DomainSyncReport) -> SyncReport,
+}
+
+const RULES_DOMAIN: DomainAdapter<Rule> = DomainAdapter {
+    load: Storage::rules_unlocked,
+    save: Storage::save_rules_unlocked,
+    id_of: |r| r.id.clone(),
+    meta_map: |m| &mut m.rules,
+    set_file_entries: |f, entries| f.rules = entries,
+    take_remote_entries: |f| f.rules,
+    build_report: |rules| SyncReport {
+        pulled: rules.pulled,
+        pushed: rules.pushed,
+        skipped_secrets: rules.skipped_secrets,
+        rules,
+        ..SyncReport::default()
+    },
+};
+
+const STRUCTURES_DOMAIN: DomainAdapter<Structure> = DomainAdapter {
+    load: Storage::structures_unlocked,
+    save: Storage::save_structures_unlocked,
+    id_of: |s| s.id.clone(),
+    meta_map: |m| &mut m.structures,
+    set_file_entries: |f, entries| f.structures = entries,
+    take_remote_entries: |f| f.structures,
+    build_report: |structures| SyncReport {
+        pulled: structures.pulled,
+        pushed: structures.pushed,
+        skipped_secrets: structures.skipped_secrets,
+        structures,
+        ..SyncReport::default()
+    },
+};
+
 impl Storage {
     fn sync_meta(&self) -> SyncMeta {
         self.load_json::<SyncMeta>(META_FILE).unwrap_or_default()
@@ -566,6 +610,7 @@ impl Storage {
             rules: rules_report,
             structures: structures_report,
             quick_prompts: quick_report,
+            project_filters: project_filters_report,
         };
         let write_remote = scope.any()
             && (remote_missing || remote_version_differs || report.pushed > 0 || compacted_remote);
@@ -656,45 +701,7 @@ impl Storage {
     /// Export manual apenas de regras (sem incluir estruturas, Quick Prompts ou filtros).
     /// Não grava o arquivo quando não há regras exportáveis (vazio ou todas contendo segredos).
     pub fn export_rules_json(&self, path: &Path) -> Result<SyncReport> {
-        let _guard = self.lock_json();
-        let now = now_ms();
-        let mut meta = self.sync_meta();
-        let merged = merge(
-            self.rules_unlocked()?,
-            |r| r.id.clone(),
-            &mut meta.rules,
-            Vec::new(),
-            now,
-        );
-        let live_entries: Vec<SyncEntry<Rule>> =
-            merged.entries.into_iter().filter(|e| !e.deleted).collect();
-        let exported = live_entries.len();
-        if exported > 0 {
-            let file = SyncFile {
-                version: SYNC_VERSION,
-                exported_at: now,
-                rules: live_entries,
-                structures: Vec::new(),
-                quick_folders: Vec::new(),
-                quick_prompts: Vec::new(),
-                project_filters: Vec::new(),
-            };
-            write_sync_file(path, &file)?;
-            if merged.meta_changed {
-                self.save_json(META_FILE, &meta, None)?;
-            }
-        }
-        Ok(SyncReport {
-            pulled: 0,
-            pushed: exported,
-            skipped_secrets: merged.skipped,
-            rules: DomainSyncReport {
-                pulled: 0,
-                pushed: exported,
-                skipped_secrets: merged.skipped,
-            },
-            ..SyncReport::default()
-        })
+        self.export_domain_json(path, &RULES_DOMAIN)
     }
 
     /// Import manual apenas de regras (ignora estruturas, Quick Prompts e filtros do arquivo).
@@ -703,77 +710,13 @@ impl Storage {
     }
 
     pub fn import_rules_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
-        let _guard = self.lock_json();
-        let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
-        let mut meta = self.sync_meta();
-        let merged = merge(
-            self.rules_unlocked()?,
-            |r| r.id.clone(),
-            &mut meta.rules,
-            remote.rules,
-            now,
-        );
-        if merged.pulled > 0 {
-            self.save_rules_unlocked(merged.items)?;
-        }
-        if merged.meta_changed {
-            self.save_json(META_FILE, &meta, None)?;
-        }
-        Ok(SyncReport {
-            pulled: merged.pulled,
-            pushed: 0,
-            skipped_secrets: merged.skipped,
-            rules: DomainSyncReport {
-                pulled: merged.pulled,
-                pushed: 0,
-                skipped_secrets: merged.skipped,
-            },
-            ..SyncReport::default()
-        })
+        self.import_domain_json_at(path, now, &RULES_DOMAIN)
     }
 
     /// Export manual apenas de estruturas personalizadas (sem regras, Quick Prompts ou filtros).
     /// Não grava o arquivo quando não há estruturas exportáveis.
     pub fn export_structures_json(&self, path: &Path) -> Result<SyncReport> {
-        let _guard = self.lock_json();
-        let now = now_ms();
-        let mut meta = self.sync_meta();
-        let merged = merge(
-            self.structures_unlocked()?,
-            |s| s.id.clone(),
-            &mut meta.structures,
-            Vec::new(),
-            now,
-        );
-        let live_entries: Vec<SyncEntry<Structure>> =
-            merged.entries.into_iter().filter(|e| !e.deleted).collect();
-        let exported = live_entries.len();
-        if exported > 0 {
-            let file = SyncFile {
-                version: SYNC_VERSION,
-                exported_at: now,
-                rules: Vec::new(),
-                structures: live_entries,
-                quick_folders: Vec::new(),
-                quick_prompts: Vec::new(),
-                project_filters: Vec::new(),
-            };
-            write_sync_file(path, &file)?;
-            if merged.meta_changed {
-                self.save_json(META_FILE, &meta, None)?;
-            }
-        }
-        Ok(SyncReport {
-            pulled: 0,
-            pushed: exported,
-            skipped_secrets: merged.skipped,
-            structures: DomainSyncReport {
-                pulled: 0,
-                pushed: exported,
-                skipped_secrets: merged.skipped,
-            },
-            ..SyncReport::default()
-        })
+        self.export_domain_json(path, &STRUCTURES_DOMAIN)
     }
 
     /// Import manual apenas de estruturas personalizadas (ignora regras, Quick Prompts e filtros).
@@ -782,33 +725,77 @@ impl Storage {
     }
 
     pub fn import_structures_json_at(&self, path: &Path, now: i64) -> Result<SyncReport> {
+        self.import_domain_json_at(path, now, &STRUCTURES_DOMAIN)
+    }
+
+    fn export_domain_json<T: Clone + Serialize>(
+        &self,
+        path: &Path,
+        domain: &DomainAdapter<T>,
+    ) -> Result<SyncReport> {
+        let _guard = self.lock_json();
+        let now = now_ms();
+        let mut meta = self.sync_meta();
+        let merged = merge(
+            (domain.load)(self)?,
+            domain.id_of,
+            (domain.meta_map)(&mut meta),
+            Vec::new(),
+            now,
+        );
+        let live_entries: Vec<SyncEntry<T>> =
+            merged.entries.into_iter().filter(|e| !e.deleted).collect();
+        let exported = live_entries.len();
+        if exported > 0 {
+            let mut file = SyncFile {
+                version: SYNC_VERSION,
+                exported_at: now,
+                rules: Vec::new(),
+                structures: Vec::new(),
+                quick_folders: Vec::new(),
+                quick_prompts: Vec::new(),
+                project_filters: Vec::new(),
+            };
+            (domain.set_file_entries)(&mut file, live_entries);
+            write_sync_file(path, &file)?;
+            if merged.meta_changed {
+                self.save_json(META_FILE, &meta, None)?;
+            }
+        }
+        Ok((domain.build_report)(DomainSyncReport {
+            pulled: 0,
+            pushed: exported,
+            skipped_secrets: merged.skipped,
+        }))
+    }
+
+    fn import_domain_json_at<T: Clone + Serialize>(
+        &self,
+        path: &Path,
+        now: i64,
+        domain: &DomainAdapter<T>,
+    ) -> Result<SyncReport> {
         let _guard = self.lock_json();
         let remote = read_sync_file(path)?.ok_or(StorageError::NotFound)?;
         let mut meta = self.sync_meta();
         let merged = merge(
-            self.structures_unlocked()?,
-            |s| s.id.clone(),
-            &mut meta.structures,
-            remote.structures,
+            (domain.load)(self)?,
+            domain.id_of,
+            (domain.meta_map)(&mut meta),
+            (domain.take_remote_entries)(remote),
             now,
         );
         if merged.pulled > 0 {
-            self.save_structures_unlocked(merged.items)?;
+            (domain.save)(self, merged.items)?;
         }
         if merged.meta_changed {
             self.save_json(META_FILE, &meta, None)?;
         }
-        Ok(SyncReport {
+        Ok((domain.build_report)(DomainSyncReport {
             pulled: merged.pulled,
             pushed: 0,
             skipped_secrets: merged.skipped,
-            structures: DomainSyncReport {
-                pulled: merged.pulled,
-                pushed: 0,
-                skipped_secrets: merged.skipped,
-            },
-            ..SyncReport::default()
-        })
+        }))
     }
 
     /// Import manual: traz os itens mais novos do arquivo, sem alterá-lo.
@@ -1925,5 +1912,71 @@ mod tests {
                 .unwrap()
                 .is_default()
         );
+    }
+
+    #[test]
+    fn project_filters_only_sync_and_import_report_per_domain_counts() {
+        let (dir, a) = store();
+        let (_d2, b) = store();
+        let (_d3, c) = store();
+        let file = dir.path().join("filters-only-sync.json");
+
+        a.save_project_filters_by_key(
+            "c:/repo/app",
+            ProjectFilters {
+                always_include: vec!["README.md".into()],
+                exclude_patterns: vec!["target/**".into()],
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+
+        let push_report = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(push_report.pulled, 0);
+        assert_eq!(push_report.pushed, 1);
+        assert_eq!(push_report.rules, DomainSyncReport::default());
+        assert_eq!(push_report.structures, DomainSyncReport::default());
+        assert_eq!(push_report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(
+            push_report.project_filters,
+            DomainSyncReport {
+                pulled: 0,
+                pushed: 1,
+                skipped_secrets: 0,
+            }
+        );
+
+        let sync_report = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(sync_report.pulled, 1);
+        assert_eq!(sync_report.pushed, 0);
+        assert_eq!(sync_report.rules, DomainSyncReport::default());
+        assert_eq!(sync_report.structures, DomainSyncReport::default());
+        assert_eq!(sync_report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(
+            sync_report.project_filters,
+            DomainSyncReport {
+                pulled: 1,
+                pushed: 0,
+                skipped_secrets: 0,
+            }
+        );
+
+        let import_report = c.import_json_at(&file, 3_000).unwrap();
+        assert_eq!(import_report.pulled, 1);
+        assert_eq!(import_report.pushed, 0);
+        assert_eq!(import_report.rules, DomainSyncReport::default());
+        assert_eq!(import_report.structures, DomainSyncReport::default());
+        assert_eq!(import_report.quick_prompts, DomainSyncReport::default());
+        assert_eq!(
+            import_report.project_filters,
+            DomainSyncReport {
+                pulled: 1,
+                pushed: 0,
+                skipped_secrets: 0,
+            }
+        );
+        let c_filters = c.project_filters_by_key("c:/repo/app").unwrap();
+        assert_eq!(c_filters.always_include, vec!["README.md"]);
+        assert_eq!(c_filters.exclude_patterns, vec!["target/**"]);
     }
 }

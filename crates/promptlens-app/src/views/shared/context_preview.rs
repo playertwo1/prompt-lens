@@ -26,6 +26,8 @@ pub fn context_strip(
     let at_budget = used > 0 && used >= budget;
     let secrets = s.secrets_total();
     let has_payload = !s.context.is_empty() && !s.context_busy;
+    let has_active_payload = !s.context_busy && s.active_context_count() > 0;
+    let omitted_count = s.omitted_context.len();
     let expanded = this.context_strip_expanded;
     let pinned_count = s.context.iter().filter(|c| c.pinned).count();
     let visible_cap = if expanded {
@@ -176,6 +178,54 @@ pub fn context_strip(
                             }),
                     )
                 })
+                .when(has_active_payload, |d| {
+                    d.child(
+                        div()
+                            .id("ctx-strip-copy-btn")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.border_control())
+                            .bg(p.surface())
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.hover()))
+                            .focusable_ring(this.focus.get("ctx-strip-copy-btn", cx), p)
+                            .child(ui.micro(ui.l.t("ui.copy_context")).text_color(p.text()))
+                            .on_activate(cx, |this, _window, cx| {
+                                this.copy_packed_context(cx);
+                            }),
+                    )
+                })
+                .when(omitted_count > 0, |d| {
+                    let chevron = if this.show_omitted_context {
+                        "▾"
+                    } else {
+                        "▸"
+                    };
+                    let label = format!(
+                        "{chevron} {}",
+                        ui.l.f("ui.omitted_chip", &[("count", &omitted_count.to_string())])
+                    );
+                    d.child(
+                        div()
+                            .id("ctx-strip-omitted-btn")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(p.warning())
+                            .bg(p.warning_tint())
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .focusable_ring(this.focus.get("ctx-strip-omitted-btn", cx), p)
+                            .child(ui.mono(label, TEXT_MICRO).text_color(p.warning()))
+                            .on_activate(cx, |this, _window, cx| {
+                                this.show_omitted_context = !this.show_omitted_context;
+                                cx.notify();
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .px(px(8.))
@@ -203,12 +253,24 @@ pub fn context_strip(
                 96.0,
             ))
         })
+        .when(this.show_omitted_context && omitted_count > 0, |d| {
+            d.child(omitted_context_panel(
+                this,
+                ui,
+                s,
+                "floating-omitted-context",
+                96.0,
+                cx,
+            ))
+        })
         .when(this.preview_context_payload && has_payload, |d| {
             d.child(packed_context_preview_panel(
+                this,
                 ui,
                 s,
                 "floating-payload-preview",
                 140.0,
+                cx,
             ))
         })
 }
@@ -414,6 +476,58 @@ pub(super) fn split_redaction_markers(line: &str) -> Vec<(&str, bool)> {
 
 pub(super) const PREVIEW_MAX_LINES: usize = 250;
 
+/// Segmento pré-analisado de uma linha de código no preview (texto + destaque de redação).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewSegment {
+    pub text: SharedString,
+    pub redacted: bool,
+}
+
+/// Linha pré-analisada pronta para renderização sem novas alocações de strings por frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPreviewLine {
+    pub line_no: SharedString,
+    pub segments: Vec<PreviewSegment>,
+}
+
+/// Snapshot pré-analisado de um bloco de código (contagem total de linhas + até `PREVIEW_MAX_LINES` linhas).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedCodePreview {
+    pub total_lines: usize,
+    pub lines: Vec<ParsedPreviewLine>,
+}
+
+/// Snapshot em cache do payload XML `<project_context>` e das linhas pré-analisadas para preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedPackedContextPreview {
+    pub xml: String,
+    pub preview: ParsedCodePreview,
+}
+
+/// Analisa `content` em uma única passagem sem coletar todas as linhas em `Vec<&str>`,
+/// contando o total de linhas e pré-processando apenas as primeiras `PREVIEW_MAX_LINES`.
+pub fn parse_code_preview(content: &str) -> ParsedCodePreview {
+    let mut total_lines = 0usize;
+    let mut lines = Vec::new();
+    for line in content.lines() {
+        if total_lines < PREVIEW_MAX_LINES {
+            let segments = split_redaction_markers(line)
+                .into_iter()
+                .map(|(seg, redacted)| PreviewSegment {
+                    text: SharedString::from(seg.to_string()),
+                    redacted,
+                })
+                .collect();
+            lines.push(ParsedPreviewLine {
+                line_no: SharedString::from(format!("{:>3}", total_lines + 1)),
+                segments,
+            });
+        }
+        total_lines += 1;
+    }
+    ParsedCodePreview { total_lines, lines }
+}
+
 /// Painel âmbar pré-envio com os placeholders de segredos mascarados por item de contexto ativo.
 pub fn pre_send_redactions_panel(
     ui: &Ui,
@@ -477,17 +591,14 @@ pub fn pre_send_redactions_panel(
     panel.into_any_element()
 }
 
-/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
-pub fn redacted_code_preview(
+/// Renderiza um bloco monospace pré-analisado com numeração de linhas e destaque `[REDACTED_*]`.
+pub fn render_parsed_code_preview(
     ui: &Ui,
     id: impl Into<gpui::ElementId>,
-    content: &str,
+    preview: &ParsedCodePreview,
     max_h: f32,
 ) -> AnyElement {
     let p = ui.p;
-    let all_lines: Vec<&str> = content.lines().collect();
-    let total_lines = all_lines.len();
-    let shown = total_lines.min(PREVIEW_MAX_LINES);
     let mut box_div = div()
         .id(id)
         .max_h(px(max_h))
@@ -501,16 +612,15 @@ pub fn redacted_code_preview(
         .flex()
         .flex_col()
         .gap(px(2.));
-    for (idx, line) in all_lines.into_iter().take(shown).enumerate() {
-        let segments = split_redaction_markers(line);
+    for line in &preview.lines {
         let mut line_row = div().flex().flex_wrap().items_baseline().gap(px(2.)).child(
-            ui.mono(format!("{:>3}", idx + 1), TEXT_MICRO)
+            ui.mono(line.line_no.clone(), TEXT_MICRO)
                 .text_color(p.muted())
                 .pr(px(8.))
                 .flex_none(),
         );
-        for (seg, is_redacted) in segments {
-            if is_redacted {
+        for seg in &line.segments {
+            if seg.redacted {
                 line_row = line_row.child(
                     div()
                         .px(px(4.))
@@ -518,17 +628,20 @@ pub fn redacted_code_preview(
                         .border_1()
                         .border_color(p.warning())
                         .bg(p.warning_tint())
-                        .child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.warning())),
+                        .child(
+                            ui.mono(seg.text.clone(), TEXT_MICRO)
+                                .text_color(p.warning()),
+                        ),
                 );
             } else {
                 line_row =
-                    line_row.child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.text()));
+                    line_row.child(ui.mono(seg.text.clone(), TEXT_MICRO).text_color(p.text()));
             }
         }
         box_div = box_div.child(line_row);
     }
-    if total_lines > PREVIEW_MAX_LINES {
-        let remaining = (total_lines - PREVIEW_MAX_LINES).to_string();
+    if preview.total_lines > PREVIEW_MAX_LINES {
+        let remaining = (preview.total_lines - PREVIEW_MAX_LINES).to_string();
         box_div = box_div.child(
             ui.mono(
                 ui.l.f("ui.preview_lines_more", &[("count", &remaining)]),
@@ -540,16 +653,363 @@ pub fn redacted_code_preview(
     box_div.into_any_element()
 }
 
-/// Pré-visualização do payload XML `<project_context>` empacotado com os itens ativos.
-pub fn packed_context_preview_panel(
+/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "streaming uncached helper retained alongside cached preview renderer"
+    )
+)]
+pub fn redacted_code_preview(
+    ui: &Ui,
+    id: impl Into<gpui::ElementId>,
+    content: &str,
+    max_h: f32,
+) -> AnyElement {
+    let parsed = parse_code_preview(content);
+    render_parsed_code_preview(ui, id, &parsed, max_h)
+}
+
+/// Formata contagens compactas para UI (`850` -> `"850"`, `4200` -> `"4.2k"`).
+pub fn format_compact_count(count: usize) -> String {
+    if count >= 1_000 {
+        format!("{:.1}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+/// Toast localizado exibido após copiar o payload `<project_context>`.
+pub fn format_packed_context_copied_toast(
+    l: L,
+    items: usize,
+    tokens: usize,
+    secrets: usize,
+) -> String {
+    l.f(
+        "ui.context_copied_toast",
+        &[
+            ("items", &items.to_string()),
+            ("tokens", &format_compact_count(tokens)),
+            ("secrets", &secrets.to_string()),
+        ],
+    )
+}
+
+/// Rótulo localizado do motivo de omissão retornado por `fit_budget_with_report`.
+pub fn omission_reason_label(
+    l: L,
+    reason: promptlens_core::context::OmissionReason,
+) -> SharedString {
+    match reason {
+        promptlens_core::context::OmissionReason::BudgetExhausted => {
+            l.t("ui.omission_budget_exhausted")
+        }
+        promptlens_core::context::OmissionReason::InsufficientRemainingRoom => {
+            l.t("ui.omission_insufficient_room")
+        }
+    }
+}
+
+/// Rótulo localizado do `kind` interno de `OmittedItem`.
+pub fn omitted_kind_label(l: L, kind: &str) -> SharedString {
+    match kind {
+        "workspace" => l.t("ui.omitted_kind_workspace"),
+        "agent" => l.t("ui.omitted_kind_agent"),
+        "skill" => l.t("ui.omitted_kind_skill"),
+        "rules" => l.t("ui.omitted_kind_rules"),
+        "spec" => l.t("ui.omitted_kind_spec"),
+        "stack" => l.t("ui.omitted_kind_stack"),
+        "skills" => l.t("ui.omitted_kind_skills"),
+        "file" => l.t("ui.omitted_kind_file"),
+        "git" => l.t("ui.omitted_kind_git"),
+        "tree" => l.t("ui.omitted_kind_tree"),
+        _ => l.t("ui.omitted_kind_other"),
+    }
+}
+
+/// Próximo nível de orçamento acima do atual, ou `None` se já estiver em `Level::Max`.
+pub fn next_budget_level(level: Level) -> Option<Level> {
+    match level {
+        Level::Off => Some(Level::Basic),
+        Level::Basic => Some(Level::Standard),
+        Level::Standard => Some(Level::Deep),
+        Level::Deep => Some(Level::Max),
+        Level::Max => None,
+    }
+}
+
+/// Retorna o caminho normalizado a fixar se um item omitido puder ser fixado inline.
+pub fn omitted_item_pin_path(
+    item: &promptlens_core::context::OmittedItem,
+    s: &AppState,
+) -> Option<String> {
+    if s.project.is_none() || item.kind != "file" || item.id.starts_with("extra:") {
+        return None;
+    }
+    let normalized = item.label.trim().replace('\\', "/");
+    let normalized = normalized.trim_start_matches("./").trim_start_matches('/');
+    if normalized.is_empty() {
+        return None;
+    }
+    let filters = s.active_project_filters();
+    if filters.always_include.iter().any(|p| p == normalized) {
+        return None;
+    }
+    Some(normalized.to_string())
+}
+
+/// Lista rolável dos itens omitidos por orçamento, com cabeçalho de nível/aumento,
+/// rótulo localizado por tipo e ação inline para fixar arquivos omitidos.
+pub fn omitted_context_panel(
+    this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     id: &'static str,
     max_h: f32,
+    cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let xml = s.packed_context_preview();
-    if xml.is_empty() {
+    let step_up_control: AnyElement = if let Some(next_level) = next_budget_level(s.level) {
+        let step_up_id = format!("{id}-step-up");
+        let next_label = ui.l.t(level_label_key(next_level));
+        let btn_label = ui.l.f(
+            "ui.omitted_step_up_budget",
+            &[("level", next_label.as_ref())],
+        );
+        div()
+            .id(SharedString::from(step_up_id.clone()))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border_control())
+            .bg(p.surface())
+            .cursor_pointer()
+            .flex_none()
+            .hover(move |s| s.bg(p.card()))
+            .focusable_ring(this.focus.get(step_up_id, cx), p)
+            .child(ui.micro(btn_label).text_color(p.text()))
+            .on_activate(cx, move |this, _window, cx| {
+                let prompt = this.composer_text(cx);
+                this.st
+                    .update(cx, |s, cx| s.set_level(next_level, prompt, cx));
+            })
+            .into_any_element()
+    } else {
+        ui.micro(ui.l.t("ui.omitted_budget_at_max"))
+            .text_color(p.muted())
+            .flex_none()
+            .into_any_element()
+    };
+
+    let header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(4.))
+        .border_b_1()
+        .border_color(p.border())
+        .bg(p.hover())
+        .child(
+            ui.mono(level_summary(ui, s.level), TEXT_MICRO)
+                .text_color(p.text2()),
+        )
+        .child(step_up_control);
+
+    let mut list = div()
+        .id(id)
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col();
+    for (idx, item) in s.omitted_context.iter().enumerate() {
+        let chars_str = ui.l.f(
+            "ui.omitted_chars",
+            &[("chars", &format_compact_count(item.chars))],
+        );
+        let reason = omission_reason_label(ui.l, item.reason);
+        let kind_label = omitted_kind_label(ui.l, &item.kind);
+        let pin_path = omitted_item_pin_path(item, s);
+        let pin_el_id = format!("{id}-pin:{idx}");
+        let pin_focus_key = format!("{id}-pin:{}", item.id);
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(4.))
+                .when(idx > 0, |d| d.border_t_1().border_color(p.border()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.card())
+                                .flex_none()
+                                .child(ui.mono(kind_label, TEXT_MICRO).text_color(p.text2())),
+                        )
+                        .child(
+                            ui.mono(item.label.clone(), TEXT_MICRO)
+                                .text_color(p.text())
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(
+                            ui.mono(format!("{chars_str} · {reason}"), TEXT_MICRO)
+                                .text_color(p.warning()),
+                        )
+                        .when_some(pin_path, |d, path| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(pin_el_id))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.border_control())
+                                    .bg(p.card())
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.hover()))
+                                    .focusable_ring(this.focus.get(pin_focus_key, cx), p)
+                                    .child(
+                                        ui.micro(ui.l.t("ui.omitted_pin_action"))
+                                            .text_color(p.text()),
+                                    )
+                                    .on_activate(cx, move |this, _window, cx| {
+                                        let prompt = this.composer_text(cx);
+                                        let path = path.clone();
+                                        this.st.update(cx, |s, cx| {
+                                            s.pin_context_pattern(path, prompt, cx)
+                                        });
+                                    }),
+                            )
+                        }),
+                ),
+        );
+    }
+    div()
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(list)
+        .into_any_element()
+}
+
+/// Faixa recolhível de itens omitidos pelo orçamento no card de contexto do Workbench.
+pub fn omitted_context_strip(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let count = s.omitted_context.len();
+    let total_chars = format_compact_count(s.omitted_context_chars());
+    let chevron = if this.show_omitted_context {
+        "▾"
+    } else {
+        "▸"
+    };
+    div()
+        .flex()
+        .flex_col()
+        .border_b_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .child(
+            div()
+                .id("workbench-omitted-toggle")
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(6.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover()))
+                .focusable_ring(this.focus.get("workbench-omitted-toggle", cx), p)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(ui.mono(chevron, TEXT_MICRO).text_color(p.warning()))
+                        .child(
+                            ui.label(
+                                ui.l.f("ui.omitted_by_budget", &[("count", &count.to_string())]),
+                            )
+                            .text_color(p.text()),
+                        ),
+                )
+                .child(
+                    ui.mono(
+                        ui.l.f("ui.omitted_chars_total", &[("chars", &total_chars)]),
+                        TEXT_MICRO,
+                    )
+                    .text_color(p.warning()),
+                )
+                .on_activate(cx, |this, _window, cx| {
+                    this.show_omitted_context = !this.show_omitted_context;
+                    cx.notify();
+                }),
+        )
+        .when(this.show_omitted_context, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .pt(px(2.))
+                    .child(omitted_context_panel(
+                        this,
+                        ui,
+                        s,
+                        "workbench-omitted-context",
+                        120.0,
+                        cx,
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+/// Pré-visualização do payload XML `<project_context>` empacotado com os itens ativos.
+pub fn packed_context_preview_panel(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    max_h: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let cached = this.cached_packed_context_preview(s);
+    if cached.xml.is_empty() {
         return div()
             .id(id)
             .px(px(10.))
@@ -564,5 +1024,49 @@ pub fn packed_context_preview_panel(
             )
             .into_any_element();
     }
-    redacted_code_preview(ui, id, &xml, max_h)
+    let total_lines = cached.preview.total_lines;
+    let token_est = format_compact_count(s.context_chars().div_ceil(4));
+    let meta = ui.l.f(
+        "ui.payload_bar_meta",
+        &[("lines", &total_lines.to_string()), ("tokens", &token_est)],
+    );
+    let copy_id = format!("{id}-copy-xml");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.hover())
+                .child(ui.mono(meta, TEXT_MICRO).text_color(p.text2()))
+                .child(
+                    div()
+                        .id(SharedString::from(copy_id.clone()))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border_control())
+                        .bg(p.surface())
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.card()))
+                        .focusable_ring(this.focus.get(copy_id, cx), p)
+                        .child(ui.micro(ui.l.t("ui.copy_full_xml")).text_color(p.text()))
+                        .on_activate(cx, |this, _window, cx| {
+                            this.copy_packed_context(cx);
+                        }),
+                ),
+        )
+        .child(render_parsed_code_preview(ui, id, &cached.preview, max_h))
+        .into_any_element()
 }

@@ -25,13 +25,37 @@ fn make_project(key: &str, name: &str, pinned: bool) -> Project {
 }
 
 #[test]
-fn available_styles_hides_custom_until_instructions_exist() {
+fn available_styles_includes_built_ins_and_named_custom_presets() {
     let mut s = AppState::new();
-    assert!(!available_styles(&s).contains(&Style::Custom));
-    s.settings.custom_instructions = "   \n  ".into();
-    assert!(!available_styles(&s).contains(&Style::Custom));
-    s.settings.custom_instructions = "Always reply in bullet points.".into();
-    assert!(available_styles(&s).contains(&Style::Custom));
+    let initial = available_styles(&s);
+    assert_eq!(initial.len(), Style::BUILT_IN.len());
+    assert!(initial.iter().all(|c| matches!(c, StyleChoice::BuiltIn(_))));
+
+    let pr = CustomStyle {
+        id: "pr-review".into(),
+        name: "PR Review Rigoroso".into(),
+        instructions: "Liste riscos por severidade.".into(),
+        color: CustomStyleColor::Emerald,
+    };
+    let sql = CustomStyle {
+        id: "sql-brief".into(),
+        name: "SQL Migration Brief".into(),
+        instructions: "Inclua plano de rollback.".into(),
+        color: CustomStyleColor::Amber,
+    };
+    s.settings.custom_styles = vec![pr.clone(), sql.clone()];
+
+    let with_custom = available_styles(&s);
+    assert_eq!(with_custom.len(), Style::BUILT_IN.len() + 2);
+    assert!(with_custom.contains(&StyleChoice::Custom(pr.clone())));
+    assert!(with_custom.contains(&StyleChoice::Custom(sql.clone())));
+
+    let ui = test_ui();
+    let filtered = matching_styles(&ui, &s, "sql");
+    assert_eq!(filtered, vec![StyleChoice::Custom(sql)]);
+
+    let filtered_pr = matching_styles(&ui, &s, "PR");
+    assert!(filtered_pr.contains(&StyleChoice::Custom(pr)));
 }
 
 #[test]
@@ -278,6 +302,26 @@ fn other_popovers_focus_order_matches_visible_controls() {
                 .collect::<Vec<_>>()
         );
     }
+
+    s.ab_mode = crate::state::AbCompareMode::Style;
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelA).len(),
+        available_styles(&s).len()
+    );
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelB).len(),
+        available_styles(&s).len()
+    );
+
+    s.ab_mode = crate::state::AbCompareMode::Structure;
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelA).len(),
+        s.all_structures().len()
+    );
+    assert_eq!(
+        menu_items(&ui, &s, Pop::AbModelB).len(),
+        s.all_structures().len()
+    );
 }
 
 #[test]
@@ -461,6 +505,50 @@ fn split_redaction_markers_highlights_typed_and_generic_placeholders() {
 }
 
 #[test]
+fn parse_code_preview_counts_all_lines_and_caps_parsed_rows_at_preview_max_lines() {
+    let empty = parse_code_preview("");
+    assert_eq!(empty.total_lines, 0);
+    assert!(empty.lines.is_empty());
+
+    let mut content = String::new();
+    content.push_str("let token = \"[REDACTED_API_KEY]\"; // [redacted]\n");
+    for idx in 2..=320 {
+        content.push_str(&format!("line {idx}: plain payload\n"));
+    }
+
+    let parsed = parse_code_preview(&content);
+    assert_eq!(parsed.total_lines, 320);
+    assert_eq!(parsed.lines.len(), PREVIEW_MAX_LINES);
+    assert_eq!(parsed.lines[0].line_no.as_ref(), "  1");
+    assert_eq!(
+        parsed.lines[0]
+            .segments
+            .iter()
+            .map(|s| (s.text.as_ref(), s.redacted))
+            .collect::<Vec<_>>(),
+        vec![
+            ("let token = \"", false),
+            ("[REDACTED_API_KEY]", true),
+            ("\"; // ", false),
+            ("[redacted]", true),
+        ]
+    );
+    assert_eq!(
+        parsed.lines[PREVIEW_MAX_LINES - 1].line_no.as_ref(),
+        format!("{:>3}", PREVIEW_MAX_LINES)
+    );
+    assert_eq!(
+        parsed.lines[PREVIEW_MAX_LINES - 1].segments[0]
+            .text
+            .as_ref(),
+        format!("line {PREVIEW_MAX_LINES}: plain payload")
+    );
+
+    let ui = test_ui();
+    let _ = redacted_code_preview(&ui, "test-redacted-preview", &content, 180.0);
+}
+
+#[test]
 fn recovery_actions_map_error_classes_consistently() {
     let auth = recovery_actions_for_error(Some(ErrorClass::Auth), Some("prof-1"));
     assert_eq!(
@@ -515,4 +603,200 @@ fn recovery_actions_map_error_classes_consistently() {
             (&RecoveryActionKind::SwitchModel, false),
         ]
     );
+}
+
+#[test]
+fn attachments_popover_focus_order_lists_each_remove_button_then_attach_more() {
+    use promptlens_core::attachments::{AttachmentKind, ImageType, SavedAttachment};
+    use std::path::PathBuf;
+
+    let ui = test_ui();
+    let mut s = AppState::new();
+
+    assert_eq!(
+        popover_focus_items(Pop::Attachments, &ui, &s, PopoverFocusQueries::default()),
+        vec![PopoverFocusItem::Key("pop-attach-more".into())]
+    );
+
+    s.attachments.push(SavedAttachment {
+        path: PathBuf::from("prompt.rs"),
+        name: "prompt.rs".into(),
+        bytes: 42,
+        kind: AttachmentKind::Text,
+    });
+    s.attachments.push(SavedAttachment {
+        path: PathBuf::from("error_log.png"),
+        name: "error_log.png".into(),
+        bytes: 256,
+        kind: AttachmentKind::Image(ImageType::Png),
+    });
+
+    assert_eq!(
+        popover_focus_items(Pop::Attachments, &ui, &s, PopoverFocusQueries::default()),
+        vec![
+            PopoverFocusItem::Key("pop-rm-attachment:0".into()),
+            PopoverFocusItem::Key("pop-rm-attachment:1".into()),
+            PopoverFocusItem::Key("pop-attach-more".into()),
+        ]
+    );
+}
+
+#[test]
+fn omitted_kind_label_localizes_all_known_kinds_and_unknown_fallback() {
+    let all_kinds = [
+        "workspace",
+        "agent",
+        "skill",
+        "rules",
+        "spec",
+        "stack",
+        "skills",
+        "file",
+        "git",
+        "tree",
+    ];
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for kind in all_kinds {
+            let label = omitted_kind_label(l, kind);
+            assert!(!label.is_empty(), "empty label for {kind}");
+            assert_ne!(
+                label.as_ref(),
+                kind,
+                "raw internal kind {kind} leaked in {lang:?}"
+            );
+        }
+        assert_eq!(
+            omitted_kind_label(l, "unknown_future_kind"),
+            l.t("ui.omitted_kind_other")
+        );
+    }
+    assert_eq!(omitted_kind_label(L(Lang::PtBr), "file"), "Arquivo");
+    assert_eq!(omitted_kind_label(L(Lang::En), "file"), "File");
+    assert_eq!(omitted_kind_label(L(Lang::PtBr), "tree"), "Árvore");
+    assert_eq!(omitted_kind_label(L(Lang::En), "tree"), "Tree");
+}
+
+#[test]
+fn next_budget_level_steps_through_all_tiers_and_stops_at_max() {
+    assert_eq!(next_budget_level(Level::Off), Some(Level::Basic));
+    assert_eq!(next_budget_level(Level::Basic), Some(Level::Standard));
+    assert_eq!(next_budget_level(Level::Standard), Some(Level::Deep));
+    assert_eq!(next_budget_level(Level::Deep), Some(Level::Max));
+    assert_eq!(next_budget_level(Level::Max), None);
+}
+
+#[test]
+fn omitted_item_pin_path_only_allows_unpinned_files_not_in_always_include() {
+    use promptlens_core::context::{OmissionReason, OmittedItem};
+
+    let make_omitted = |id: &str, kind: &str, label: &str| OmittedItem {
+        id: id.into(),
+        kind: kind.into(),
+        label: label.into(),
+        chars: 1_200,
+        reason: OmissionReason::BudgetExhausted,
+    };
+
+    let mut s = AppState::new();
+    let regular_file = make_omitted("file:src/auth/login.rs", "file", "src/auth/login.rs");
+
+    // No active project -> cannot pin.
+    assert_eq!(omitted_item_pin_path(&regular_file, &s), None);
+
+    s.project = Some(make_project("proj-1", "prompt-lens", false));
+    assert_eq!(
+        omitted_item_pin_path(&regular_file, &s),
+        Some("src/auth/login.rs".into())
+    );
+
+    // Windows slashes / leading ./ are normalized consistently with pin_context_pattern.
+    let windows_file = make_omitted("file:src/main.rs", "file", ".\\src\\main.rs");
+    assert_eq!(
+        omitted_item_pin_path(&windows_file, &s),
+        Some("src/main.rs".into())
+    );
+
+    // Already-pinned extra: items must not show a Pin button.
+    let pinned_extra = make_omitted("extra:src/auth/login.rs", "file", "src/auth/login.rs");
+    assert_eq!(omitted_item_pin_path(&pinned_extra, &s), None);
+
+    // Files already listed in always_include must not show a Pin button.
+    s.project_filters.insert(
+        "proj-1".into(),
+        promptlens_core::storage::ProjectFilters {
+            always_include: vec!["src/auth/login.rs".into()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(omitted_item_pin_path(&regular_file, &s), None);
+
+    // Non-file kinds never show a Pin button.
+    for kind in [
+        "workspace",
+        "agent",
+        "skill",
+        "rules",
+        "spec",
+        "stack",
+        "skills",
+        "git",
+        "tree",
+    ] {
+        let non_file = make_omitted(&format!("{kind}:id"), kind, "something");
+        assert_eq!(
+            omitted_item_pin_path(&non_file, &s),
+            None,
+            "kind {kind} should not be pinnable"
+        );
+    }
+}
+
+#[test]
+fn model_pop_for_target_uses_dedicated_ab_slot_recovery_pop() {
+    use crate::state::AbSlotId;
+
+    assert_eq!(model_pop_for_target(RecoveryTarget::Single), Pop::Model);
+    assert_eq!(
+        model_pop_for_target(RecoveryTarget::AbSlot(AbSlotId::A)),
+        Pop::AbSlotRecoveryModel(AbSlotId::A)
+    );
+    assert_eq!(
+        model_pop_for_target(RecoveryTarget::AbSlot(AbSlotId::B)),
+        Pop::AbSlotRecoveryModel(AbSlotId::B)
+    );
+}
+
+#[test]
+fn ab_slot_recovery_focus_order_matches_enabled_models_regardless_of_composer_ab_mode() {
+    use crate::state::{AbCompareMode, AbSlotId};
+    use promptlens_core::presets::Profile;
+
+    let ui = test_ui();
+    let mut s = AppState::new();
+    let mut disabled = Profile::from_preset("p-off", "gemini");
+    disabled.enabled = false;
+    let mut first = Profile::from_preset("p-1", "openai");
+    first.enabled = true;
+    let mut second = Profile::from_preset("p-2", "anthropic");
+    second.enabled = true;
+    s.profiles = vec![disabled, first, second];
+
+    for composer_mode in [
+        AbCompareMode::Models,
+        AbCompareMode::Style,
+        AbCompareMode::Structure,
+    ] {
+        s.ab_mode = composer_mode;
+        for slot in [AbSlotId::A, AbSlotId::B] {
+            let pop = Pop::AbSlotRecoveryModel(slot);
+            assert_eq!(
+                popover_focus_items(pop, &ui, &s, PopoverFocusQueries::default()),
+                vec![
+                    PopoverFocusItem::Key("pop-menu:0".into()),
+                    PopoverFocusItem::Key("pop-menu:1".into()),
+                ]
+            );
+        }
+    }
 }

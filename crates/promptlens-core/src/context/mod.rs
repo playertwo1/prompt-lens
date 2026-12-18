@@ -30,8 +30,9 @@ pub use cancel::{CancellationToken, Cancelled};
 pub use ecosystem::{CapKind, Capability};
 pub use files::IgnoreFilesInfo;
 pub use format::{
-    AttachedImage, as_material, build_user_message, build_user_message_with_refinement,
-    escape_attr, fit_budget, format_project_context,
+    AttachedImage, OmissionReason, OmittedItem, as_material, build_user_message,
+    build_user_message_with_refinement, escape_attr, fit_budget, fit_budget_with_report,
+    format_project_context,
 };
 pub use secrets::{RedactionEntry, RedactionReport};
 
@@ -241,6 +242,8 @@ impl Request {
 pub struct ContextBlock {
     /// Itens finais, já ajustados ao orçamento e na ordem de prioridade.
     pub items: Vec<Item>,
+    /// Itens descartados por `fit_budget_with_report` ao aplicar o orçamento do nível.
+    pub omitted: Vec<OmittedItem>,
     /// Chaves de aviso (`note.project_files_off`, `note.no_project`).
     pub notes: Vec<String>,
     pub root: Option<String>,
@@ -887,13 +890,14 @@ impl ContextEngine {
         }
 
         items.retain(|i| !opts.exclude_ids.contains(&i.id));
-        let items = fit_budget(items, level.budget());
+        let (items, omitted) = fit_budget_with_report(items, level.budget());
         let (ignore_files, discovered_files) = match &st {
             Some(s) => (s.ignore_files.clone(), s.files.clone()),
             None => (IgnoreFilesInfo::default(), Vec::new()),
         };
         Ok(ContextBlock {
             items,
+            omitted,
             notes,
             root: root.map(|r| r.display().to_string()),
             capabilities,
