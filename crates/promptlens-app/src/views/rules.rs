@@ -815,10 +815,7 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                             this.focus.get(format!("rule-del:{}", rule.id), cx),
                         )
                         .on_activate(cx, move |this, _w, cx| {
-                            let id = id_delete.clone();
-                            if this.confirm_click(&format!("rule-del:{id}"), cx) {
-                                this.st.update(cx, |s, cx| s.delete_rule(&id, cx));
-                            }
+                            this.delete_rule_confirmed(&id_delete, cx);
                         }),
                     ),
             )
@@ -1070,10 +1067,7 @@ fn structures_list(
                                 .on_activate(
                                     cx,
                                     move |this, _w, cx| {
-                                        let id = id_delete.clone();
-                                        if this.confirm_click(&format!("st-del:{id}"), cx) {
-                                            this.st.update(cx, |s, cx| s.delete_structure(&id, cx));
-                                        }
+                                        this.delete_structure_confirmed(&id_delete, cx);
                                     },
                                 ),
                             )
@@ -1616,14 +1610,14 @@ fn structures_list(
                             ),
                         )
                         .child(
-                            ui.btn_ghost(
+                            ui.btn_confirm(
                                 ("eval-case-del", i),
                                 ui.l.t("ui.delete"),
+                                this.is_armed(&format!("eval-case-del:{id_delete}")),
                                 this.focus.get(format!("eval-case-del:{}", case.id), cx),
                             )
                             .on_activate(cx, move |this, _w, cx| {
-                                let id = id_delete.clone();
-                                this.st.update(cx, |s, cx| s.delete_eval_case(&id, cx));
+                                this.delete_eval_case_confirmed(&id_delete, cx);
                             }),
                         ),
                 )

@@ -15,6 +15,11 @@ mod window;
 
 #[cfg(test)]
 use composer::inline_triggers_allowed;
+#[cfg(test)]
+use confirm_lock::{
+    invalidate_custom_style_edit, invalidate_eval_case_edit, invalidate_folder_edit,
+    invalidate_quick_edit, invalidate_rule_edit, invalidate_struct_edit,
+};
 pub use platform::*;
 #[cfg(test)]
 use popover_keys::sync_result_list_state;
