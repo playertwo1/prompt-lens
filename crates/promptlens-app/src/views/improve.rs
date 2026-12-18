@@ -1308,10 +1308,7 @@ fn right_column(
                                 return;
                             };
                             this.set_tab(crate::state::Tab::Quick, window, cx);
-                            this.edit_quick(None, None, window, cx);
-                            this.inp
-                                .quick_text
-                                .update(cx, |i, cx| i.set_value(text, window, cx));
+                            this.edit_quick(None, None, Some(text), window, cx);
                         }),
                     ),
             )
