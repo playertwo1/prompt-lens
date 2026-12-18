@@ -1486,13 +1486,23 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.paste_custom_apps_placeholder",
-        "ex.: myterm.exe, tabby.exe",
-        "e.g. myterm.exe, tabby.exe",
+        "ex.: myterm.exe, cmder.exe",
+        "e.g. myterm.exe, cmder.exe",
     ),
     (
         "ui.paste_custom_apps_hint",
         "Separe executáveis por vírgula (ex.: myterm.exe). Usado apenas no modo Auto.",
         "Separate executable names with commas (e.g. myterm.exe). Used only in Auto mode.",
+    ),
+    (
+        "ui.paste_builtin_apps",
+        "Terminais reconhecidos automaticamente: {apps}",
+        "Built-in terminals detected automatically: {apps}",
+    ),
+    (
+        "ui.paste_custom_apps_saved",
+        "Executáveis extras de paste-back salvos.",
+        "Extra paste-back executables saved.",
     ),
     (
         "ui.capture_selection",
