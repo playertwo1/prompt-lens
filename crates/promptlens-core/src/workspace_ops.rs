@@ -21,6 +21,10 @@ pub fn content_hash(bytes: &[u8]) -> String {
     format!("{hash:016x}-{}", bytes.len())
 }
 
+fn has_windows_drive_prefix(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
 /// Proposal for editing a single file inside a workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEditProposal {
@@ -122,7 +126,10 @@ impl WorkspaceChangesetApplier {
         if relative_path.contains('\0') {
             return Err("relative_path contains null byte".to_owned());
         }
-        if relative_path.starts_with('/') || relative_path.starts_with('\\') {
+        if relative_path.starts_with('/')
+            || relative_path.starts_with('\\')
+            || has_windows_drive_prefix(relative_path)
+        {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
 
