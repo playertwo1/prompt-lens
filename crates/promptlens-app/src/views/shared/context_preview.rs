@@ -191,7 +191,10 @@ pub fn context_strip(
                             .cursor_pointer()
                             .hover(move |s| s.bg(p.hover()))
                             .focusable_ring(this.focus.get("ctx-strip-copy-btn", cx), p)
-                            .child(ui.micro(ui.l.t("ui.copy_context")).text_color(p.text()))
+                            .child(
+                                ui.micro(copy_context_button_label(ui.l, s.context_export_format))
+                                    .text_color(p.text()),
+                            )
                             .on_activate(cx, |this, _window, cx| {
                                 this.copy_packed_context(cx);
                             }),
@@ -680,21 +683,60 @@ pub fn format_compact_count(count: usize) -> String {
     }
 }
 
-/// Toast localizado exibido após copiar o payload `<project_context>`.
-pub fn format_packed_context_copied_toast(
+/// Rótulo localizado do formato de exportação do contexto (`XML` ou `Markdown`).
+pub fn context_format_label(l: L, format: ContextFormat) -> SharedString {
+    match format {
+        ContextFormat::Xml => l.t("ui.payload_format_xml"),
+        ContextFormat::Markdown => l.t("ui.payload_format_markdown"),
+    }
+}
+
+/// Rótulo do botão de cópia na faixa de contexto refletindo o formato ativo.
+pub fn copy_context_button_label(l: L, format: ContextFormat) -> String {
+    format!(
+        "{} ({})",
+        l.t("ui.copy_context"),
+        context_format_label(l, format)
+    )
+}
+
+/// Toast localizado exibido após copiar o payload no formato ativo.
+pub fn format_packed_context_copied_toast_for(
     l: L,
+    format: ContextFormat,
     items: usize,
     tokens: usize,
     secrets: usize,
 ) -> String {
+    let key = match format {
+        ContextFormat::Xml => "ui.context_copied_toast",
+        ContextFormat::Markdown => "ui.context_copied_toast_markdown",
+    };
     l.f(
-        "ui.context_copied_toast",
+        key,
         &[
             ("items", &items.to_string()),
             ("tokens", &format_compact_count(tokens)),
             ("secrets", &secrets.to_string()),
         ],
     )
+}
+
+/// Toast localizado exibido após copiar o payload `<project_context>`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "XML-default wrapper retained for backwards compatibility and i18n unit tests"
+    )
+)]
+pub fn format_packed_context_copied_toast(
+    l: L,
+    items: usize,
+    tokens: usize,
+    secrets: usize,
+) -> String {
+    format_packed_context_copied_toast_for(l, ContextFormat::Xml, items, tokens, secrets)
 }
 
 /// Rótulo localizado do motivo de omissão retornado por `fit_budget_with_report`.
@@ -998,7 +1040,7 @@ pub fn omitted_context_strip(
         .into_any_element()
 }
 
-/// Pré-visualização do payload XML `<project_context>` empacotado com os itens ativos.
+/// Pré-visualização do payload empacotado com os itens ativos em XML ou Markdown.
 pub fn packed_context_preview_panel(
     this: &PromptLens,
     ui: &Ui,
@@ -1024,13 +1066,28 @@ pub fn packed_context_preview_panel(
             )
             .into_any_element();
     }
+    let format = s.context_export_format;
+    let line_numbers = s.context_export_line_numbers;
     let total_lines = cached.preview.total_lines;
-    let token_est = format_compact_count(s.context_chars().div_ceil(4));
+    let token_est = format_compact_count(cached.xml.chars().count().div_ceil(4));
+    let meta_key = match format {
+        ContextFormat::Xml => "ui.payload_bar_meta",
+        ContextFormat::Markdown => "ui.payload_bar_meta_markdown",
+    };
     let meta = ui.l.f(
-        "ui.payload_bar_meta",
+        meta_key,
         &[("lines", &total_lines.to_string()), ("tokens", &token_est)],
     );
+    let copy_label = match format {
+        ContextFormat::Xml => ui.l.t("ui.copy_full_xml"),
+        ContextFormat::Markdown => ui.l.t("ui.copy_full_markdown"),
+    };
+    let xml_id = format!("{id}-fmt-xml");
+    let md_id = format!("{id}-fmt-md");
+    let lines_id = format!("{id}-line-numbers");
     let copy_id = format!("{id}-copy-xml");
+    let is_xml = format == ContextFormat::Xml;
+    let is_md = format == ContextFormat::Markdown;
     div()
         .flex()
         .flex_col()
@@ -1051,20 +1108,131 @@ pub fn packed_context_preview_panel(
                 .child(ui.mono(meta, TEXT_MICRO).text_color(p.text2()))
                 .child(
                     div()
-                        .id(SharedString::from(copy_id.clone()))
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(RADIUS_SM))
-                        .border_1()
-                        .border_color(p.border_control())
-                        .bg(p.surface())
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.card()))
-                        .focusable_ring(this.focus.get(copy_id, cx), p)
-                        .child(ui.micro(ui.l.t("ui.copy_full_xml")).text_color(p.text()))
-                        .on_activate(cx, |this, _window, cx| {
-                            this.copy_packed_context(cx);
-                        }),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(xml_id.clone()))
+                                        .px(px(7.))
+                                        .py(px(2.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .when(is_xml, |d| {
+                                            d.border_color(p.primary()).bg(p.primary_tint())
+                                        })
+                                        .when(!is_xml, |d| {
+                                            d.border_color(p.border_control())
+                                                .bg(p.surface())
+                                                .hover(move |s| s.bg(p.card()))
+                                        })
+                                        .focusable_ring(this.focus.get(xml_id, cx), p)
+                                        .child(
+                                            ui.micro(ui.l.t("ui.payload_format_xml")).text_color(
+                                                if is_xml { p.primary() } else { p.text2() },
+                                            ),
+                                        )
+                                        .on_activate(cx, |this, _window, cx| {
+                                            this.st.update(cx, |s, cx| {
+                                                if s.context_export_format != ContextFormat::Xml {
+                                                    s.context_export_format = ContextFormat::Xml;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(md_id.clone()))
+                                        .px(px(7.))
+                                        .py(px(2.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .when(is_md, |d| {
+                                            d.border_color(p.primary()).bg(p.primary_tint())
+                                        })
+                                        .when(!is_md, |d| {
+                                            d.border_color(p.border_control())
+                                                .bg(p.surface())
+                                                .hover(move |s| s.bg(p.card()))
+                                        })
+                                        .focusable_ring(this.focus.get(md_id, cx), p)
+                                        .child(
+                                            ui.micro(ui.l.t("ui.payload_format_markdown"))
+                                                .text_color(if is_md {
+                                                    p.primary()
+                                                } else {
+                                                    p.text2()
+                                                }),
+                                        )
+                                        .on_activate(cx, |this, _window, cx| {
+                                            this.st.update(cx, |s, cx| {
+                                                if s.context_export_format
+                                                    != ContextFormat::Markdown
+                                                {
+                                                    s.context_export_format =
+                                                        ContextFormat::Markdown;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(lines_id.clone()))
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .cursor_pointer()
+                                .when(line_numbers, |d| {
+                                    d.border_color(p.primary()).bg(p.primary_tint())
+                                })
+                                .when(!line_numbers, |d| {
+                                    d.border_color(p.border_control())
+                                        .bg(p.surface())
+                                        .hover(move |s| s.bg(p.card()))
+                                })
+                                .focusable_ring(this.focus.get(lines_id, cx), p)
+                                .child(
+                                    ui.micro(ui.l.t("ui.payload_line_numbers")).text_color(
+                                        if line_numbers { p.primary() } else { p.text2() },
+                                    ),
+                                )
+                                .on_activate(cx, |this, _window, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        s.context_export_line_numbers =
+                                            !s.context_export_line_numbers;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(copy_id.clone()))
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border_control())
+                                .bg(p.surface())
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.card()))
+                                .focusable_ring(this.focus.get(copy_id, cx), p)
+                                .child(ui.micro(copy_label).text_color(p.text()))
+                                .on_activate(cx, |this, _window, cx| {
+                                    this.copy_packed_context(cx);
+                                }),
+                        ),
                 ),
         )
         .child(render_parsed_code_preview(ui, id, &cached.preview, max_h))
