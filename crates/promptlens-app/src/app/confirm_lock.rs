@@ -1,6 +1,116 @@
 use super::*;
 
+fn clear_matching_inline_edit<T>(
+    edit: &mut Option<T>,
+    deleted_id: &str,
+    id_of: impl FnOnce(&T) -> Option<&str>,
+) -> bool {
+    if edit.as_ref().and_then(id_of) == Some(deleted_id) {
+        *edit = None;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn invalidate_rule_edit(edit: &mut Option<RuleEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_struct_edit(edit: &mut Option<StructEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_eval_case_edit(edit: &mut Option<EvalCaseEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_quick_edit(edit: &mut Option<QuickEdit>, deleted_id: &str) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
+pub(super) fn invalidate_folder_edit(
+    folder_edit: &mut Option<FolderEdit>,
+    quick_edit: &mut Option<QuickEdit>,
+    deleted_id: &str,
+) -> bool {
+    let cleared_folder = clear_matching_inline_edit(folder_edit, deleted_id, |e| e.id.as_deref());
+    let mut cleared_quick_folder = false;
+    if let Some(edit) = quick_edit.as_mut() {
+        if edit.folder_id.as_deref() == Some(deleted_id) {
+            edit.folder_id = None;
+            cleared_quick_folder = true;
+        }
+        if edit.initial.folder_id.as_deref() == Some(deleted_id) {
+            edit.initial.folder_id = None;
+            cleared_quick_folder = true;
+        }
+    }
+    cleared_folder || cleared_quick_folder
+}
+
+pub(super) fn invalidate_custom_style_edit(
+    edit: &mut Option<CustomStyleEdit>,
+    deleted_id: &str,
+) -> bool {
+    clear_matching_inline_edit(edit, deleted_id, |e| e.id.as_deref())
+}
+
 impl PromptLens {
+    pub fn delete_custom_style_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("custom-style-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_custom_style_edit(&mut self.custom_style_edit, id);
+        self.st.update(cx, |s, cx| s.delete_custom_style(id, cx));
+        true
+    }
+
+    pub fn delete_rule_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("rule-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_rule_edit(&mut self.rule_edit, id);
+        self.st.update(cx, |s, cx| s.delete_rule(id, cx));
+        true
+    }
+
+    pub fn delete_structure_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("st-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_struct_edit(&mut self.struct_edit, id);
+        self.st.update(cx, |s, cx| s.delete_structure(id, cx));
+        true
+    }
+
+    pub fn delete_eval_case_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("eval-case-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_eval_case_edit(&mut self.eval_case_edit, id);
+        self.st.update(cx, |s, cx| s.delete_eval_case(id, cx));
+        true
+    }
+
+    pub fn delete_quick_prompt_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("quick-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_quick_edit(&mut self.quick_edit, id);
+        self.st.update(cx, |s, cx| s.delete_quick_prompt(id, cx));
+        true
+    }
+
+    pub fn delete_quick_folder_confirmed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("qf-del:{id}"), cx) {
+            return false;
+        }
+        invalidate_folder_edit(&mut self.folder_edit, &mut self.quick_edit, id);
+        self.st.update(cx, |s, cx| s.delete_quick_folder(id, cx));
+        true
+    }
+
     pub(super) fn visible_inline_edit(&self, cx: &App) -> Option<VisibleInlineEdit> {
         let s = self.st.read(cx);
         visible_inline_edit(

@@ -1655,10 +1655,7 @@ fn item_card(
                                 this.focus.get(format!("q-del:{}", q.id), cx),
                             )
                             .on_activate(cx, move |this, _w, cx| {
-                                if this.confirm_click(&format!("quick-del:{del_id}"), cx) {
-                                    let id = del_id.clone();
-                                    this.st.update(cx, |s, cx| s.delete_quick_prompt(&id, cx));
-                                }
+                                this.delete_quick_prompt_confirmed(&del_id, cx);
                             }),
                         ),
                 ),
@@ -2364,10 +2361,7 @@ pub fn render(
                     this.focus.get(format!("qf-del:{}", folder.id), cx),
                 )
                 .on_activate(cx, move |this, _w, cx| {
-                    if this.confirm_click(&format!("qf-del:{id_del}"), cx) {
-                        let id = id_del.clone();
-                        this.st.update(cx, |s, cx| s.delete_quick_folder(&id, cx));
-                    }
+                    this.delete_quick_folder_confirmed(&id_del, cx);
                 })
                 .into_any_element(),
             ],
