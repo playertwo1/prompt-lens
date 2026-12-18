@@ -72,8 +72,9 @@ use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
-    assign_slot, export_espanso_yaml, export_quick_library_json, merge_imported_library,
-    merge_starter_pack, parse_imported_snippets, resolve_slots, sanitize_library, starter_pack,
+    assign_slot, export_espanso_yaml, export_quick_library_json,
+    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
+    resolve_slots, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,

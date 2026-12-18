@@ -1020,6 +1020,43 @@ pub fn merge_imported_library(
     (sanitized, added)
 }
 
+/// Resultado de mesclar uma biblioteca importada na biblioteca existente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickMergeReport {
+    pub library: QuickLibrary,
+    pub added: usize,
+    pub dropped_triggers: usize,
+}
+
+/// Mescla `imported` em `existing` e informa quantos gatilhos importados foram descartados
+/// por colisão de escopo durante a sanitização.
+pub fn merge_imported_library_with_report(
+    existing: QuickLibrary,
+    imported: QuickLibrary,
+) -> QuickMergeReport {
+    let existing_prompt_ids: HashSet<String> =
+        existing.prompts.iter().map(|p| p.id.clone()).collect();
+    let imported_with_trigger_ids: HashSet<String> = imported
+        .prompts
+        .iter()
+        .filter(|p| !existing_prompt_ids.contains(&p.id) && p.trigger.is_some())
+        .map(|p| p.id.clone())
+        .collect();
+
+    let (library, added) = merge_imported_library(existing, imported);
+    let dropped_triggers = library
+        .prompts
+        .iter()
+        .filter(|p| imported_with_trigger_ids.contains(&p.id) && p.trigger.is_none())
+        .count();
+
+    QuickMergeReport {
+        library,
+        added,
+        dropped_triggers,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SimpleSnippetItem {
@@ -1029,6 +1066,8 @@ struct SimpleSnippetItem {
     title: String,
     #[serde(default, alias = "replace", alias = "content")]
     text: String,
+    #[serde(default, alias = "keyword")]
+    trigger: Option<String>,
 }
 
 /// Resultado da exportação de snippets (JSON ou Espanso YAML).
@@ -1457,16 +1496,40 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
     }
 }
 
+/// Resultado da importação de snippets com contadores de avisos de conversão.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuickImportReport {
+    pub library: QuickLibrary,
+    pub dropped_triggers: usize,
+    pub unsupported_placeholders: usize,
+}
+
+impl QuickImportReport {
+    pub fn warning_count(&self) -> usize {
+        self.dropped_triggers + self.unsupported_placeholders
+    }
+}
+
 /// Parses imported snippets from:
 /// - PromptLens Sync JSON (`SyncFile` with `quickFolders` / `quickPrompts`)
 /// - PromptLens `QuickLibrary` JSON (`{ "folders": [...], "prompts": [...] }`)
-/// - Simple JSON snippet array (`[{ "title" | "name", "text" }]`)
+/// - Simple JSON snippet array (`[{ "title" | "name", "text", "trigger" | "keyword" }]`)
 /// - Espanso YAML match files (`matches:` with `trigger`/`triggers`, optional `label`, `replace`)
 pub fn parse_imported_snippets(
     raw: &str,
     filename_hint: Option<&str>,
     now: i64,
 ) -> std::result::Result<QuickLibrary, String> {
+    parse_imported_snippets_with_report(raw, filename_hint, now).map(|report| report.library)
+}
+
+/// Parses imported snippets and returns conversion warnings (dropped triggers and
+/// unsupported Raycast placeholders).
+pub fn parse_imported_snippets_with_report(
+    raw: &str,
+    filename_hint: Option<&str>,
+    now: i64,
+) -> std::result::Result<QuickImportReport, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("empty snippet file".into());
@@ -1478,22 +1541,35 @@ pub fn parse_imported_snippets(
     });
 
     if !is_yaml_hint && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
-        return parse_json_snippets(trimmed, now);
+        return parse_json_snippets_with_report(trimmed, now);
     }
 
     if is_yaml_hint || trimmed.contains("matches:") {
         let lib = parse_espanso_yaml(trimmed, now)?;
         if !lib.prompts.is_empty() {
-            return Ok(lib);
+            return Ok(QuickImportReport {
+                library: lib,
+                dropped_triggers: 0,
+                unsupported_placeholders: 0,
+            });
         }
         return Err("no valid Espanso matches found".into());
     }
 
     // Fallback: attempt JSON even if leading BOM/whitespace differed, then Espanso YAML.
-    parse_json_snippets(trimmed, now).or_else(|_| parse_espanso_yaml(trimmed, now))
+    parse_json_snippets_with_report(trimmed, now).or_else(|_| {
+        parse_espanso_yaml(trimmed, now).map(|library| QuickImportReport {
+            library,
+            dropped_triggers: 0,
+            unsupported_placeholders: 0,
+        })
+    })
 }
 
-fn parse_json_snippets(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
+fn parse_json_snippets_with_report(
+    raw: &str,
+    now: i64,
+) -> std::result::Result<QuickImportReport, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
 
@@ -1512,39 +1588,296 @@ fn parse_json_snippets(raw: &str, now: i64) -> std::result::Result<QuickLibrary,
             .filter(|e| !e.deleted)
             .filter_map(|e| e.value)
             .collect();
-        return Ok(sanitize_library(QuickLibrary { folders, prompts }));
+        return Ok(QuickImportReport {
+            library: sanitize_library(QuickLibrary { folders, prompts }),
+            dropped_triggers: 0,
+            unsupported_placeholders: 0,
+        });
     }
 
     if value.get("prompts").is_some() || value.get("folders").is_some() {
         let lib: QuickLibrary =
             serde_json::from_value(value).map_err(|e| format!("invalid QuickLibrary JSON: {e}"))?;
-        return Ok(sanitize_library(lib));
+        return Ok(QuickImportReport {
+            library: sanitize_library(lib),
+            dropped_triggers: 0,
+            unsupported_placeholders: 0,
+        });
     }
 
     if value.is_array() {
         let items: Vec<SimpleSnippetItem> = serde_json::from_value(value)
             .map_err(|e| format!("invalid snippet array JSON: {e}"))?;
-        let prompts = items
-            .into_iter()
-            .enumerate()
-            .filter(|(_, item)| !item.text.trim().is_empty())
-            .map(|(idx, item)| {
-                let id = item.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-                    format!(
-                        "imported-json-{}-{idx}",
-                        short_hash(&item.title, &item.text)
-                    )
-                });
-                QuickPrompt::new(id, item.title, item.text, now)
-            })
-            .collect();
-        return Ok(sanitize_library(QuickLibrary {
-            folders: Vec::new(),
-            prompts,
-        }));
+        let mut dropped_triggers = 0usize;
+        let mut unsupported_placeholders = 0usize;
+        let mut taken_triggers: HashSet<String> = HashSet::new();
+        let mut prompts = Vec::new();
+        for (idx, item) in items.into_iter().enumerate() {
+            if item.text.trim().is_empty() {
+                continue;
+            }
+            let (translated_text, unsupported) = translate_raycast_placeholders(&item.text);
+            unsupported_placeholders += unsupported;
+            let id = item.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                format!(
+                    "imported-json-{}-{idx}",
+                    short_hash(&item.title, &translated_text)
+                )
+            });
+            let mut prompt = QuickPrompt::new(id, item.title, translated_text, now);
+            if let Some(raw_trigger) = item.trigger.as_deref() {
+                let trimmed = raw_trigger.trim();
+                if !trimmed.is_empty() {
+                    match sanitize_trigger(trimmed) {
+                        Some(valid) if taken_triggers.insert(valid.to_lowercase()) => {
+                            prompt.trigger = Some(valid);
+                        }
+                        Some(_) | None => {
+                            dropped_triggers += 1;
+                        }
+                    }
+                }
+            }
+            prompts.push(prompt);
+        }
+        return Ok(QuickImportReport {
+            library: sanitize_library(QuickLibrary {
+                folders: Vec::new(),
+                prompts,
+            }),
+            dropped_triggers,
+            unsupported_placeholders,
+        });
     }
 
     Err("unrecognized JSON snippet format".into())
+}
+
+fn is_recognized_raycast_placeholder(name: &str) -> bool {
+    matches!(
+        name,
+        "clipboard"
+            | "cursor"
+            | "date"
+            | "time"
+            | "datetime"
+            | "selection"
+            | "argument"
+            | "uuid"
+            | "snippet"
+            | "day"
+    )
+}
+
+fn find_raycast_placeholder_end(rest_after_open: &str) -> Option<usize> {
+    let bytes = rest_after_open.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            } else if matches!(b, b'\n' | b'\r') {
+                return None;
+            }
+        } else {
+            match b {
+                b'}' => return Some(i),
+                b'"' | b'\'' => quote = Some(b),
+                b'{' | b'\n' | b'\r' => return None,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_raycast_argument_token(attrs: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0usize;
+    let mut name: Option<String> = None;
+    let mut default: Option<String> = None;
+    let mut options: Option<String> = None;
+
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+
+        let key_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+        {
+            i += 1;
+        }
+        if i == key_start || i >= bytes.len() || bytes[i] != b'=' {
+            return None;
+        }
+        let key = &attrs[key_start..i];
+        i += 1; // consume '='
+
+        if i >= bytes.len() || !matches!(bytes[i], b'"' | b'\'') {
+            return None;
+        }
+        let quote = bytes[i] as char;
+        i += 1;
+
+        let mut value = String::new();
+        let mut closed = false;
+        let mut chars = attrs[i..].char_indices();
+        while let Some((rel, ch)) = chars.next() {
+            if ch == '\\' {
+                let (_, next_ch) = chars.next()?;
+                value.push(next_ch);
+            } else if ch == quote {
+                i += rel + ch.len_utf8();
+                closed = true;
+                break;
+            } else {
+                value.push(ch);
+            }
+        }
+        if !closed {
+            return None;
+        }
+
+        if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            return None;
+        }
+
+        match key {
+            "name" => name = Some(value),
+            "default" => default = Some(value),
+            "options" => options = Some(value),
+            _ => return None,
+        }
+    }
+
+    if let Some(raw_options) = options {
+        let parsed_options: Vec<String> = raw_options
+            .split(',')
+            .map(sanitize_imported_form_part)
+            .filter(|opt| !opt.is_empty())
+            .collect();
+        if !parsed_options.is_empty() {
+            let clean_name = name
+                .as_deref()
+                .map(sanitize_imported_form_part)
+                .filter(|s| !s.is_empty());
+            return Some(match clean_name {
+                Some(label) => format!("{{{{select:{label}={}}}}}", parsed_options.join(",")),
+                None => format!("{{{{select:{}}}}}", parsed_options.join(",")),
+            });
+        }
+    }
+
+    let clean_name = name
+        .as_deref()
+        .map(sanitize_imported_form_part)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "argument".to_string());
+    let clean_default = default
+        .as_deref()
+        .map(sanitize_imported_default)
+        .filter(|d| !d.is_empty());
+    Some(match clean_default {
+        Some(def) => format!("{{{{input:{clean_name}={def}}}}}"),
+        None => format!("{{{{input:{clean_name}}}}}"),
+    })
+}
+
+fn translate_raycast_placeholders(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut unsupported = 0usize;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let Some(rel_brace) = text[i..].find('{') else {
+            out.push_str(&text[i..]);
+            break;
+        };
+        let brace = i + rel_brace;
+        out.push_str(&text[i..brace]);
+
+        // Preserve existing PromptLens double-brace tokens verbatim.
+        if bytes.get(brace + 1) == Some(&b'{') {
+            if let Some(rel_close) = text[brace + 2..].find("}}") {
+                let end = brace + 2 + rel_close + 2;
+                out.push_str(&text[brace..end]);
+                i = end;
+            } else {
+                out.push_str("{{");
+                i = brace + 2;
+            }
+            continue;
+        }
+
+        let after_open = &text[brace + 1..];
+        let name_len = after_open
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        let name = &after_open[..name_len];
+        let next_byte = after_open.as_bytes().get(name_len).copied();
+        let valid_boundary = matches!(next_byte, Some(b'}' | b'|'))
+            || next_byte.is_some_and(|b| b.is_ascii_whitespace());
+
+        if !valid_boundary || !is_recognized_raycast_placeholder(name) {
+            out.push('{');
+            i = brace + 1;
+            continue;
+        }
+
+        let Some(rel_end) = find_raycast_placeholder_end(after_open) else {
+            out.push('{');
+            i = brace + 1;
+            continue;
+        };
+
+        let raw_token = &text[brace..brace + 1 + rel_end + 1];
+        let tail = after_open[name_len..rel_end].trim();
+
+        match name {
+            "clipboard" | "cursor" | "date" | "time" | "datetime" | "selection" => {
+                if tail.is_empty() {
+                    out.push_str("{{");
+                    out.push_str(name);
+                    out.push_str("}}");
+                } else {
+                    out.push_str(raw_token);
+                    unsupported += 1;
+                }
+            }
+            "argument" => {
+                if let Some(translated) = parse_raycast_argument_token(tail) {
+                    out.push_str(&translated);
+                } else {
+                    out.push_str(raw_token);
+                    unsupported += 1;
+                }
+            }
+            _ => {
+                out.push_str(raw_token);
+                unsupported += 1;
+            }
+        }
+
+        i = brace + 1 + rel_end + 1;
+    }
+
+    (out, unsupported)
 }
 
 fn short_hash(a: &str, b: &str) -> String {
@@ -3358,5 +3691,178 @@ matches:
             extract_trigger_token_at_cursor("Check :rev", usize::MAX),
             Some((":rev", 6..10))
         );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_preserves_keywords_and_basic_placeholders() {
+        let raw = r#"[
+            {
+                "name": "Email Signature",
+                "keyword": ";sig",
+                "text": "Best,\n{clipboard}\nSent on {date} at {time} ({datetime}) — {selection}{cursor}"
+            },
+            {
+                "title": "Explicit Trigger",
+                "trigger": "  :rev  ",
+                "text": "Review {selection}"
+            },
+            {
+                "name": "No Keyword",
+                "keyword": "   ",
+                "text": "Plain snippet"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 0);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(report.warning_count(), 0);
+        assert_eq!(report.library.prompts.len(), 3);
+
+        assert_eq!(report.library.prompts[0].title, "Email Signature");
+        assert_eq!(report.library.prompts[0].trigger.as_deref(), Some(";sig"));
+        assert_eq!(
+            report.library.prompts[0].text,
+            "Best,\n{{clipboard}}\nSent on {{date}} at {{time}} ({{datetime}}) — {{selection}}{{cursor}}"
+        );
+        assert_eq!(report.library.prompts[1].trigger.as_deref(), Some(":rev"));
+        assert_eq!(report.library.prompts[1].text, "Review {{selection}}");
+        assert_eq!(report.library.prompts[2].trigger, None);
+
+        // Verify translated placeholders expand natively with `run_quick`.
+        let vars = Variables {
+            clipboard: Some("Alice".into()),
+            date: Some("2026-12-17".into()),
+            time: Some("18:30".into()),
+            datetime: Some("2026-12-17 18:30".into()),
+            selection: Some("selected".into()),
+            ..Default::default()
+        };
+        let expanded = run_quick(&report.library.prompts[0], &vars);
+        let (clean_text, cursor_offset) = extract_cursor(&expanded.text);
+        assert_eq!(
+            clean_text,
+            "Best,\nAlice\nSent on 2026-12-17 at 18:30 (2026-12-17 18:30) — selected"
+        );
+        assert_eq!(cursor_offset, Some(clean_text.len()));
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_translates_argument_forms() {
+        let raw = r#"[
+            {
+                "name": "Outreach",
+                "keyword": ";hi",
+                "text": "Hi {argument name=\"Recipient\" default=\"Team\"},\nTopic: {argument name=\"Topic\"}\nPriority: {argument name=\"Priority\" options=\"Low, Medium, High\"}\nKind: {argument options=\"Bug, Feature\"}\nFallback: {argument}\nSanitized: {argument name=\"a=b,c\" default=\"x{y}\"}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 0);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(report.library.prompts.len(), 1);
+        assert_eq!(
+            report.library.prompts[0].text,
+            "Hi {{input:Recipient=Team}},\nTopic: {{input:Topic}}\nPriority: {{select:Priority=Low,Medium,High}}\nKind: {{select:Bug,Feature}}\nFallback: {{input:argument}}\nSanitized: {{input:a b c=x y}}"
+        );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_preserves_literal_braces_and_native_tokens() {
+        let raw = r#"[
+            {
+                "name": "Code Snippet",
+                "keyword": ";code",
+                "text": "const cfg = { date: 1, foo: \"{clipboard}\", keep: {{branch}} };\nfunction f() { return {selection}; }\nKeep {{clipboard}} and {{input:name=ok}} and {unknown_var}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("code.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 0);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(
+            report.library.prompts[0].text,
+            "const cfg = { date: 1, foo: \"{{clipboard}}\", keep: {{branch}} };\nfunction f() { return {{selection}}; }\nKeep {{clipboard}} and {{input:name=ok}} and {unknown_var}"
+        );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_counts_invalid_duplicate_triggers_and_unsupported_placeholders()
+    {
+        let raw = r#"[
+            {
+                "name": "First",
+                "keyword": ";dup",
+                "text": "Tomorrow: {date offset=\"+1d\"} and {uuid}"
+            },
+            {
+                "name": "Duplicate Trigger",
+                "keyword": ";DUP",
+                "text": "Nested {snippet name=\"sig\"} and {clipboard | uppercase}"
+            },
+            {
+                "name": "Invalid Trigger",
+                "keyword": "has space",
+                "text": "Encoded {argument name=\"q\" percent-encoded=\"true\"} ok {date}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.library.prompts.len(), 3);
+        assert_eq!(report.library.prompts[0].trigger.as_deref(), Some(";dup"));
+        assert_eq!(report.library.prompts[1].trigger, None);
+        assert_eq!(report.library.prompts[2].trigger, None);
+        assert_eq!(report.dropped_triggers, 2);
+        assert_eq!(report.unsupported_placeholders, 5);
+        assert_eq!(report.warning_count(), 7);
+
+        // Unsupported placeholders remain raw while supported ones still translate.
+        assert_eq!(
+            report.library.prompts[0].text,
+            "Tomorrow: {date offset=\"+1d\"} and {uuid}"
+        );
+        assert_eq!(
+            report.library.prompts[1].text,
+            "Nested {snippet name=\"sig\"} and {clipboard | uppercase}"
+        );
+        assert_eq!(
+            report.library.prompts[2].text,
+            "Encoded {argument name=\"q\" percent-encoded=\"true\"} ok {{date}}"
+        );
+    }
+
+    #[test]
+    fn merge_imported_library_with_report_counts_colliding_triggers() {
+        let mut existing_prompt = QuickPrompt::new("existing-1", "Existing", "body", 1);
+        existing_prompt.trigger = Some(";sig".into());
+        let existing = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![existing_prompt],
+        };
+
+        let mut colliding = QuickPrompt::new("new-1", "Imported Sig", "new body", 2);
+        colliding.trigger = Some(";SIG".into());
+        let mut unique = QuickPrompt::new("new-2", "Imported OK", "ok body", 2);
+        unique.trigger = Some(";ok".into());
+        let mut project_same = QuickPrompt::new("new-3", "Project Sig", "proj body", 2);
+        project_same.scope = QuickScope::project("c:/repo");
+        project_same.trigger = Some(";sig".into());
+        let mut skipped_same_id = QuickPrompt::new("existing-1", "Dup ID", "ignored", 2);
+        skipped_same_id.trigger = Some(";sig".into());
+
+        let imported = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![colliding, unique, project_same, skipped_same_id],
+        };
+
+        let merge = merge_imported_library_with_report(existing, imported);
+        assert_eq!(merge.added, 3);
+        assert_eq!(merge.dropped_triggers, 1);
+
+        let by_id = |id: &str| merge.library.prompts.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(by_id("existing-1").trigger.as_deref(), Some(";sig"));
+        assert_eq!(by_id("new-1").trigger, None);
+        assert_eq!(by_id("new-2").trigger.as_deref(), Some(";ok"));
+        assert_eq!(by_id("new-3").trigger.as_deref(), Some(";sig"));
     }
 }

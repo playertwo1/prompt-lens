@@ -943,6 +943,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Imported {count} snippet(s).",
     ),
     (
+        "ui.quick_imported_with_warnings",
+        "{count} snippet(s) importado(s) ({triggers} gatilho(s) descartado(s), {placeholders} placeholder(s) não suportado(s)).",
+        "Imported {count} snippet(s) ({triggers} trigger(s) dropped, {placeholders} unsupported placeholder(s)).",
+    ),
+    (
         "ui.quick_import_empty",
         "Nenhum snippet novo encontrado no arquivo.",
         "No new snippets found in the file.",
