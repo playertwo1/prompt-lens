@@ -2529,3 +2529,227 @@ fn copy_packed_context_writes_clipboard_directly_and_copy_buttons_use_secondary_
     assert!(!wb_block.contains("p.primary()"));
     assert!(!wb_block.contains("p.on_primary()"));
 }
+
+fn make_ctx_entry(
+    id: &str,
+    kind: &str,
+    label: &str,
+    note: Option<&str>,
+    content: &str,
+) -> crate::state::CtxEntry {
+    crate::state::CtxEntry {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        label: label.to_string(),
+        note: note.map(str::to_string),
+        content: content.to_string(),
+        chars: content.len(),
+        pinned: false,
+        masked: false,
+        secrets_masked: 0,
+        masked_secrets: Vec::new(),
+    }
+}
+
+#[test]
+fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutations() {
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut s = AppState::new();
+    s.context = vec![
+        make_ctx_entry(
+            "file:src/main.rs",
+            "file",
+            "src/main.rs",
+            None,
+            "let key = \"[REDACTED_API_KEY]\";\nfn main() {}",
+        ),
+        make_ctx_entry(
+            "git:diff",
+            "git",
+            "git diff",
+            Some("trimmed"),
+            "+let x = 1;",
+        ),
+    ];
+
+    let mut builds = 0usize;
+    let build = |state: &AppState, counter: &mut usize| {
+        *counter += 1;
+        let xml = state.packed_context_preview();
+        let preview = parse_code_preview(&xml);
+        CachedPackedContextPreview { xml, preview }
+    };
+
+    let first = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    let second = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 1);
+    assert!(Rc::ptr_eq(&first, &second));
+    assert_eq!(first.xml, s.packed_context_preview());
+    assert_eq!(first.preview.total_lines, first.xml.lines().count());
+
+    // Excluding an item invalidates the cache on the next render.
+    s.excluded.insert("git:diff".into());
+    let after_exclude = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 2);
+    assert!(!Rc::ptr_eq(&first, &after_exclude));
+    assert_eq!(after_exclude.xml, s.packed_context_preview());
+    assert!(!after_exclude.xml.contains("git diff"));
+
+    // Restoring excluded set (as SessionSnapshot restore does) invalidates again.
+    s.excluded = HashSet::new();
+    let after_restore = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 3);
+    assert_eq!(after_restore.xml, s.packed_context_preview());
+    assert!(after_restore.xml.contains("git diff"));
+
+    // Mutating each serialized field invalidates the fingerprint.
+    s.context[0].note = Some("pinned".into());
+    let after_note = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 4);
+    assert_eq!(after_note.xml, s.packed_context_preview());
+
+    s.context[0].label = "src/lib.rs".into();
+    let after_label = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 5);
+    assert_eq!(after_label.xml, s.packed_context_preview());
+
+    s.context[0].kind = "spec".into();
+    let after_kind = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 6);
+    assert_eq!(after_kind.xml, s.packed_context_preview());
+
+    s.context[0].content.push_str("\n// updated");
+    let after_content = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 7);
+    assert_eq!(after_content.xml, s.packed_context_preview());
+
+    s.context[0].id = "spec:src/lib.rs".into();
+    let after_id = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 8);
+    assert_eq!(after_id.xml, s.packed_context_preview());
+
+    // Excluding all active items caches the empty XML snapshot cleanly.
+    s.excluded.insert("spec:src/lib.rs".into());
+    s.excluded.insert("git:diff".into());
+    let empty_one = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    let empty_two = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 9);
+    assert!(Rc::ptr_eq(&empty_one, &empty_two));
+    assert!(empty_one.xml.is_empty());
+    assert_eq!(empty_one.preview.total_lines, 0);
+}
+
+#[test]
+fn packed_context_xml_reuses_warm_cache_and_falls_back_without_populating_cold_cache() {
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut s = AppState::new();
+    s.context = vec![make_ctx_entry(
+        "file:a.rs",
+        "file",
+        "a.rs",
+        None,
+        "pub fn alpha() {}",
+    )];
+
+    // Cold cache falls back to AppState::packed_context_preview without populating parsed preview rows.
+    let cold_xml = packed_context_xml_in(&cache, &s);
+    assert_eq!(cold_xml, s.packed_context_preview());
+    assert!(cache.borrow().is_none());
+
+    // Warm cache returns the cached XML string when fingerprint matches.
+    let warmed = cached_packed_context_preview_in(&cache, &s);
+    let warm_xml = packed_context_xml_in(&cache, &s);
+    assert_eq!(warm_xml, warmed.xml);
+
+    // Mutating context invalidates warm XML reuse and falls back to exact current XML.
+    s.context[0].content = "pub fn beta() {}".into();
+    let stale_fallback = packed_context_xml_in(&cache, &s);
+    assert_eq!(stale_fallback, s.packed_context_preview());
+    assert!(stale_fallback.contains("beta"));
+}
+
+#[test]
+fn item_code_preview_cache_reuses_rows_and_invalidates_on_id_or_content_change() {
+    let cache: ItemPreviewCache = RefCell::new(None);
+    let mut builds = 0usize;
+    let build = |content: &str, counter: &mut usize| {
+        *counter += 1;
+        parse_code_preview(content)
+    };
+
+    let p1 = cached_item_code_preview_with(&cache, "file:a.rs", "let a = [REDACTED];", |c| {
+        build(c, &mut builds)
+    });
+    let p2 = cached_item_code_preview_with(&cache, "file:a.rs", "let a = [REDACTED];", |c| {
+        build(c, &mut builds)
+    });
+    assert_eq!(builds, 1);
+    assert!(Rc::ptr_eq(&p1, &p2));
+
+    let p3 =
+        cached_item_code_preview_with(&cache, "file:a.rs", "let a = 2;", |c| build(c, &mut builds));
+    assert_eq!(builds, 2);
+    assert!(!Rc::ptr_eq(&p1, &p3));
+
+    let p4 =
+        cached_item_code_preview_with(&cache, "file:b.rs", "let a = 2;", |c| build(c, &mut builds));
+    assert_eq!(builds, 3);
+    assert!(!Rc::ptr_eq(&p3, &p4));
+}
+
+#[test]
+fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget() {
+    let budget = Level::Max.budget();
+    assert_eq!(budget, 45_000);
+
+    let line = "pub fn handler(token: &str) { /* [REDACTED_API_KEY] <item> payload */ }\n";
+    let mut content = String::with_capacity(budget + line.len());
+    while content.len() < budget {
+        content.push_str(line);
+    }
+    content.truncate(budget);
+
+    let mut s = AppState::new();
+    s.context = vec![make_ctx_entry(
+        "file:src/large.rs",
+        "file",
+        "src/large.rs",
+        None,
+        &content,
+    )];
+
+    const FRAMES: usize = 60;
+    let uncached_start = Instant::now();
+    let mut uncached_lines = 0usize;
+    for _ in 0..FRAMES {
+        let xml = s.packed_context_preview();
+        let parsed = parse_code_preview(&xml);
+        uncached_lines = parsed.total_lines;
+    }
+    let uncached_elapsed = uncached_start.elapsed();
+
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut builds = 0usize;
+    let cached_start = Instant::now();
+    let mut cached_lines = 0usize;
+    for _ in 0..FRAMES {
+        let snap = cached_packed_context_preview_with(&cache, &s, |state| {
+            builds += 1;
+            let xml = state.packed_context_preview();
+            let preview = parse_code_preview(&xml);
+            CachedPackedContextPreview { xml, preview }
+        });
+        cached_lines = snap.preview.total_lines;
+    }
+    let cached_elapsed = cached_start.elapsed();
+
+    assert_eq!(builds, 1);
+    assert_eq!(cached_lines, uncached_lines);
+    assert!(
+        cached_elapsed < uncached_elapsed,
+        "expected cached 60-frame preview prep ({cached_elapsed:?}) to be faster than uncached ({uncached_elapsed:?})"
+    );
+    eprintln!(
+        "Level::Max (45,000 chars) x {FRAMES} frames: uncached={uncached_elapsed:?}, cached={cached_elapsed:?} (builds={builds}, lines={cached_lines})"
+    );
+}

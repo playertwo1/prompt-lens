@@ -34,6 +34,7 @@ use crate::theme::{
     WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
 use crate::views::improve::comparison::{self, AbDiffMode, DiffResult};
+use crate::views::shared::{CachedPackedContextPreview, ParsedCodePreview, parse_code_preview};
 use crate::widgets::Ui;
 use crate::windows::{floating, mini, workbench};
 use gpui::{
@@ -68,6 +69,7 @@ use promptlens_platform::windows::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -103,6 +105,143 @@ fn cached_diff_in(cache: &DiffCache, base: &str, text: &str) -> Rc<DiffResult> {
     }
     cache.push_back((base.to_string(), text.to_string(), diff.clone()));
     diff
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PackedContextFingerprint {
+    hash: u64,
+    active_count: usize,
+    total_bytes: usize,
+}
+
+fn packed_context_fingerprint(s: &AppState) -> PackedContextFingerprint {
+    let mut hasher = DefaultHasher::new();
+    let mut active_count = 0usize;
+    let mut total_bytes = 0usize;
+    for item in s.context.iter().filter(|c| !s.excluded.contains(&c.id)) {
+        active_count += 1;
+        total_bytes += item.id.len()
+            + item.kind.len()
+            + item.label.len()
+            + item.note.as_deref().map_or(0, str::len)
+            + item.content.len();
+        item.id.hash(&mut hasher);
+        item.kind.hash(&mut hasher);
+        item.label.hash(&mut hasher);
+        item.note.as_deref().hash(&mut hasher);
+        item.content.hash(&mut hasher);
+    }
+    active_count.hash(&mut hasher);
+    PackedContextFingerprint {
+        hash: hasher.finish(),
+        active_count,
+        total_bytes,
+    }
+}
+
+struct PackedPreviewCacheEntry {
+    fingerprint: PackedContextFingerprint,
+    snapshot: Rc<CachedPackedContextPreview>,
+}
+
+type PackedPreviewCache = RefCell<Option<PackedPreviewCacheEntry>>;
+
+fn cached_packed_context_preview_with<F>(
+    cache: &PackedPreviewCache,
+    s: &AppState,
+    build: F,
+) -> Rc<CachedPackedContextPreview>
+where
+    F: FnOnce(&AppState) -> CachedPackedContextPreview,
+{
+    let fingerprint = packed_context_fingerprint(s);
+    if let Some(entry) = cache.borrow().as_ref()
+        && entry.fingerprint == fingerprint
+    {
+        return Rc::clone(&entry.snapshot);
+    }
+    let snapshot = Rc::new(build(s));
+    *cache.borrow_mut() = Some(PackedPreviewCacheEntry {
+        fingerprint,
+        snapshot: Rc::clone(&snapshot),
+    });
+    snapshot
+}
+
+fn cached_packed_context_preview_in(
+    cache: &PackedPreviewCache,
+    s: &AppState,
+) -> Rc<CachedPackedContextPreview> {
+    cached_packed_context_preview_with(cache, s, |state| {
+        let xml = state.packed_context_preview();
+        let preview = parse_code_preview(&xml);
+        CachedPackedContextPreview { xml, preview }
+    })
+}
+
+fn packed_context_xml_in(cache: &PackedPreviewCache, s: &AppState) -> String {
+    if let Some(entry) = cache.borrow().as_ref()
+        && entry.fingerprint == packed_context_fingerprint(s)
+    {
+        return entry.snapshot.xml.clone();
+    }
+    s.packed_context_preview()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ItemPreviewFingerprint {
+    hash: u64,
+    id_len: usize,
+    content_len: usize,
+}
+
+fn item_preview_fingerprint(id: &str, content: &str) -> ItemPreviewFingerprint {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    content.hash(&mut hasher);
+    ItemPreviewFingerprint {
+        hash: hasher.finish(),
+        id_len: id.len(),
+        content_len: content.len(),
+    }
+}
+
+struct ItemPreviewCacheEntry {
+    fingerprint: ItemPreviewFingerprint,
+    preview: Rc<ParsedCodePreview>,
+}
+
+type ItemPreviewCache = RefCell<Option<ItemPreviewCacheEntry>>;
+
+fn cached_item_code_preview_with<F>(
+    cache: &ItemPreviewCache,
+    id: &str,
+    content: &str,
+    build: F,
+) -> Rc<ParsedCodePreview>
+where
+    F: FnOnce(&str) -> ParsedCodePreview,
+{
+    let fingerprint = item_preview_fingerprint(id, content);
+    if let Some(entry) = cache.borrow().as_ref()
+        && entry.fingerprint == fingerprint
+    {
+        return Rc::clone(&entry.preview);
+    }
+    let preview = Rc::new(build(content));
+    *cache.borrow_mut() = Some(ItemPreviewCacheEntry {
+        fingerprint,
+        preview: Rc::clone(&preview),
+    });
+    preview
+}
+
+fn cached_item_code_preview_in(
+    cache: &ItemPreviewCache,
+    id: &str,
+    content: &str,
+) -> Rc<ParsedCodePreview> {
+    cached_item_code_preview_with(cache, id, content, parse_code_preview)
 }
 
 pub struct PromptLens {
@@ -178,6 +317,10 @@ pub struct PromptLens {
     followup_has_text: bool,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
+    /// Cache lazy do XML `<project_context>` e das linhas pré-analisadas do preview empacotado.
+    packed_preview_cache: PackedPreviewCache,
+    /// Cache lazy das linhas pré-analisadas do preview de um item individual de contexto.
+    item_preview_cache: ItemPreviewCache,
     /// Handle persistente do `result-scroll` para medir overflow real do preview.
     pub result_scroll: ScrollHandle,
     /// Último texto de resultado renderizado (reseta rolagem quando muda).
@@ -280,6 +423,18 @@ impl PromptLens {
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
         cached_diff_in(&self.diff_cache, base, text)
+    }
+
+    pub fn cached_packed_context_preview(&self, s: &AppState) -> Rc<CachedPackedContextPreview> {
+        cached_packed_context_preview_in(&self.packed_preview_cache, s)
+    }
+
+    pub fn packed_context_xml(&self, s: &AppState) -> String {
+        packed_context_xml_in(&self.packed_preview_cache, s)
+    }
+
+    pub fn cached_item_code_preview(&self, id: &str, content: &str) -> Rc<ParsedCodePreview> {
+        cached_item_code_preview_in(&self.item_preview_cache, id, content)
     }
 
     /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.

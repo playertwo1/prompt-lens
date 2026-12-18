@@ -476,6 +476,58 @@ pub(super) fn split_redaction_markers(line: &str) -> Vec<(&str, bool)> {
 
 pub(super) const PREVIEW_MAX_LINES: usize = 250;
 
+/// Segmento pré-analisado de uma linha de código no preview (texto + destaque de redação).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewSegment {
+    pub text: SharedString,
+    pub redacted: bool,
+}
+
+/// Linha pré-analisada pronta para renderização sem novas alocações de strings por frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPreviewLine {
+    pub line_no: SharedString,
+    pub segments: Vec<PreviewSegment>,
+}
+
+/// Snapshot pré-analisado de um bloco de código (contagem total de linhas + até `PREVIEW_MAX_LINES` linhas).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedCodePreview {
+    pub total_lines: usize,
+    pub lines: Vec<ParsedPreviewLine>,
+}
+
+/// Snapshot em cache do payload XML `<project_context>` e das linhas pré-analisadas para preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedPackedContextPreview {
+    pub xml: String,
+    pub preview: ParsedCodePreview,
+}
+
+/// Analisa `content` em uma única passagem sem coletar todas as linhas em `Vec<&str>`,
+/// contando o total de linhas e pré-processando apenas as primeiras `PREVIEW_MAX_LINES`.
+pub fn parse_code_preview(content: &str) -> ParsedCodePreview {
+    let mut total_lines = 0usize;
+    let mut lines = Vec::new();
+    for line in content.lines() {
+        if total_lines < PREVIEW_MAX_LINES {
+            let segments = split_redaction_markers(line)
+                .into_iter()
+                .map(|(seg, redacted)| PreviewSegment {
+                    text: SharedString::from(seg.to_string()),
+                    redacted,
+                })
+                .collect();
+            lines.push(ParsedPreviewLine {
+                line_no: SharedString::from(format!("{:>3}", total_lines + 1)),
+                segments,
+            });
+        }
+        total_lines += 1;
+    }
+    ParsedCodePreview { total_lines, lines }
+}
+
 /// Painel âmbar pré-envio com os placeholders de segredos mascarados por item de contexto ativo.
 pub fn pre_send_redactions_panel(
     ui: &Ui,
@@ -539,17 +591,14 @@ pub fn pre_send_redactions_panel(
     panel.into_any_element()
 }
 
-/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
-pub fn redacted_code_preview(
+/// Renderiza um bloco monospace pré-analisado com numeração de linhas e destaque `[REDACTED_*]`.
+pub fn render_parsed_code_preview(
     ui: &Ui,
     id: impl Into<gpui::ElementId>,
-    content: &str,
+    preview: &ParsedCodePreview,
     max_h: f32,
 ) -> AnyElement {
     let p = ui.p;
-    let all_lines: Vec<&str> = content.lines().collect();
-    let total_lines = all_lines.len();
-    let shown = total_lines.min(PREVIEW_MAX_LINES);
     let mut box_div = div()
         .id(id)
         .max_h(px(max_h))
@@ -563,16 +612,15 @@ pub fn redacted_code_preview(
         .flex()
         .flex_col()
         .gap(px(2.));
-    for (idx, line) in all_lines.into_iter().take(shown).enumerate() {
-        let segments = split_redaction_markers(line);
+    for line in &preview.lines {
         let mut line_row = div().flex().flex_wrap().items_baseline().gap(px(2.)).child(
-            ui.mono(format!("{:>3}", idx + 1), TEXT_MICRO)
+            ui.mono(line.line_no.clone(), TEXT_MICRO)
                 .text_color(p.muted())
                 .pr(px(8.))
                 .flex_none(),
         );
-        for (seg, is_redacted) in segments {
-            if is_redacted {
+        for seg in &line.segments {
+            if seg.redacted {
                 line_row = line_row.child(
                     div()
                         .px(px(4.))
@@ -580,17 +628,20 @@ pub fn redacted_code_preview(
                         .border_1()
                         .border_color(p.warning())
                         .bg(p.warning_tint())
-                        .child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.warning())),
+                        .child(
+                            ui.mono(seg.text.clone(), TEXT_MICRO)
+                                .text_color(p.warning()),
+                        ),
                 );
             } else {
                 line_row =
-                    line_row.child(ui.mono(seg.to_string(), TEXT_MICRO).text_color(p.text()));
+                    line_row.child(ui.mono(seg.text.clone(), TEXT_MICRO).text_color(p.text()));
             }
         }
         box_div = box_div.child(line_row);
     }
-    if total_lines > PREVIEW_MAX_LINES {
-        let remaining = (total_lines - PREVIEW_MAX_LINES).to_string();
+    if preview.total_lines > PREVIEW_MAX_LINES {
+        let remaining = (preview.total_lines - PREVIEW_MAX_LINES).to_string();
         box_div = box_div.child(
             ui.mono(
                 ui.l.f("ui.preview_lines_more", &[("count", &remaining)]),
@@ -600,6 +651,24 @@ pub fn redacted_code_preview(
         );
     }
     box_div.into_any_element()
+}
+
+/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "streaming uncached helper retained alongside cached preview renderer"
+    )
+)]
+pub fn redacted_code_preview(
+    ui: &Ui,
+    id: impl Into<gpui::ElementId>,
+    content: &str,
+    max_h: f32,
+) -> AnyElement {
+    let parsed = parse_code_preview(content);
+    render_parsed_code_preview(ui, id, &parsed, max_h)
 }
 
 /// Formata contagens compactas para UI (`850` -> `"850"`, `4200` -> `"4.2k"`).
@@ -939,8 +1008,8 @@ pub fn packed_context_preview_panel(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let xml = s.packed_context_preview();
-    if xml.is_empty() {
+    let cached = this.cached_packed_context_preview(s);
+    if cached.xml.is_empty() {
         return div()
             .id(id)
             .px(px(10.))
@@ -955,7 +1024,7 @@ pub fn packed_context_preview_panel(
             )
             .into_any_element();
     }
-    let total_lines = xml.lines().count();
+    let total_lines = cached.preview.total_lines;
     let token_est = format_compact_count(s.context_chars().div_ceil(4));
     let meta = ui.l.f(
         "ui.payload_bar_meta",
@@ -998,6 +1067,6 @@ pub fn packed_context_preview_panel(
                         }),
                 ),
         )
-        .child(redacted_code_preview(ui, id, &xml, max_h))
+        .child(render_parsed_code_preview(ui, id, &cached.preview, max_h))
         .into_any_element()
 }
