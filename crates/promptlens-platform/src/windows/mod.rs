@@ -76,9 +76,9 @@ use windows::{
             },
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-                SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
-                VK_SHIFT, VK_V,
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL,
+                VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
             },
             Shell::{
                 DefSubclassProc, NIF_INFO, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
@@ -440,6 +440,17 @@ impl WindowsPasteBack {
 
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
     pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), PasteError> {
+        self.paste_clipboard_with_rewind(mode, 0)
+    }
+
+    /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais) e, quando `cursor_rewind > 0`, aguarda
+    /// brevemente o app de destino processar a colagem e envia `cursor_rewind` toques de
+    /// `Left Arrow` estendidos para posicionar o cursor em `{{cursor}}`. Nunca envia `Enter`.
+    pub fn paste_clipboard_with_rewind(
+        &self,
+        mode: PasteMode,
+        cursor_rewind: usize,
+    ) -> Result<(), PasteError> {
         self.validate_target()?;
         if self.is_target_elevated() {
             return Err(PasteError::ElevatedTarget);
@@ -466,6 +477,23 @@ impl WindowsPasteBack {
             };
             if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
                 return Err(PasteError::SendInputIncomplete { mode });
+            }
+        }
+        if cursor_rewind > 0 {
+            std::thread::sleep(PASTE_REWIND_SETTLE_DELAY);
+            let mut remaining = cursor_rewind;
+            while remaining > 0 {
+                if unsafe { GetForegroundWindow() != self.previous() } {
+                    break;
+                }
+                let batch = remaining.min(CURSOR_REWIND_BATCH_STEPS);
+                let rewind_inputs = cursor_rewind_inputs(batch);
+                let sent =
+                    unsafe { SendInput(&rewind_inputs, std::mem::size_of::<INPUT>() as i32) };
+                if sent != rewind_inputs.len() as u32 {
+                    break;
+                }
+                remaining -= batch;
             }
         }
         Ok(())
@@ -1536,6 +1564,9 @@ pub fn trim_working_set() {
     }
 }
 
+const PASTE_REWIND_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+const CURSOR_REWIND_BATCH_STEPS: usize = 64;
+
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -1551,6 +1582,33 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
             },
         },
     }
+}
+
+fn extended_key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    let flags = if up {
+        KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+    } else {
+        KEYEVENTF_EXTENDEDKEY
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn cursor_rewind_inputs(steps: usize) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(steps.saturating_mul(2));
+    for _ in 0..steps {
+        inputs.push(extended_key(VK_LEFT, false));
+        inputs.push(extended_key(VK_LEFT, true));
+    }
+    inputs
 }
 
 // -------------------------------------------------------------------------------------------
@@ -2325,6 +2383,37 @@ mod tests {
             .paste_clipboard_with(PasteMode::CtrlV)
             .unwrap_err();
         assert_eq!(err, PasteError::PreviousWindowClosed);
+    }
+
+    #[test]
+    fn paste_clipboard_with_rewind_rejects_invalid_targets_before_rewind() {
+        let err = WindowsPasteBack::default()
+            .paste_clipboard_with_rewind(PasteMode::CtrlV, 4)
+            .unwrap_err();
+        assert_eq!(err, PasteError::NoPreviousWindow);
+
+        let err = WindowsPasteBack::from_hwnd(HWND(std::ptr::dangling_mut()))
+            .paste_clipboard_with_rewind(PasteMode::CtrlShiftV, 4)
+            .unwrap_err();
+        assert_eq!(err, PasteError::PreviousWindowClosed);
+    }
+
+    #[test]
+    fn cursor_rewind_inputs_emits_extended_left_arrow_pairs() {
+        assert!(cursor_rewind_inputs(0).is_empty());
+
+        let inputs = cursor_rewind_inputs(3);
+        assert_eq!(inputs.len(), 6);
+        for pair in inputs.chunks_exact(2) {
+            assert_eq!(pair[0].r#type, INPUT_KEYBOARD);
+            assert_eq!(pair[1].r#type, INPUT_KEYBOARD);
+            let down = unsafe { pair[0].Anonymous.ki };
+            let up = unsafe { pair[1].Anonymous.ki };
+            assert_eq!(down.wVk, VK_LEFT);
+            assert_eq!(down.dwFlags, KEYEVENTF_EXTENDEDKEY);
+            assert_eq!(up.wVk, VK_LEFT);
+            assert_eq!(up.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        }
     }
 
     #[test]
