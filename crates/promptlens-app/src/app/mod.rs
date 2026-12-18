@@ -59,8 +59,8 @@ use promptlens_core::storage::{
 use promptlens_platform::geometry::point_in_rect;
 use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::{
-    HotkeyError, HotkeyParseError, HotkeySpec, Notifier as _, PasteError, PasteMode,
-    TerminalLauncher as _,
+    HotkeyError, HotkeyParseError, HotkeySpec, Notifier as _, PasteError, PasteMode, PastePolicy,
+    TerminalLauncher as _, format_paste_override_apps, resolve_paste_mode_with,
 };
 use promptlens_platform::windows::{
     ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsNotifier, WindowsPasteBack,
@@ -355,6 +355,9 @@ impl PromptLens {
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
+        });
+        self.inp.paste_ctrl_shift_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.paste_custom_apps_placeholder"), window, cx)
         });
         self.inp.custom_style_name.update(cx, |i, cx| {
             i.set_placeholder(l.t("style.custom_name_placeholder"), window, cx)

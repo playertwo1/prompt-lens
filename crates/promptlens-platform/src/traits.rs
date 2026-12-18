@@ -628,6 +628,150 @@ pub fn swap_registration<T: Clone, E>(
     }
 }
 
+/// Política de atalho de colagem escolhida nas preferências:
+/// - `auto`: detecta terminais conhecidos (e executáveis extras) para usar `Ctrl+Shift+V`,
+///   caindo para `Ctrl+V` em editores, navegadores ou quando não for possível identificar o alvo.
+/// - `ctrl-v`: força `Ctrl+V` em todas as janelas.
+/// - `ctrl-shift-v`: força `Ctrl+Shift+V` em todas as janelas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PastePolicy {
+    #[default]
+    Auto,
+    CtrlV,
+    CtrlShiftV,
+}
+
+/// Executáveis de terminais no Windows que esperam `Ctrl+Shift+V` no modo `Auto`.
+pub const BUILTIN_CTRL_SHIFT_V_APPS: &[&str] = &[
+    "windowsterminal.exe",
+    "wt.exe",
+    "wezterm-gui.exe",
+    "alacritty.exe",
+    "mintty.exe",
+    "kitty.exe",
+    "rio.exe",
+    "hyper.exe",
+    "tabby.exe",
+    "conemu.exe",
+    "conemu64.exe",
+    "warp.exe",
+];
+
+impl PastePolicy {
+    /// Valores das preferências: `auto`, `ctrl-v` e `ctrl-shift-v`; desconhecido vira `Auto`.
+    pub fn from_pref(value: &str) -> Self {
+        let trimmed = value.trim();
+        if trimmed.eq_ignore_ascii_case("ctrl-v") {
+            Self::CtrlV
+        } else if trimmed.eq_ignore_ascii_case("ctrl-shift-v") {
+            Self::CtrlShiftV
+        } else {
+            Self::Auto
+        }
+    }
+
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::CtrlV => "ctrl-v",
+            Self::CtrlShiftV => "ctrl-shift-v",
+        }
+    }
+
+    /// Resolve a política para o atalho concreto a enviar via `SendInput`.
+    pub fn resolve(self, target_exe: Option<&str>, custom_ctrl_shift_apps: &[String]) -> PasteMode {
+        resolve_paste_mode(self, target_exe, custom_ctrl_shift_apps)
+    }
+}
+
+/// Extrai o nome-base do executável, removendo espaços, aspas e diretórios opcionais (`\` ou `/`).
+pub fn normalize_executable_basename(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let basename = trimmed.rsplit(['\\', '/']).next()?.trim();
+    (!basename.is_empty()).then_some(basename)
+}
+
+/// Analisa uma lista digitada pelo usuário (separada por vírgula, ponto e vírgula ou quebra de
+/// linha) em nomes-base normalizados, sem vazios nem duplicatas (case-insensitive).
+pub fn parse_paste_override_apps(raw: &str) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for entry in raw.split([',', ';', '\n', '\r']) {
+        let Some(name) = normalize_executable_basename(entry) else {
+            continue;
+        };
+        if !apps
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            apps.push(name.to_string());
+        }
+    }
+    apps
+}
+
+/// Formata a lista de executáveis extras para exibição no campo de texto das Configurações.
+pub fn format_paste_override_apps(apps: &[String]) -> String {
+    apps.iter()
+        .filter_map(|raw| normalize_executable_basename(raw))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Resolve a política de colagem, o executável alvo opcional e os overrides do usuário para
+/// `PasteMode::CtrlV` ou `PasteMode::CtrlShiftV`.
+pub fn resolve_paste_mode(
+    policy: PastePolicy,
+    target_exe: Option<&str>,
+    custom_ctrl_shift_apps: &[String],
+) -> PasteMode {
+    match policy {
+        PastePolicy::CtrlV => PasteMode::CtrlV,
+        PastePolicy::CtrlShiftV => PasteMode::CtrlShiftV,
+        PastePolicy::Auto => {
+            let Some(target) = target_exe.and_then(normalize_executable_basename) else {
+                return PasteMode::CtrlV;
+            };
+            let is_builtin = BUILTIN_CTRL_SHIFT_V_APPS
+                .iter()
+                .any(|app| target.eq_ignore_ascii_case(app));
+            if is_builtin {
+                return PasteMode::CtrlShiftV;
+            }
+            let is_custom = custom_ctrl_shift_apps
+                .iter()
+                .filter_map(|raw| normalize_executable_basename(raw))
+                .any(|app| target.eq_ignore_ascii_case(app));
+            if is_custom {
+                PasteMode::CtrlShiftV
+            } else {
+                PasteMode::CtrlV
+            }
+        }
+    }
+}
+
+/// Variante preguiçosa de [`resolve_paste_mode`] que só consulta o processo alvo no modo `Auto`.
+pub fn resolve_paste_mode_with<F>(
+    policy: PastePolicy,
+    custom_ctrl_shift_apps: &[String],
+    lookup_target_exe: F,
+) -> PasteMode
+where
+    F: FnOnce() -> Option<String>,
+{
+    match policy {
+        PastePolicy::CtrlV => PasteMode::CtrlV,
+        PastePolicy::CtrlShiftV => PasteMode::CtrlShiftV,
+        PastePolicy::Auto => {
+            let target = lookup_target_exe();
+            resolve_paste_mode(policy, target.as_deref(), custom_ctrl_shift_apps)
+        }
+    }
+}
+
 /// Qual atalho de colagem o alvo espera: `Ctrl+V` (editores, navegadores) ou `Ctrl+Shift+V`
 /// (terminais). O PromptLens nunca envia `Enter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -949,5 +1093,141 @@ mod tests {
         assert!(
             !uipi_blocks(true, true) && !uipi_blocks(false, false) && !uipi_blocks(false, true)
         );
+    }
+
+    #[test]
+    fn paste_policy_parses_and_defaults_to_auto() {
+        assert_eq!(PastePolicy::default(), PastePolicy::Auto);
+        assert_eq!(PastePolicy::from_pref("auto"), PastePolicy::Auto);
+        assert_eq!(PastePolicy::from_pref(" AUTO "), PastePolicy::Auto);
+        assert_eq!(PastePolicy::from_pref("ctrl-v"), PastePolicy::CtrlV);
+        assert_eq!(PastePolicy::from_pref(" CTRL-V "), PastePolicy::CtrlV);
+        assert_eq!(
+            PastePolicy::from_pref("ctrl-shift-v"),
+            PastePolicy::CtrlShiftV
+        );
+        assert_eq!(
+            PastePolicy::from_pref("Ctrl-Shift-V"),
+            PastePolicy::CtrlShiftV
+        );
+        assert_eq!(PastePolicy::from_pref(""), PastePolicy::Auto);
+        assert_eq!(PastePolicy::from_pref("unknown"), PastePolicy::Auto);
+        assert_eq!(PastePolicy::Auto.as_pref(), "auto");
+        assert_eq!(PastePolicy::CtrlV.as_pref(), "ctrl-v");
+        assert_eq!(PastePolicy::CtrlShiftV.as_pref(), "ctrl-shift-v");
+    }
+
+    #[test]
+    fn auto_policy_detects_builtin_terminals_case_insensitively() {
+        for app in BUILTIN_CTRL_SHIFT_V_APPS {
+            assert_eq!(
+                resolve_paste_mode(PastePolicy::Auto, Some(app), &[]),
+                PasteMode::CtrlShiftV,
+                "expected built-in terminal {app} to use Ctrl+Shift+V"
+            );
+            let upper = app.to_ascii_uppercase();
+            assert_eq!(
+                resolve_paste_mode(PastePolicy::Auto, Some(&upper), &[]),
+                PasteMode::CtrlShiftV,
+                "expected uppercase {upper} to use Ctrl+Shift+V"
+            );
+            let full_path = format!(r"C:\Program Files\Term\{app}");
+            assert_eq!(
+                resolve_paste_mode(PastePolicy::Auto, Some(&full_path), &[]),
+                PasteMode::CtrlShiftV
+            );
+        }
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some("code.exe"), &[]),
+            PasteMode::CtrlV
+        );
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some("chrome.exe"), &[]),
+            PasteMode::CtrlV
+        );
+    }
+
+    #[test]
+    fn auto_policy_matches_custom_overrides_and_falls_back_safely() {
+        let custom = vec![
+            "  MyTerm.EXE ".to_string(),
+            r"C:\Tools\CustomShell\shell.exe".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+        ];
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some("myterm.exe"), &custom),
+            PasteMode::CtrlShiftV
+        );
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some("SHELL.EXE"), &custom),
+            PasteMode::CtrlShiftV
+        );
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some("notepad.exe"), &custom),
+            PasteMode::CtrlV
+        );
+        // Missing, empty, or directory-only target names fall back safely to Ctrl+V.
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, None, &custom),
+            PasteMode::CtrlV
+        );
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some(""), &custom),
+            PasteMode::CtrlV
+        );
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some("   "), &custom),
+            PasteMode::CtrlV
+        );
+        assert_eq!(
+            resolve_paste_mode(PastePolicy::Auto, Some(r"C:\Windows\"), &custom),
+            PasteMode::CtrlV
+        );
+    }
+
+    #[test]
+    fn explicit_policies_override_target_detection_and_skip_lookup() {
+        let custom = vec!["myterm.exe".to_string()];
+        let mut called = false;
+        assert_eq!(
+            resolve_paste_mode_with(PastePolicy::CtrlV, &custom, || {
+                called = true;
+                Some("windowsterminal.exe".to_string())
+            }),
+            PasteMode::CtrlV
+        );
+        assert!(!called);
+
+        assert_eq!(
+            resolve_paste_mode_with(PastePolicy::CtrlShiftV, &custom, || {
+                called = true;
+                Some("code.exe".to_string())
+            }),
+            PasteMode::CtrlShiftV
+        );
+        assert!(!called);
+
+        assert_eq!(
+            resolve_paste_mode_with(PastePolicy::Auto, &custom, || {
+                called = true;
+                Some("myterm.exe".to_string())
+            }),
+            PasteMode::CtrlShiftV
+        );
+        assert!(called);
+    }
+
+    #[test]
+    fn parses_and_formats_custom_override_app_lists() {
+        let parsed = parse_paste_override_apps(
+            "  myterm.exe, C:\\Tools\\Custom.EXE ; MYTERM.EXE\n \"/usr/bin/foo.exe\" , , C:\\dir\\ ",
+        );
+        assert_eq!(parsed, vec!["myterm.exe", "Custom.EXE", "foo.exe"]);
+        assert_eq!(
+            format_paste_override_apps(&parsed),
+            "myterm.exe, Custom.EXE, foo.exe"
+        );
+        assert!(parse_paste_override_apps(" , ; \n ").is_empty());
     }
 }

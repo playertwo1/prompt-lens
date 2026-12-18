@@ -1371,6 +1371,27 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Atalho de Paste-back",
         "Paste-back shortcut",
     ),
+    ("ui.paste_auto", "Auto", "Auto"),
+    (
+        "ui.paste_shortcut_hint",
+        "No modo Auto, terminais comuns usam Ctrl+Shift+V e editores ou navegadores usam Ctrl+V.",
+        "In Auto mode, common terminals use Ctrl+Shift+V and editors or browsers use Ctrl+V.",
+    ),
+    (
+        "ui.paste_custom_apps",
+        "Executáveis extras com Ctrl+Shift+V",
+        "Extra Ctrl+Shift+V executables",
+    ),
+    (
+        "ui.paste_custom_apps_placeholder",
+        "ex.: myterm.exe, tabby.exe",
+        "e.g. myterm.exe, tabby.exe",
+    ),
+    (
+        "ui.paste_custom_apps_hint",
+        "Separe executáveis por vírgula (ex.: myterm.exe). Usado apenas no modo Auto.",
+        "Separate executable names with commas (e.g. myterm.exe). Used only in Auto mode.",
+    ),
     (
         "ui.capture_selection",
         "Capturar texto selecionado ao abrir",
