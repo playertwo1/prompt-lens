@@ -20,6 +20,8 @@ pub mod context;
 pub mod error;
 pub mod eval_structure;
 pub mod fallback;
+pub mod github_ops;
+pub mod handoff;
 pub mod i18n;
 pub mod pipeline;
 pub mod presets;
@@ -32,7 +34,10 @@ pub mod rules;
 pub mod runtime;
 pub mod storage;
 pub mod stream;
+pub mod swarm;
+pub mod tools_mcp;
 pub mod variables;
+pub mod workspace_ops;
 
 #[cfg(test)]
 mod evals;

@@ -11,6 +11,8 @@
 
 pub mod agent_history;
 pub mod history;
+pub mod memory;
+pub mod retention;
 pub mod sync;
 
 use crate::context::secrets::contains_secret;
