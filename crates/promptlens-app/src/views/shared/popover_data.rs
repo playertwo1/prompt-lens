@@ -771,6 +771,7 @@ mod tests {
                 profile_id: "p-alpha".into(),
                 label: "Alpha (Anthropic)".into(),
                 variant_label: "Concise".into(),
+                quick: QuickSel::Auto,
                 phase: AbSlotPhase::Cancelled,
                 cancel: CancellationToken::new(),
             },
@@ -779,6 +780,7 @@ mod tests {
                 profile_id: "p-beta".into(),
                 label: "Beta (OpenAI)".into(),
                 variant_label: "Detailed".into(),
+                quick: QuickSel::Auto,
                 phase: phase_b,
                 cancel: CancellationToken::new(),
             },
@@ -790,7 +792,6 @@ mod tests {
             gather_cancel: CancellationToken::new(),
             prepared: None,
             context_block: None,
-            quick: QuickSel::Auto,
         };
 
         // Diverged composer ab_mode (Style/Structure) during an active Models comparison
