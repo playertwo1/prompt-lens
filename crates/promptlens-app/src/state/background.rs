@@ -1,5 +1,30 @@
 use super::*;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct SyncedFileStamps {
+    pub rules: Option<Option<FileStamp>>,
+    pub structures: Option<Option<FileStamp>>,
+    pub quick: Option<Option<FileStamp>>,
+    pub project_filters: Option<Option<FileStamp>>,
+}
+
+impl SyncedFileStamps {
+    pub(super) fn apply_to(self, stamps: &mut StorageFileStamps) {
+        if let Some(s) = self.rules {
+            stamps.rules = s;
+        }
+        if let Some(s) = self.structures {
+            stamps.structures = s;
+        }
+        if let Some(s) = self.quick {
+            stamps.quick = s;
+        }
+        if let Some(s) = self.project_filters {
+            stamps.project_filters = s;
+        }
+    }
+}
+
 impl AppState {
     /// Roda `work` fora da thread de UI e entrega o resultado a `done` já na thread de UI.
     pub fn run_bg<T: Send + 'static>(
@@ -58,25 +83,58 @@ impl AppState {
         self.quick_lib = lib;
     }
 
-    pub(super) fn apply_synced_domains(&mut self, domains: SyncedDomains, cx: &mut Context<Self>) {
-        self.synced_gen += 1;
-        if let Some(rules) = domains.rules {
-            self.rules = rules;
+    pub(super) fn apply_synced_domains(
+        &mut self,
+        domains: SyncedDomains,
+        synced_gen: u64,
+        project_filters_gen: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let synced_fresh = self.synced_gen == synced_gen;
+        let filters_fresh = self.project_filters_gen == project_filters_gen;
+        if !synced_fresh && !filters_fresh {
+            return;
         }
-        if let Some(structures) = domains.structures {
-            self.structures = structures;
+        let mut applied = false;
+        let has_synced =
+            domains.rules.is_some() || domains.structures.is_some() || domains.quick.is_some();
+        if synced_fresh && has_synced {
+            self.synced_gen += 1;
+            if let Some(rules) = domains.rules {
+                self.rules = rules;
+            }
+            if let Some(structures) = domains.structures {
+                self.structures = structures;
+            }
+            if let Some(quick) = domains.quick {
+                self.set_quick_lib(quick);
+            }
+            applied = true;
         }
-        if let Some(quick) = domains.quick {
-            self.set_quick_lib(quick);
+        let mut filters_changed = false;
+        if filters_fresh && let Some(project_filters) = domains.project_filters {
+            let next: HashMap<String, ProjectFilters> = project_filters.into_iter().collect();
+            if next != self.project_filters {
+                self.project_filters_gen += 1;
+                self.project_filters = next;
+                filters_changed = true;
+                applied = true;
+            }
         }
-        if let Some(project_filters) = domains.project_filters {
-            self.project_filters_gen += 1;
-            self.project_filters = project_filters.into_iter().collect();
+        if applied {
+            self.sync_process_cache(cx);
         }
-        self.sync_process_cache(cx);
+        if filters_changed && self.project.is_some() {
+            let prompt = self.preview.take().map(|(p, _)| p).unwrap_or_default();
+            self.refresh_context(prompt, cx);
+        }
         let warnings: Vec<String> = domains
             .warnings
             .into_iter()
+            .filter(|w| match w.domain {
+                crate::backend::StorageDomain::ProjectFilters => filters_fresh,
+                _ => synced_fresh,
+            })
             .map(|w| crate::i18n::format_storage_warning(self.lang, w))
             .collect();
         self.notify_warnings(&warnings, cx);
@@ -90,10 +148,10 @@ impl AppState {
         mutate_cached_stamps(cx, update);
     }
 
-    /// Salva um domínio sincronizado (`rules`, `structures` ou `quick`), executa `auto_sync`
-    /// apenas quando o domínio está ativo em `settings.sync_scope`, reporta erros de gravação/sync
-    /// e recarrega somente os domínios sincronizados (ou o domínio cuja gravação falhou) para não
-    /// sobrescrever domínios desativados em memória.
+    /// Salva um domínio sincronizado (`rules`, `structures`, `quick` ou `project_filters`), executa
+    /// `auto_sync` apenas quando o domínio está ativo em `settings.sync_scope`, reporta erros de
+    /// gravação/sync e recarrega somente os domínios sincronizados (ou o domínio cuja gravação
+    /// falhou) para não sobrescrever domínios desativados em memória.
     pub(super) fn persist_and_sync(
         &mut self,
         domain: SyncDomain,
@@ -101,8 +159,13 @@ impl AppState {
         save: impl FnOnce(&Backend) -> Result<(), StorageError> + Send + 'static,
     ) {
         self.sync_process_cache(cx);
-        self.synced_gen += 1;
+        if domain == SyncDomain::ProjectFilters {
+            self.project_filters_gen += 1;
+        } else {
+            self.synced_gen += 1;
+        }
         let generation = self.synced_gen;
+        let filters_gen = self.project_filters_gen;
         let lang = self.lang;
         let scope = self.settings.sync_scope;
         let domain_enabled = domain.is_enabled(scope);
@@ -111,7 +174,7 @@ impl AppState {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let (saved, sync, domains, (rules_s, structures_s, quick_s, filters_s)) = cx
+            let (saved, sync, domains, stamps) = cx
                 .background_executor()
                 .spawn(async move {
                     let saved = save(&backend);
@@ -124,20 +187,26 @@ impl AppState {
                         quick_prompts: (saved.is_err() && domain == SyncDomain::Quick)
                             || (sync.is_some() && scope.quick_prompts),
                     };
-                    let domains = reload_scope
-                        .any()
-                        .then(|| backend.synced_domains_for_scope(reload_scope));
+                    let reload_project_filters = (saved.is_err()
+                        && domain == SyncDomain::ProjectFilters)
+                        || (sync.is_some() && scope.any());
+                    let domains = (reload_scope.any() || reload_project_filters).then(|| {
+                        backend.synced_domains_for_reload(reload_scope, reload_project_filters)
+                    });
                     let dir = backend.storage.dir();
-                    let stamps = (
-                        (domain == SyncDomain::Rules || (sync.is_some() && scope.rules))
+                    let stamps = SyncedFileStamps {
+                        rules: (domain == SyncDomain::Rules || (sync.is_some() && scope.rules))
                             .then(|| FileStamp::read(&dir.join("rules.json"))),
-                        (domain == SyncDomain::Structures || (sync.is_some() && scope.structures))
+                        structures: (domain == SyncDomain::Structures
+                            || (sync.is_some() && scope.structures))
                             .then(|| FileStamp::read(&dir.join("structures.json"))),
-                        (domain == SyncDomain::Quick || (sync.is_some() && scope.quick_prompts))
+                        quick: (domain == SyncDomain::Quick
+                            || (sync.is_some() && scope.quick_prompts))
                             .then(|| FileStamp::read(&dir.join("quick.json"))),
-                        (sync.is_some() && scope.any())
-                            .then(|| FileStamp::read(&dir.join("project_filters.json"))),
-                    );
+                        project_filters: (domain == SyncDomain::ProjectFilters
+                            || (sync.is_some() && scope.any()))
+                        .then(|| FileStamp::read(&dir.join("project_filters.json"))),
+                    };
                     (saved, sync, domains, stamps)
                 })
                 .await;
@@ -150,43 +219,15 @@ impl AppState {
                     let text = crate::i18n::format_sync_error(lang, &err);
                     state.notify_user(text, cx);
                 }
-                state.sync_warm_stamps(cx, |stamps| {
-                    if let Some(s) = rules_s {
-                        stamps.rules = s;
-                    }
-                    if let Some(s) = structures_s {
-                        stamps.structures = s;
-                    }
-                    if let Some(s) = quick_s {
-                        stamps.quick = s;
-                    }
-                    if let Some(s) = filters_s {
-                        stamps.project_filters = s;
-                    }
-                });
-                if state.synced_gen == generation
-                    && let Some(domains) = domains.clone()
-                {
-                    state.apply_synced_domains(domains, cx);
+                state.sync_warm_stamps(cx, |cached| stamps.apply_to(cached));
+                if let Some(domains) = domains.clone() {
+                    state.apply_synced_domains(domains, generation, filters_gen, cx);
                 }
                 cx.notify();
             });
             if updated.is_err() {
                 cx.update(|cx| {
-                    mutate_cached_stamps(cx, |stamps| {
-                        if let Some(s) = rules_s {
-                            stamps.rules = s;
-                        }
-                        if let Some(s) = structures_s {
-                            stamps.structures = s;
-                        }
-                        if let Some(s) = quick_s {
-                            stamps.quick = s;
-                        }
-                        if let Some(s) = filters_s {
-                            stamps.project_filters = s;
-                        }
-                    });
+                    mutate_cached_stamps(cx, |cached| stamps.apply_to(cached));
                     if let Some(domains) = domains {
                         mutate_cached_snapshot(cx, |snap| {
                             if let Some(rules) = domains.rules {

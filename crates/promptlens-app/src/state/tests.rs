@@ -4561,3 +4561,431 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
     state.persist_ab_slot_retry_model(AbSlotId::B, Some("p-c"));
     assert_eq!(state.ab_model_b.as_deref(), Some("p-c"));
 }
+
+#[test]
+fn apply_synced_domains_guards_project_filters_with_generation_and_clears_stale_preview() {
+    use std::collections::BTreeMap;
+
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.project = Some(Project {
+                    key: "c:/repo/app".into(),
+                    name: "app".into(),
+                    path: "c:/repo/app".into(),
+                    pinned: false,
+                    last_used_ms: 0,
+                });
+                state.project_filters.insert(
+                    "c:/repo/app".into(),
+                    ProjectFilters {
+                        always_include: vec!["initial.md".into()],
+                        exclude_patterns: Vec::new(),
+                        use_default_excludes: true,
+                    },
+                );
+                state.preview = Some(("keep draft".into(), ContextBlock::default()));
+                state
+            })
+        });
+
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                let captured_synced_gen = state.synced_gen;
+                let captured_filters_gen = state.project_filters_gen;
+
+                // Simulate a concurrent local edit to project_filters while a sync is in flight.
+                state.project_filters_gen += 1;
+                let local_edit = ProjectFilters {
+                    always_include: vec!["local-edit.md".into()],
+                    exclude_patterns: vec!["target/**".into()],
+                    use_default_excludes: true,
+                };
+                state
+                    .project_filters
+                    .insert("c:/repo/app".into(), local_edit.clone());
+
+                let mut stale_remote_filters = BTreeMap::new();
+                stale_remote_filters.insert(
+                    "c:/repo/app".into(),
+                    ProjectFilters {
+                        always_include: vec!["stale-remote.md".into()],
+                        exclude_patterns: Vec::new(),
+                        use_default_excludes: true,
+                    },
+                );
+                let domains = SyncedDomains {
+                    rules: Some(vec![Rule {
+                        id: "r-remote".into(),
+                        text: "Remote rule".into(),
+                        scope: String::new(),
+                        enabled: true,
+                    }]),
+                    structures: None,
+                    quick: None,
+                    project_filters: Some(stale_remote_filters),
+                    warnings: Vec::new(),
+                };
+
+                state.apply_synced_domains(domains, captured_synced_gen, captured_filters_gen, cx);
+
+                // Rules apply because synced_gen matched, but stale project_filters are rejected.
+                assert_eq!(state.rules.len(), 1);
+                assert_eq!(state.rules[0].id, "r-remote");
+                assert_eq!(state.project_filters.get("c:/repo/app"), Some(&local_edit));
+                assert_eq!(state.project_filters_gen, captured_filters_gen + 1);
+                assert!(state.preview.is_some());
+
+                // Fresh sync with changed project_filters applies, bumps generation, and clears preview.
+                let fresh_synced_gen = state.synced_gen;
+                let fresh_filters_gen = state.project_filters_gen;
+                let remote_filters = ProjectFilters {
+                    always_include: vec!["fresh-remote.md".into()],
+                    exclude_patterns: Vec::new(),
+                    use_default_excludes: true,
+                };
+                let mut remote_map = BTreeMap::new();
+                remote_map.insert("c:/repo/app".into(), remote_filters.clone());
+                state.apply_synced_domains(
+                    SyncedDomains {
+                        rules: None,
+                        structures: None,
+                        quick: None,
+                        project_filters: Some(remote_map.clone()),
+                        warnings: Vec::new(),
+                    },
+                    fresh_synced_gen,
+                    fresh_filters_gen,
+                    cx,
+                );
+                assert_eq!(
+                    state.project_filters.get("c:/repo/app"),
+                    Some(&remote_filters)
+                );
+                assert_eq!(state.project_filters_gen, fresh_filters_gen + 1);
+                assert!(state.preview.is_none());
+
+                // Re-applying identical project_filters does not bump project_filters_gen again.
+                let unchanged_gen = state.project_filters_gen;
+                state.apply_synced_domains(
+                    SyncedDomains {
+                        rules: None,
+                        structures: None,
+                        quick: None,
+                        project_filters: Some(remote_map),
+                        warnings: Vec::new(),
+                    },
+                    state.synced_gen,
+                    unchanged_gen,
+                    cx,
+                );
+                assert_eq!(state.project_filters_gen, unchanged_gen);
+            });
+        });
+    });
+}
+
+#[test]
+fn save_active_project_filters_triggers_auto_sync_and_updates_warm_stamp() {
+    let (dir, storage) = make_test_storage("filters-auto-sync");
+    let (peer_dir, peer_storage) = make_test_storage("filters-auto-sync-peer");
+    let sync_file = dir.join("shared-sync.json");
+    let settings = Settings {
+        sync_file_path: Some(sync_file.to_string_lossy().into_owned()),
+        sync_scope: SyncScope {
+            rules: true,
+            structures: false,
+            quick_prompts: false,
+        },
+        ..Settings::default()
+    };
+    storage.save_settings(&settings).unwrap();
+
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    let sync_file_check = sync_file.clone();
+    let dir_check = dir.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            let snap = AppState::new().capture_snapshot();
+            crate::cache::seed_warm_cache_for_test(cx, backend.clone(), snap);
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.settings = settings.clone();
+                state.project = Some(Project {
+                    key: "c:/repo/app".into(),
+                    name: "app".into(),
+                    path: "c:/repo/app".into(),
+                    pinned: false,
+                    last_used_ms: 0,
+                });
+                state
+            })
+        });
+
+        let saved_filters = ProjectFilters {
+            always_include: vec!["AGENTS.md".into()],
+            exclude_patterns: vec!["dist/**".into()],
+            use_default_excludes: true,
+        };
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.save_active_project_filters(saved_filters.clone(), String::new(), cx);
+            });
+        });
+
+        let expected_path = dir_check.join("project_filters.json");
+        for _ in 0..200 {
+            let stamp_ready = cx.update(|cx| {
+                let disk_stamp = FileStamp::read(&expected_path);
+                disk_stamp.is_some()
+                    && cached_file_stamps(cx).and_then(|s| s.project_filters) == disk_stamp
+            });
+            if sync_file_check.exists() && stamp_ready {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        assert!(
+            sync_file_check.exists(),
+            "save_active_project_filters should trigger auto_sync when scope.any() is true"
+        );
+        let disk_filters = backend_check.storage.all_project_filters().unwrap();
+        assert_eq!(disk_filters.get("c:/repo/app"), Some(&saved_filters));
+
+        let peer_report = peer_storage
+            .import_json_with_scope(&sync_file_check, SyncScope::default())
+            .unwrap();
+        assert_eq!(peer_report.project_filters.pulled, 1);
+        let peer_filters = peer_storage.all_project_filters().unwrap();
+        assert_eq!(peer_filters.get("c:/repo/app"), Some(&saved_filters));
+
+        let cached_stamp = cx.update(|cx| cached_file_stamps(cx).and_then(|s| s.project_filters));
+        assert_eq!(cached_stamp, FileStamp::read(&expected_path));
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&peer_dir);
+}
+
+#[test]
+fn failed_rules_save_does_not_reload_project_filters() {
+    let (dir, storage) = make_test_storage("rules-fail-no-filter-reload");
+    let disk_rule = Rule {
+        id: "r-disk".into(),
+        text: "Persisted rule".into(),
+        scope: String::new(),
+        enabled: true,
+    };
+    storage.save_rules(vec![disk_rule.clone()]).unwrap();
+    storage
+        .save_project_filters_by_key(
+            "c:/repo/app",
+            ProjectFilters {
+                always_include: vec!["disk.md".into()],
+                exclude_patterns: Vec::new(),
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+
+    let backend = Backend::new_for_test(storage);
+    let memory_filters = ProjectFilters {
+        always_include: vec!["memory.md".into()],
+        exclude_patterns: Vec::new(),
+        use_default_excludes: true,
+    };
+    let memory_filters_check = memory_filters.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.rules = vec![Rule {
+                    id: "r-unsaved".into(),
+                    text: "Unsaved rule".into(),
+                    scope: String::new(),
+                    enabled: true,
+                }];
+                state
+                    .project_filters
+                    .insert("c:/repo/app".into(), memory_filters.clone());
+                state.project_filters_gen = 5;
+                state
+            })
+        });
+
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.persist_and_sync(SyncDomain::Rules, cx, |_| Err(StorageError::NotFound));
+            });
+        });
+
+        for _ in 0..200 {
+            let rolled_back = cx.update(|cx| {
+                let s = entity.read(cx);
+                s.rules.len() == 1 && s.rules[0].id == "r-disk"
+            });
+            if rolled_back {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert_eq!(s.rules, vec![disk_rule]);
+            assert_eq!(
+                s.project_filters.get("c:/repo/app"),
+                Some(&memory_filters_check),
+                "failed Rules save must not reload project_filters from disk"
+            );
+            assert_eq!(s.project_filters_gen, 5);
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_sync_updates_warm_cache_stamps_while_alive_and_after_entity_drop() {
+    let (local_dir, local_storage) = make_test_storage("run-sync-stamps-local");
+    let (remote_dir, remote_storage) = make_test_storage("run-sync-stamps-remote");
+    let sync_file = remote_dir.join("sync.json");
+
+    remote_storage
+        .save_rules(vec![Rule {
+            id: "r-remote-1".into(),
+            text: "Remote rule 1".into(),
+            scope: String::new(),
+            enabled: true,
+        }])
+        .unwrap();
+    remote_storage
+        .save_project_filters_by_key(
+            "c:/repo/app",
+            ProjectFilters {
+                always_include: vec!["synced.md".into()],
+                exclude_patterns: Vec::new(),
+                use_default_excludes: true,
+            },
+        )
+        .unwrap();
+    remote_storage
+        .export_json_with_scope(&sync_file, SyncScope::default())
+        .unwrap();
+
+    let backend = Backend::new_for_test(local_storage);
+    let local_dir_check = local_dir.clone();
+    let sync_file_for_test = sync_file.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            let snap = AppState::new().capture_snapshot();
+            crate::cache::seed_warm_cache_for_test(cx, backend.clone(), snap);
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.settings.sync_file_path =
+                    Some(sync_file_for_test.to_string_lossy().into_owned());
+                state.settings.sync_scope = SyncScope::default();
+                state
+            })
+        });
+
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.run_sync(SyncAction::Now, false, cx);
+            });
+        });
+
+        for _ in 0..200 {
+            let done = cx.update(|cx| {
+                let s = entity.read(cx);
+                s.rules.iter().any(|r| r.id == "r-remote-1")
+                    && s.project_filters.contains_key("c:/repo/app")
+            });
+            if done {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        let rules_path = local_dir_check.join("rules.json");
+        let filters_path = local_dir_check.join("project_filters.json");
+        let stamps_alive = cx
+            .update(|cx| cached_file_stamps(cx))
+            .expect("warm stamps present");
+        let expected_rules_stamp = FileStamp::read(&rules_path);
+        let expected_filters_stamp = FileStamp::read(&filters_path);
+        assert!(expected_rules_stamp.is_some());
+        assert!(expected_filters_stamp.is_some());
+        assert_eq!(stamps_alive.rules, expected_rules_stamp);
+        assert_eq!(stamps_alive.project_filters, expected_filters_stamp);
+
+        // Now verify the dropped-entity fallback also updates warm-cache stamps.
+        remote_storage
+            .save_rules(vec![
+                Rule {
+                    id: "r-remote-1".into(),
+                    text: "Remote rule 1".into(),
+                    scope: String::new(),
+                    enabled: true,
+                },
+                Rule {
+                    id: "r-remote-2".into(),
+                    text: "Remote rule 2".into(),
+                    scope: String::new(),
+                    enabled: true,
+                },
+            ])
+            .unwrap();
+        remote_storage
+            .export_json_with_scope(&sync_file_for_test, SyncScope::default())
+            .unwrap();
+
+        cx.update(|cx| {
+            sync_cached_stamps(cx, StorageFileStamps::default());
+            entity.update(cx, |state, cx| {
+                state.run_sync(SyncAction::Now, false, cx);
+            });
+            drop(entity);
+        });
+
+        for _ in 0..200 {
+            let updated = cx.update(|cx| {
+                let disk_stamp = FileStamp::read(&rules_path);
+                disk_stamp.is_some()
+                    && cached_file_stamps(cx).and_then(|s| s.rules) == disk_stamp
+                    && disk_stamp != expected_rules_stamp
+            });
+            if updated {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        let stamps_after_drop = cx
+            .update(|cx| cached_file_stamps(cx))
+            .expect("warm stamps present");
+        let updated_rules_stamp = FileStamp::read(&rules_path);
+        assert!(updated_rules_stamp.is_some());
+        assert_eq!(stamps_after_drop.rules, updated_rules_stamp);
+    });
+
+    let _ = std::fs::remove_dir_all(&local_dir);
+    let _ = std::fs::remove_dir_all(&remote_dir);
+}

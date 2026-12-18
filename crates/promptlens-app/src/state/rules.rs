@@ -386,6 +386,7 @@ impl AppState {
         let lang = self.lang;
         self.synced_gen += 1;
         let generation = self.synced_gen;
+        let filters_gen = self.project_filters_gen;
         self.run_bg(
             cx,
             move |b| {
@@ -395,10 +396,8 @@ impl AppState {
             },
             move |state, result, cx| match result {
                 Ok((report, domains)) => {
-                    if state.synced_gen == generation
-                        && let Some(domains) = domains
-                    {
-                        state.apply_synced_domains(domains, cx);
+                    if let Some(domains) = domains {
+                        state.apply_synced_domains(domains, generation, filters_gen, cx);
                     }
                     let text = format_import_toast(lang, report, keys);
                     state.notify_user(text, cx);

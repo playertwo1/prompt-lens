@@ -95,6 +95,7 @@ impl AppState {
         let scope = self.settings.sync_scope;
         self.synced_gen += 1;
         let generation = self.synced_gen;
+        let filters_gen = self.project_filters_gen;
         let Some(backend) = self.backend.clone() else {
             return;
         };
@@ -128,12 +129,27 @@ impl AppState {
                     let domains = (reload_scope.any() || reload_project_filters).then(|| {
                         backend.synced_domains_for_reload(reload_scope, reload_project_filters)
                     });
-                    Ok::<_, StorageError>((report, domains))
+                    let dir = backend.storage.dir();
+                    let stamps = background::SyncedFileStamps {
+                        rules: reload_scope
+                            .rules
+                            .then(|| FileStamp::read(&dir.join("rules.json"))),
+                        structures: reload_scope
+                            .structures
+                            .then(|| FileStamp::read(&dir.join("structures.json"))),
+                        quick: reload_scope
+                            .quick_prompts
+                            .then(|| FileStamp::read(&dir.join("quick.json"))),
+                        project_filters: reload_project_filters
+                            .then(|| FileStamp::read(&dir.join("project_filters.json"))),
+                    };
+                    Ok::<_, StorageError>((report, domains, stamps))
                 })
                 .await;
-            let cached_domains = result.as_ref().ok().and_then(|(_, d)| d.clone());
+            let cached_domains = result.as_ref().ok().and_then(|(_, d, _)| d.clone());
+            let cached_stamps = result.as_ref().ok().map(|(_, _, s)| *s);
             let updated = this.update(cx, |state, cx| match result {
-                Ok((report, domains)) => {
+                Ok((report, domains, stamps)) => {
                     if announce || report.pulled > 0 {
                         let rules_status =
                             crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
@@ -159,11 +175,9 @@ impl AppState {
                         );
                         state.notify_user(text, cx);
                     }
-                    if state.synced_gen == generation
-                        && let Some(domains) = domains
-                    {
-                        state.apply_synced_domains(domains, cx);
-                        state.sync_process_cache(cx);
+                    state.sync_warm_stamps(cx, |cached| stamps.apply_to(cached));
+                    if let Some(domains) = domains {
+                        state.apply_synced_domains(domains, generation, filters_gen, cx);
                     }
                     cx.notify();
                 }
@@ -173,24 +187,27 @@ impl AppState {
                     state.notify_user(text, cx);
                 }
             });
-            if updated.is_err()
-                && let Some(domains) = cached_domains
-            {
+            if updated.is_err() && (cached_stamps.is_some() || cached_domains.is_some()) {
                 cx.update(|cx| {
-                    mutate_cached_snapshot(cx, |snap| {
-                        if let Some(rules) = domains.rules {
-                            snap.rules = rules;
-                        }
-                        if let Some(structures) = domains.structures {
-                            snap.structures = structures;
-                        }
-                        if let Some(quick) = domains.quick {
-                            snap.quick = quick;
-                        }
-                        if let Some(project_filters) = domains.project_filters {
-                            snap.project_filters = project_filters;
-                        }
-                    });
+                    if let Some(stamps) = cached_stamps {
+                        mutate_cached_stamps(cx, |cached| stamps.apply_to(cached));
+                    }
+                    if let Some(domains) = cached_domains {
+                        mutate_cached_snapshot(cx, |snap| {
+                            if let Some(rules) = domains.rules {
+                                snap.rules = rules;
+                            }
+                            if let Some(structures) = domains.structures {
+                                snap.structures = structures;
+                            }
+                            if let Some(quick) = domains.quick {
+                                snap.quick = quick;
+                            }
+                            if let Some(project_filters) = domains.project_filters {
+                                snap.project_filters = project_filters;
+                            }
+                        });
+                    }
                 });
             }
         })
