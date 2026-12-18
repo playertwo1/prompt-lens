@@ -36,31 +36,16 @@ impl AppState {
         let Some(key) = self.project_key() else {
             return;
         };
-        self.project_filters_gen += 1;
         let clean = sanitize_project_filters(filters);
         if clean.is_default() {
             self.project_filters.remove(&key);
         } else {
             self.project_filters.insert(key.clone(), clean.clone());
         }
-        self.sync_process_cache(cx);
-        self.run_bg(
-            cx,
-            move |b| {
-                let res = b
-                    .storage
-                    .save_project_filters_by_key(&key, clean)
-                    .map_err(SaveError::from);
-                let stamp = FileStamp::read(&b.storage.dir().join("project_filters.json"));
-                (res, stamp)
-            },
-            |state, (result, stamp), cx| {
-                state.sync_warm_stamps(cx, |stamps| stamps.project_filters = stamp);
-                state.report_save(result, cx);
-            },
-        );
+        self.persist_and_sync(SyncDomain::ProjectFilters, cx, move |b| {
+            b.storage.save_project_filters_by_key(&key, clean)
+        });
         self.refresh_context(prompt, cx);
-        cx.notify();
     }
 
     pub fn pin_context_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {

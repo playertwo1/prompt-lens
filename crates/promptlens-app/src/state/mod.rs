@@ -515,6 +515,7 @@ enum SyncDomain {
     Rules,
     Structures,
     Quick,
+    ProjectFilters,
 }
 
 impl SyncDomain {
@@ -523,6 +524,7 @@ impl SyncDomain {
             Self::Rules => scope.rules,
             Self::Structures => scope.structures,
             Self::Quick => scope.quick_prompts,
+            Self::ProjectFilters => scope.any(),
         }
     }
 }
