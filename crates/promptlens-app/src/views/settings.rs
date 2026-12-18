@@ -12,7 +12,10 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude
 use gpui_component::input::Textarea;
 use promptlens_core::i18n::Lang;
 use promptlens_core::storage::{CustomStyle, CustomStyleColor, new_id};
-use promptlens_platform::traits::{CaptureError, HotkeySpec, PRESET_HOTKEYS};
+use promptlens_platform::traits::{
+    CaptureError, HotkeySpec, PRESET_HOTKEYS, PastePolicy, format_paste_override_apps,
+    parse_paste_override_apps,
+};
 
 fn custom_style_color_key(color: CustomStyleColor) -> &'static str {
     match color {
@@ -557,9 +560,138 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
         .into_any_element()
 }
 
+fn paste_shortcut_row(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let policy = PastePolicy::from_pref(&s.prefs.paste_shortcut);
+    let pills = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(
+            ui.pill(
+                "paste-auto",
+                ui.l.t("ui.paste_auto"),
+                policy == PastePolicy::Auto,
+                this.focus.get("paste-auto", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.paste_shortcut = PastePolicy::Auto.as_pref().into();
+                    s.save_prefs(cx);
+                })
+            }),
+        )
+        .child(
+            ui.pill(
+                "paste-v",
+                "Ctrl+V",
+                policy == PastePolicy::CtrlV,
+                this.focus.get("paste-v", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.paste_shortcut = PastePolicy::CtrlV.as_pref().into();
+                    s.save_prefs(cx);
+                })
+            }),
+        )
+        .child(
+            ui.pill(
+                "paste-sv",
+                "Ctrl+Shift+V",
+                policy == PastePolicy::CtrlShiftV,
+                this.focus.get("paste-sv", cx),
+            )
+            .on_activate(cx, |this, _w, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.prefs.paste_shortcut = PastePolicy::CtrlShiftV.as_pref().into();
+                    s.save_prefs(cx);
+                })
+            }),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.label(ui.l.t("ui.paste_shortcut")))
+                .child(pills),
+        )
+        .child(
+            ui.micro(ui.l.t("ui.paste_shortcut_hint"))
+                .text_color(p.muted()),
+        )
+        .when(policy == PastePolicy::Auto, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .pt(px(4.))
+                    .child(ui.field_label(ui.l.t("ui.paste_custom_apps")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(framed_input(ui, &this.inp.paste_ctrl_shift_apps)),
+                            )
+                            .child(
+                                ui.btn_secondary(
+                                    "apply-paste-apps",
+                                    ui.l.t("ui.apply"),
+                                    this.focus.get("apply-paste-apps", cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    |this, window, cx| {
+                                        let raw = this
+                                            .inp
+                                            .paste_ctrl_shift_apps
+                                            .read(cx)
+                                            .value()
+                                            .to_string();
+                                        let apps = parse_paste_override_apps(&raw);
+                                        let normalized = format_paste_override_apps(&apps);
+                                        this.inp.paste_ctrl_shift_apps.update(cx, |i, cx| {
+                                            i.set_value(normalized, window, cx)
+                                        });
+                                        this.st.update(cx, |s, cx| {
+                                            s.prefs.paste_ctrl_shift_apps = apps;
+                                            s.save_prefs(cx);
+                                        });
+                                    },
+                                ),
+                            ),
+                    )
+                    .child(
+                        ui.micro(ui.l.t("ui.paste_custom_apps_hint"))
+                            .text_color(p.muted()),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
-    let ctrl_shift = s.prefs.paste_shortcut == "ctrl-shift-v";
     let theme = s.theme;
     let lang = s.lang;
 
@@ -567,47 +699,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 
     let windows: Vec<AnyElement> = vec![
         hotkey_row(this, ui, cx),
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(14.))
-            .py(px(10.))
-            .child(ui.label(ui.l.t("ui.paste_shortcut")))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        ui.pill(
-                            "paste-v",
-                            "Ctrl+V",
-                            !ctrl_shift,
-                            this.focus.get("paste-v", cx),
-                        )
-                        .on_activate(cx, |this, _w, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.prefs.paste_shortcut = "ctrl-v".into();
-                                s.save_prefs(cx);
-                            })
-                        }),
-                    )
-                    .child(
-                        ui.pill(
-                            "paste-sv",
-                            "Ctrl+Shift+V",
-                            ctrl_shift,
-                            this.focus.get("paste-sv", cx),
-                        )
-                        .on_activate(cx, |this, _w, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.prefs.paste_shortcut = "ctrl-shift-v".into();
-                                s.save_prefs(cx);
-                            })
-                        }),
-                    ),
-            )
-            .into_any_element(),
+        paste_shortcut_row(this, ui, s, cx),
         toggle_row(
             this,
             ui,
@@ -1348,5 +1440,25 @@ mod tests {
         assert!(clear_timeout_error(&mut timeout_error));
         assert_eq!(timeout_error, None);
         assert!(!clear_timeout_error(&mut timeout_error));
+    }
+
+    #[test]
+    fn paste_override_apps_round_trip_normalizes_paths_and_duplicates() {
+        let apps = super::parse_paste_override_apps(
+            r#" C:\Apps\MyTerm.exe , myterm.exe ;  CustomTerm.EXE ,  "#,
+        );
+        assert_eq!(apps, vec!["MyTerm.exe", "CustomTerm.EXE"]);
+        assert_eq!(
+            super::format_paste_override_apps(&apps),
+            "MyTerm.exe, CustomTerm.EXE"
+        );
+        assert_eq!(
+            super::PastePolicy::Auto.resolve(Some("MYTERM.EXE"), &apps),
+            promptlens_platform::traits::PasteMode::CtrlShiftV
+        );
+        assert_eq!(
+            super::PastePolicy::CtrlV.resolve(Some("MYTERM.EXE"), &apps),
+            promptlens_platform::traits::PasteMode::CtrlV
+        );
     }
 }

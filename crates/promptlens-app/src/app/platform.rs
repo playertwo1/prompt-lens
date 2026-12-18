@@ -257,6 +257,7 @@ pub struct Inputs {
     pub editor: Entity<InputState>,
     pub sync_path: Entity<InputState>,
     pub cli_template: Entity<InputState>,
+    pub paste_ctrl_shift_apps: Entity<InputState>,
     pub timeout_secs: Entity<InputState>,
     pub custom_style_name: Entity<InputState>,
     pub custom_style_instructions: Entity<TextareaState>,

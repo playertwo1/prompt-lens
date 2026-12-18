@@ -63,8 +63,11 @@ fn default_true() -> bool {
 pub struct Prefs {
     /// `dark`, `light` ou `system`.
     pub theme: String,
-    /// `ctrl-v` ou `ctrl-shift-v`.
+    /// `auto`, `ctrl-v` ou `ctrl-shift-v`.
     pub paste_shortcut: String,
+    /// Executáveis extras (nome-base, ex.: `myterm.exe`) que usam `Ctrl+Shift+V` no modo `auto`.
+    #[serde(default)]
+    pub paste_ctrl_shift_apps: Vec<String>,
     pub hotkey: String,
     pub capture_selection: bool,
     #[serde(default = "default_true")]
@@ -104,7 +107,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
-            paste_shortcut: "ctrl-v".into(),
+            paste_shortcut: "auto".into(),
+            paste_ctrl_shift_apps: Vec::new(),
             hotkey: "Ctrl+Shift+Space".into(),
             capture_selection: false,
             preserve_clipboard: true,
@@ -160,8 +164,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("promptlens-prefs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut prefs = Prefs::default();
-        assert!(prefs.mask_secrets && prefs.save_history && prefs.paste_shortcut == "ctrl-v");
+        assert!(prefs.mask_secrets && prefs.save_history && prefs.paste_shortcut == "auto");
+        assert!(prefs.paste_ctrl_shift_apps.is_empty());
         prefs.paste_shortcut = "ctrl-shift-v".into();
+        prefs.paste_ctrl_shift_apps = vec!["myterm.exe".into()];
         prefs.cli_template = "aider --message {{prompt}}".into();
         assert!(
             prefs.cli_template.contains("{{prompt}}") && Prefs::default().cli_template.is_empty()
@@ -171,11 +177,46 @@ mod tests {
         std::fs::write(dir.join(Prefs::FILE), r#"{"theme":"light"}"#).unwrap();
         let partial = Prefs::load(&dir);
         assert_eq!(partial.theme, "light");
+        assert_eq!(partial.paste_shortcut, "auto");
+        assert!(partial.paste_ctrl_shift_apps.is_empty());
         assert!(partial.mask_secrets);
         assert!(partial.preserve_clipboard);
         assert!(partial.online_models);
         assert_eq!(partial.mini_corner, MiniCorner::BottomRight);
         assert!(partial.mini_auto_hide);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paste_shortcut_migrates_legacy_values_and_persists_custom_apps() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-prefs-paste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing fields default to "auto" and empty overrides.
+        let missing: Prefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(missing.paste_shortcut, "auto");
+        assert!(missing.paste_ctrl_shift_apps.is_empty());
+
+        // Existing saved "ctrl-v" and "ctrl-shift-v" preferences are preserved on upgrade.
+        let legacy_v: Prefs = serde_json::from_str(r#"{"pasteShortcut":"ctrl-v"}"#).unwrap();
+        assert_eq!(legacy_v.paste_shortcut, "ctrl-v");
+        let legacy_sv: Prefs = serde_json::from_str(r#"{"pasteShortcut":"ctrl-shift-v"}"#).unwrap();
+        assert_eq!(legacy_sv.paste_shortcut, "ctrl-shift-v");
+
+        // Auto mode + custom apps serialize cleanly and pass secret-guard validation.
+        let custom = Prefs {
+            paste_shortcut: "auto".into(),
+            paste_ctrl_shift_apps: vec!["myterm.exe".into(), "tabby.exe".into()],
+            ..Prefs::default()
+        };
+        custom.save(&dir).unwrap();
+        let raw = std::fs::read_to_string(dir.join(Prefs::FILE)).unwrap();
+        assert!(raw.contains(r#""pasteShortcut": "auto""#));
+        assert!(raw.contains(r#""pasteCtrlShiftApps""#));
+        assert_eq!(Prefs::load(&dir), custom);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

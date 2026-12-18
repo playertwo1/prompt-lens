@@ -550,6 +550,7 @@ impl PromptLens {
             editor: input(window, cx, "VS Code"),
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
+            paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
             custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
             custom_style_instructions: textarea(

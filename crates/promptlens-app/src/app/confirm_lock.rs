@@ -340,10 +340,11 @@ impl PromptLens {
             return;
         }
         self.commit_draft(cx);
-        let (mode, preserve_clipboard, lang) = {
+        let (policy, custom_apps, preserve_clipboard, lang) = {
             let s = self.st.read(cx);
             (
-                PasteMode::from_pref(&s.prefs.paste_shortcut),
+                PastePolicy::from_pref(&s.prefs.paste_shortcut),
+                s.prefs.paste_ctrl_shift_apps.clone(),
                 s.prefs.preserve_clipboard,
                 s.lang,
             )
@@ -374,7 +375,11 @@ impl PromptLens {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let mode = resolve_paste_mode_with(policy, &custom_apps, || {
+                        previous.target_executable_name()
+                    });
                     prepare_paste_clipboard(previous, owner, &paste_payload, preserve_clipboard)
+                        .map(|(elevated, backup)| (elevated, backup, mode))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -382,11 +387,11 @@ impl PromptLens {
                 match result {
                     // Janela elevada (UIPI): o Windows descartaria o Ctrl+V. O texto fica no clipboard
                     // e a janela do PromptLens continua aberta com o aviso, sem fingir que colou.
-                    Ok((true, _)) => {
+                    Ok((true, _, _)) => {
                         let msg = L(this.st.read(cx).lang).t("ui.paste_elevated").to_string();
                         this.st.update(cx, |s, cx| s.notify_user(msg, cx));
                     }
-                    Ok((false, backup)) => {
+                    Ok((false, backup, mode)) => {
                         let (window_mode, guards) = this.st.update(cx, |s, _| {
                             s.paste_recovery = None;
                             s.paste_manual_retry_only = false;
