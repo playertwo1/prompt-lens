@@ -8,7 +8,7 @@ use crate::views::shared::{conn_label, editor_action_buttons};
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Size, Styled, Window, div, prelude::*, px,
+    ParentElement, Pixels, Point, Size, Styled, Window, div, prelude::*, px,
 };
 use gpui_component::input::Input;
 use promptlens_core::cli_runner::{
@@ -1145,6 +1145,8 @@ impl PromptLens {
             .prov_max_tokens
             .update(cx, |i, cx| i.set_value(max_tokens, window, cx));
         self.pop = None;
+        self.modal_model_scroll.set_offset(Point::default());
+        self.modal_model_scroll.scroll_to_item(0);
         match focus {
             ModalFocusTarget::MaxTokens if show_max_tokens(kind) => {
                 self.inp
@@ -1234,6 +1236,8 @@ impl PromptLens {
             }
             cx.notify();
         });
+        self.modal_model_scroll.set_offset(Point::default());
+        self.modal_model_scroll.scroll_to_item(0);
         if let Some(label) = reset.label {
             self.inp
                 .prov_label
@@ -2064,6 +2068,7 @@ pub fn provider_modal(
                                         .flex_1()
                                         .min_h_0()
                                         .overflow_y_scroll()
+                                        .track_scroll(&this.modal_model_scroll)
                                         .track_focus(&picker_list_focus)
                                         .flex()
                                         .flex_col()
@@ -2302,13 +2307,18 @@ pub fn provider_modal(
                         let down = event.keystroke.key.as_str() == "down";
                         let len = visible_model_ids.len();
                         cx.stop_propagation();
-                        this.st.update(cx, |s, cx| {
-                            if let Some(d) = &mut s.draft {
+                        let next = this.st.update(cx, |s, cx| {
+                            let next = s.draft.as_mut().map(|d| {
                                 d.model_highlight =
                                     step_model_highlight(d.model_highlight, len, down);
-                            }
+                                d.model_highlight
+                            });
                             cx.notify();
+                            next
                         });
+                        if let Some(idx) = next {
+                            this.modal_model_scroll.scroll_to_item(idx);
+                        }
                     }
                     "enter" if no_mods && !event.keystroke.modifiers.shift && picker_focused => {
                         cx.stop_propagation();
