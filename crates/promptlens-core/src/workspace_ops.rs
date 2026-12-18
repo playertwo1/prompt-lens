@@ -105,6 +105,11 @@ pub struct WorkspaceChangesetApplier {
     backup_dir: PathBuf,
 }
 
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 impl WorkspaceChangesetApplier {
     pub fn new(root_dir: impl Into<PathBuf>, backup_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -122,8 +127,14 @@ impl WorkspaceChangesetApplier {
         if relative_path.contains('\0') {
             return Err("relative_path contains null byte".to_owned());
         }
-        if relative_path.starts_with('/') || relative_path.starts_with('\\') {
+        if relative_path.starts_with('/')
+            || relative_path.starts_with('\\')
+            || has_windows_drive_prefix(relative_path)
+        {
             return Err(format!("absolute path rejected: {relative_path}"));
+        }
+        if relative_path.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(format!("path traversal '..' rejected: {relative_path}"));
         }
 
         let rel = Path::new(relative_path);
