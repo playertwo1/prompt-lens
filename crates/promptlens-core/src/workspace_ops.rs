@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::secrets::redact_secrets;
 
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Computes a deterministic 64-bit FNV-1a + length content hash as hex.
 pub fn content_hash(bytes: &[u8]) -> String {
     const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -122,7 +127,10 @@ impl WorkspaceChangesetApplier {
         if relative_path.contains('\0') {
             return Err("relative_path contains null byte".to_owned());
         }
-        if relative_path.starts_with('/') || relative_path.starts_with('\\') {
+        if relative_path.starts_with('/')
+            || relative_path.starts_with('\\')
+            || has_windows_drive_prefix(relative_path)
+        {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
 
