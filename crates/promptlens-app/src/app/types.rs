@@ -123,8 +123,8 @@ actions!(
     ]
 );
 
-// Abas do Workbench (`Alt+1..6`), sem conflito com `Ctrl+1..8`.
-actions!(promptlens_tabs, [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6]);
+// Abas do Workbench (`Alt+1..7`), sem conflito com `Ctrl+1..8`.
+actions!(promptlens_tabs, [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7]);
 
 pub fn mode_size(mode: Mode) -> Size<Pixels> {
     let (w, h) = match mode {
@@ -224,6 +224,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-4", Tab4, Some(ctx)),
             KeyBinding::new("alt-5", Tab5, Some(ctx)),
             KeyBinding::new("alt-6", Tab6, Some(ctx)),
+            KeyBinding::new("alt-7", Tab7, Some(ctx)),
         ]);
     }
 }

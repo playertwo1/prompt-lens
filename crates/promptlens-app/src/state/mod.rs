@@ -6,6 +6,7 @@
 //! sempre com `CancellationToken`, e a UI nunca espera por eles.
 
 mod ab_compare;
+mod agent;
 mod attachments;
 mod background;
 mod bootstrap;
@@ -22,6 +23,7 @@ mod sync;
 mod types;
 
 pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
+pub use agent::{AgentHubState, AgentSubTab};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
@@ -266,6 +268,7 @@ pub struct AppState {
     pub mini_review_pending: bool,
     pub tab: Tab,
     pub rules_tab: RulesTab,
+    pub agent: AgentHubState,
 
     pub backend: Option<Arc<Backend>>,
     pub loaded: bool,
@@ -566,6 +569,7 @@ impl AppState {
             mini_review_pending: false,
             tab: Tab::Improve,
             rules_tab: RulesTab::Rules,
+            agent: AgentHubState::new(),
             backend: None,
             loaded: false,
             notice: None,

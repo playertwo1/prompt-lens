@@ -868,6 +868,9 @@ impl Render for PromptLens {
             .capture_action(cx.listener(|this, _: &Tab6, window, cx| {
                 this.switch_workbench_tab(Tab::Settings, window, cx)
             }))
+            .capture_action(cx.listener(|this, _: &Tab7, window, cx| {
+                this.switch_workbench_tab(Tab::Agent, window, cx)
+            }))
             .child(body)
             .children(quick_form)
             .when_some(notice, |root, text| {

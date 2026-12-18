@@ -16,16 +16,18 @@ pub enum Tab {
     Rules,
     History,
     Settings,
+    Agent,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Improve,
         Tab::Quick,
         Tab::Models,
         Tab::Rules,
         Tab::History,
         Tab::Settings,
+        Tab::Agent,
     ];
 
     pub fn label_key(self) -> &'static str {
@@ -36,6 +38,7 @@ impl Tab {
             Tab::Rules => "ui.nav_rules",
             Tab::History => "ui.nav_history",
             Tab::Settings => "ui.nav_settings",
+            Tab::Agent => "ui.nav_agent",
         }
     }
 }

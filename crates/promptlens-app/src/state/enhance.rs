@@ -479,6 +479,7 @@ impl AppState {
             return;
         }
         let original_prompt = prompt.clone();
+        self.agent.record_user_turn(&original_prompt);
         let (generation, cancel) = self.begin_enhance_state(original_prompt.clone());
         self.spawn_enhance_job(
             EnhanceRun {
@@ -687,6 +688,7 @@ impl AppState {
                     self.conn.insert(pid.clone(), Conn::Ok(out.ms));
                 }
                 let enhanced = self.build_enhanced(out, block, outcome, original, quick, lang);
+                self.agent.record_assistant_turn(&out.text);
                 self.result = Some(enhanced);
                 self.phase = Phase::Done;
                 self.mini_review_pending = true;

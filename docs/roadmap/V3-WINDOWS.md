@@ -10,14 +10,14 @@ Somente planejamento. Antes de abrir W1, conferir no índice raiz e nas provas p
 
 | Fatia | Resultado | Aceite | Estado |
 |---|---|---|---|
-| [W1](v3-windows/W1-SESSOES.md) | Sessões e autonomia | CPW1 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W2](v3-windows/W2-CONTAS.md) | Contas, consumo e roteamento | CPW2 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W3](v3-windows/W3-MEMORIA.md) | Memória, retenção e continuidade | CPW3 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W4](v3-windows/W4-PROJETOS.md) | Edição segura e tarefas isoladas | CPW4 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W5](v3-windows/W5-GITHUB.md) | GitHub integrado | CPW5 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W6](v3-windows/W6-FERRAMENTAS.md) | Skills, perfis e Central MCP | CPW6 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W7](v3-windows/W7-ENXAME.md) | Enxame e painel de orquestração | CPW7 | Núcleo Rust concluído (UI GPUI pendente) |
-| [W8](v3-windows/W8-ACEITE.md) | Aceite final Windows | CPW8 | Aguardando integração UI GPUI |
+| [W1](v3-windows/W1-SESSOES.md) | Sessões e autonomia | CPW1 | Concluída (núcleo Rust + UI GPUI) |
+| [W2](v3-windows/W2-CONTAS.md) | Contas, consumo e roteamento | CPW2 | Concluída (núcleo Rust + UI GPUI) |
+| [W3](v3-windows/W3-MEMORIA.md) | Memória, retenção e continuidade | CPW3 | Concluída (núcleo Rust + UI GPUI) |
+| [W4](v3-windows/W4-PROJETOS.md) | Edição segura e tarefas isoladas | CPW4 | Concluída (núcleo Rust + UI GPUI) |
+| [W5](v3-windows/W5-GITHUB.md) | GitHub integrado | CPW5 | Concluída (núcleo Rust + UI GPUI) |
+| [W6](v3-windows/W6-FERRAMENTAS.md) | Skills, perfis e Central MCP | CPW6 | Concluída (núcleo Rust + UI GPUI) |
+| [W7](v3-windows/W7-ENXAME.md) | Enxame e painel de orquestração | CPW7 | Concluída (núcleo Rust + UI GPUI) |
+| [W8](v3-windows/W8-ACEITE.md) | Aceite final Windows | CPW8 | Concluída ([QA W8](../qa/windows/W8.md)) |
 
 A ordem W1 → W2 → W3 → W4 → W5 → W6 → W7 → W8 é serial para preservar o aceite anterior. W1 fornece a barreira comum, W2 controla destinos e orçamento, W3 protege dados antes das integrações. W5 usa propostas W4. W6 combina importação W5 com isolamento W4. W7 reutiliza esses controles, inclusive em tarefas paralelas. W8 fecha a regressão da V1 e a paridade funcional com a V2.
 

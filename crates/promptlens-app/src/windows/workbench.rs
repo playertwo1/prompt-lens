@@ -5,7 +5,7 @@ use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Tab};
 use crate::theme::{RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL, TITLEBAR_HEIGHT};
 use crate::views::shared::{drag_region, expand_button, overlay, window_controls};
-use crate::views::{history, improve, models, quick, rules, settings};
+use crate::views::{agent, history, improve, models, quick, rules, settings};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
@@ -76,6 +76,7 @@ pub fn render(
         Tab::Rules => rules::render(this, ui, s, cx),
         Tab::History => history::render(this, ui, s, viewport_w, cx),
         Tab::Settings => settings::render(this, ui, s, cx),
+        Tab::Agent => agent::render(this, ui, s, cx),
     };
 
     div()
@@ -116,7 +117,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
             .p(px(10.))
             .children(Tab::ALL.iter().enumerate().map(|(i, tab)| {
                 let active = s.tab == *tab;
-                let glyph = ["✦", "✎", "⚙", "☰", "↺", "⛭"][i];
+                let glyph = ["✦", "✎", "⚙", "☰", "↺", "⛭", "◈"][i];
                 let tab = *tab;
                 div()
                     .id(("nav", i))
