@@ -6,11 +6,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **W2.1** Cadastrar múltiplos perfis por provedor para CLIs já autenticadas, Codex, APIs e modelos locais. Vincular identidade verificável sem extrair tokens de CLI.
+- [x] **W2.1** Cadastrar múltiplos perfis por provedor para CLIs já autenticadas, Codex, APIs e modelos locais. Vincular identidade verificável sem extrair tokens de CLI.
 
-- [ ] **W2.2** Exibir origem e hora de consumo, limite, renovação e reserva por janela. Simular a seleção localmente com relógio injetável. Reservar atomicamente e liberar ao cancelar antes do envio.
+- [x] **W2.2** Exibir origem e hora de consumo, limite, renovação e reserva por janela. Simular a seleção localmente com relógio injetável. Reservar atomicamente e liberar ao cancelar antes do envio.
 
-- [ ] **W2.3** Filtrar capacidades, custo e privacidade. Mostrar prévia mascarada e destino antes de fallback entre contas ou provedores. Invalidar aceite se mudar o conteúdo.
+- [x] **W2.3** Filtrar capacidades, custo e privacidade. Mostrar prévia mascarada e destino antes de fallback entre contas ou provedores. Invalidar aceite se mudar o conteúdo.
 
 ## Testes exigidos
 
@@ -30,9 +30,9 @@
 
 | Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
 |---|---|---|---|---|---|---|---|
-| R-W2.1 | W2.1 | - | crates/promptlens-core/src/providers.rs, crates/promptlens-core/src/cli_runner.rs, crates/promptlens-platform/src/secrets.rs, crates/promptlens-app/src/views/models.rs | CPW2 | C1 | - | PENDENTE |
-| R-W2.2 | W2.2 | W2.1 | crates/promptlens-core/src/fallback.rs, crates/promptlens-app/src/state/models.rs | CPW2 | C2 | - | PENDENTE |
-| R-W2.3 | W2.3 | W2.2 | crates/promptlens-core/src/pipeline.rs, crates/promptlens-app/src/state/context_preview.rs | CPW2 | C3 | - | PENDENTE |
+| R-W2.1 | W2.1 | - | crates/promptlens-core/src/providers.rs, crates/promptlens-core/src/cli_runner.rs, crates/promptlens-platform/src/secrets.rs, crates/promptlens-app/src/views/models.rs | CPW2 | C1 | [W2.md](../../qa/windows/W2.md) (`3ebe6ba`, UI `5a2eec5`) | PASS |
+| R-W2.2 | W2.2 | W2.1 | crates/promptlens-core/src/fallback.rs, crates/promptlens-app/src/state/models.rs | CPW2 | C2 | [W2.md](../../qa/windows/W2.md) (`3ebe6ba`, UI `5a2eec5`) | PASS |
+| R-W2.3 | W2.3 | W2.2 | crates/promptlens-core/src/pipeline.rs, crates/promptlens-app/src/state/context_preview.rs | CPW2 | C3 | [W2.md](../../qa/windows/W2.md) (`3ebe6ba`, UI `5a2eec5`) | PASS |
 
 ## Aceite CPW2
 

@@ -6,11 +6,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **W1.1** Compartilhar sessão por projeto, conta e ID entre as duas janelas. Numerar turnos, cancelar o fluxo e descartar eventos de revisão antiga.
+- [x] **W1.1** Compartilhar sessão por projeto, conta e ID entre as duas janelas. Numerar turnos, cancelar o fluxo e descartar eventos de revisão antiga.
 
-- [ ] **W1.2** Separar histórico volátil do persistente opt-in por projeto. Antecipar o bloqueio de gravação privada de W3 e separar do histórico de melhorias.
+- [x] **W1.2** Separar histórico volátil do persistente opt-in por projeto. Antecipar o bloqueio de gravação privada de W3 e separar do histórico de melhorias.
 
-- [ ] **W1.3** Centralizar a barreira. Supervisionado confirma toda ferramenta, Moderado automatiza leituras autorizadas, Avançado admite tarefas reversíveis permitidas. Escrita, envio externo e execução sempre exigem aceite único sobre conta, sessão, revisão, destino e bytes exatos.
+- [x] **W1.3** Centralizar a barreira. Supervisionado confirma toda ferramenta, Moderado automatiza leituras autorizadas, Avançado admite tarefas reversíveis permitidas. Escrita, envio externo e execução sempre exigem aceite único sobre conta, sessão, revisão, destino e bytes exatos.
 
 ## Testes exigidos
 
@@ -30,9 +30,9 @@
 
 | Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
 |---|---|---|---|---|---|---|---|
-| R-W1.1 | W1.1 | - | crates/promptlens-core/src/stream.rs, crates/promptlens-app/src/state/types.rs, crates/promptlens-app/src/windows/workbench.rs, crates/promptlens-app/src/windows/floating.rs | CPW1 | C1 | - | PENDENTE |
-| R-W1.2 | W1.2 | W1.1 | crates/promptlens-core/src/storage/history.rs, crates/promptlens-app/src/backend.rs | CPW1 | C2 | - | PENDENTE |
-| R-W1.3 | W1.3 | W1.2 | crates/promptlens-core/src/lib.rs, crates/promptlens-app/src/app/confirm_lock.rs | CPW1 | C3 | - | PENDENTE |
+| R-W1.1 | W1.1 | - | crates/promptlens-core/src/stream.rs, crates/promptlens-app/src/state/types.rs, crates/promptlens-app/src/windows/workbench.rs, crates/promptlens-app/src/windows/floating.rs | CPW1 | C1 | [W1.md](../../qa/windows/W1.md) (`3ebe6ba`, UI `5a2eec5`) | PASS |
+| R-W1.2 | W1.2 | W1.1 | crates/promptlens-core/src/storage/history.rs, crates/promptlens-app/src/backend.rs | CPW1 | C2 | [W1.md](../../qa/windows/W1.md) (`3ebe6ba`, UI `5a2eec5`) | PASS |
+| R-W1.3 | W1.3 | W1.2 | crates/promptlens-core/src/lib.rs, crates/promptlens-app/src/app/confirm_lock.rs | CPW1 | C3 | [W1.md](../../qa/windows/W1.md) (`3ebe6ba`, UI `5a2eec5`) | PASS |
 
 ## Aceite CPW1
 

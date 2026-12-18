@@ -6,11 +6,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **W4.1** Montar ProjectChangeset com raiz canônica, hashes de base, diff por arquivo e seleção parcial. Revalidar na aplicação, inclusive junctions e aliases Windows.
+- [x] **W4.1** Montar ProjectChangeset com raiz canônica, hashes de base, diff por arquivo e seleção parcial. Revalidar na aplicação, inclusive junctions e aliases Windows.
 
-- [ ] **W4.2** Antes de gravar, criar backup recuperável com manifesto e hashes. Substituir por arquivo, reler e comparar. Em falha oferecer restauração verificada sem sobrescrever nova edição externa.
+- [x] **W4.2** Antes de gravar, criar backup recuperável com manifesto e hashes. Substituir por arquivo, reler e comparar. Em falha oferecer restauração verificada sem sobrescrever nova edição externa.
 
-- [ ] **W4.3** Executar TaskSpec tipado em cópia descartável com executável fixo, argumentos permitidos, sem shell do modelo, rede, credenciais ou escrita no original. Limitar árvore de processos, tempo e saída. Sem isolamento demonstrado, bloquear.
+- [x] **W4.3** Executar TaskSpec tipado em cópia descartável com executável fixo, argumentos permitidos, sem shell do modelo, rede, credenciais ou escrita no original. Limitar árvore de processos, tempo e saída. Sem isolamento demonstrado, bloquear.
 
 ## Testes exigidos
 
@@ -30,9 +30,9 @@
 
 | Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
 |---|---|---|---|---|---|---|---|
-| R-W4.1 | W4.1 | - | crates/promptlens-app/src/state/project.rs, crates/promptlens-core/src/context/files.rs | CPW4 | C1 | - | PENDENTE |
-| R-W4.2 | W4.2 | W4.1 | crates/promptlens-core/src/storage/mod.rs, crates/promptlens-app/src/backend.rs | CPW4 | C2 | - | PENDENTE |
-| R-W4.3 | W4.3 | W4.2 | crates/promptlens-platform/src/windows/mod.rs, crates/promptlens-platform/src/traits.rs, crates/promptlens-app/src/app/confirm_lock.rs | CPW4 | C3 | - | PENDENTE |
+| R-W4.1 | W4.1 | - | crates/promptlens-app/src/state/project.rs, crates/promptlens-core/src/context/files.rs | CPW4 | C1 | [W4.md](../../qa/windows/W4.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W4.2 | W4.2 | W4.1 | crates/promptlens-core/src/storage/mod.rs, crates/promptlens-app/src/backend.rs | CPW4 | C2 | [W4.md](../../qa/windows/W4.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W4.3 | W4.3 | W4.2 | crates/promptlens-platform/src/windows/mod.rs, crates/promptlens-platform/src/traits.rs, crates/promptlens-app/src/app/confirm_lock.rs | CPW4 | C3 | [W4.md](../../qa/windows/W4.md) (`ca24909`, UI `5a2eec5`) | PASS |
 
 ## Aceite CPW4
 

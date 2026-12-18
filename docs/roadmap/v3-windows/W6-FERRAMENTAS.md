@@ -6,11 +6,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **W6.1** Editar biblioteca local versionada e importar do GitHub por revisão fixa. Mostrar origem, permissões e diff antes de instalar. Tratar conteúdo como dados.
+- [x] **W6.1** Editar biblioteca local versionada e importar do GitHub por revisão fixa. Mostrar origem, permissões e diff antes de instalar. Tratar conteúdo como dados.
 
-- [ ] **W6.2** Combinar skills, modelo e ferramentas em perfil por projeto. Resolver comandos / na Flutuante sem tomar atalhos dos Quick Prompts ou ampliar a autonomia W1.
+- [x] **W6.2** Combinar skills, modelo e ferramentas em perfil por projeto. Resolver comandos / na Flutuante sem tomar atalhos dos Quick Prompts ou ampliar a autonomia W1.
 
-- [ ] **W6.3** Separar descoberta e conexão MCP. Exigir HTTPS validado ou processo restrito W4. Limitar ALLOW_ONCE, ALLOW_SESSION e DENY por servidor, conta, projeto, ferramenta e escopo. Registrar duração e resultado sanitizados. W1 continua obrigatório para efeitos.
+- [x] **W6.3** Separar descoberta e conexão MCP. Exigir HTTPS validado ou processo restrito W4. Limitar ALLOW_ONCE, ALLOW_SESSION e DENY por servidor, conta, projeto, ferramenta e escopo. Registrar duração e resultado sanitizados. W1 continua obrigatório para efeitos.
 
 ## Testes exigidos
 
@@ -30,9 +30,9 @@
 
 | Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
 |---|---|---|---|---|---|---|---|
-| R-W6.1 | W6.1 | - | crates/promptlens-core/src/context/ecosystem.rs, crates/promptlens-app/src/state/rules.rs, crates/promptlens-app/src/views/rules.rs | CPW6 | C1 | - | PENDENTE |
-| R-W6.2 | W6.2 | W6.1 | crates/promptlens-app/src/app/composer.rs, crates/promptlens-app/src/windows/floating.rs, crates/promptlens-core/src/quick.rs | CPW6 | C2 | - | PENDENTE |
-| R-W6.3 | W6.3 | W6.2 | crates/promptlens-core/src/context/ecosystem.rs, crates/promptlens-platform/src/windows/mod.rs, crates/promptlens-platform/src/secrets.rs, crates/promptlens-app/src/views/settings.rs | CPW6 | C3 | - | PENDENTE |
+| R-W6.1 | W6.1 | - | crates/promptlens-core/src/context/ecosystem.rs, crates/promptlens-app/src/state/rules.rs, crates/promptlens-app/src/views/rules.rs | CPW6 | C1 | [W6.md](../../qa/windows/W6.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W6.2 | W6.2 | W6.1 | crates/promptlens-app/src/app/composer.rs, crates/promptlens-app/src/windows/floating.rs, crates/promptlens-core/src/quick.rs | CPW6 | C2 | [W6.md](../../qa/windows/W6.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W6.3 | W6.3 | W6.2 | crates/promptlens-core/src/context/ecosystem.rs, crates/promptlens-platform/src/windows/mod.rs, crates/promptlens-platform/src/secrets.rs, crates/promptlens-app/src/views/settings.rs | CPW6 | C3 | [W6.md](../../qa/windows/W6.md) (`ca24909`, UI `5a2eec5`) | PASS |
 
 ## Aceite CPW6
 

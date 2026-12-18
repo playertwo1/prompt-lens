@@ -6,11 +6,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **W5.1** Usar serviço WindowsSecretStore separado por conta GitHub. Limitar leitura a repositório, referência e caminhos escolhidos. Exibir issues e invalidar cache na troca.
+- [x] **W5.1** Usar serviço WindowsSecretStore separado por conta GitHub. Limitar leitura a repositório, referência e caminhos escolhidos. Exibir issues e invalidar cache na troca.
 
-- [ ] **W5.2** Derivar proposta de W4. Separar autorizações para criar branch, enviar alterações e abrir PR. Proibir force-push e escrita direta na branch padrão mesmo em Avançado.
+- [x] **W5.2** Derivar proposta de W4. Separar autorizações para criar branch, enviar alterações e abrir PR. Proibir force-push e escrita direta na branch padrão mesmo em Avançado.
 
-- [ ] **W5.3** Revisar diff, comentários, conflitos, issues vinculadas e checks de Actions no SHA atual. Invalidar parecer ao mudar head. Preparar apenas rascunho de release com manifesto SHA-256.
+- [x] **W5.3** Revisar diff, comentários, conflitos, issues vinculadas e checks de Actions no SHA atual. Invalidar parecer ao mudar head. Preparar apenas rascunho de release com manifesto SHA-256.
 
 ## Testes exigidos
 
@@ -30,9 +30,9 @@
 
 | Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
 |---|---|---|---|---|---|---|---|
-| R-W5.1 | W5.1 | - | crates/promptlens-platform/src/secrets.rs, crates/promptlens-core/src/providers.rs, crates/promptlens-app/src/state/project.rs | CPW5 | C1 | - | PENDENTE |
-| R-W5.2 | W5.2 | W5.1 | crates/promptlens-core/src/context/git.rs, crates/promptlens-app/src/state/project.rs, crates/promptlens-app/src/app/confirm_lock.rs | CPW5 | C2 | - | PENDENTE |
-| R-W5.3 | W5.3 | W5.2 | crates/promptlens-app/src/windows/workbench.rs, crates/promptlens-app/src/backend.rs | CPW5 | C3 | - | PENDENTE |
+| R-W5.1 | W5.1 | - | crates/promptlens-platform/src/secrets.rs, crates/promptlens-core/src/providers.rs, crates/promptlens-app/src/state/project.rs | CPW5 | C1 | [W5.md](../../qa/windows/W5.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W5.2 | W5.2 | W5.1 | crates/promptlens-core/src/context/git.rs, crates/promptlens-app/src/state/project.rs, crates/promptlens-app/src/app/confirm_lock.rs | CPW5 | C2 | [W5.md](../../qa/windows/W5.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W5.3 | W5.3 | W5.2 | crates/promptlens-app/src/windows/workbench.rs, crates/promptlens-app/src/backend.rs | CPW5 | C3 | [W5.md](../../qa/windows/W5.md) (`ca24909`, UI `5a2eec5`) | PASS |
 
 ## Aceite CPW5
 

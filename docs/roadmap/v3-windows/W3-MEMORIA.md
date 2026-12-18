@@ -6,11 +6,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **W3.1** Evoluir SQLite via rusqlite em transação versionada. Reutilizar canonical_project_key e separar conversas W1 por projeto. Indexar busca local e favoritos.
+- [x] **W3.1** Evoluir SQLite via rusqlite em transação versionada. Reutilizar canonical_project_key e separar conversas W1 por projeto. Indexar busca local e favoritos.
 
-- [ ] **W3.2** Definir retenção por categoria, prévia da limpeza seletiva e proteção de favoritos. Modo Privado só em RAM, sem índice, exportação, log de conteúdo ou restauração.
+- [x] **W3.2** Definir retenção por categoria, prévia da limpeza seletiva e proteção de favoritos. Modo Privado só em RAM, sem índice, exportação, log de conteúdo ou restauração.
 
-- [ ] **W3.3** Resumir localmente objetivo, decisões, pendências e arquivos autorizados. Editar e revisar o resumo sanitizado antes da transferência por W2.
+- [x] **W3.3** Resumir localmente objetivo, decisões, pendências e arquivos autorizados. Editar e revisar o resumo sanitizado antes da transferência por W2.
 
 ## Testes exigidos
 
@@ -30,9 +30,9 @@
 
 | Requisito | ID de tarefa | Dependências | Caminhos de escrita | CP | Cenário | Prova por revisão | Estado |
 |---|---|---|---|---|---|---|---|
-| R-W3.1 | W3.1 | - | crates/promptlens-core/src/storage/mod.rs, crates/promptlens-core/src/storage/history.rs, crates/promptlens-app/src/backend.rs | CPW3 | C1 | - | PENDENTE |
-| R-W3.2 | W3.2 | W3.1 | crates/promptlens-app/src/state/history_clear.rs, crates/promptlens-app/src/views/history.rs, crates/promptlens-core/src/storage/history.rs | CPW3 | C2 | - | PENDENTE |
-| R-W3.3 | W3.3 | W3.2 | crates/promptlens-core/src/context/secrets.rs, crates/promptlens-app/src/state/context_preview.rs | CPW3 | C3 | - | PENDENTE |
+| R-W3.1 | W3.1 | - | crates/promptlens-core/src/storage/mod.rs, crates/promptlens-core/src/storage/history.rs, crates/promptlens-app/src/backend.rs | CPW3 | C1 | [W3.md](../../qa/windows/W3.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W3.2 | W3.2 | W3.1 | crates/promptlens-app/src/state/history_clear.rs, crates/promptlens-app/src/views/history.rs, crates/promptlens-core/src/storage/history.rs | CPW3 | C2 | [W3.md](../../qa/windows/W3.md) (`ca24909`, UI `5a2eec5`) | PASS |
+| R-W3.3 | W3.3 | W3.2 | crates/promptlens-core/src/context/secrets.rs, crates/promptlens-app/src/state/context_preview.rs | CPW3 | C3 | [W3.md](../../qa/windows/W3.md) (`ca24909`, UI `5a2eec5`) | PASS |
 
 ## Aceite CPW3
 
