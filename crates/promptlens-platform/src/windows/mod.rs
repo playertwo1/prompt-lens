@@ -2404,7 +2404,7 @@ mod tests {
 
         let inputs = cursor_rewind_inputs(3);
         assert_eq!(inputs.len(), 6);
-        for pair in inputs.chunks_exact(2) {
+        for pair in inputs.as_chunks::<2>().0 {
             assert_eq!(pair[0].r#type, INPUT_KEYBOARD);
             assert_eq!(pair[1].r#type, INPUT_KEYBOARD);
             let down = unsafe { pair[0].Anonymous.ki };
