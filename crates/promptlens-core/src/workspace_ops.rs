@@ -26,6 +26,10 @@ pub fn content_hash(bytes: &[u8]) -> String {
     format!("{hash:016x}-{}", bytes.len())
 }
 
+fn has_windows_drive_prefix(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
 /// Proposal for editing a single file inside a workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEditProposal {
