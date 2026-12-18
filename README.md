@@ -19,6 +19,7 @@
   <a href="#galeria-visual--windows-e-android-v2">Galeria Visual</a> ·
   <a href="#como-usar-no-windows">Como usar no Windows</a> ·
   <a href="#como-usar-no-android-v2">Como usar no Android</a> ·
+  <a href="docs/MANUAL-MCP-E-GITHUB.md">Manual MCP &amp; GitHub (para iniciantes)</a> ·
   <a href="#desenvolvimento-orientado-a-especificações">Spec-Driven</a>
 </p>
 
