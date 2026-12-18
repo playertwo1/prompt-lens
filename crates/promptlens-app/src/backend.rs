@@ -441,8 +441,18 @@ impl Backend {
 
     /// Relê apenas os domínios sincronizados ativos em `scope` (`rules`, `structures`, `quick`, `project_filters`).
     pub fn synced_domains_for_scope(&self, scope: SyncScope) -> SyncedDomains {
+        self.synced_domains_for_reload(scope, scope.any())
+    }
+
+    /// Relê os domínios sincronizados ativos em `scope` e, independentemente, `project_filters`
+    /// quando `include_project_filters` é `true`.
+    pub fn synced_domains_for_reload(
+        &self,
+        scope: SyncScope,
+        include_project_filters: bool,
+    ) -> SyncedDomains {
         let mut warnings = Vec::new();
-        let project_filters = scope.any().then(|| {
+        let project_filters = include_project_filters.then(|| {
             self.load_store(
                 Some("project_filters.json"),
                 StorageDomain::ProjectFilters,
@@ -1099,6 +1109,69 @@ mod tests {
         assert!(reloaded.rules.is_some());
         assert!(reloaded.structures.is_none());
         assert!(reloaded.quick.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synced_domains_for_reload_loads_project_filters_independently() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-reload-filters-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+        storage
+            .save_rules(vec![Rule {
+                id: "r1".into(),
+                text: "keep diffs clean".into(),
+                scope: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        storage
+            .save_project_filters_by_key(
+                "c:/repo/app",
+                ProjectFilters {
+                    always_include: vec!["AGENTS.md".into()],
+                    exclude_patterns: vec!["dist/**".into()],
+                    use_default_excludes: true,
+                },
+            )
+            .unwrap();
+        let backend = Backend::for_test(storage);
+
+        let empty_scope = SyncScope {
+            rules: false,
+            structures: false,
+            quick_prompts: false,
+        };
+        let filters_only = backend.synced_domains_for_reload(empty_scope, true);
+        assert!(filters_only.rules.is_none());
+        assert!(filters_only.structures.is_none());
+        assert!(filters_only.quick.is_none());
+        let loaded_filters = filters_only
+            .project_filters
+            .expect("project_filters loaded");
+        assert_eq!(
+            loaded_filters
+                .get("c:/repo/app")
+                .map(|f| f.always_include.as_slice()),
+            Some(["AGENTS.md".to_string()].as_slice())
+        );
+
+        let rules_only = backend.synced_domains_for_reload(
+            SyncScope {
+                rules: true,
+                structures: false,
+                quick_prompts: false,
+            },
+            false,
+        );
+        assert!(rules_only.rules.is_some());
+        assert!(rules_only.structures.is_none());
+        assert!(rules_only.quick.is_none());
+        assert!(rules_only.project_filters.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
