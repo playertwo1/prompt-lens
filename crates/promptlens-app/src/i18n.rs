@@ -1312,6 +1312,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "PowerShell command for \"Open in Windows Terminal\". Use {{prompt}} and {{dir}}. Empty = just opens the terminal.",
     ),
     (
+        "ui.cli_template_saved",
+        "Template de CLI salvo.",
+        "CLI template saved.",
+    ),
+    (
         "ui.sec_sync",
         "Sync entre máquinas (JSON)",
         "Multi-machine sync (JSON)",
@@ -1320,6 +1325,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.sync_file",
         "Arquivo de sync compartilhado",
         "Shared sync file",
+    ),
+    (
+        "ui.sync_file_saved",
+        "Arquivo de sync salvo.",
+        "Sync file saved.",
     ),
     (
         "ui.sync_path_placeholder",
@@ -1372,10 +1382,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "External terminal",
     ),
     (
+        "ui.external_terminal_saved",
+        "Terminal externo salvo.",
+        "External terminal saved.",
+    ),
+    (
         "ui.editor",
         "Editor ao abrir arquivo",
         "Editor to open files",
     ),
+    ("ui.editor_saved", "Editor salvo.", "Editor saved."),
     (
         "ui.start_windows",
         "Iniciar com o Windows",

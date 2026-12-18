@@ -802,6 +802,29 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for (entity, apply) in [
+            (
+                &inp.terminal,
+                PromptLens::apply_terminal_input
+                    as fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>),
+            ),
+            (&inp.editor, PromptLens::apply_editor_input),
+            (&inp.cli_template, PromptLens::apply_cli_template_input),
+            (&inp.sync_path, PromptLens::apply_sync_path_input),
+        ] {
+            subs.push(cx.subscribe_in(
+                entity,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => apply(this, window, cx),
+                    _ => {}
+                },
+            ));
+        }
         for (field, entity) in [
             ("rule_body", &inp.rule_body),
             ("struct_sections", &inp.struct_sections),

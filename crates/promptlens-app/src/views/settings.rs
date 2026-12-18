@@ -74,16 +74,39 @@ fn toggle_row(
         )
 }
 
+pub(crate) fn is_text_setting_dirty(input_raw: &str, saved: &str) -> bool {
+    input_raw.trim() != saved.trim()
+}
+
+pub(crate) fn pending_sync_path_to_apply(
+    input_raw: &str,
+    saved: Option<&str>,
+) -> Option<Option<String>> {
+    let trimmed = input_raw.trim();
+    let saved_trimmed = saved.map(str::trim).unwrap_or("");
+    if trimmed == saved_trimmed {
+        return None;
+    }
+    Some((!trimmed.is_empty()).then(|| trimmed.to_string()))
+}
+
 fn text_row(
     this: &PromptLens,
     ui: &Ui,
-    (id, label): (&'static str, &'static str),
+    (id, label, dirty): (&'static str, &'static str, bool),
     input: &gpui::Entity<gpui_component::input::InputState>,
     note: Option<String>,
     on_apply: impl Fn(&mut PromptLens, &mut gpui::Window, &mut Context<PromptLens>) + 'static,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let apply_focus = this.focus.get(id, cx);
+    let apply_btn = if dirty {
+        ui.btn_primary(id, ui.l.t("ui.apply"), None, apply_focus)
+    } else {
+        ui.btn_secondary(id, ui.l.t("ui.apply"), apply_focus)
+    }
+    .on_activate(cx, on_apply);
     div()
         .flex()
         .flex_col()
@@ -97,10 +120,7 @@ fn text_row(
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().child(framed_input(ui, input)))
-                .child(
-                    ui.btn_secondary(id, ui.l.t("ui.apply"), this.focus.get(id, cx))
-                        .on_activate(cx, on_apply),
-                ),
+                .child(apply_btn),
         )
         .children(note.map(|n| ui.micro(n).text_color(p.muted())))
 }
@@ -229,6 +249,15 @@ impl PromptLens {
             Err((name_err, instr_err)) => {
                 edit.name_error = name_err;
                 edit.instructions_error = instr_err;
+                if name_err.is_some() {
+                    self.inp
+                        .custom_style_name
+                        .update(cx, |i, cx| i.focus(window, cx));
+                } else {
+                    self.inp
+                        .custom_style_instructions
+                        .update(cx, |i, cx| i.focus(window, cx));
+                }
                 cx.notify();
                 return;
             }
@@ -243,6 +272,95 @@ impl PromptLens {
         self.st.update(cx, |s, cx| s.upsert_custom_style(style, cx));
         self.refocus(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn apply_terminal_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = self.inp.terminal.read(cx).value().trim().to_string();
+        self.inp
+            .terminal
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.external_terminal = v;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.external_terminal_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_editor_input(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let v = self.inp.editor.read(cx).value().trim().to_string();
+        self.inp
+            .editor
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.editor = v;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.editor_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_cli_template_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = self.inp.cli_template.read(cx).value().trim().to_string();
+        self.inp
+            .cli_template
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.cli_template = v;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.cli_template_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_sync_path_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = self.inp.sync_path.read(cx).value().trim().to_string();
+        self.inp
+            .sync_path
+            .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.set_sync_path(Some(v), cx);
+            let msg = s.l().t("ui.sync_file_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn sync_now(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let raw = self.inp.sync_path.read(cx).value().to_string();
+        let pending = {
+            let saved = self.st.read(cx).settings.sync_file_path.as_deref();
+            pending_sync_path_to_apply(&raw, saved)
+        };
+        if let Some(next_path) = pending {
+            let normalized = next_path.clone().unwrap_or_default();
+            self.inp
+                .sync_path
+                .update(cx, |i, cx| i.set_value(normalized, window, cx));
+            self.st.update(cx, |s, cx| {
+                s.set_sync_path(next_path, cx);
+                s.run_sync(SyncAction::Now, true, cx);
+            });
+            cx.notify();
+            return;
+        }
+        self.st
+            .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx));
     }
 
     fn export_sync(&mut self, cx: &mut Context<Self>) {
@@ -641,48 +759,48 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            ("apply-terminal", "ui.external_terminal"),
+            (
+                "apply-terminal",
+                "ui.external_terminal",
+                is_text_setting_dirty(
+                    &this.inp.terminal.read(cx).value(),
+                    &s.prefs.external_terminal,
+                ),
+            ),
             &this.inp.terminal,
             None,
-            |this, _w, cx| {
-                let v = this.inp.terminal.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.prefs.external_terminal = v;
-                    s.save_prefs(cx);
-                })
-            },
+            |this, window, cx| this.apply_terminal_input(window, cx),
             cx,
         )
         .into_any_element(),
         text_row(
             this,
             ui,
-            ("apply-editor", "ui.editor"),
+            (
+                "apply-editor",
+                "ui.editor",
+                is_text_setting_dirty(&this.inp.editor.read(cx).value(), &s.prefs.editor),
+            ),
             &this.inp.editor,
             None,
-            |this, _w, cx| {
-                let v = this.inp.editor.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.prefs.editor = v;
-                    s.save_prefs(cx);
-                })
-            },
+            |this, window, cx| this.apply_editor_input(window, cx),
             cx,
         )
         .into_any_element(),
         text_row(
             this,
             ui,
-            ("apply-cli-template", "ui.cli_template"),
+            (
+                "apply-cli-template",
+                "ui.cli_template",
+                is_text_setting_dirty(
+                    &this.inp.cli_template.read(cx).value(),
+                    &s.prefs.cli_template,
+                ),
+            ),
             &this.inp.cli_template,
             Some(ui.l.t("ui.cli_template_note").to_string()),
-            |this, _w, cx| {
-                let v = this.inp.cli_template.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| {
-                    s.prefs.cli_template = v;
-                    s.save_prefs(cx);
-                })
-            },
+            |this, window, cx| this.apply_cli_template_input(window, cx),
             cx,
         )
         .into_any_element(),
@@ -879,13 +997,17 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         text_row(
             this,
             ui,
-            ("apply-sync", "ui.sync_file"),
+            (
+                "apply-sync",
+                "ui.sync_file",
+                is_text_setting_dirty(
+                    &this.inp.sync_path.read(cx).value(),
+                    s.settings.sync_file_path.as_deref().unwrap_or(""),
+                ),
+            ),
             &this.inp.sync_path,
             Some(ui.l.t("ui.sync_note").to_string()),
-            |this, _w, cx| {
-                let v = this.inp.sync_path.read(cx).value().trim().to_string();
-                this.st.update(cx, |s, cx| s.set_sync_path(Some(v), cx));
-            },
+            |this, window, cx| this.apply_sync_path_input(window, cx),
             cx,
         )
         .into_any_element(),
@@ -944,10 +1066,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     None,
                     this.focus.get("sync-now", cx),
                 )
-                .on_activate(cx, |this, _w, cx| {
-                    this.st
-                        .update(cx, |s, cx| s.run_sync(SyncAction::Now, true, cx))
-                }),
+                .on_activate(cx, |this, window, cx| this.sync_now(window, cx)),
             )
             .child(
                 ui.btn_secondary(
@@ -1044,6 +1163,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                             .children(CustomStyleColor::ALL.into_iter().map(|c| {
                                 let active = c == selected_color;
                                 let swatch_id = format!("custom-style-color-{}", c.as_str());
+                                let color_label = ui.l.t(custom_style_color_key(c));
                                 div()
                                     .id(gpui::SharedString::from(swatch_id.clone()))
                                     .w(px(20.))
@@ -1054,6 +1174,10 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                     .border_2()
                                     .border_color(if active { p.text() } else { p.border() })
                                     .focusable_ring(this.focus.get(swatch_id, cx), p)
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(color_label.clone())
+                                            .build(window, cx)
+                                    })
                                     .on_activate(cx, move |this, _w, cx| {
                                         if let Some(e) = &mut this.custom_style_edit {
                                             e.color = c;
@@ -1268,10 +1392,70 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_timeout_value, clear_timeout_error, parse_timeout_seconds,
-        validate_custom_style_input,
+        apply_timeout_value, clear_timeout_error, is_text_setting_dirty, parse_timeout_seconds,
+        pending_sync_path_to_apply, validate_custom_style_input,
     };
+    use crate::i18n::L;
     use crate::state::{MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
+    use promptlens_core::i18n::Lang;
+
+    #[test]
+    fn is_text_setting_dirty_compares_trimmed_values() {
+        assert!(!is_text_setting_dirty(
+            "Windows Terminal",
+            "Windows Terminal"
+        ));
+        assert!(!is_text_setting_dirty(
+            "  Windows Terminal  ",
+            "Windows Terminal"
+        ));
+        assert!(!is_text_setting_dirty("   ", ""));
+        assert!(is_text_setting_dirty("wt.exe", "Windows Terminal"));
+        assert!(is_text_setting_dirty("", "Windows Terminal"));
+        assert!(is_text_setting_dirty("  code  ", ""));
+    }
+
+    #[test]
+    fn pending_sync_path_to_apply_commits_dirty_and_skips_clean() {
+        assert_eq!(pending_sync_path_to_apply("", None), None);
+        assert_eq!(pending_sync_path_to_apply("   ", None), None);
+        assert_eq!(
+            pending_sync_path_to_apply(
+                r"  C:\OneDrive\sync.json  ",
+                Some(r"C:\OneDrive\sync.json"),
+            ),
+            None
+        );
+        assert_eq!(
+            pending_sync_path_to_apply(r"  C:\OneDrive\sync.json  ", None),
+            Some(Some(r"C:\OneDrive\sync.json".to_string()))
+        );
+        assert_eq!(
+            pending_sync_path_to_apply(r"C:\New\sync.json", Some(r"C:\Old\sync.json")),
+            Some(Some(r"C:\New\sync.json".to_string()))
+        );
+        assert_eq!(
+            pending_sync_path_to_apply("   ", Some(r"C:\Old\sync.json")),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn settings_save_toast_strings_exist_in_both_languages() {
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            for key in [
+                "ui.external_terminal_saved",
+                "ui.editor_saved",
+                "ui.cli_template_saved",
+                "ui.sync_file_saved",
+            ] {
+                let text = l.t(key);
+                assert_ne!(text.as_ref(), key, "missing translation for {key}");
+                assert!(!text.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn validate_custom_style_input_rejects_blank_name_or_instructions() {
