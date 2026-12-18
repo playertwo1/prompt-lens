@@ -5085,6 +5085,7 @@ dependencies = [
 name = "promptlens-core"
 version = "0.2.2"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "globset",
  "ignore",
