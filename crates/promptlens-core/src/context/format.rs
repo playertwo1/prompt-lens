@@ -113,11 +113,105 @@ pub fn as_material(content: &str) -> String {
     STRUCT_TAG.replace_all(content, "&lt;$1").into_owned()
 }
 
-/// `<project_context>…</project_context>`; vazio se não há itens.
-pub fn format_project_context(items: &[Item]) -> String {
-    if items.is_empty() {
+/// Formato de exportação do bloco de contexto empacotado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ContextFormat {
+    #[default]
+    Xml,
+    Markdown,
+}
+
+/// Opções de formatação do contexto empacotado para pré-visualização e cópia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ContextFormatOptions {
+    pub format: ContextFormat,
+    pub line_numbers: bool,
+}
+
+/// Prefixa cada linha com seu número 1-based (`1: ...`), alinhado à largura do total de linhas.
+fn add_line_numbers(content: &str) -> String {
+    if content.is_empty() {
         return String::new();
     }
+    let lines: Vec<&str> = content.lines().collect();
+    let width = lines.len().to_string().len();
+    let mut out = String::with_capacity(content.len() + lines.len() * (width + 2));
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(out, "{:>width$}: {line}", idx + 1);
+    }
+    out
+}
+
+/// Retorna o tamanho da maior sequência contígua de crases (`` ` ``) em `content`.
+fn max_backtick_run(content: &str) -> usize {
+    let mut max_run = 0usize;
+    let mut current = 0usize;
+    for byte in content.bytes() {
+        if byte == b'`' {
+            current += 1;
+            if current > max_run {
+                max_run = current;
+            }
+        } else {
+            current = 0;
+        }
+    }
+    max_run
+}
+
+/// Delimitador de bloco de código Markdown seguro que evita colisão com crases no conteúdo.
+fn markdown_fence_for(content: &str) -> String {
+    "`".repeat((max_backtick_run(content) + 1).max(3))
+}
+
+fn sanitize_heading_part(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+fn markdown_lang_hint(item: &Item) -> &'static str {
+    if item.kind == "git" && item.label.contains("diff") {
+        return "diff";
+    }
+    let ext = item
+        .label
+        .rsplit('.')
+        .next()
+        .filter(|_| item.label.contains('.'))
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("rs") => "rust",
+        Some("ts") => "ts",
+        Some("tsx") => "tsx",
+        Some("js" | "mjs" | "cjs") => "js",
+        Some("jsx") => "jsx",
+        Some("py") => "python",
+        Some("json") => "json",
+        Some("toml") => "toml",
+        Some("yml" | "yaml") => "yaml",
+        Some("md" | "markdown") => "markdown",
+        Some("sh" | "bash" | "zsh") => "sh",
+        Some("ps1") => "powershell",
+        Some("sql") => "sql",
+        Some("html" | "htm") => "html",
+        Some("css") => "css",
+        Some("xml" | "svg") => "xml",
+        Some("go") => "go",
+        Some("java") => "java",
+        Some("kt" | "kts") => "kotlin",
+        Some("c" | "h") => "c",
+        Some("cpp" | "cc" | "cxx" | "hpp") => "cpp",
+        Some("cs") => "csharp",
+        Some("rb") => "ruby",
+        Some("php") => "php",
+        _ => "",
+    }
+}
+
+fn format_project_context_xml(items: &[Item], line_numbers: bool) -> String {
     let blocks: Vec<String> = items
         .iter()
         .map(|i| {
@@ -125,11 +219,16 @@ pub fn format_project_context(items: &[Item]) -> String {
                 Some(n) if !n.is_empty() => format!(" note=\"{}\"", escape_attr(n)),
                 _ => String::new(),
             };
+            let body = as_material(&i.content);
+            let body = if line_numbers {
+                add_line_numbers(&body)
+            } else {
+                body
+            };
             format!(
-                "<item kind=\"{}\" label=\"{}\"{note}>\n{}\n</item>",
+                "<item kind=\"{}\" label=\"{}\"{note}>\n{body}\n</item>",
                 escape_attr(&i.kind),
                 escape_attr(&i.label),
-                as_material(&i.content)
             )
         })
         .collect();
@@ -137,6 +236,51 @@ pub fn format_project_context(items: &[Item]) -> String {
         "<project_context>\n{}\n</project_context>",
         blocks.join("\n\n")
     )
+}
+
+fn format_project_context_markdown(items: &[Item], line_numbers: bool) -> String {
+    let blocks: Vec<String> = items
+        .iter()
+        .map(|i| {
+            let kind = sanitize_heading_part(&i.kind);
+            let label = sanitize_heading_part(&i.label);
+            let heading = match i.note.as_deref() {
+                Some(n) if !n.is_empty() => {
+                    format!("## [{kind}] {label} ({})", sanitize_heading_part(n))
+                }
+                _ => format!("## [{kind}] {label}"),
+            };
+            let body = if line_numbers {
+                add_line_numbers(&i.content)
+            } else {
+                i.content.clone()
+            };
+            let fence = markdown_fence_for(&body);
+            let lang = markdown_lang_hint(i);
+            if body.is_empty() {
+                format!("{heading}\n\n{fence}{lang}\n{fence}")
+            } else {
+                format!("{heading}\n\n{fence}{lang}\n{body}\n{fence}")
+            }
+        })
+        .collect();
+    format!("# Project Context\n\n{}", blocks.join("\n\n"))
+}
+
+/// Formata o contexto empacotado no estilo selecionado (XML ou Markdown) e com numeração opcional.
+pub fn format_project_context_with(items: &[Item], options: ContextFormatOptions) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    match options.format {
+        ContextFormat::Xml => format_project_context_xml(items, options.line_numbers),
+        ContextFormat::Markdown => format_project_context_markdown(items, options.line_numbers),
+    }
+}
+
+/// `<project_context>…</project_context>`; vazio se não há itens.
+pub fn format_project_context(items: &[Item]) -> String {
+    format_project_context_with(items, ContextFormatOptions::default())
 }
 
 #[derive(Debug, Clone)]
@@ -240,4 +384,185 @@ pub fn build_user_message_with_refinement(
         ));
     }
     sections.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_items_return_empty_string_for_all_format_options() {
+        for format in [ContextFormat::Xml, ContextFormat::Markdown] {
+            for line_numbers in [false, true] {
+                let opts = ContextFormatOptions {
+                    format,
+                    line_numbers,
+                };
+                assert_eq!(format_project_context_with(&[], opts), "");
+            }
+        }
+        assert_eq!(format_project_context(&[]), "");
+    }
+
+    #[test]
+    fn xml_single_item_preserves_unnumbered_default_and_supports_line_numbers() {
+        let items = vec![
+            Item::new(
+                "file:src/main.rs",
+                "file",
+                "src/main.rs",
+                "fn main() {\n    println!(\"<item>hi</item>\");\n}".into(),
+            )
+            .with_note("keyword match"),
+        ];
+
+        let unnumbered = format_project_context(&items);
+        assert_eq!(
+            unnumbered,
+            format_project_context_with(
+                &items,
+                ContextFormatOptions {
+                    format: ContextFormat::Xml,
+                    line_numbers: false,
+                }
+            )
+        );
+        assert_eq!(
+            unnumbered,
+            "<project_context>\n<item kind=\"file\" label=\"src/main.rs\" note=\"keyword match\">\nfn main() {\n    println!(\"&lt;item>hi&lt;/item>\");\n}\n</item>\n</project_context>"
+        );
+
+        let numbered = format_project_context_with(
+            &items,
+            ContextFormatOptions {
+                format: ContextFormat::Xml,
+                line_numbers: true,
+            },
+        );
+        assert_eq!(
+            numbered,
+            "<project_context>\n<item kind=\"file\" label=\"src/main.rs\" note=\"keyword match\">\n1: fn main() {\n2:     println!(\"&lt;item>hi&lt;/item>\");\n3: }\n</item>\n</project_context>"
+        );
+    }
+
+    #[test]
+    fn markdown_single_and_multi_item_render_headings_notes_and_fences() {
+        let items = vec![
+            Item::new(
+                "file:src/lib.rs",
+                "file",
+                "src/lib.rs",
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}".into(),
+            ),
+            Item::new("git:diff", "git", "git diff", "+let x = 1;".into()).with_note("trimmed"),
+        ];
+
+        let single = format_project_context_with(
+            &items[..1],
+            ContextFormatOptions {
+                format: ContextFormat::Markdown,
+                line_numbers: false,
+            },
+        );
+        assert_eq!(
+            single,
+            "# Project Context\n\n## [file] src/lib.rs\n\n```rust\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n```"
+        );
+
+        let multi = format_project_context_with(
+            &items,
+            ContextFormatOptions {
+                format: ContextFormat::Markdown,
+                line_numbers: true,
+            },
+        );
+        assert_eq!(
+            multi,
+            "# Project Context\n\n## [file] src/lib.rs\n\n```rust\n1: pub fn add(a: i32, b: i32) -> i32 {\n2:     a + b\n3: }\n```\n\n## [git] git diff (trimmed)\n\n```diff\n1: +let x = 1;\n```"
+        );
+    }
+
+    #[test]
+    fn markdown_escapes_backtick_fences_safely() {
+        let triple = vec![Item::new(
+            "rules:AGENTS.md",
+            "rules",
+            "AGENTS.md",
+            "Example:\n```rust\nfn demo() {}\n```".into(),
+        )];
+        let rendered_triple = format_project_context_with(
+            &triple,
+            ContextFormatOptions {
+                format: ContextFormat::Markdown,
+                line_numbers: false,
+            },
+        );
+        assert_eq!(
+            rendered_triple,
+            "# Project Context\n\n## [rules] AGENTS.md\n\n````markdown\nExample:\n```rust\nfn demo() {}\n```\n````"
+        );
+
+        let quadruple = vec![Item::new(
+            "file:doc.md",
+            "file",
+            "doc.md",
+            "Nested ```` fence".into(),
+        )];
+        let rendered_quadruple = format_project_context_with(
+            &quadruple,
+            ContextFormatOptions {
+                format: ContextFormat::Markdown,
+                line_numbers: false,
+            },
+        );
+        assert!(rendered_quadruple.contains("\n`````markdown\nNested ```` fence\n`````"));
+    }
+
+    #[test]
+    fn line_numbers_align_multi_digit_lines_and_handle_empty_bodies() {
+        let ten_lines = (1..=10)
+            .map(|n| format!("line_{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let items = vec![
+            Item::new("file:ten.txt", "file", "ten.txt", ten_lines),
+            Item::new("file:empty.rs", "file", "empty.rs", String::new()),
+        ];
+
+        let md = format_project_context_with(
+            &items,
+            ContextFormatOptions {
+                format: ContextFormat::Markdown,
+                line_numbers: true,
+            },
+        );
+        assert!(md.contains(" 1: line_1\n 2: line_2\n"));
+        assert!(md.contains("\n10: line_10\n```"));
+        assert!(md.contains("## [file] empty.rs\n\n```rust\n```"));
+
+        let xml = format_project_context_with(
+            &items,
+            ContextFormatOptions {
+                format: ContextFormat::Xml,
+                line_numbers: true,
+            },
+        );
+        assert!(xml.contains("<item kind=\"file\" label=\"ten.txt\">\n 1: line_1\n"));
+        assert!(xml.contains("\n10: line_10\n</item>"));
+        assert!(xml.contains("<item kind=\"file\" label=\"empty.rs\">\n\n</item>"));
+    }
+
+    #[test]
+    fn build_user_message_with_refinement_keeps_unnumbered_xml() {
+        let items = vec![Item::new(
+            "file:a.rs",
+            "file",
+            "a.rs",
+            "fn a() {}\nfn b() {}".into(),
+        )];
+        let msg =
+            build_user_message_with_refinement(&items, "fix bug", &[], &[], None, None, false);
+        assert!(msg.starts_with("<project_context>\n<item kind=\"file\" label=\"a.rs\">\nfn a() {}\nfn b() {}\n</item>\n</project_context>"));
+        assert!(!msg.contains("1: fn a()"));
+    }
 }

@@ -582,14 +582,36 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.copy_context", "Copiar contexto", "Copy context"),
     ("ui.copy_full_xml", "Copiar XML completo", "Copy full XML"),
     (
+        "ui.copy_full_markdown",
+        "Copiar Markdown completo",
+        "Copy full Markdown",
+    ),
+    ("ui.payload_format_xml", "XML", "XML"),
+    ("ui.payload_format_markdown", "Markdown", "Markdown"),
+    (
+        "ui.payload_line_numbers",
+        "Números de linha",
+        "Line numbers",
+    ),
+    (
         "ui.payload_bar_meta",
         "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
         "XML · {lines} lines · ~{tokens} tokens (copy includes full payload)",
     ),
     (
+        "ui.payload_bar_meta_markdown",
+        "Markdown · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
+        "Markdown · {lines} lines · ~{tokens} tokens (copy includes full payload)",
+    ),
+    (
         "ui.context_copied_toast",
-        "Contexto copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
-        "Context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
+        "Contexto XML copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
+        "XML context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
+    ),
+    (
+        "ui.context_copied_toast_markdown",
+        "Contexto Markdown copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
+        "Markdown context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
     ),
     (
         "ui.omitted_by_budget",
@@ -3131,6 +3153,10 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         for key in [
             "ui.copy_context",
             "ui.copy_full_xml",
+            "ui.copy_full_markdown",
+            "ui.payload_format_xml",
+            "ui.payload_format_markdown",
+            "ui.payload_line_numbers",
             "ui.omission_budget_exhausted",
             "ui.omission_insufficient_room",
             "ui.omitted_pin_action",
@@ -3170,8 +3196,28 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         assert_ne!(fallback.as_ref(), "unknown_future_kind");
 
         let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
-        assert!(toast.contains('4') && toast.contains("3.0k") && toast.contains('2'));
+        assert!(
+            toast.contains("XML")
+                && toast.contains('4')
+                && toast.contains("3.0k")
+                && toast.contains('2')
+        );
         assert!(!toast.contains('{') && !toast.contains('}'));
+
+        let md_toast = crate::views::shared::format_packed_context_copied_toast_for(
+            l,
+            promptlens_core::context::ContextFormat::Markdown,
+            4,
+            3_000,
+            2,
+        );
+        assert!(
+            md_toast.contains("Markdown")
+                && md_toast.contains('4')
+                && md_toast.contains("3.0k")
+                && md_toast.contains('2')
+        );
+        assert!(!md_toast.contains('{') && !md_toast.contains('}'));
 
         let bar_meta = l.f(
             "ui.payload_bar_meta",
@@ -3179,6 +3225,17 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         );
         assert!(bar_meta.contains("342") && bar_meta.contains("3.0k"));
         assert!(!bar_meta.contains('{') && !bar_meta.contains('}'));
+
+        let md_bar_meta = l.f(
+            "ui.payload_bar_meta_markdown",
+            &[("lines", "342"), ("tokens", "3.0k")],
+        );
+        assert!(
+            md_bar_meta.contains("Markdown")
+                && md_bar_meta.contains("342")
+                && md_bar_meta.contains("3.0k")
+        );
+        assert!(!md_bar_meta.contains('{') && !md_bar_meta.contains('}'));
 
         let omitted_header = l.f("ui.omitted_by_budget", &[("count", "3")]);
         assert!(omitted_header.contains('3'));
