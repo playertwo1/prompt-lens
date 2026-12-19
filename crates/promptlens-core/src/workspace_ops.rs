@@ -122,7 +122,13 @@ impl WorkspaceChangesetApplier {
         if relative_path.contains('\0') {
             return Err("relative_path contains null byte".to_owned());
         }
-        if relative_path.starts_with('/') || relative_path.starts_with('\\') {
+        if relative_path.starts_with('/')
+            || relative_path.starts_with('\\')
+            || matches!(
+                relative_path.as_bytes(),
+                [drive, b':', ..] if drive.is_ascii_alphabetic()
+            )
+        {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
 
