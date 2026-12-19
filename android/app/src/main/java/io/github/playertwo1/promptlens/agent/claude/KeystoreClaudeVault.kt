@@ -87,6 +87,12 @@ class KeystoreClaudeVault internal constructor(
         }
     }
 
+    override suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> = mutex.withLock {
+        withContext(dispatcher) {
+            (readState() as? VaultState.Ok)?.entries?.map { it.account to it.tokens }.orEmpty()
+        }
+    }
+
     override suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens) = mutex.withLock {
         withContext(dispatcher) {
             val current = (readState() as? VaultState.Ok)?.entries.orEmpty()
