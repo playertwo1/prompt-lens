@@ -6,20 +6,27 @@
 //! 5. Carregamento via `ContentCache` e contagem paralela de acertos por linha.
 //! 6. Pontuação final, carregamento/redação dos selecionados e montagem dos snippets.
 
-use super::cache::extract_trigrams;
+use super::cache::{BgIndexCoordinator, TrigramIndex, extract_trigrams};
 use super::probing::{
     LineMatcher, SnippetMatcher, load_and_count_candidates, probe_high_df_targets,
     score_and_build_items,
 };
 use super::{
-    CancellationToken, Cancelled, FileStamp, GitSyncHint, Item, Level, RelevantCaches, Request,
-    Static, file_stamp_from_meta, relevance,
+    CancellationToken, Cancelled, FileStamp, GitSyncHint, Item, Level, MAX_CONTENT_CACHE_BYTES,
+    RelevantCaches, Request, Static, file_stamp_from_meta, files, git, relevance,
 };
+use aho_corasick::AhoCorasick;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
+
+/// A partir deste número de arquivos sujos (ou deste volume em bytes), a coleta evita
+/// construir/atualizar o `TrigramIndex` sincronamente na thread de requisição, usando
+/// varredura direta paralela com Aho-Corasick e indexação em segundo plano.
+const COLD_SCAN_DIRTY_FILES_THRESHOLD: usize = 128;
+const COLD_SCAN_DIRTY_BYTES_THRESHOLD: u64 = 512 * 1024;
 
 /// Entradas tipadas do pipeline `relevant_files`.
 pub(super) struct RelevanceInputs<'a> {
@@ -40,6 +47,9 @@ struct StampSnapshot {
     prev_dirty: HashSet<String>,
     prev_dirty_prefixes: Vec<String>,
     git_state_changed: bool,
+    budget_exhausted: bool,
+    max_index_bytes: usize,
+    force_cold_scan: bool,
 }
 
 struct PoolMetadata {
@@ -71,7 +81,28 @@ fn snapshot_index_stamps(
     pool_pos: &HashMap<&str, usize>,
     git_sync: Option<&GitSyncHint>,
 ) -> StampSnapshot {
-    let idx = caches.index.read().unwrap_or_else(|e| e.into_inner());
+    let idx_guard = if caches.bg_index.is_in_flight() {
+        match caches.index.try_read() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    } else {
+        Some(caches.index.read().unwrap_or_else(|e| e.into_inner()))
+    };
+    let Some(idx) = idx_guard else {
+        return StampSnapshot {
+            stale: Vec::new(),
+            known_stamps: vec![None; pool.len()],
+            use_fast_path: false,
+            prev_dirty: HashSet::new(),
+            prev_dirty_prefixes: Vec::new(),
+            git_state_changed: true,
+            budget_exhausted: false,
+            max_index_bytes: super::MAX_TRIGRAM_INDEX_BYTES,
+            force_cold_scan: true,
+        };
+    };
     let stale: Vec<String> = idx
         .path_to_id
         .keys()
@@ -121,6 +152,9 @@ fn snapshot_index_stamps(
         prev_dirty,
         prev_dirty_prefixes,
         git_state_changed,
+        budget_exhausted: idx.budget_exhausted,
+        max_index_bytes: idx.max_bytes,
+        force_cold_scan: false,
     }
 }
 
@@ -139,6 +173,7 @@ fn validate_pool_metadata(
         prev_dirty,
         prev_dirty_prefixes,
         git_state_changed,
+        ..
     } = snapshot;
 
     let mut missing: Vec<String> = Vec::new();
@@ -407,6 +442,12 @@ fn index_dirty_files(
             for (path, stamp, loaded) in decoded {
                 match loaded {
                     Some((text, tris)) => {
+                        #[cfg(test)]
+                        inputs
+                            .caches
+                            .stats
+                            .sync_trigram_upserts
+                            .fetch_add(1, Ordering::Relaxed);
                         if !idx.upsert_trigrams(path.clone(), stamp, tris) {
                             overflow_paths.push(path.clone());
                         }
@@ -474,6 +515,413 @@ fn index_dirty_files(
     Ok(per_target_candidates)
 }
 
+enum BgIndexItem {
+    Preloaded {
+        path: String,
+        stamp: FileStamp,
+        text: Arc<str>,
+    },
+    PathOnly {
+        path: String,
+        stamp: FileStamp,
+    },
+}
+
+struct BgBuildParams {
+    index: Arc<RwLock<TrigramIndex>>,
+    bg: Arc<BgIndexCoordinator>,
+    reader: Arc<files::Reader>,
+    items: Vec<BgIndexItem>,
+    max_index_bytes: usize,
+    git_sync_snapshot: Option<(git::GitStateFingerprint, HashSet<String>)>,
+}
+
+fn spawn_background_trigram_build(params: BgBuildParams) -> bool {
+    if !params.bg.try_start() {
+        return false;
+    }
+
+    let bg_for_spawn_err = Arc::clone(&params.bg);
+    let spawned = std::thread::Builder::new()
+        .name("promptlens-trigram-bg".into())
+        .spawn(move || {
+            struct FinishGuard(Arc<BgIndexCoordinator>);
+            impl Drop for FinishGuard {
+                fn drop(&mut self) {
+                    self.0.finish();
+                }
+            }
+            let _guard = FinishGuard(Arc::clone(&params.bg));
+
+            let mut built = TrigramIndex::with_max_bytes(params.max_index_bytes);
+            for item in params.items {
+                if params.bg.is_cancelled() {
+                    return;
+                }
+                if built.budget_exhausted
+                    && params.max_index_bytes.saturating_sub(built.approx_bytes) < 128
+                {
+                    break;
+                }
+                let (path, stamp, text) = match item {
+                    BgIndexItem::Preloaded { path, stamp, text } => (path, stamp, text),
+                    BgIndexItem::PathOnly { path, stamp } => {
+                        let Some(loaded) = params.reader.read_text(&path, 200_000) else {
+                            continue;
+                        };
+                        (path, stamp, Arc::<str>::from(loaded))
+                    }
+                };
+                if params.bg.is_cancelled() {
+                    return;
+                }
+                let tris = extract_trigrams(&text);
+                if params.bg.is_cancelled() {
+                    return;
+                }
+                built.upsert_trigrams(path, stamp, tris);
+            }
+
+            if params.bg.is_cancelled() {
+                return;
+            }
+            if let Some((fp, dirty_paths)) = params.git_sync_snapshot {
+                built.last_git_fingerprint = Some(fp);
+                built.last_dirty_paths = dirty_paths;
+            }
+
+            let old = {
+                let mut idx = params.index.write().unwrap_or_else(|e| e.into_inner());
+                if params.bg.is_cancelled() {
+                    return;
+                }
+                std::mem::replace(&mut *idx, built)
+            };
+            drop(old);
+        });
+
+    if spawned.is_err() {
+        bg_for_spawn_err.finish();
+        return false;
+    }
+    true
+}
+
+/// Caminho a frio: varre o pool em paralelo com Aho-Corasick (alvos ASCII) e `LineMatcher`
+/// (alvos Unicode), popula `ContentCache`/`read_cache` e dispara uma única thread de fundo
+/// para construir o `TrigramIndex` sem bloquear a requisição atual.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Mantém o estágio de varredura a frio coeso sem duplicar estruturas de pool"
+)]
+fn cold_scan_pool(
+    inputs: &RelevanceInputs<'_>,
+    pool: &[String],
+    pool_stamps: &[Option<FileStamp>],
+    pool_meta: &[Option<(FileStamp, std::fs::Metadata)>],
+    work: DirtyWork<'_>,
+    targets: &[relevance::Weighted],
+    read_cache: &mut HashMap<String, Arc<str>>,
+    threads: usize,
+    max_index_bytes: usize,
+    can_spawn_bg: bool,
+) -> Result<(Vec<Vec<String>>, Vec<LineMatcher>), Cancelled> {
+    inputs.cancel.check()?;
+    #[cfg(test)]
+    inputs
+        .caches
+        .stats
+        .cold_direct_scans
+        .fetch_add(1, Ordering::Relaxed);
+
+    debug_assert!(targets.len() <= 8);
+    let target_matchers: Vec<LineMatcher> =
+        targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+
+    let mut ascii_patterns: Vec<&str> = Vec::new();
+    let mut ascii_target_indices: Vec<usize> = Vec::new();
+    let mut unicode_target_indices: Vec<usize> = Vec::new();
+    let mut all_ascii_mask: u8 = 0;
+    for (ti, t) in targets.iter().enumerate() {
+        if t.word.is_ascii() {
+            ascii_patterns.push(t.word.as_str());
+            ascii_target_indices.push(ti);
+            all_ascii_mask |= 1u8 << ti;
+        } else {
+            unicode_target_indices.push(ti);
+        }
+    }
+    let ac = (!ascii_patterns.is_empty()).then(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(&ascii_patterns)
+            .unwrap_or_else(|e| panic!("AhoCorasick inválido em relevant_files: {e}"))
+    });
+
+    let dirty_meta: HashMap<&str, &std::fs::Metadata> = work
+        .dirty
+        .iter()
+        .map(|(path, _, meta)| (path.as_str(), meta))
+        .collect();
+
+    enum ScanWork<'a> {
+        Cached {
+            pool_idx: usize,
+            stamp: FileStamp,
+            text: Arc<str>,
+        },
+        ReadFromDisk {
+            pool_idx: usize,
+            stamp: FileStamp,
+            meta: Option<&'a std::fs::Metadata>,
+        },
+    }
+
+    let mut scan_work: Vec<ScanWork<'_>> = Vec::with_capacity(pool.len());
+    {
+        let mut cc = inputs
+            .caches
+            .contents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for p in work.stale {
+            cc.remove_path(p);
+        }
+        for p in work.missing {
+            cc.remove_path(p);
+        }
+        for (pool_idx, path) in pool.iter().enumerate() {
+            inputs.cancel.check()?;
+            let Some(stamp) = pool_stamps.get(pool_idx).copied().flatten() else {
+                continue;
+            };
+            if let Some(text) = cc.get_raw(path, stamp) {
+                scan_work.push(ScanWork::Cached {
+                    pool_idx,
+                    stamp,
+                    text,
+                });
+            } else {
+                let meta = dirty_meta.get(path.as_str()).copied().or_else(|| {
+                    pool_meta
+                        .get(pool_idx)
+                        .and_then(Option::as_ref)
+                        .map(|(_, m)| m)
+                });
+                scan_work.push(ScanWork::ReadFromDisk {
+                    pool_idx,
+                    stamp,
+                    meta,
+                });
+            }
+        }
+    }
+
+    enum ScanOutcome {
+        Loaded {
+            pool_idx: usize,
+            stamp: FileStamp,
+            mask: u8,
+            text: Arc<str>,
+            from_disk: bool,
+        },
+        Unreadable {
+            pool_idx: usize,
+        },
+    }
+
+    let scan_chunk = |chunk: &[ScanWork<'_>]| -> Result<Vec<ScanOutcome>, Cancelled> {
+        let mut out = Vec::with_capacity(chunk.len());
+        for item in chunk {
+            inputs.cancel.check()?;
+            let (pool_idx, stamp, text, from_disk) = match item {
+                ScanWork::Cached {
+                    pool_idx,
+                    stamp,
+                    text,
+                } => (*pool_idx, *stamp, Arc::clone(text), false),
+                ScanWork::ReadFromDisk {
+                    pool_idx,
+                    stamp,
+                    meta,
+                } => {
+                    #[cfg(test)]
+                    inputs
+                        .caches
+                        .stats
+                        .disk_reads
+                        .fetch_add(1, Ordering::Relaxed);
+                    let path = &pool[*pool_idx];
+                    let text_opt = match meta {
+                        Some(m) => inputs.caches.reader.read_text_with_meta(path, m, 200_000),
+                        None => inputs.caches.reader.read_text(path, 200_000),
+                    };
+                    match text_opt {
+                        Some(t) => (*pool_idx, *stamp, Arc::<str>::from(t), true),
+                        None => {
+                            out.push(ScanOutcome::Unreadable {
+                                pool_idx: *pool_idx,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            let mut mask = 0u8;
+            if let Some(ac) = &ac {
+                for mat in ac.find_overlapping_iter(text.as_ref()) {
+                    let ti = ascii_target_indices[mat.pattern().as_usize()];
+                    mask |= 1u8 << ti;
+                    if mask == all_ascii_mask {
+                        break;
+                    }
+                }
+            }
+            for &ti in &unicode_target_indices {
+                if target_matchers[ti].matches(&text) {
+                    mask |= 1u8 << ti;
+                }
+            }
+            out.push(ScanOutcome::Loaded {
+                pool_idx,
+                stamp,
+                mask,
+                text,
+                from_disk,
+            });
+        }
+        Ok(out)
+    };
+
+    let batches: Vec<Result<Vec<ScanOutcome>, Cancelled>> = if scan_work.len() < 32 || threads < 2 {
+        vec![scan_chunk(&scan_work)]
+    } else {
+        let chunk_size = scan_work.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = scan_work
+                .chunks(chunk_size)
+                .map(|part| scope.spawn(|| scan_chunk(part)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or(Err(Cancelled)))
+                .collect()
+        })
+    };
+
+    let mut per_target_candidates: Vec<Vec<String>> = vec![Vec::new(); targets.len()];
+    let mut disk_updates: Vec<(String, FileStamp, Option<Arc<str>>)> = Vec::new();
+    let should_prepare_bg = can_spawn_bg
+        && !inputs.caches.bg_index.is_in_flight()
+        && !inputs.caches.bg_index.is_cancelled();
+    let mut bg_items: Vec<BgIndexItem> = if should_prepare_bg {
+        Vec::with_capacity(scan_work.len())
+    } else {
+        Vec::new()
+    };
+    let mut bg_preloaded_bytes: usize = 0;
+
+    for batch in batches {
+        for outcome in batch? {
+            match outcome {
+                ScanOutcome::Loaded {
+                    pool_idx,
+                    stamp,
+                    mask,
+                    text,
+                    from_disk,
+                } => {
+                    let path = &pool[pool_idx];
+                    if mask != 0 {
+                        for (ti, cands) in per_target_candidates.iter_mut().enumerate() {
+                            if (mask & (1u8 << ti)) != 0 {
+                                cands.push(path.clone());
+                            }
+                        }
+                        read_cache.insert(path.clone(), Arc::clone(&text));
+                    }
+                    if from_disk {
+                        disk_updates.push((path.clone(), stamp, Some(Arc::clone(&text))));
+                    }
+                    if should_prepare_bg {
+                        if bg_preloaded_bytes.saturating_add(text.len()) <= MAX_CONTENT_CACHE_BYTES
+                        {
+                            bg_preloaded_bytes += text.len();
+                            bg_items.push(BgIndexItem::Preloaded {
+                                path: path.clone(),
+                                stamp,
+                                text,
+                            });
+                        } else {
+                            bg_items.push(BgIndexItem::PathOnly {
+                                path: path.clone(),
+                                stamp,
+                            });
+                        }
+                    }
+                }
+                ScanOutcome::Unreadable { pool_idx } => {
+                    disk_updates.push((
+                        pool[pool_idx].clone(),
+                        FileStamp {
+                            modified: None,
+                            len: 0,
+                            is_symlink: false,
+                        },
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
+    if !disk_updates.is_empty() {
+        let mut cc = inputs
+            .caches
+            .contents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (path, stamp, loaded) in disk_updates {
+            match loaded {
+                Some(text) => {
+                    cc.insert_raw(path, stamp, text);
+                }
+                None => cc.remove_path(&path),
+            }
+        }
+    }
+
+    if should_prepare_bg && !bg_items.is_empty() {
+        let git_sync_snapshot = inputs
+            .git_sync
+            .map(|hint| (hint.fingerprint.clone(), hint.dirty_paths.clone()));
+        let spawned = spawn_background_trigram_build(BgBuildParams {
+            index: Arc::clone(&inputs.caches.index),
+            bg: Arc::clone(&inputs.caches.bg_index),
+            reader: Arc::clone(&inputs.caches.reader),
+            items: bg_items,
+            max_index_bytes,
+            git_sync_snapshot,
+        });
+        #[cfg(test)]
+        if spawned {
+            inputs
+                .caches
+                .stats
+                .bg_index_spawns
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        let _ = spawned;
+    }
+
+    for cands in &mut per_target_candidates {
+        cands.sort();
+        cands.dedup();
+    }
+    Ok((per_target_candidates, target_matchers))
+}
+
 /// Arquivos relevantes por palavra-chave (Deep: 6, Max: 10), com índice incremental de
 /// trigramas, checagem de metadados sem lock exclusivo, cache LRU de conteúdo/redação
 /// validado por `FileStamp` e redação paralela limitada.
@@ -523,27 +971,60 @@ pub(super) fn relevant_files(inputs: RelevanceInputs<'_>) -> Result<(Vec<Item>, 
 
     if !targets.is_empty() {
         let snapshot = snapshot_index_stamps(inputs.caches, &pool, &pool_pos, inputs.git_sync);
+        let budget_exhausted = snapshot.budget_exhausted;
+        let max_index_bytes = snapshot.max_index_bytes;
+        let force_cold_scan = snapshot.force_cold_scan;
         let (meta, stale, git_state_changed) =
             validate_pool_metadata(&inputs, &pool, snapshot, threads)?;
         pool_stamps = meta.pool_stamps;
         pool_meta = meta.pool_meta;
 
-        let per_target_candidates = index_dirty_files(
-            &inputs,
-            DirtyWork {
-                stale: &stale,
-                missing: &meta.missing,
-                dirty: &meta.dirty,
-                git_state_changed,
-            },
-            &targets,
-            &mut read_cache,
-            threads,
-        )?;
+        let dirty_bytes: u64 = meta.dirty.iter().map(|(_, s, _)| s.len).sum();
+        let use_cold_scan = force_cold_scan
+            || meta.dirty.len() >= COLD_SCAN_DIRTY_FILES_THRESHOLD
+            || dirty_bytes >= COLD_SCAN_DIRTY_BYTES_THRESHOLD;
+
+        let per_target_candidates = if use_cold_scan {
+            let can_spawn_bg = !budget_exhausted || !stale.is_empty();
+            let (cands, matchers) = cold_scan_pool(
+                &inputs,
+                &pool,
+                &pool_stamps,
+                &pool_meta,
+                DirtyWork {
+                    stale: &stale,
+                    missing: &meta.missing,
+                    dirty: &meta.dirty,
+                    git_state_changed,
+                },
+                &targets,
+                &mut read_cache,
+                threads,
+                max_index_bytes,
+                can_spawn_bg,
+            )?;
+            target_matchers = matchers;
+            cands
+        } else {
+            index_dirty_files(
+                &inputs,
+                DirtyWork {
+                    stale: &stale,
+                    missing: &meta.missing,
+                    dirty: &meta.dirty,
+                    git_state_changed,
+                },
+                &targets,
+                &mut read_cache,
+                threads,
+            )?
+        };
 
         if per_target_candidates.iter().any(|c| !c.is_empty()) {
             debug_assert!(targets.len() <= 8);
-            target_matchers = targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+            if target_matchers.is_empty() {
+                target_matchers = targets.iter().map(|t| LineMatcher::new(&t.word)).collect();
+            }
             let pool_ctx = PoolContext {
                 pool: &pool,
                 pos: &pool_pos,
