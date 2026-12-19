@@ -1,6 +1,6 @@
 # Referências por tela
 
-Referências V2 aprovadas em D23, com dados fictícios. [Comparar com a V1](v1/TELAS.md). Consulte a [galeria](index.html) e o [guia de implementação](README.md).
+Referências V2 aprovadas em D23, com dados fictícios (V1 preservada no histórico Git em `937567d`). Consulte a [galeria](index.html) e o [guia de implementação](README.md).
 
 | Nº | Tela | PNG | Comportamento |
 |---|---|---|---|
