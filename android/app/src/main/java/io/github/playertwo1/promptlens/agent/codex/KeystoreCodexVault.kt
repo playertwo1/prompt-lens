@@ -3,6 +3,8 @@ package io.github.playertwo1.promptlens.agent.codex
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import io.github.playertwo1.promptlens.codex.CodexAccount
+import io.github.playertwo1.promptlens.codex.CodexAccountEntry
+import io.github.playertwo1.promptlens.codex.CodexAccountSnapshot
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
 import java.io.File
@@ -99,6 +101,14 @@ class KeystoreCodexVault internal constructor(
         }
     }
 
+    override suspend fun loadEntry(accountId: String): CodexAccountEntry? = mutex.withLock {
+        withContext(dispatcher) {
+            (readState() as? VaultState.Ok)?.entries?.firstOrNull { it.account.id == accountId }?.let {
+                CodexAccountEntry(account = it.account, tokens = it.tokens)
+            }
+        }
+    }
+
     override suspend fun save(account: CodexAccount, tokens: CodexTokens) = mutex.withLock {
         withContext(dispatcher) {
             val current = (readState() as? VaultState.Ok)?.entries.orEmpty()
@@ -124,6 +134,14 @@ class KeystoreCodexVault internal constructor(
     override suspend fun accounts(): List<CodexAccount> = mutex.withLock {
         withContext(dispatcher) {
             (readState() as? VaultState.Ok)?.entries?.map { it.account }.orEmpty()
+        }
+    }
+
+    override suspend fun accountSnapshots(): List<CodexAccountSnapshot> = mutex.withLock {
+        withContext(dispatcher) {
+            (readState() as? VaultState.Ok)?.entries?.map {
+                CodexAccountSnapshot(account = it.account, hasTokens = it.tokens != null)
+            }.orEmpty()
         }
     }
 
