@@ -5,6 +5,7 @@ import io.github.playertwo1.promptlens.agent.claude.ClaudeAdapter
 import io.github.playertwo1.promptlens.agent.claude.KeystoreClaudeVault
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
+import okhttp3.OkHttpClient
 
 /**
  * Ponto único de registro de provedores. Para ligar um adaptador real (A6, A7), acrescente-o em
@@ -15,6 +16,8 @@ import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
  */
 object ProviderRegistry {
     const val SIMULATED_PROVIDER_ID = "simulado"
+
+    private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
     fun adapters(context: Context): List<AgentAdapter> = simulatedAdapters() + realAdapters(context)
 
@@ -29,7 +32,7 @@ object ProviderRegistry {
 
     /** Adaptadores reais, em debug e em release. Codex é experimental: login pelo navegador e conta do usuário. */
     private fun realAdapters(context: Context): List<AgentAdapter> = listOf(
-        CodexAdapter(KeystoreCodexVault(context.applicationContext.noBackupFilesDir)),
-        ClaudeAdapter(KeystoreClaudeVault(context.applicationContext.noBackupFilesDir)),
+        CodexAdapter(KeystoreCodexVault(context.applicationContext.noBackupFilesDir), http = sharedHttpClient),
+        ClaudeAdapter(KeystoreClaudeVault(context.applicationContext.noBackupFilesDir), http = sharedHttpClient),
     )
 }
