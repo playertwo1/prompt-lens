@@ -126,6 +126,11 @@ impl WorkspaceChangesetApplier {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
 
+        let bytes = relative_path.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Err(format!("absolute path rejected: {relative_path}"));
+        }
+
         let rel = Path::new(relative_path);
         if rel.is_absolute() {
             return Err(format!("absolute path rejected: {relative_path}"));
