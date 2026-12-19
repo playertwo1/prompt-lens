@@ -66,6 +66,7 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.ui.agent.OverlayAgentTab
+import io.github.playertwo1.promptlens.ui.components.rememberBrandIconPainter
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.navigation.LensDestination
@@ -324,7 +325,7 @@ private fun OverlayPanel(
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
-                painter = painterResource(R.drawable.ic_brand),
+                painter = rememberBrandIconPainter(40.dp),
                 contentDescription = null,
                 modifier = Modifier
                     .size(40.dp)
