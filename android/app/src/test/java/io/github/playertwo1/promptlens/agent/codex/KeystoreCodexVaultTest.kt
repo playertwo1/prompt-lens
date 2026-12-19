@@ -1,17 +1,26 @@
 package io.github.playertwo1.promptlens.agent.codex
 
+import io.github.playertwo1.promptlens.agent.AccountRef
+import io.github.playertwo1.promptlens.agent.AccountStatus
+import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.assertEquals
 import io.github.playertwo1.promptlens.agent.assertTrue
 import io.github.playertwo1.promptlens.codex.CodexAccount
+import io.github.playertwo1.promptlens.codex.CodexAccountSnapshot
+import io.github.playertwo1.promptlens.codex.CodexClock
+import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.security.KeyStoreException
 import java.security.ProviderException
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -35,6 +44,31 @@ private class BrokenKeys(private val findFailure: Throwable?, private val create
     override fun findOrCreate(): SecretKey {
         createFailure?.let { throw it }
         error("não deveria chegar aqui")
+    }
+}
+
+/** Chave de teste que conta leituras (find) e gravações cifradas (findOrCreate). */
+private class CountingVaultKeys : VaultKeys {
+    private val delegate = TestKeys()
+    private val findCount = AtomicInteger(0)
+    private val createCount = AtomicInteger(0)
+
+    val findCalls: Int get() = findCount.get()
+    val findOrCreateCalls: Int get() = createCount.get()
+
+    fun resetCounts() {
+        findCount.set(0)
+        createCount.set(0)
+    }
+
+    override fun find(): SecretKey? {
+        findCount.incrementAndGet()
+        return delegate.find()
+    }
+
+    override fun findOrCreate(): SecretKey {
+        createCount.incrementAndGet()
+        return delegate.findOrCreate()
     }
 }
 
@@ -250,5 +284,145 @@ class KeystoreCodexVaultTest {
         expectIo { vault.remove("conta-1") }
 
         assertEquals(refreshToken, KeystoreCodexVault(dir, keys).load("conta-1")?.refresh)
+    }
+
+    @Test
+    fun accountSnapshotsAndLoadEntryPreserveErrorSemantics() = runBlocking {
+        val dir = folder.newFolder("nobackup")
+        val keys = TestKeys()
+        KeystoreCodexVault(dir, keys).save(account(), tokens())
+
+        // Chave perdida -> vazio/nulo sem apagar arquivo.
+        val withoutKey = KeystoreCodexVault(dir, TestKeys())
+        assertEquals(emptyList<CodexAccountSnapshot>(), withoutKey.accountSnapshots())
+        assertEquals(null, withoutKey.loadEntry("conta-1"))
+        assertTrue(File(dir, "codex-vault.bin").exists())
+
+        // Erro do Keystore -> IOException.
+        val broken = KeystoreCodexVault(dir, BrokenKeys(ProviderException("keystore fora"), null))
+        expectIo { broken.accountSnapshots() }
+        expectIo { broken.loadEntry("conta-1") }
+
+        // Arquivo corrompido -> vazio/nulo sem apagar arquivo.
+        val file = File(dir, "codex-vault.bin")
+        val bytes = file.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0x55).toByte()
+        file.writeBytes(bytes)
+        val reopened = KeystoreCodexVault(dir, keys)
+        assertEquals(emptyList<CodexAccountSnapshot>(), reopened.accountSnapshots())
+        assertEquals(null, reopened.loadEntry("conta-1"))
+        assertTrue(file.exists())
+    }
+
+    @Test
+    fun codexAdapterReloadUsesSingleDecryptionFor1And3And10Accounts() = runBlocking {
+        for (count in listOf(1, 3, 10)) {
+            val dir = folder.newFolder("codex-reload-$count")
+            val keys = CountingVaultKeys()
+            val vault = KeystoreCodexVault(dir, keys)
+            repeat(count) { i ->
+                val id = "conta-$i"
+                vault.save(CodexAccount(id, "cliente-$i", "User $i", "u$i@exemplo.invalido"), tokens())
+            }
+            if (count >= 3) {
+                vault.clearTokens("conta-1")
+            }
+
+            val adapter = CodexAdapter(vault)
+            keys.resetCounts()
+            adapter.reload()
+
+            assertEquals(1, keys.findCalls, "reload com $count contas deve decifrar o cofre exatamente 1 vez")
+            assertEquals(0, keys.findOrCreateCalls, "reload não deve gravar no cofre")
+            assertEquals(count, adapter.accounts.value.size)
+            if (count >= 3) {
+                assertEquals(AccountStatus.ReauthRequired, adapter.accounts.value.first { it.ref.accountId == "conta-1" }.status)
+                assertEquals(AccountStatus.Ready, adapter.accounts.value.first { it.ref.accountId == "conta-0" }.status)
+            } else {
+                assertEquals(AccountStatus.Ready, adapter.accounts.value.single().status)
+            }
+        }
+    }
+
+    @Test
+    fun codexTokenRefreshUsesAtMostTwoDecryptionsAndOneWrite() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val dir = folder.newFolder("codex-refresh")
+            val keys = CountingVaultKeys()
+            val vault = KeystoreCodexVault(dir, keys)
+            val nowMs = 1_000_000L
+            repeat(3) { i ->
+                val expired = CodexTokens("old-access-$i", "old-refresh-$i", "id-$i", nowMs + 10_000L)
+                vault.save(CodexAccount("conta-$i", "cliente-$i", "User $i", "u$i@exemplo.invalido"), expired)
+            }
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "application/json")
+                    .setBody("""{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}"""),
+            )
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "application/json")
+                    .setBody("""{"models":[{"slug":"m1","display_name":"Modelo 1","visibility":"list"}]}"""),
+            )
+            val base = server.url("/").toString().trimEnd('/')
+            val endpoints = CodexEndpoints(
+                authorize = "$base/authorize",
+                token = "$base/token",
+                revocation = "$base/revoke",
+                jwks = "$base/jwks",
+                issuer = base,
+                apiBase = "$base/v1",
+                allowInsecureForTests = true,
+            )
+            val adapter = CodexAdapter(vault, endpoints, clock = CodexClock { nowMs })
+
+            keys.resetCounts()
+            val models = adapter.models(AccountRef(CodexAdapter.PROVIDER_ID, "conta-0"))
+
+            assertEquals(listOf("m1"), models.map { it.id })
+            assertTrue(keys.findCalls <= 2, "refresh do Codex deve fazer no máximo 2 leituras, fez ${keys.findCalls}")
+            assertEquals(1, keys.findOrCreateCalls, "refresh do Codex deve gravar o cofre 1 vez")
+            assertEquals("new-access", vault.load("conta-0")?.access)
+            assertEquals("new-refresh", vault.load("conta-0")?.refresh)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun codexAdapterDisconnectUsesAtMostThreeDecryptionsAndOneAtomicWrite() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val dir = folder.newFolder("codex-disconnect")
+            val keys = CountingVaultKeys()
+            val vault = KeystoreCodexVault(dir, keys)
+            repeat(10) { i ->
+                vault.save(CodexAccount("conta-$i", "cliente-$i", "User $i", "u$i@exemplo.invalido"), tokens())
+            }
+            server.enqueue(MockResponse().setResponseCode(200))
+            val base = server.url("/").toString().trimEnd('/')
+            val endpoints = CodexEndpoints(
+                authorize = "$base/authorize",
+                token = "$base/token",
+                revocation = "$base/revoke",
+                jwks = "$base/jwks",
+                issuer = base,
+                apiBase = "$base/v1",
+                allowInsecureForTests = true,
+            )
+            val adapter = CodexAdapter(vault, endpoints)
+            adapter.reload()
+
+            keys.resetCounts()
+            val result = adapter.disconnect(AccountRef(CodexAdapter.PROVIDER_ID, "conta-0"))
+
+            assertEquals(DisconnectResult.Disconnected, result)
+            assertTrue(keys.findCalls <= 3, "disconnect do Codex deve fazer no máximo 3 leituras, fez ${keys.findCalls}")
+            assertEquals(1, keys.findOrCreateCalls, "disconnect do Codex deve fazer 1 escrita atômica em vez de 2")
+            assertEquals(9, adapter.accounts.value.size)
+            assertTrue(adapter.accounts.value.none { it.ref.accountId == "conta-0" })
+        } finally {
+            server.shutdown()
+        }
     }
 }

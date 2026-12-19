@@ -25,6 +25,22 @@ data class ClaudeTokens(
 }
 
 /**
+ * Resumo de uma conta no cofre Claude, sem expor tokens.
+ */
+data class ClaudeAccountSnapshot(
+    val account: ClaudeAccount,
+    val hasTokens: Boolean,
+)
+
+/**
+ * Conta e tokens Claude lidos em conjunto do cofre.
+ */
+data class ClaudeAccountEntry(
+    val account: ClaudeAccount,
+    val tokens: ClaudeTokens?,
+)
+
+/**
  * Cofre de contas e tokens Claude. Interface testável em memória para testes unitários.
  */
 interface ClaudeVault {
@@ -32,4 +48,16 @@ interface ClaudeVault {
     suspend fun load(accountId: String): ClaudeTokens?
     suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens)
     suspend fun delete(accountId: String)
+
+    /** Contas conhecidas e presença de tokens, lidas em uma única operação quando suportado. */
+    suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> =
+        accounts().map { ClaudeAccountSnapshot(account = it, hasTokens = load(it.id) != null) }
+
+    /** Conta e tokens juntos em uma única leitura quando suportado. */
+    suspend fun loadEntry(accountId: String): ClaudeAccountEntry? {
+        val account = accounts().firstOrNull { it.id == accountId }
+        val tokens = load(accountId)
+        if (account == null && tokens == null) return null
+        return ClaudeAccountEntry(account = account ?: ClaudeAccount(id = accountId), tokens = tokens)
+    }
 }

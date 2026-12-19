@@ -81,9 +81,25 @@ class KeystoreClaudeVault internal constructor(
         }
     }
 
+    override suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> = mutex.withLock {
+        withContext(dispatcher) {
+            (readState() as? VaultState.Ok)?.entries?.map {
+                ClaudeAccountSnapshot(account = it.account, hasTokens = it.tokens != null)
+            }.orEmpty()
+        }
+    }
+
     override suspend fun load(accountId: String): ClaudeTokens? = mutex.withLock {
         withContext(dispatcher) {
             (readState() as? VaultState.Ok)?.entries?.firstOrNull { it.account.id == accountId }?.tokens
+        }
+    }
+
+    override suspend fun loadEntry(accountId: String): ClaudeAccountEntry? = mutex.withLock {
+        withContext(dispatcher) {
+            (readState() as? VaultState.Ok)?.entries?.firstOrNull { it.account.id == accountId }?.let {
+                ClaudeAccountEntry(account = it.account, tokens = it.tokens)
+            }
         }
     }
 

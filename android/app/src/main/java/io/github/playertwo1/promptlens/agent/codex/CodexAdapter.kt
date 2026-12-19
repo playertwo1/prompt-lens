@@ -60,9 +60,9 @@ class CodexAdapter(
 
     /** Relê o cofre. Conta sem tokens fica pedindo reautenticação. */
     suspend fun reload() {
-        val restored = vault.accounts().map { account ->
-            val status = if (vault.load(account.id) == null) AccountStatus.ReauthRequired else AccountStatus.Ready
-            toAgentAccount(account, status)
+        val restored = vault.accountSnapshots().map { snapshot ->
+            val status = if (snapshot.hasTokens) AccountStatus.Ready else AccountStatus.ReauthRequired
+            toAgentAccount(snapshot.account, status)
         }
         _accounts.value = restored
     }
@@ -82,8 +82,7 @@ class CodexAdapter(
 
     override suspend fun disconnect(ref: AccountRef): DisconnectResult {
         if (ref.providerId != providerId) return DisconnectResult.NotConnected
-        if (vault.accounts().none { it.id == ref.accountId }) return DisconnectResult.NotConnected
-        val result = client.forget(ref.accountId)
+        val result = client.forgetIfPresent(ref.accountId) ?: return DisconnectResult.NotConnected
         reload()
         return when (result) {
             SignOutResult.Revoked -> DisconnectResult.Disconnected

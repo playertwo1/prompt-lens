@@ -76,9 +76,9 @@ class ClaudeAdapter(
     override suspend fun restoreAccounts() = reload()
 
     suspend fun reload() {
-        val restored = vault.accounts().map { account ->
-            val status = if (vault.load(account.id) == null) AccountStatus.ReauthRequired else AccountStatus.Ready
-            toAgentAccount(account, status)
+        val restored = vault.accountSnapshots().map { snapshot ->
+            val status = if (snapshot.hasTokens) AccountStatus.Ready else AccountStatus.ReauthRequired
+            toAgentAccount(snapshot.account, status)
         }
         _accounts.value = restored
     }
@@ -250,7 +250,8 @@ class ClaudeAdapter(
     }.flowOn(Dispatchers.IO)
 
     private suspend fun ensureValidToken(ref: AccountRef): String? {
-        val tokens = vault.load(ref.accountId) ?: return null
+        val entry = vault.loadEntry(ref.accountId) ?: return null
+        val tokens = entry.tokens ?: return null
         val now = clock()
         if (tokens.expiresAtMs > now + REFRESH_MARGIN_MS) {
             return tokens.accessToken
@@ -258,9 +259,7 @@ class ClaudeAdapter(
         val refreshed = withContext(Dispatchers.IO) {
             refreshTokens(tokens.refreshToken)
         } ?: return null
-        val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
-            ?: ClaudeAccount(id = ref.accountId)
-        vault.save(existingAccount, refreshed)
+        vault.save(entry.account, refreshed)
         return refreshed.accessToken
     }
 
