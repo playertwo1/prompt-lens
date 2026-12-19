@@ -2006,7 +2006,7 @@
         </div>
         <div class="controls">
             <button onclick="move(-1)">← Anterior</button><button onclick="move(1)">Próxima →</button
-            ><button id="compare" onclick="compare()">Ver V1</button><button onclick="theme()">Tema</button
+            ><button onclick="theme()">Tema</button
             ><button onclick="play()">Reproduzir fluxo</button><button onclick="stopFlow()">Pausar</button>
         </div>
     </header>
@@ -3050,27 +3050,9 @@
             el.closest(".content").querySelector(".orbPreview img").style.opacity = v / 100;
         }
 
-        let previous = false;
-        function compare() {
-            stopFlow();
-            previous = !previous;
-            show(cur);
-        }
         function polish(stage, n) {
             let phone = stage.firstElementChild;
             phone.dataset.screen = n;
-            const compareButton = document.getElementById("compare");
-            compareButton.setAttribute("aria-pressed", String(previous));
-            compareButton.textContent = previous ? "Voltar à V2" : "Ver V1";
-            if (previous) {
-                let pic = new Image();
-                pic.src =
-                    "v1/" + (light ? "claro" : "escuro") + "/" + String(n + 1).padStart(2, "0") + ".png";
-                pic.className = "prior";
-                pic.alt = "Primeira versão de " + pages[n].name;
-                stage.replaceChildren(pic);
-                return;
-            }
             if (!phone.classList.contains("mock")) {
                 const top = phone.querySelector(".top");
                 if (n === 0 || n === 59 || [4, 12, 19, 24].includes(n))
