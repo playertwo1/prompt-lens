@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silhueta monocromática da lente para notificações (mesma geometria, traço mais grosso para 24 dp). Só o canal alfa importa. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.849"
+        android:pathData="M6.539,12 A5.461,5.461 0 1,0 17.461,12 A5.461,5.461 0 1,0 6.539,12 Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M7.547,12 A4.453,4.453 0 1,0 16.453,12 A4.453,4.453 0 1,0 7.547,12 Z" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M14.544,12 L11.973,7.547" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M13.272,9.797 L8.13,9.797" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M10.728,9.797 L8.157,14.25" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M9.456,12 L12.027,16.453" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M10.728,14.203 L15.87,14.203" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.738"
+        android:pathData="M13.272,14.203 L15.843,9.75" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,10.758 Q12.298,11.702 13.242,12 Q12.298,12.298 12,13.242 Q11.702,12.298 10.758,12 Q11.702,11.702 12,10.758 Z" />
+</vector>

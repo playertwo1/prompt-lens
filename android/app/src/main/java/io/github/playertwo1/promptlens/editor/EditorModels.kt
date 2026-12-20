@@ -1,0 +1,132 @@
+package io.github.playertwo1.promptlens.editor
+
+/** Modos de melhoria. Os rótulos ficam em res/values, nunca no código. */
+enum class EditorMode { Auto, BugFix, FeatureSpec, Refactor }
+
+enum class AttachmentKind { File, Snippet }
+
+/**
+ * Anexo do rascunho. [text] é o conteúdo já lido e validado por [AttachmentReader]; não é gravado em
+ * disco. [bytes] é o tamanho UTF-8 usado no teto total de [MAX_TOTAL_ATTACHMENT_BYTES].
+ */
+data class Attachment(
+    val id: String,
+    val name: String,
+    val kind: AttachmentKind,
+    val text: String,
+) {
+    val bytes: Long = text.toByteArray(Charsets.UTF_8).size.toLong()
+
+    /** Nunca expõe nome nem conteúdo do anexo em log ou snapshot. */
+    override fun toString(): String = "Attachment(id=$id, kind=$kind, bytes=$bytes)"
+}
+
+/**
+ * Rascunho em edição. [revision] cresce a cada mudança real de conteúdo, modo, nível, estrutura ou
+ * anexos. Respostas de uma revisão anterior nunca são aplicadas. [level] é o número da UI (1..5).
+ */
+data class Draft(
+    val id: String,
+    val revision: Long,
+    val text: String,
+    val mode: EditorMode,
+    val projectId: String?,
+    val level: Int,
+    val attachments: List<Attachment>,
+    /** Id de uma estrutura embutida do core (`brief`, `steps`, `spec`, `plan`), ou null. */
+    val structureId: String? = null,
+)
+
+/** Origem do texto melhorado. [Synthetic] é a saída simulada de debug e deve ser rotulada na UI. */
+sealed interface ResultSource {
+    data object Synthetic : ResultSource
+    data class Provider(val name: String) : ResultSource
+}
+
+data class ImproveResult(
+    val draftId: String,
+    val revision: Long,
+    val text: String,
+    val source: ResultSource,
+    /** Houve segredo mascarado no envio: a cópia do resultado é marcada como sensível. */
+    val sensitive: Boolean = false,
+)
+
+/** Motivo de falha exibido ao usuário. [RedactionFailed] bloqueia o envio (falha fechada). */
+enum class FailureReason {
+    NoProvider,
+    Unexpected,
+    RedactionFailed,
+    ReauthRequired,
+    UsageLimit,
+    Offline,
+    Forbidden,
+    ServiceUnavailable,
+    ModelRemoved,
+    /** A conta escolhida está pausada ou desconectada: pede nova escolha, sem trocar em silêncio. */
+    ChosenUnavailable,
+}
+
+sealed interface ImproveState {
+    data object Idle : ImproveState
+    data class Running(val operationId: String) : ImproveState
+    data class Done(val result: ImproveResult) : ImproveState
+    data class Failed(val reason: FailureReason) : ImproveState
+}
+
+/** Avisos pontuais para a UI, por exemplo resposta antiga descartada. */
+enum class EditorNotice {
+    StaleResultDiscarded,
+
+    /** O processo foi morto com anexos no rascunho: o conteúdo não é salvo e precisa ser adicionado de novo. */
+    AttachmentsLost,
+}
+
+/** Texto anterior a uma aceitação, válido enquanto o rascunho ainda é o texto aceito. */
+data class UndoPoint(val previousText: String, val acceptedText: String)
+
+/**
+ * Texto recebido por ACTION_SEND que espera escolha do usuário (rascunho já preenchido).
+ * Nunca dispara melhoria por si só.
+ */
+data class ReceivedText(val text: String)
+
+data class EditorUiState(
+    val draft: Draft,
+    val operation: ImproveState = ImproveState.Idle,
+    val resultEdit: String? = null,
+    val undo: UndoPoint? = null,
+    val resultPresented: Boolean = false,
+    val notice: EditorNotice? = null,
+    val received: ReceivedText? = null,
+)
+
+/** Estado que sobrevive à recriação da Activity via SavedState (sem persistência em disco). */
+data class DraftSnapshot(
+    val text: String,
+    val mode: EditorMode,
+    val level: Int,
+    val projectId: String?,
+    val attachments: List<Attachment>,
+    val structureId: String? = null,
+)
+
+/**
+ * Motor de melhoria. Recebe só o [PreparedPayload] (já mascarado e limitado); nunca o rascunho bruto.
+ * Implementações reais chegam com as contas; debug usa saída simulada.
+ */
+interface PromptImprover {
+    /** Origem que um envio feito agora usaria (escolha resolvida agora). Para rótulo antes de enviar. */
+    val source: ResultSource
+
+    /** Texto bruto do modelo e a origem da conta que de fato respondeu. Pode lançar [NoProviderException]. */
+    suspend fun improve(payload: PreparedPayload): ImprovedText
+}
+
+/** Resultado de um envio: o texto e a origem fixada no momento do envio, nunca a escolha de depois. */
+data class ImprovedText(val text: String, val source: ResultSource)
+
+class NoProviderException : IllegalStateException("Nenhum provedor conectado")
+
+/** Falha de um provedor já traduzida para o motivo mostrado no editor. Nunca carrega o texto do envio. */
+class ImproveFailedException(val reason: FailureReason) : RuntimeException("Melhoria falhou: ${reason.name}")

@@ -1,0 +1,55 @@
+package io.github.playertwo1.promptlens.navigation
+
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import io.github.playertwo1.promptlens.R
+
+/**
+ * As cinco áreas do app. [id] é estável e usado como rota e em deep links internos
+ * (Intent extra [EXTRA_ROUTE]). [graphRoute] é o grafo empilhado de cada área, com pilha própria.
+ */
+enum class LensDestination(
+    val id: String,
+    val graphRoute: String,
+    @param:StringRes val labelRes: Int,
+    @param:DrawableRes val iconRes: Int,
+) {
+    Inicio("inicio", "grafo/inicio", R.string.area_inicio, R.drawable.ic_nav_home),
+    Agentes("agentes", "grafo/agentes", R.string.area_agentes, R.drawable.ic_nav_chat),
+    Projetos("projetos", "grafo/projetos", R.string.area_projetos, R.drawable.ic_nav_folder),
+    Biblioteca("biblioteca", "grafo/biblioteca", R.string.area_biblioteca, R.drawable.ic_nav_book),
+    Configuracoes("configuracoes", "grafo/configuracoes", R.string.area_configuracoes, R.drawable.ic_nav_settings);
+
+    companion object {
+        const val EXTRA_ROUTE = "io.github.playertwo1.promptlens.extra.ROUTE"
+
+        fun fromId(id: String?): LensDestination? = entries.firstOrNull { it.id == id }
+    }
+}
+
+/** Rotas internas empilhadas dentro de uma área. */
+object LensRoutes {
+    const val RESULT = "inicio/resultado"
+    const val CONTEXT = "inicio/contexto"
+    const val MODES = "inicio/modos"
+    const val APPEARANCE = "configuracoes/aparencia"
+
+    /** Prompts rápidos: slots 1..8 e demais prompts salvos (tela 21). */
+    const val BIBLIOTECA_PROMPTS = "biblioteca/prompts"
+
+    /** Editor de um prompt. `id` é [NEW_PROMPT_ID] para criar; `slot` 0 significa sem slot. */
+    const val BIBLIOTECA_PROMPT = "biblioteca/prompt/{id}/{slot}"
+    const val BIBLIOTECA_REGRAS = "biblioteca/regras"
+    const val NEW_PROMPT_ID = "novo"
+
+    fun promptRoute(id: String, slot: Int?): String = "biblioteca/prompt/$id/${slot ?: 0}"
+
+    /** Conversa de um agente (tela 06). O id da sessão é um argumento da rota. */
+    const val CONVERSA = "agentes/conversa/{id}"
+    const val CONVERSA_PREFIX = "agentes/conversa/"
+
+    /** Contas e modelos (tela 26), dentro de Configurações. */
+    const val CONTAS = "configuracoes/contas"
+
+    fun conversaRoute(sessionId: String): String = CONVERSA_PREFIX + sessionId
+}

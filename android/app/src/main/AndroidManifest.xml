@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Balão: sobreposição ligada só por ação do usuário (ver OverlayService). Sem reinício no boot. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Agentes: conexão só por https (networkSecurityConfig proíbe texto claro). Login por navegador do sistema. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:name=".PromptLensApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.PromptLens">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Compartilhar texto de outro app para o PromptLens (só text/plain). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Fallback de redirect OAuth para oauth-kmp quando o navegador usa Custom Tab em vez de Chrome Auth Tab. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="promptlens"
+                    android:host="oauth" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".overlay.OverlayDocumentPickerActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PromptLens.Translucent" />
+
+        <activity
+            android:name=".integration.ProcessTextActivity"
+            android:exported="true"
+            android:label="@string/process_text_title"
+            android:theme="@style/Theme.PromptLens.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ime.PromptLensImeService"
+            android:exported="true"
+            android:label="@string/ime_service_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/promptlens_ime" />
+        </service>
+
+        <!--
+            Mantém o processo ativo só enquanto o login de uma conta espera o navegador. Não exportado.
+            O sistema encerra serviços de curta duração; onTimeout cancela o login (ver LoginFlow).
+        -->
+        <service
+            android:name=".agent.LoginKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!--
+            Balão do PromptLens. specialUse: a lente precisa ficar sobre outros apps enquanto o usuário
+            a deixa ligada. Justificativa e subtipo para a revisão de distribuição estão em
+            docs/qa/android/A3.md. Não exportado; nenhum filtro de intent.
+        -->
+        <service
+            android:name=".overlay.OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Lente flutuante do editor de prompts, ligada pelo usuário sobre outros apps" />
+        </service>
+    </application>
+
+</manifest>

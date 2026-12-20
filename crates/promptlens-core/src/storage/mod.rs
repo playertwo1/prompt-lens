@@ -9,7 +9,10 @@
 //! O diretório é sempre configurável; os testes usam pastas temporárias. Um diretório dentro de um
 //! repositório Git é recusado (o app nunca escreve configuração em repositórios do usuário).
 
+pub mod agent_history;
 pub mod history;
+pub mod memory;
+pub mod retention;
 pub mod sync;
 
 use crate::context::secrets::contains_secret;

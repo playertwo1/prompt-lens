@@ -1,0 +1,2617 @@
+{
+  "arquivos_config": [
+    {
+      "config": true,
+      "nome": ".env"
+    },
+    {
+      "config": true,
+      "nome": "config.yaml"
+    },
+    {
+      "config": true,
+      "nome": "Dockerfile"
+    },
+    {
+      "config": false,
+      "nome": "src/main.rs"
+    },
+    {
+      "config": false,
+      "nome": "notas.txt"
+    },
+    {
+      "config": true,
+      "nome": ".npmrc"
+    },
+    {
+      "config": true,
+      "nome": "Cargo.toml"
+    }
+  ],
+  "casos": [
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "Chave [REDACTED_STRIPE_KEY_1] fim"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "Chave [redacted] fim"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "Chave [redacted] fim"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Chave ",
+        "sk",
+        "_live_",
+        "FAKE",
+        "000000000000000000",
+        "AB",
+        " fim"
+      ],
+      "id": "stripe-live",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "Chave [REDACTED_STRIPE_KEY_1] fim"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "[REDACTED_STRIPE_KEY_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "pk",
+        "_test_",
+        "FAKE",
+        "000000000000"
+      ],
+      "id": "stripe-test-pk",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_STRIPE_KEY_1]",
+            "rotulo": "STRIPE_KEY"
+          }
+        ],
+        "saida": "[REDACTED_STRIPE_KEY_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "sk_live_CURTO123"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "sk_live_CURTO123"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "sk_live_CURTO123"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "sk",
+        "_live_",
+        "CURTO",
+        "123"
+      ],
+      "id": "stripe-curta-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "sk_live_CURTO123"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "Use [REDACTED_GITHUB_TOKEN_1] no CI"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "Use [redacted] no CI"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "Use [redacted] no CI"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Use ",
+        "gh",
+        "o_",
+        "FAKE",
+        "00000000000000000000",
+        " no CI"
+      ],
+      "id": "github-gho",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "Use [REDACTED_GITHUB_TOKEN_1] no CI"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_GITHUB_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "github",
+        "_pat_",
+        "FAKE",
+        "0000000000000000000000"
+      ],
+      "id": "github-pat",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_GITHUB_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITLAB_TOKEN_1]",
+            "rotulo": "GITLAB_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_GITLAB_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITLAB_TOKEN_1]",
+            "rotulo": "GITLAB_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITLAB_TOKEN_1]",
+            "rotulo": "GITLAB_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "glpat",
+        "-",
+        "FAKE",
+        "0000000000000000"
+      ],
+      "id": "gitlab-glpat",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITLAB_TOKEN_1]",
+            "rotulo": "GITLAB_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_GITLAB_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_NPM_TOKEN_1]",
+            "rotulo": "NPM_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_NPM_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_NPM_TOKEN_1]",
+            "rotulo": "NPM_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_NPM_TOKEN_1]",
+            "rotulo": "NPM_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "npm",
+        "_",
+        "FAKE",
+        "00000000000000000000000000000000"
+      ],
+      "id": "npm-36",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_NPM_TOKEN_1]",
+            "rotulo": "NPM_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_NPM_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GOOGLE_API_KEY_1]",
+            "rotulo": "GOOGLE_API_KEY"
+          }
+        ],
+        "saida": "[REDACTED_GOOGLE_API_KEY_1] fim"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GOOGLE_API_KEY_1]",
+            "rotulo": "GOOGLE_API_KEY"
+          }
+        ],
+        "saida": "[redacted] fim"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GOOGLE_API_KEY_1]",
+            "rotulo": "GOOGLE_API_KEY"
+          }
+        ],
+        "saida": "[redacted] fim"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "AIza",
+        "FAKE",
+        "0000000000000000000000000000000",
+        " fim"
+      ],
+      "id": "google-35",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GOOGLE_API_KEY_1]",
+            "rotulo": "GOOGLE_API_KEY"
+          }
+        ],
+        "saida": "[REDACTED_GOOGLE_API_KEY_1] fim"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "AIzaFAKE00000000000000000000000000000000x"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "AIzaFAKE00000000000000000000000000000000x"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "AIzaFAKE00000000000000000000000000000000x"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "AIza",
+        "FAKE",
+        "00000000000000000000000000000000",
+        "x"
+      ],
+      "id": "google-36-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "AIzaFAKE00000000000000000000000000000000x"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          }
+        ],
+        "saida": "[REDACTED_AWS_ACCESS_KEY_1]\n"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          }
+        ],
+        "saida": "[redacted]\n"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          }
+        ],
+        "saida": "[redacted]\n"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "AKIA",
+        "EXAMPLEFAKE00000",
+        "\n"
+      ],
+      "id": "aws-akia",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          }
+        ],
+        "saida": "[REDACTED_AWS_ACCESS_KEY_1]\n"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "ValorçAKIAEXAMPLEFAKE00000"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "ValorçAKIAEXAMPLEFAKE00000"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "ValorçAKIAEXAMPLEFAKE00000"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "Valorç",
+        "AKIA",
+        "EXAMPLEFAKE00000"
+      ],
+      "id": "aws-apos-acento-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "ValorçAKIAEXAMPLEFAKE00000"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_SLACK_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "xoxb",
+        "-",
+        "FAKE-0000-0000"
+      ],
+      "id": "slack-xoxb",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_SLACK_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_SLACK_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "xapp",
+        "-",
+        "FAKE-1111-2222-3333"
+      ],
+      "id": "slack-xapp",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_SLACK_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_JWT_TOKEN_1]",
+            "rotulo": "JWT_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_JWT_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_JWT_TOKEN_1]",
+            "rotulo": "JWT_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_JWT_TOKEN_1]",
+            "rotulo": "JWT_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "eyJ",
+        "FAKEhdr00000",
+        ".",
+        "FAKEpay00000",
+        ".",
+        "FAKEsig00000"
+      ],
+      "id": "jwt",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_JWT_TOKEN_1]",
+            "rotulo": "JWT_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_JWT_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_HF_TOKEN_1]",
+            "rotulo": "HF_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_HF_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_HF_TOKEN_1]",
+            "rotulo": "HF_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_HF_TOKEN_1]",
+            "rotulo": "HF_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "hf",
+        "_",
+        "FAKE",
+        "000000000000000000000000000000"
+      ],
+      "id": "hf-token",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_HF_TOKEN_1]",
+            "rotulo": "HF_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_HF_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_XAI_API_KEY_1]",
+            "rotulo": "XAI_API_KEY"
+          }
+        ],
+        "saida": "[REDACTED_XAI_API_KEY_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_XAI_API_KEY_1]",
+            "rotulo": "XAI_API_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_XAI_API_KEY_1]",
+            "rotulo": "XAI_API_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "xai",
+        "-",
+        "FAKE",
+        "0000000000000000000000000000"
+      ],
+      "id": "xai-key",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_XAI_API_KEY_1]",
+            "rotulo": "XAI_API_KEY"
+          }
+        ],
+        "saida": "[REDACTED_XAI_API_KEY_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GROQ_API_KEY_1]",
+            "rotulo": "GROQ_API_KEY"
+          }
+        ],
+        "saida": "[REDACTED_GROQ_API_KEY_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GROQ_API_KEY_1]",
+            "rotulo": "GROQ_API_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GROQ_API_KEY_1]",
+            "rotulo": "GROQ_API_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "gsk",
+        "_",
+        "FAKE",
+        "0000000000000000000000000000"
+      ],
+      "id": "groq-key",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GROQ_API_KEY_1]",
+            "rotulo": "GROQ_API_KEY"
+          }
+        ],
+        "saida": "[REDACTED_GROQ_API_KEY_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SENDGRID_KEY_1]",
+            "rotulo": "SENDGRID_KEY"
+          }
+        ],
+        "saida": "[REDACTED_SENDGRID_KEY_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SENDGRID_KEY_1]",
+            "rotulo": "SENDGRID_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SENDGRID_KEY_1]",
+            "rotulo": "SENDGRID_KEY"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "SG",
+        ".",
+        "FAKE",
+        "000000000000000000",
+        ".",
+        "FAKE",
+        "000000000000000000000000000000000000000"
+      ],
+      "id": "sendgrid",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SENDGRID_KEY_1]",
+            "rotulo": "SENDGRID_KEY"
+          }
+        ],
+        "saida": "[REDACTED_SENDGRID_KEY_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_WEBHOOK_SECRET_1]",
+            "rotulo": "WEBHOOK_SECRET"
+          }
+        ],
+        "saida": "[REDACTED_WEBHOOK_SECRET_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_WEBHOOK_SECRET_1]",
+            "rotulo": "WEBHOOK_SECRET"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_WEBHOOK_SECRET_1]",
+            "rotulo": "WEBHOOK_SECRET"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "whsec",
+        "_",
+        "FAKE",
+        "00000000000000000000"
+      ],
+      "id": "webhook-whsec",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_WEBHOOK_SECRET_1]",
+            "rotulo": "WEBHOOK_SECRET"
+          }
+        ],
+        "saida": "[REDACTED_WEBHOOK_SECRET_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_DIGITALOCEAN_TOKEN_1]",
+            "rotulo": "DIGITALOCEAN_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_DIGITALOCEAN_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_DIGITALOCEAN_TOKEN_1]",
+            "rotulo": "DIGITALOCEAN_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_DIGITALOCEAN_TOKEN_1]",
+            "rotulo": "DIGITALOCEAN_TOKEN"
+          }
+        ],
+        "saida": "[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "dop",
+        "_v1_",
+        "abcd",
+        "000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "id": "digitalocean-dop",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_DIGITALOCEAN_TOKEN_1]",
+            "rotulo": "DIGITALOCEAN_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_DIGITALOCEAN_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TELEGRAM_BOT_TOKEN_1]",
+            "rotulo": "TELEGRAM_BOT_TOKEN"
+          }
+        ],
+        "saida": "Bot [REDACTED_TELEGRAM_BOT_TOKEN_1] ok"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TELEGRAM_BOT_TOKEN_1]",
+            "rotulo": "TELEGRAM_BOT_TOKEN"
+          }
+        ],
+        "saida": "Bot [redacted] ok"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TELEGRAM_BOT_TOKEN_1]",
+            "rotulo": "TELEGRAM_BOT_TOKEN"
+          }
+        ],
+        "saida": "Bot [redacted] ok"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Bot ",
+        "123456789",
+        ":AA",
+        "FAKE",
+        "00000000000000000000000000000",
+        " ok"
+      ],
+      "id": "telegram-bot",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TELEGRAM_BOT_TOKEN_1]",
+            "rotulo": "TELEGRAM_BOT_TOKEN"
+          }
+        ],
+        "saida": "Bot [REDACTED_TELEGRAM_BOT_TOKEN_1] ok"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "123456789:AAFAKE0000000000000000000000000000"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "123456789:AAFAKE0000000000000000000000000000"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "123456789:AAFAKE0000000000000000000000000000"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "123456789",
+        ":AA",
+        "FAKE",
+        "0000000000000000000000000000"
+      ],
+      "id": "telegram-curto-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "123456789:AAFAKE0000000000000000000000000000"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_WEBHOOK_1]",
+            "rotulo": "SLACK_WEBHOOK"
+          }
+        ],
+        "saida": "https://[REDACTED_SLACK_WEBHOOK_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_WEBHOOK_1]",
+            "rotulo": "SLACK_WEBHOOK"
+          }
+        ],
+        "saida": "https://[redacted]"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_WEBHOOK_1]",
+            "rotulo": "SLACK_WEBHOOK"
+          }
+        ],
+        "saida": "https://[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "https://hooks.slack.com/services/",
+        "T000FAKE/B000FAKE/",
+        "FAKE",
+        "0000000000000000"
+      ],
+      "id": "slack-webhook",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_WEBHOOK_1]",
+            "rotulo": "SLACK_WEBHOOK"
+          }
+        ],
+        "saida": "https://[REDACTED_SLACK_WEBHOOK_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "Use [REDACTED_API_KEY_1] agora"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "Use [redacted] agora"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "Use [redacted] agora"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Use sk-",
+        "FAKE",
+        "000000000000",
+        " agora"
+      ],
+      "id": "sk-dashed-com-digito",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "Use [REDACTED_API_KEY_1] agora"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "meu-[REDACTED_API_KEY_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "meu-sk-cardapio00000000"
+      },
+      "categoria": "identificador",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "meu-sk-cardapio00000000"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "meu-sk-",
+        "cardapio",
+        "00000000"
+      ],
+      "id": "sk-identificador-texto",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "meu-[REDACTED_API_KEY_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "let k = sk-abcdefghijklmnop;"
+      },
+      "arquivo": "src/main.rs",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "let k = sk-abcdefghijklmnop;"
+      },
+      "categoria": "identificador",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "let k = sk-abcdefghijklmnop;"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "let k = sk-",
+        "abcdefghijklmnop",
+        ";"
+      ],
+      "id": "sk-sem-digito-codigo",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY_1]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "let k = [REDACTED_API_KEY_1];"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[REDACTED_PRIVATE_KEY_1]\n\n\n\nfim"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[redacted]\n\n\n\nfim"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[redacted]\n\n\n\nfim"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "-----BEGIN RSA ",
+        "PRIVATE KEY-----\n",
+        "MIIFAKE0000\n",
+        "AAAA0000BBBB\n",
+        "-----END RSA PRIVATE KEY-----",
+        "\nfim"
+      ],
+      "id": "pem-bloco",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[REDACTED_PRIVATE_KEY_1]\n\n\n\nfim"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[REDACTED_PRIVATE_KEY_1]\n\n\n\nfim"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[redacted]\n\n\n\nfim"
+      },
+      "categoria": "formato",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[redacted]\n\n\n\nfim"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "contexto\n+",
+        "MIIFAKE0000\n+",
+        "AAAA0000BBBB\n+",
+        "-----END PRIVATE KEY-----\nfim"
+      ],
+      "id": "pem-cauda-em-diff",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PRIVATE_KEY_1]",
+            "rotulo": "PRIVATE_KEY"
+          }
+        ],
+        "saida": "[REDACTED_PRIVATE_KEY_1]\n\n\n\nfim"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_URL_PASSWORD_1]",
+            "rotulo": "URL_PASSWORD"
+          }
+        ],
+        "saida": "https://usuario:[REDACTED_URL_PASSWORD_1]@servidor.exemplo.test/repo"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "https://usuario:senhaFAKE0001@servidor.exemplo.test/repo"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "https://usuario:senhaFAKE0001@servidor.exemplo.test/repo"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "https://usuario:",
+        "senhaFAKE0001",
+        "@servidor.exemplo.test/repo"
+      ],
+      "id": "url-senha",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_URL_PASSWORD_1]",
+            "rotulo": "URL_PASSWORD"
+          }
+        ],
+        "saida": "https://usuario:[REDACTED_URL_PASSWORD_1]@servidor.exemplo.test/repo"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_BEARER_TOKEN_1]",
+            "rotulo": "BEARER_TOKEN"
+          }
+        ],
+        "saida": "Header Bearer [REDACTED_BEARER_TOKEN_1] ok"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Header Bearer FAKE00000000000000 ok"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Header Bearer FAKE00000000000000 ok"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Header Bearer ",
+        "FAKE00000000000000",
+        " ok"
+      ],
+      "id": "bearer",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_BEARER_TOKEN_1]",
+            "rotulo": "BEARER_TOKEN"
+          }
+        ],
+        "saida": "Header Bearer [REDACTED_BEARER_TOKEN_1] ok"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AUTH_HEADER_1]",
+            "rotulo": "AUTH_HEADER"
+          }
+        ],
+        "saida": "Authorization: Basic [REDACTED_AUTH_HEADER_1] fim"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Authorization: Basic FAKEbase64XYZ0 fim"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Authorization: Basic FAKEbase64XYZ0 fim"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Authorization: Basic ",
+        "FAKEbase64XYZ0",
+        " fim"
+      ],
+      "id": "authorization-basic",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AUTH_HEADER_1]",
+            "rotulo": "AUTH_HEADER"
+          }
+        ],
+        "saida": "Authorization: Basic [REDACTED_AUTH_HEADER_1] fim"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_ACCOUNT_KEY]",
+            "rotulo": "ACCOUNT_KEY"
+          }
+        ],
+        "saida": "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=[REDACTED_ACCOUNT_KEY];EndpointSuffix=exemplo.test"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=FAKE0000000000000000==;EndpointSuffix=exemplo.test"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=FAKE0000000000000000==;EndpointSuffix=exemplo.test"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=",
+        "FAKE0000000000000000==",
+        ";EndpointSuffix=exemplo.test"
+      ],
+      "id": "account-key-azure",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_ACCOUNT_KEY]",
+            "rotulo": "ACCOUNT_KEY"
+          }
+        ],
+        "saida": "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=[REDACTED_ACCOUNT_KEY];EndpointSuffix=exemplo.test"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_USER_PASSWORD_1]",
+            "rotulo": "USER_PASSWORD"
+          }
+        ],
+        "saida": "curl -u fakeuser:[REDACTED_USER_PASSWORD_1] https://exemplo.test"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "curl -u fakeuser:FAKEpass123 https://exemplo.test"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "curl -u fakeuser:FAKEpass123 https://exemplo.test"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "curl -u fakeuser:",
+        "FAKEpass123",
+        " https://exemplo.test"
+      ],
+      "id": "curl-u-senha",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_USER_PASSWORD_1]",
+            "rotulo": "USER_PASSWORD"
+          }
+        ],
+        "saida": "curl -u fakeuser:[REDACTED_USER_PASSWORD_1] https://exemplo.test"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "curl -u 12345:678901 https://exemplo.test"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "curl -u 12345:678901 https://exemplo.test"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "curl -u 12345:678901 https://exemplo.test"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "curl -u ",
+        "12345:678901",
+        " https://exemplo.test"
+      ],
+      "id": "curl-u-numerico-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "curl -u 12345:678901 https://exemplo.test"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "tool --token [REDACTED_TOKEN] --verbose"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "tool --token FAKEtoken123456 --verbose"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "tool --token FAKEtoken123456 --verbose"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "tool --token ",
+        "FAKEtoken123456",
+        " --verbose"
+      ],
+      "id": "flag-token",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "tool --token [REDACTED_TOKEN] --verbose"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "API_KEY=[REDACTED_API_KEY]\n"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "API_KEY=FAKEvalor123456\n"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "API_KEY=FAKEvalor123456\n"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "API_KEY=",
+        "FAKEvalor123456",
+        "\n"
+      ],
+      "id": "atribuicao-api-key",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_API_KEY]",
+            "rotulo": "API_KEY"
+          }
+        ],
+        "saida": "API_KEY=[REDACTED_API_KEY]\n"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "{\"password\": \"[REDACTED_PASSWORD]\"}"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "{\"password\": \"[redacted]\"}"
+      },
+      "categoria": "contextual",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "{\"password\": \"[redacted]\"}"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "{\"password\": \"",
+        "FAKEpassw0rd!",
+        "\"}"
+      ],
+      "id": "json-password",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "{\"password\": \"[REDACTED_PASSWORD]\"}"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "max_tokens: 200000\n"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "max_tokens: 200000\n"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "max_tokens: 200000\n"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "max_tokens: ",
+        "200000",
+        "\n"
+      ],
+      "id": "max-tokens-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "max_tokens: 200000\n"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const password = readPassword();"
+      },
+      "arquivo": "src/main.rs",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const password = readPassword();"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const password = readPassword();"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "const password = ",
+        "readPassword();"
+      ],
+      "id": "funcao-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const password = readPassword();"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_APIKEY]",
+            "rotulo": "APIKEY"
+          }
+        ],
+        "saida": "const apiKey = \"[REDACTED_APIKEY]\";"
+      },
+      "arquivo": "src/main.rs",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_APIKEY]",
+            "rotulo": "APIKEY"
+          }
+        ],
+        "saida": "const apiKey = \"[redacted]\";"
+      },
+      "categoria": "codigo",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_APIKEY]",
+            "rotulo": "APIKEY"
+          }
+        ],
+        "saida": "const apiKey = \"[redacted]\";"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "const apiKey = \"",
+        "a1b2c3d4e5f6g7h8",
+        "\";"
+      ],
+      "id": "codigo-literal-apikey",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_APIKEY]",
+            "rotulo": "APIKEY"
+          }
+        ],
+        "saida": "const apiKey = \"[REDACTED_APIKEY]\";"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const token = \"https://exemplo.test/abc123def\";"
+      },
+      "arquivo": "src/main.rs",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const token = \"https://exemplo.test/abc123def\";"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "const token = \"https://exemplo.test/abc123def\";"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "const token = \"",
+        "https://exemplo.test/abc123def",
+        "\";"
+      ],
+      "id": "codigo-url-nao-mascara",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "const token = \"[REDACTED_TOKEN]\";"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "password=[redacted]\n"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "password=[redacted]\n"
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "password=[redacted]\n"
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "password=",
+        "[redacted]",
+        "\n"
+      ],
+      "id": "marcador-existente-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "password=[redacted]\n"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Rotacione a secret key todo mês. Um token sem valor aparece aqui."
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Rotacione a secret key todo mês. Um token sem valor aparece aqui."
+      },
+      "categoria": "negativo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Rotacione a secret key todo mês. Um token sem valor aparece aqui."
+      },
+      "contem_segredo": false,
+      "entrada_partes": [
+        "Rotacione a secret key todo mês. Um token sem valor aparece aqui."
+      ],
+      "id": "prosa-nao-mascara",
+      "tipada": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Rotacione a secret key todo mês. Um token sem valor aparece aqui."
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 3,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_AWS_ACCESS_KEY_1] e [REDACTED_GITHUB_TOKEN_1] e [REDACTED_SLACK_TOKEN_1]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 3,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[redacted] e [redacted] e [redacted]"
+      },
+      "categoria": "multiplos",
+      "codigo": {
+        "contagem": 3,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[redacted] e [redacted] e [redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "AKIA",
+        "EXAMPLEFAKE00000",
+        " e gh",
+        "p_",
+        "FAKE",
+        "00000000000000000000",
+        " e xoxb",
+        "-",
+        "FAKE-0000-0000"
+      ],
+      "id": "multiplos-por-linha",
+      "tipada": {
+        "contagem": 3,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_AWS_ACCESS_KEY_1]",
+            "rotulo": "AWS_ACCESS_KEY"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_SLACK_TOKEN_1]",
+            "rotulo": "SLACK_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_AWS_ACCESS_KEY_1] e [REDACTED_GITHUB_TOKEN_1] e [REDACTED_SLACK_TOKEN_1]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 2,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_2]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_GITHUB_TOKEN_1]\n[REDACTED_GITHUB_TOKEN_2]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 2,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_2]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[redacted]\n[redacted]"
+      },
+      "categoria": "multiplos",
+      "codigo": {
+        "contagem": 2,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_2]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[redacted]\n[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "ghp_",
+        "FAKE",
+        "00000000000000000000",
+        "A\nghp_",
+        "FAKE",
+        "00000000000000000000",
+        "B"
+      ],
+      "id": "multiplos-mesma-categoria",
+      "tipada": {
+        "contagem": 2,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_1]",
+            "rotulo": "GITHUB_TOKEN"
+          },
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_GITHUB_TOKEN_2]",
+            "rotulo": "GITHUB_TOKEN"
+          }
+        ],
+        "saida": "[REDACTED_GITHUB_TOKEN_1]\n[REDACTED_GITHUB_TOKEN_2]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "linha 1\r\ntoken: [REDACTED_TOKEN]\r\nlinha 3"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "linha 1\r\ntoken: FAKE0000000000000\r\nlinha 3"
+      },
+      "categoria": "multilinha",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "linha 1\r\ntoken: FAKE0000000000000\r\nlinha 3"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "linha 1\r\ntoken: ",
+        "FAKE0000000000000",
+        "\r\nlinha 3"
+      ],
+      "id": "multilinha-crlf",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "linha 1\r\ntoken: [REDACTED_TOKEN]\r\nlinha 3"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "Ação: token=[REDACTED_TOKEN] ok"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Ação: token=FAKEunicode123 ok"
+      },
+      "categoria": "unicode",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "Ação: token=FAKEunicode123 ok"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "Ação: token=",
+        "FAKEunicode123",
+        " ok"
+      ],
+      "id": "unicode-acentos",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "Ação: token=[REDACTED_TOKEN] ok"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "密码 password=[REDACTED_PASSWORD] 完成"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "密码 password=FAKEcjk-9999 完成"
+      },
+      "categoria": "unicode",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "密码 password=FAKEcjk-9999 完成"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "密码 password=",
+        "FAKEcjk-9999",
+        " 完成"
+      ],
+      "id": "unicode-cjk",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "密码 password=[REDACTED_PASSWORD] 完成"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_OPENAI_API_KEY]",
+            "rotulo": "OPENAI_API_KEY"
+          }
+        ],
+        "saida": "OPENAI_API_KEY=[REDACTED_OPENAI_API_KEY]"
+      },
+      "arquivo": "entrada.txt",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_OPENAI_API_KEY]",
+            "rotulo": "OPENAI_API_KEY"
+          }
+        ],
+        "saida": "OPENAI_API_KEY=[redacted]"
+      },
+      "categoria": "nomeacao",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_OPENAI_API_KEY]",
+            "rotulo": "OPENAI_API_KEY"
+          }
+        ],
+        "saida": "OPENAI_API_KEY=[redacted]"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "OPENAI_API_KEY=",
+        "sk",
+        "_live_",
+        "FAKE",
+        "000000000000000000"
+      ],
+      "id": "nome-antes-do-valor",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_OPENAI_API_KEY]",
+            "rotulo": "OPENAI_API_KEY"
+          }
+        ],
+        "saida": "OPENAI_API_KEY=[REDACTED_OPENAI_API_KEY]"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[REDACTED_PASSWORD]\"\n"
+      },
+      "arquivo": "config/app.yaml",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[redacted]\"\n"
+      },
+      "categoria": "arquivo",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[redacted]\"\n"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "servico: x\npassword: \"",
+        "FAKEsenha-01",
+        "\"\n"
+      ],
+      "id": "arquivo-config-yaml",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[REDACTED_PASSWORD]\"\n"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[REDACTED_PASSWORD]\"\n"
+      },
+      "arquivo": "src/main.rs",
+      "arquivo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[redacted]\"\n"
+      },
+      "categoria": "arquivo",
+      "codigo": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[redacted]\"\n"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "servico: x\npassword: \"",
+        "FAKEsenha-01",
+        "\"\n"
+      ],
+      "id": "arquivo-codigo-rs",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_PASSWORD]",
+            "rotulo": "PASSWORD"
+          }
+        ],
+        "saida": "servico: x\npassword: \"[REDACTED_PASSWORD]\"\n"
+      }
+    },
+    {
+      "anexo_saida": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "token=[REDACTED_TOKEN]"
+      },
+      "arquivo": "notas.txt",
+      "arquivo_saida": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "token=FAKEabc123"
+      },
+      "categoria": "arquivo",
+      "codigo": {
+        "contagem": 0,
+        "entradas": [],
+        "saida": "token=FAKEabc123"
+      },
+      "contem_segredo": true,
+      "entrada_partes": [
+        "token=",
+        "FAKEabc123"
+      ],
+      "id": "arquivo-txt-atribuicao-sem-aspas",
+      "tipada": {
+        "contagem": 1,
+        "entradas": [
+          {
+            "contagem": 1,
+            "marcador": "[REDACTED_TOKEN]",
+            "rotulo": "TOKEN"
+          }
+        ],
+        "saida": "token=[REDACTED_TOKEN]"
+      }
+    }
+  ],
+  "marcas_existentes": [
+    {
+      "tem_marca": true,
+      "texto": "texto [redacted] aqui"
+    },
+    {
+      "tem_marca": true,
+      "texto": "[REDACTED_API_KEY]"
+    },
+    {
+      "tem_marca": false,
+      "texto": "sem marca"
+    }
+  ],
+  "observacao": "entrada = concatenação de entrada_partes; nenhum token inteiro é gravado"
+}

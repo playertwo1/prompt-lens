@@ -1,0 +1,92 @@
+package io.github.playertwo1.promptlens.ui.library
+
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
+import io.github.playertwo1.promptlens.AppGraph
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.navigation.LensDestination
+import io.github.playertwo1.promptlens.navigation.LensRoutes
+import io.github.playertwo1.promptlens.ui.navigation.AreaFrame
+import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
+
+/**
+ * Rotas da área Biblioteca: início, Prompts rápidos, editor de prompt e Regras.
+ * [onOpenEditor] leva ao Início depois de inserir um prompt no rascunho.
+ */
+fun NavGraphBuilder.libraryRoutes(
+    navController: NavHostController,
+    graph: AppGraph,
+    onOpenSettings: () -> Unit,
+    onOpenEditor: () -> Unit,
+) {
+    val repo = graph.library
+    composable(LensDestination.Biblioteca.id) {
+        AreaFrame(onOpenSettings = onOpenSettings) {
+            val state by repo.state.collectAsStateWithLifecycle()
+            LibraryPage {
+                LibraryHomeContent(
+                    state = state,
+                    onOpenPrompts = { navController.navigate(LensRoutes.BIBLIOTECA_PROMPTS) },
+                    onOpenRules = { navController.navigate(LensRoutes.BIBLIOTECA_REGRAS) },
+                )
+            }
+        }
+    }
+    composable(LensRoutes.BIBLIOTECA_PROMPTS) {
+        DetailFrame(
+            title = stringResource(R.string.area_biblioteca),
+            onBack = { navController.popBackStack() },
+            onOpenSettings = onOpenSettings,
+        ) {
+            val state by repo.state.collectAsStateWithLifecycle()
+            QuickPromptsContent(
+                state = state,
+                onOpenPrompt = { id, slot ->
+                    navController.navigate(LensRoutes.promptRoute(id ?: LensRoutes.NEW_PROMPT_ID, slot))
+                },
+            )
+        }
+    }
+    composable(
+        route = LensRoutes.BIBLIOTECA_PROMPT,
+        arguments = listOf(
+            navArgument("id") { type = NavType.StringType },
+            navArgument("slot") { type = NavType.IntType },
+        ),
+    ) { entry ->
+        val id = entry.arguments?.getString("id") ?: LensRoutes.NEW_PROMPT_ID
+        val slot = entry.arguments?.getInt("slot")?.takeIf { it in 1..8 }
+        DetailFrame(
+            title = stringResource(R.string.library_prompt_title),
+            onBack = { navController.popBackStack() },
+            onOpenSettings = onOpenSettings,
+        ) {
+            PromptEditorContent(
+                repo = repo,
+                promptId = id,
+                initialSlot = slot,
+                onDone = { navController.popBackStack() },
+                onInsert = { text ->
+                    graph.editor.insertText(text)
+                    onOpenEditor()
+                },
+            )
+        }
+    }
+    composable(LensRoutes.BIBLIOTECA_REGRAS) {
+        DetailFrame(
+            title = stringResource(R.string.area_biblioteca),
+            onBack = { navController.popBackStack() },
+            onOpenSettings = onOpenSettings,
+        ) {
+            val state by repo.state.collectAsStateWithLifecycle()
+            RulesContent(repo = repo, state = state)
+        }
+    }
+}

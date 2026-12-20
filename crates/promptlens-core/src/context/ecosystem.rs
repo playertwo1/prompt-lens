@@ -319,30 +319,80 @@ const SPEC_FILE_PRIORITY: &[&str] = &[
     "research.md",
 ];
 
-/// Specs ligadas à branch (`specs/<slug>/spec.md`, `openspec/changes/<slug>/...`).
-pub(super) fn find_branch_specs_with_mask(
+const FEATURE_POINTER_REL: &str = ".specify/feature.json";
+
+enum FeaturePointer {
+    Absent,
+    Invalid,
+    Valid(String),
+}
+
+fn parse_feature_directory(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty()
+        || trimmed.starts_with(['/', '\\'])
+        || trimmed.contains(':')
+        || trimmed.contains('\0')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let mut parts = trimmed.split(['/', '\\']);
+    let prefix = parts.next()?;
+    let slug = parts.next()?;
+    if parts.next().is_some() || prefix != "specs" || slug.is_empty() || slug == "." || slug == ".."
+    {
+        return None;
+    }
+    Some(slug)
+}
+
+fn read_feature_pointer_file(root: &Path) -> Option<String> {
+    let real_root = std::fs::canonicalize(root).ok()?;
+    let real = std::fs::canonicalize(root.join(FEATURE_POINTER_REL)).ok()?;
+    real.strip_prefix(&real_root).ok()?;
+    let bytes = std::fs::read(&real).ok()?;
+    if bytes.len() > 64_000 || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn read_active_feature_slug(root: &Path) -> FeaturePointer {
+    match std::fs::symlink_metadata(root.join(FEATURE_POINTER_REL)) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FeaturePointer::Absent,
+        Err(_) => return FeaturePointer::Invalid,
+    }
+    let Some(raw) = read_feature_pointer_file(root) else {
+        return FeaturePointer::Invalid;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return FeaturePointer::Invalid;
+    };
+    let Some(dir) = json.get("feature_directory").and_then(|v| v.as_str()) else {
+        return FeaturePointer::Invalid;
+    };
+    match parse_feature_directory(dir) {
+        Some(slug) => FeaturePointer::Valid(slug.to_string()),
+        None => FeaturePointer::Invalid,
+    }
+}
+
+fn collect_spec_items(
     root: &Path,
-    branch: &str,
+    slugs: &[&str],
+    prefixes: &[&str],
     known: &[String],
     max_files: usize,
     mask_secrets: bool,
 ) -> (Vec<Item>, usize) {
-    let lower = branch.to_lowercase();
-    if GENERIC_BRANCHES.contains(&lower.as_str()) {
-        return (Vec::new(), 0);
-    }
-    let last = branch.rsplit('/').next().unwrap_or(branch);
-    let slugs: Vec<&str> = if last == branch {
-        vec![branch]
-    } else {
-        vec![branch, last]
-    };
     let mut items = Vec::new();
     let mut masked = 0usize;
     let mut seen = HashSet::new();
     for slug in slugs {
         for file in SPEC_FILE_PRIORITY {
-            for prefix in ["specs", "openspec/changes", ".openspec/changes"] {
+            for prefix in prefixes {
                 let rel = format!("{prefix}/{slug}/{file}");
                 if items.len() >= max_files
                     || !known.iter().any(|k| k == &rel)
@@ -375,4 +425,48 @@ pub(super) fn find_branch_specs_with_mask(
         }
     }
     (items, masked)
+}
+
+/// Specs ligadas à funcionalidade ativa (`.specify/feature.json`) ou à branch
+/// (`specs/<slug>/spec.md`, `openspec/changes/<slug>/...`).
+pub(super) fn find_branch_specs_with_mask(
+    root: &Path,
+    branch: &str,
+    known: &[String],
+    max_files: usize,
+    mask_secrets: bool,
+) -> (Vec<Item>, usize) {
+    match read_active_feature_slug(root) {
+        FeaturePointer::Invalid => return (Vec::new(), 0),
+        FeaturePointer::Valid(slug) => {
+            return collect_spec_items(
+                root,
+                &[slug.as_str()],
+                &["specs"],
+                known,
+                max_files,
+                mask_secrets,
+            );
+        }
+        FeaturePointer::Absent => {}
+    }
+
+    let lower = branch.to_lowercase();
+    if branch.is_empty() || GENERIC_BRANCHES.contains(&lower.as_str()) {
+        return (Vec::new(), 0);
+    }
+    let last = branch.rsplit('/').next().unwrap_or(branch);
+    let slugs: Vec<&str> = if last == branch {
+        vec![branch]
+    } else {
+        vec![branch, last]
+    };
+    collect_spec_items(
+        root,
+        &slugs,
+        &["specs", "openspec/changes", ".openspec/changes"],
+        known,
+        max_files,
+        mask_secrets,
+    )
 }

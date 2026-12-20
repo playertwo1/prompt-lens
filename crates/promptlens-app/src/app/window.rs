@@ -91,6 +91,7 @@ pub fn close_window(
                 window_mode,
                 lang,
                 backup,
+                cursor_rewind,
             } => {
                 let outcome = cx
                     .background_executor()
@@ -114,7 +115,7 @@ pub fn close_window(
                                     Err(PasteFailureReason::KeysStillPressed)
                                 } else {
                                     previous
-                                        .paste_clipboard_with(mode)
+                                        .paste_clipboard_with_rewind(mode, cursor_rewind)
                                         .map_err(PasteFailureReason::PasteCommand)
                                 }
                             }
@@ -307,7 +308,7 @@ pub(super) fn visible_inline_edit(
             }
         }
         Tab::Settings if open.custom_style => Some(VisibleInlineEdit::CustomStyle),
-        Tab::Improve | Tab::Models | Tab::History | Tab::Settings => None,
+        Tab::Improve | Tab::Models | Tab::History | Tab::Settings | Tab::Agent => None,
     }
 }
 

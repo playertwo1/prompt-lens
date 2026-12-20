@@ -36,31 +36,16 @@ impl AppState {
         let Some(key) = self.project_key() else {
             return;
         };
-        self.project_filters_gen += 1;
         let clean = sanitize_project_filters(filters);
         if clean.is_default() {
             self.project_filters.remove(&key);
         } else {
             self.project_filters.insert(key.clone(), clean.clone());
         }
-        self.sync_process_cache(cx);
-        self.run_bg(
-            cx,
-            move |b| {
-                let res = b
-                    .storage
-                    .save_project_filters_by_key(&key, clean)
-                    .map_err(SaveError::from);
-                let stamp = FileStamp::read(&b.storage.dir().join("project_filters.json"));
-                (res, stamp)
-            },
-            |state, (result, stamp), cx| {
-                state.sync_warm_stamps(cx, |stamps| stamps.project_filters = stamp);
-                state.report_save(result, cx);
-            },
-        );
+        self.persist_and_sync(SyncDomain::ProjectFilters, cx, move |b| {
+            b.storage.save_project_filters_by_key(&key, clean)
+        });
         self.refresh_context(prompt, cx);
-        cx.notify();
     }
 
     pub fn pin_context_pattern(&mut self, pattern: String, prompt: String, cx: &mut Context<Self>) {
@@ -389,10 +374,18 @@ impl AppState {
             .collect()
     }
 
-    /// Payload XML `<project_context>` empacotado com os itens ativos atuais (já redigidos).
+    /// Opções ativas de formatação para pré-visualização e cópia do contexto empacotado.
+    pub fn context_format_options(&self) -> ContextFormatOptions {
+        ContextFormatOptions {
+            format: self.context_export_format,
+            line_numbers: self.context_export_line_numbers,
+        }
+    }
+
+    /// Payload empacotado com os itens ativos atuais (já redigidos) no formato selecionado.
     pub fn packed_context_preview(&self) -> String {
         let items = self.active_context_items();
-        promptlens_core::context::format_project_context(&items)
+        promptlens_core::context::format_project_context_with(&items, self.context_format_options())
     }
 
     /// Entradas nomeadas de segredos mascarados nos itens de contexto ativos (pré-envio).

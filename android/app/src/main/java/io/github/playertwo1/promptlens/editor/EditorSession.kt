@@ -1,0 +1,355 @@
+package io.github.playertwo1.promptlens.editor
+
+import io.github.playertwo1.promptlens.core.appendToDraft
+import io.github.playertwo1.promptlens.core.finishOutput
+import java.time.LocalDateTime
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Texto recebido por ACTION_SEND acima deste tamanho é recusado (em bytes UTF-8). */
+const val MAX_SHARED_TEXT_BYTES: Int = 1 * 1024 * 1024
+
+/** Resultado de [EditorSession.offerSharedText]. Nenhum caminho chama o motor de melhoria. */
+enum class ShareOutcome { Filled, AwaitingChoice, Empty, TooLarge }
+
+/** Escolha do usuário para um texto recebido. */
+enum class ReceivedChoice { Replace, Append, Cancel }
+
+enum class AttachOutcome { Added, Duplicate, TotalTooLarge }
+
+/**
+ * Única fonte de verdade do rascunho em memória do processo.
+ * Todas as mudanças passam por [lock]; a UI só lê [state] e chama as funções públicas.
+ * Uma única operação de melhoria por vez; respostas de operação ou revisão antigas são descartadas.
+ * O envio é preparado por [PayloadBuilder] fora da thread principal; o motor só recebe o payload.
+ */
+class EditorSession(
+    private val scope: CoroutineScope,
+    private val improver: PromptImprover,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val payloadDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val payloadBuilder: PayloadBuilder = PayloadBuilder(),
+    private val clock: () -> LocalDateTime = { LocalDateTime.now() },
+) {
+    private val lock = Any()
+    private var job: Job? = null
+
+    private val _state = MutableStateFlow(
+        EditorUiState(
+            draft = Draft(
+                id = newId(),
+                revision = 0L,
+                text = "",
+                mode = EditorMode.Auto,
+                projectId = null,
+                level = DEFAULT_CONTEXT_LEVEL,
+                attachments = emptyList(),
+            ),
+        ),
+    )
+    val state: StateFlow<EditorUiState> = _state.asStateFlow()
+
+    val source: ResultSource get() = improver.source
+
+    fun updateText(text: String) = changeDraft { d -> if (d.text == text) null else d.copy(text = text) }
+
+    fun setMode(mode: EditorMode) = changeDraft { d -> if (d.mode == mode) null else d.copy(mode = mode) }
+
+    fun setLevel(level: Int) {
+        val clamped = level.coerceIn(MIN_CONTEXT_LEVEL, MAX_CONTEXT_LEVEL)
+        changeDraft { d -> if (d.level == clamped) null else d.copy(level = clamped) }
+    }
+
+    /** Estrutura embutida do core, ou null para nenhuma. */
+    fun setStructure(structureId: String?) =
+        changeDraft { d -> if (d.structureId == structureId) null else d.copy(structureId = structureId) }
+
+    /** Soma o anexo ao rascunho se couber no teto total. Não cria revisão para duplicatas. */
+    fun addAttachment(attachment: Attachment): AttachOutcome {
+        synchronized(lock) {
+            val current = _state.value.draft.attachments
+            if (current.any { it.id == attachment.id }) return AttachOutcome.Duplicate
+            val total = current.sumOf { it.bytes } + attachment.bytes
+            if (total > MAX_TOTAL_ATTACHMENT_BYTES) return AttachOutcome.TotalTooLarge
+            changeDraft { d -> d.copy(attachments = d.attachments + attachment) }
+            return AttachOutcome.Added
+        }
+    }
+
+    fun removeAttachment(id: String) = changeDraft { d ->
+        if (d.attachments.none { it.id == id }) null
+        else d.copy(attachments = d.attachments.filterNot { it.id == id })
+    }
+
+    /** Acrescenta um trecho (por exemplo, um prompt rápido) ao rascunho. Não melhora nada. */
+    fun insertText(text: String) {
+        if (text.isBlank()) return
+        changeDraft { d -> d.copy(text = appendToDraft(d.text, text)) }
+    }
+
+    /**
+     * Recebe um texto compartilhado. Com rascunho vazio, preenche o rascunho; caso contrário guarda o
+     * texto para o usuário escolher. Nunca inicia a melhoria.
+     */
+    fun offerSharedText(text: String): ShareOutcome {
+        if (text.isBlank()) return ShareOutcome.Empty
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_SHARED_TEXT_BYTES) return ShareOutcome.TooLarge
+        synchronized(lock) {
+            val s = _state.value
+            if (s.draft.text.isBlank()) {
+                changeDraft { d -> d.copy(text = text) }
+                return ShareOutcome.Filled
+            }
+            _state.value = s.copy(received = ReceivedText(text))
+            return ShareOutcome.AwaitingChoice
+        }
+    }
+
+    /** Resolve o texto recebido pendente. [ReceivedChoice.Cancel] descarta o texto sem tocar no rascunho. */
+    fun resolveReceived(choice: ReceivedChoice) {
+        synchronized(lock) {
+            val s = _state.value
+            val received = s.received ?: return
+            _state.value = s.copy(received = null)
+            when (choice) {
+                ReceivedChoice.Replace -> changeDraft { d -> if (d.text == received.text) null else d.copy(text = received.text) }
+                ReceivedChoice.Append -> changeDraft { d -> d.copy(text = appendToDraft(d.text, received.text)) }
+                ReceivedChoice.Cancel -> Unit
+            }
+        }
+    }
+
+    /**
+     * Inicia a melhoria. Ignorado se já houver uma em andamento, se o texto estiver vazio ou se houver
+     * variável que não pode ser resolvida. O envio é preparado fora da thread principal.
+     */
+    fun improve() {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation is ImproveState.Running) return
+            if (s.draft.text.isBlank()) return
+            if (unresolvedVariables(s.draft.text, clock()).isNotEmpty()) return
+            val operationId = newId()
+            val snapshot = s.draft
+            _state.value = s.copy(
+                operation = ImproveState.Running(operationId),
+                resultEdit = null,
+                resultPresented = false,
+                notice = null,
+            )
+            job = scope.launch { execute(operationId, snapshot) }
+        }
+    }
+
+    /** Interrompe a operação atual. O texto do rascunho não muda. */
+    fun cancel() {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation !is ImproveState.Running) return
+            job?.cancel()
+            job = null
+            _state.value = s.copy(operation = ImproveState.Idle)
+        }
+    }
+
+    /** Edita a cópia do resultado. O original do rascunho permanece intacto. */
+    fun editResult(text: String) {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation !is ImproveState.Done) return
+            _state.value = s.copy(resultEdit = text)
+        }
+    }
+
+    /** Fecha o resultado sem aplicá-lo. O rascunho original continua igual. */
+    fun dismissResult() {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation !is ImproveState.Done) return
+            _state.value = s.copy(operation = ImproveState.Idle, resultEdit = null, resultPresented = false)
+        }
+    }
+
+    /** Aplica o resultado (ou a edição dele) ao rascunho e guarda o texto anterior para desfazer. */
+    fun acceptResult() {
+        synchronized(lock) {
+            val s = _state.value
+            val done = s.operation as? ImproveState.Done ?: return
+            val accepted = s.resultEdit ?: done.result.text
+            val previous = s.draft.text
+            _state.value = s.copy(
+                draft = s.draft.copy(text = accepted, revision = s.draft.revision + 1),
+                operation = ImproveState.Idle,
+                resultEdit = null,
+                resultPresented = false,
+                undo = UndoPoint(previousText = previous, acceptedText = accepted),
+                notice = null,
+            )
+        }
+    }
+
+    /** Restaura o texto anterior à última aceitação, desde que o rascunho ainda seja o texto aceito. */
+    fun undo() {
+        synchronized(lock) {
+            val s = _state.value
+            val point = s.undo ?: return
+            if (s.draft.text != point.acceptedText) {
+                _state.value = s.copy(undo = null)
+                return
+            }
+            _state.value = invalidate(s).copy(
+                draft = s.draft.copy(text = point.previousText, revision = s.draft.revision + 1),
+                undo = null,
+            )
+        }
+    }
+
+    /** Marca que o resultado já foi mostrado em tela cheia, para não abrir duas vezes. */
+    fun markResultPresented() {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation is ImproveState.Done && !s.resultPresented) {
+                _state.value = s.copy(resultPresented = true)
+            }
+        }
+    }
+
+    /** Aviso pontual para a UI (ex.: anexos perdidos na restauração). Qualquer mudança do rascunho o limpa. */
+    fun announce(notice: EditorNotice) {
+        synchronized(lock) {
+            _state.value = _state.value.copy(notice = notice)
+        }
+    }
+
+    fun clearNotice() {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.notice != null) _state.value = s.copy(notice = null)
+        }
+    }
+
+    /** Texto e escolhas para o SavedState da Activity. */
+    fun snapshot(): DraftSnapshot {
+        val d = _state.value.draft
+        return DraftSnapshot(d.text, d.mode, d.level, d.projectId, d.attachments, d.structureId)
+    }
+
+    /** Restaura só em sessão nova (sem edições), por exemplo após morte do processo. Não repete melhorias. */
+    fun restore(snapshot: DraftSnapshot) {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.draft.revision != 0L || s.draft.text.isNotEmpty()) return
+            _state.value = s.copy(
+                draft = s.draft.copy(
+                    text = snapshot.text,
+                    mode = snapshot.mode,
+                    level = snapshot.level.coerceIn(MIN_CONTEXT_LEVEL, MAX_CONTEXT_LEVEL),
+                    projectId = snapshot.projectId,
+                    attachments = snapshot.attachments,
+                    structureId = snapshot.structureId,
+                    revision = 1L,
+                ),
+            )
+        }
+    }
+
+    private suspend fun execute(operationId: String, snapshot: Draft) {
+        val outcome = try {
+            val prepared = withContext(payloadDispatcher) { payloadBuilder.build(snapshot) }
+            when (prepared) {
+                is PayloadResult.Blocked -> Outcome.Failure(prepared.reason)
+                is PayloadResult.Ready -> {
+                    val payload = prepared.payload
+                    // Sem chamada ao motor quando o core devolve o próprio texto (comando sozinho).
+                    val bypass = payload.bypass
+                    val (text, origin) = if (bypass != null) {
+                        bypass to improver.source
+                    } else {
+                        val improved = improver.improve(payload)
+                        finishOutput(improved.text, payload.activeCommand) to improved.source
+                    }
+                    if (text.isNullOrBlank()) {
+                        Outcome.Failure(FailureReason.Unexpected)
+                    } else {
+                        Outcome.Success(text, source = origin, sensitive = payload.maskedSecrets > 0)
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (missing: NoProviderException) {
+            Outcome.Failure(FailureReason.NoProvider)
+        } catch (failed: ImproveFailedException) {
+            Outcome.Failure(failed.reason)
+        } catch (error: Exception) {
+            Outcome.Failure(FailureReason.Unexpected)
+        }
+        complete(operationId, snapshot, outcome)
+    }
+
+    private fun complete(operationId: String, snapshot: Draft, outcome: Outcome) {
+        synchronized(lock) {
+            val s = _state.value
+            val running = s.operation as? ImproveState.Running ?: return
+            if (running.operationId != operationId) return
+            job = null
+            if (s.draft.revision != snapshot.revision) {
+                _state.value = s.copy(operation = ImproveState.Idle, notice = EditorNotice.StaleResultDiscarded)
+                return
+            }
+            _state.value = s.copy(
+                operation = when (outcome) {
+                    is Outcome.Success -> ImproveState.Done(
+                        ImproveResult(
+                            draftId = snapshot.id,
+                            revision = snapshot.revision,
+                            text = outcome.text,
+                            source = outcome.source,
+                            sensitive = outcome.sensitive,
+                        ),
+                    )
+                    is Outcome.Failure -> ImproveState.Failed(outcome.reason)
+                },
+            )
+        }
+    }
+
+    /** Aplica uma mudança de rascunho: incrementa a revisão e descarta resultado e desfazer incompatíveis. */
+    private inline fun changeDraft(transform: (Draft) -> Draft?) {
+        synchronized(lock) {
+            val s = _state.value
+            val next = transform(s.draft) ?: return
+            val bumped = next.copy(revision = s.draft.revision + 1)
+            val base = invalidate(s)
+            _state.value = base.copy(
+                draft = bumped,
+                undo = s.undo?.takeIf { bumped.text == it.acceptedText },
+            )
+        }
+    }
+
+    /** Resultado e aviso dependem do rascunho; qualquer mudança os descarta. Operação em curso continua. */
+    private fun invalidate(s: EditorUiState): EditorUiState {
+        val keepRunning = s.operation is ImproveState.Running
+        return s.copy(
+            operation = if (keepRunning) s.operation else ImproveState.Idle,
+            resultEdit = null,
+            resultPresented = false,
+            notice = null,
+        )
+    }
+
+    private sealed interface Outcome {
+        data class Success(val text: String, val source: ResultSource, val sensitive: Boolean) : Outcome
+        data class Failure(val reason: FailureReason) : Outcome
+    }
+}

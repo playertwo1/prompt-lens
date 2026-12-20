@@ -1,0 +1,928 @@
+{
+  "atribuicao": [
+    {
+      "acao": "fixar y no slot 2 (global)",
+      "ok": true,
+      "pins": [
+        {
+          "id": "x",
+          "slot": null
+        },
+        {
+          "id": "y",
+          "slot": 2
+        },
+        {
+          "id": "z",
+          "slot": 2
+        }
+      ]
+    },
+    {
+      "acao": "slot 9 invalido",
+      "ok": false,
+      "pins": [
+        {
+          "id": "x",
+          "slot": null
+        },
+        {
+          "id": "y",
+          "slot": 2
+        },
+        {
+          "id": "z",
+          "slot": 2
+        }
+      ]
+    },
+    {
+      "acao": "id inexistente",
+      "ok": false,
+      "pins": [
+        {
+          "id": "x",
+          "slot": null
+        },
+        {
+          "id": "y",
+          "slot": 2
+        },
+        {
+          "id": "z",
+          "slot": 2
+        }
+      ]
+    },
+    {
+      "acao": "desafixar y",
+      "ok": true,
+      "pins": [
+        {
+          "id": "x",
+          "slot": null
+        },
+        {
+          "id": "y",
+          "slot": null
+        },
+        {
+          "id": "z",
+          "slot": 2
+        }
+      ]
+    }
+  ],
+  "biblioteca_entrada": {
+    "folders": [
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f1",
+        "name": "Pasta A",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f1",
+        "name": "Duplicada",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "",
+        "name": "Sem id",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f2",
+        "name": "   ",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f3",
+        "name": "Projeto",
+        "scope": {
+          "kind": "project",
+          "path": "  fixture/proj-a  "
+        },
+        "updatedAt": 1700000000
+      }
+    ],
+    "prompts": [
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "a",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Primeira linha\nsegunda linha",
+        "title": "",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "b",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto b",
+        "title": "Segundo",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "c",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "project",
+          "path": "fixture/proj-a"
+        },
+        "text": "texto c",
+        "title": "Do projeto",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "d",
+        "pinSlot": 0,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto d",
+        "title": "Slot zero",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "f9",
+        "icon": "",
+        "id": "e",
+        "pinSlot": 8,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto e",
+        "title": "Slot 8",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "f",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto f",
+        "title": "Fix",
+        "trigger": "/tdd",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "g",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto g",
+        "title": "Fix maiusculo",
+        "trigger": "/TDD",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "h",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto h",
+        "title": "Gatilho com espaco",
+        "trigger": "/a b",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "i",
+        "pinSlot": 2,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "   ",
+        "title": "Vazio",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "a",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto repetido",
+        "title": "Id repetido",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "j",
+        "pinSlot": 3,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "",
+        "title": "",
+        "updatedAt": 1700000000
+      }
+    ]
+  },
+  "biblioteca_saida": {
+    "folders": [
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f1",
+        "name": "Pasta A",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f3",
+        "name": "Projeto",
+        "scope": {
+          "kind": "project",
+          "path": "fixture/proj-a"
+        },
+        "updatedAt": 1700000000
+      }
+    ],
+    "prompts": [
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "a",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Primeira linha\nsegunda linha",
+        "title": "Primeira linha",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "b",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto b",
+        "title": "Segundo",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "c",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "project",
+          "path": "fixture/proj-a"
+        },
+        "text": "texto c",
+        "title": "Do projeto",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "d",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto d",
+        "title": "Slot zero",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "e",
+        "pinSlot": 8,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto e",
+        "title": "Slot 8",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "f",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto f",
+        "title": "Fix",
+        "trigger": "/tdd",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "g",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto g",
+        "title": "Fix maiusculo",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "h",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto h",
+        "title": "Gatilho com espaco",
+        "updatedAt": 1700000000
+      }
+    ]
+  },
+  "constantes": {
+    "MAX_QUICK_FOLDERS": 100,
+    "MAX_QUICK_NAME_CHARS": 60,
+    "MAX_QUICK_PROMPTS": 500,
+    "MAX_QUICK_TEXT_CHARS": 20000,
+    "MAX_QUICK_TITLE_CHARS": 80,
+    "MAX_QUICK_TRIGGER_CHARS": 32,
+    "SLOT_COUNT": 8
+  },
+  "executar": {
+    "insert_modo": "insert",
+    "insert_texto": "Branch feat/x em prompt-lens: CLIP {{nao_existe}}",
+    "send_modo": "send",
+    "send_texto": "Enviar 2026-12-13 14:35"
+  },
+  "gatilho_inline": {
+    "anexar": "rascunho atual\n\ntrecho",
+    "anexar_rascunho_vazio": "trecho",
+    "busca": {
+      "casos": [
+        {
+          "exato": true,
+          "gatilho": "/tdd",
+          "id": "f"
+        }
+      ],
+      "faixa": [
+        11,
+        15
+      ],
+      "token": "/tdd"
+    },
+    "rascunho": "preciso do /tdd",
+    "substituir_faixa_do_token": [
+      "preciso do texto  fim",
+      17
+    ],
+    "token": {
+      "fim": 15,
+      "inicio": 11,
+      "token": "/tdd"
+    }
+  },
+  "gatilho_longo_tamanho": 32,
+  "gatilhos": [
+    {
+      "entrada": "/fix",
+      "saida": "/fix"
+    },
+    {
+      "entrada": "  /fix  ",
+      "saida": "/fix"
+    },
+    {
+      "entrada": "/fix bug",
+      "saida": null
+    },
+    {
+      "entrada": "",
+      "saida": null
+    },
+    {
+      "entrada": "   ",
+      "saida": null
+    },
+    {
+      "entrada": "/x",
+      "saida": "/x"
+    },
+    {
+      "entrada": "çççççç",
+      "saida": "çççççç"
+    }
+  ],
+  "mesclar_pacote_en": {
+    "folders": [
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f1",
+        "name": "Pasta A",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "f3",
+        "name": "Projeto",
+        "scope": {
+          "kind": "project",
+          "path": "fixture/proj-a"
+        },
+        "updatedAt": 1700000000
+      },
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "starter-pack",
+        "name": "Starter Pack",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      }
+    ],
+    "prompts": [
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "a",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Primeira linha\nsegunda linha",
+        "title": "Primeira linha",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "b",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto b",
+        "title": "Segundo",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "c",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "project",
+          "path": "fixture/proj-a"
+        },
+        "text": "texto c",
+        "title": "Do projeto",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "d",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto d",
+        "title": "Slot zero",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "e",
+        "pinSlot": 8,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto e",
+        "title": "Slot 8",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "f",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto f",
+        "title": "Fix",
+        "trigger": "/tdd",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "g",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto g",
+        "title": "Fix maiusculo",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": null,
+        "icon": "",
+        "id": "h",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "texto h",
+        "title": "Gatilho com espaco",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-fix-bug",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Analyze the issue on branch {{branch}} in {{workspace}} and propose a minimal fix with tests for:\n\n{{clipboard}}",
+        "title": "Fix Bug",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-review-diff",
+        "pinSlot": 2,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Review the changes on branch {{branch}} in {{workspace}} for bugs, edge cases, and regressions:\n\n{{clipboard}}",
+        "title": "Review Diff",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-explain-code",
+        "pinSlot": 3,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Explain the control flow, responsibilities, and side effects of this code from {{workspace}}:\n\n{{clipboard}}",
+        "title": "Explain Code",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-refactor",
+        "pinSlot": 4,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Refactor the snippet below from {{workspace}} for clarity and maintainability while preserving behavior:\n\n{{clipboard}}",
+        "title": "Refactor",
+        "updatedAt": 1700000000
+      }
+    ]
+  },
+  "pacote_inicial_en": {
+    "folders": [
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "starter-pack",
+        "name": "Starter Pack",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      }
+    ],
+    "prompts": [
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-fix-bug",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Analyze the issue on branch {{branch}} in {{workspace}} and propose a minimal fix with tests for:\n\n{{clipboard}}",
+        "title": "Fix Bug",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-review-diff",
+        "pinSlot": 2,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Review the changes on branch {{branch}} in {{workspace}} for bugs, edge cases, and regressions:\n\n{{clipboard}}",
+        "title": "Review Diff",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-explain-code",
+        "pinSlot": 3,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Explain the control flow, responsibilities, and side effects of this code from {{workspace}}:\n\n{{clipboard}}",
+        "title": "Explain Code",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-refactor",
+        "pinSlot": 4,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Refactor the snippet below from {{workspace}} for clarity and maintainability while preserving behavior:\n\n{{clipboard}}",
+        "title": "Refactor",
+        "updatedAt": 1700000000
+      }
+    ]
+  },
+  "pacote_inicial_pt": {
+    "folders": [
+      {
+        "collapsed": false,
+        "color": "",
+        "icon": "",
+        "id": "starter-pack",
+        "name": "Pacote Inicial",
+        "scope": {
+          "kind": "global"
+        },
+        "updatedAt": 1700000000
+      }
+    ],
+    "prompts": [
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-fix-bug",
+        "pinSlot": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Analise o problema na branch {{branch}} em {{workspace}} e proponha uma correção mínima com testes para:\n\n{{clipboard}}",
+        "title": "Corrigir Bug",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-review-diff",
+        "pinSlot": 2,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Revise as alterações na branch {{branch}} em {{workspace}} buscando bugs, casos de borda e regressões:\n\n{{clipboard}}",
+        "title": "Revisar Diff",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-explain-code",
+        "pinSlot": 3,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Explique o fluxo de controle, responsabilidades e efeitos colaterais deste código em {{workspace}}:\n\n{{clipboard}}",
+        "title": "Explicar Código",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "starter-pack",
+        "icon": "",
+        "id": "starter-refactor",
+        "pinSlot": 4,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Refatore o trecho abaixo em {{workspace}} para melhorar clareza e manutenção mantendo o comportamento:\n\n{{clipboard}}",
+        "title": "Refatorar",
+        "updatedAt": 1700000000
+      }
+    ]
+  },
+  "slots_global": [
+    "a",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "e"
+  ],
+  "slots_projeto_a": [
+    "c",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "e"
+  ]
+}

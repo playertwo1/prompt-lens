@@ -5,7 +5,7 @@
 //! T9–T12: popovers de skills, CLI, projetos e nível de contexto (`views::shared::overlay`).
 
 use crate::app::PromptLens;
-use crate::state::{AppState, Mode, Phase};
+use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
@@ -14,7 +14,7 @@ use crate::views::shared::{
     result_badge, result_body_card, result_header, secrets_banner, settings_button, setup_card,
     shortcut_hint, streaming_badge, truncation_banner, window_controls,
 };
-use crate::widgets::Ui;
+use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 const FLOATING_BANNERS_MAX_H: f32 = 120.0;
@@ -85,6 +85,17 @@ pub fn render(
                 .flex_none()
                 .items_center()
                 .gap(px(8.))
+                .child(
+                    ui.pill(
+                        "floating-agent-pill",
+                        ui.l.t("ui.nav_agent"),
+                        false,
+                        this.focus.get("floating-agent-pill", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.open_workbench_at(Tab::Agent, window, cx);
+                    }),
+                )
                 .child(settings_button(this, ui, cx))
                 .child(expand_button(this, ui, Mode::Floating, cx)),
         )

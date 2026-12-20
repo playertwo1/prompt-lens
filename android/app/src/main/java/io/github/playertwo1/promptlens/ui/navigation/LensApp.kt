@@ -1,0 +1,612 @@
+package io.github.playertwo1.promptlens.ui.navigation
+
+import android.provider.Settings
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.navigation
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
+import io.github.playertwo1.promptlens.agent.ProviderRegistry
+import io.github.playertwo1.promptlens.ui.agent.AgentesContent
+import io.github.playertwo1.promptlens.ui.agent.ContasContent
+import io.github.playertwo1.promptlens.ui.agent.ConversaContent
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.ime
+import io.github.playertwo1.promptlens.AppGraph
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.editor.ImproveState
+import io.github.playertwo1.promptlens.navigation.LensDestination
+import io.github.playertwo1.promptlens.navigation.LensRoutes
+import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
+import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensSubHeader
+import io.github.playertwo1.promptlens.ui.editor.ContextContent
+import io.github.playertwo1.promptlens.ui.editor.ModesContent
+import io.github.playertwo1.promptlens.ui.editor.ResultContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
+import io.github.playertwo1.promptlens.ui.library.libraryRoutes
+import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
+import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
+import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
+import io.github.playertwo1.promptlens.ui.screens.EmptyAreaScreen
+import io.github.playertwo1.promptlens.ui.screens.InicioScreen
+import io.github.playertwo1.promptlens.ui.screens.SettingsScreen
+import io.github.playertwo1.promptlens.ui.theme.LensTheme
+
+/** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
+private const val BIG_FONT_SCALE = 1.5f
+private val MediumMinWidth = 600.dp
+private val ExpandedMinWidth = 840.dp
+private val RailWidth = 112.dp
+
+private enum class LensLayout { Compact, Medium, Expanded }
+
+/**
+ * Casca do app: adaptação por largura útil, navegação por área com pilha própria e as telas.
+ * [pendingRoute] vem de um Intent extra e é consumido uma única vez por [onRouteConsumed].
+ */
+@Composable
+fun LensApp(
+    graph: AppGraph,
+    pendingRoute: String?,
+    onRouteConsumed: () -> Unit,
+) {
+    val navController = rememberNavController()
+    val reduceMotion = rememberReduceMotion()
+    val entry by navController.currentBackStackEntryAsState()
+    val current = LensDestination.entries.firstOrNull { dest ->
+        entry?.destination?.hierarchy?.any { it.route == dest.graphRoute } == true
+    } ?: LensDestination.Inicio
+
+    LaunchedEffect(pendingRoute) {
+        val route = pendingRoute ?: return@LaunchedEffect
+        when {
+            // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
+            route == LensRoutes.RESULT -> {
+                navigateToArea(navController, LensDestination.Inicio)
+                navController.navigate(LensRoutes.RESULT) { launchSingleTop = true }
+            }
+            // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
+            route.startsWith(LensRoutes.CONVERSA_PREFIX) -> {
+                navigateToArea(navController, LensDestination.Agentes)
+                navController.navigate(route) { launchSingleTop = true }
+            }
+            route == LensRoutes.CONTAS -> {
+                navigateToArea(navController, LensDestination.Configuracoes)
+                navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
+            }
+            else -> LensDestination.fromId(route)?.let { navigateToArea(navController, it) }
+        }
+        onRouteConsumed()
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LensTheme.colors.background)
+            // Insets de sistema e recortes, sem o teclado: a tela sobe com imePadding onde há campo.
+            .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime)),
+    ) {
+        val layout = when {
+            maxWidth < MediumMinWidth -> LensLayout.Compact
+            maxWidth < ExpandedMinWidth -> LensLayout.Medium
+            else -> LensLayout.Expanded
+        }
+        val bigFont = LocalConfiguration.current.fontScale >= BIG_FONT_SCALE
+        val select: (LensDestination) -> Unit = { navigateToArea(navController, it) }
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (layout != LensLayout.Compact) {
+                LensRail(current = current, onSelect = select)
+            }
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                LensNavHost(
+                    navController = navController,
+                    graph = graph,
+                    expanded = layout == LensLayout.Expanded,
+                    reduceMotion = reduceMotion,
+                    onSelectArea = select,
+                    modifier = Modifier.weight(1f),
+                )
+                if (layout == LensLayout.Compact) {
+                    if (bigFont) {
+                        LensAreaMenu(current = current, onSelect = select)
+                    } else {
+                        LensBottomBar(current = current, onSelect = select)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LensNavHost(
+    navController: NavHostController,
+    graph: AppGraph,
+    expanded: Boolean,
+    reduceMotion: Boolean,
+    onSelectArea: (LensDestination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val editor = graph.editor
+    val openSettings = { onSelectArea(LensDestination.Configuracoes) }
+    NavHost(
+        navController = navController,
+        startDestination = LensDestination.Inicio.graphRoute,
+        modifier = modifier,
+        enterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) },
+        exitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) },
+        popEnterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) },
+        popExitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) },
+    ) {
+        navigation(startDestination = LensDestination.Inicio.id, route = LensDestination.Inicio.graphRoute) {
+            composable(LensDestination.Inicio.id) {
+                InicioScreen(
+                    session = editor,
+                    expanded = expanded,
+                    onOpenSettings = openSettings,
+                    onOpenContext = { navController.navigate(LensRoutes.CONTEXT) },
+                    onOpenModes = { navController.navigate(LensRoutes.MODES) },
+                    onOpenResult = { navController.navigate(LensRoutes.RESULT) },
+                    onOpenAccounts = { openAccounts(navController) },
+                    onOpenBalloon = {
+                        // Primeiro acesso: a tela Balão de Configurações, com a área Configurações na barra.
+                        navigateToArea(navController, LensDestination.Configuracoes)
+                        navController.navigate(BUBBLE_ROUTE)
+                    },
+                )
+            }
+            composable(LensRoutes.RESULT) {
+                DetailFrame(
+                    title = stringResource(R.string.editor_title_short),
+                    onBack = {
+                        editor.dismissResult()
+                        navController.popBackStack()
+                    },
+                    onOpenSettings = openSettings,
+                ) {
+                    val state by editor.state.collectAsStateWithLifecycle()
+                    if (state.operation is ImproveState.Done) {
+                        ResultContent(
+                            session = editor,
+                            onAccepted = { navController.popBackStack() },
+                            onShared = { navController.popBackStack() },
+                            agents = graph.agents,
+                            onSentToAgent = { id -> navController.navigate(LensRoutes.conversaRoute(id)) },
+                        )
+                    } else {
+                        LensEmptyState(
+                            icon = R.drawable.ic_spark,
+                            title = stringResource(R.string.result_empty_title),
+                            body = stringResource(R.string.result_route_empty_body),
+                        )
+                    }
+                }
+            }
+            composable(LensRoutes.CONTEXT) {
+                DetailFrame(
+                    title = stringResource(R.string.editor_title_short),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    ContextContent(session = editor, onApply = { navController.popBackStack() })
+                }
+            }
+            composable(LensRoutes.MODES) {
+                DetailFrame(
+                    title = stringResource(R.string.editor_title_short),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    ModesContent(session = editor)
+                }
+            }
+        }
+        navigation(startDestination = LensDestination.Agentes.id, route = LensDestination.Agentes.graphRoute) {
+            composable(LensDestination.Agentes.id) {
+                AreaFrame(onOpenSettings = openSettings) {
+                    AgentesContent(
+                        useCases = graph.agents,
+                        onOpenConversation = { id -> navController.navigate(LensRoutes.conversaRoute(id)) },
+                        onOpenAccounts = { openAccounts(navController) },
+                    )
+                }
+            }
+            composable(
+                LensRoutes.CONVERSA,
+                arguments = listOf(navArgument("id") { type = NavType.StringType }),
+            ) { entry ->
+                ConversaFrame(
+                    title = stringResource(R.string.area_agentes),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    ConversaContent(
+                        useCases = graph.agents,
+                        sessionId = entry.arguments?.getString("id").orEmpty(),
+                        onOpenAccounts = { openAccounts(navController) },
+                    )
+                }
+            }
+        }
+        navigation(startDestination = LensDestination.Projetos.id, route = LensDestination.Projetos.graphRoute) {
+            composable(LensDestination.Projetos.id) {
+                val projectState by graph.projects.state.collectAsStateWithLifecycle()
+                val treeLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree(),
+                ) { uri ->
+                    if (uri != null) {
+                        graph.projects.openProject(uri)
+                    }
+                }
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    graph.projects.verifyAccessOnResume()
+                }
+                AreaFrame(onOpenSettings = openSettings) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        ProjectSelectorSection(
+                            state = projectState,
+                            onOpenFolder = { treeLauncher.launch(null) },
+                            onSelectNone = { graph.projects.clearActiveProject() },
+                            onSelectRecent = { graph.projects.selectRecentProject(it) },
+                            onForgetProject = { graph.projects.forgetProject(it) },
+                        )
+                    }
+                }
+            }
+        }
+        navigation(startDestination = LensDestination.Biblioteca.id, route = LensDestination.Biblioteca.graphRoute) {
+            libraryRoutes(
+                navController = navController,
+                graph = graph,
+                onOpenSettings = openSettings,
+                onOpenEditor = { onSelectArea(LensDestination.Inicio) },
+            )
+        }
+        navigation(startDestination = LensDestination.Configuracoes.id, route = LensDestination.Configuracoes.graphRoute) {
+            composable(LensDestination.Configuracoes.id) {
+                AreaFrame(onOpenSettings = openSettings) {
+                    SettingsScreen(
+                        onOpenAppearance = { navController.navigate(LensRoutes.APPEARANCE) },
+                        onOpenBubble = { navController.navigate(BUBBLE_ROUTE) },
+                        settings = graph.settings,
+                        agents = graph.agents,
+                        onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
+                    )
+                }
+            }
+            composable(LensRoutes.CONTAS) {
+                DetailFrame(
+                    title = stringResource(R.string.contas_title),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    ContasContent(useCases = graph.agents, login = graph.login, unavailable = ProviderRegistry.unavailable)
+                }
+            }
+            composable(LensRoutes.APPEARANCE) {
+                DetailFrame(
+                    title = stringResource(R.string.area_configuracoes),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    AppearanceScreen(settings = graph.settings)
+                }
+            }
+            composable(BUBBLE_ROUTE) {
+                DetailFrame(
+                    title = stringResource(R.string.area_configuracoes),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    BubbleSettingsScreen(
+                        session = editor,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Abre Contas e modelos, dentro de Configurações, com a pilha de Configurações. */
+private fun openAccounts(navController: NavHostController) {
+    navigateToArea(navController, LensDestination.Configuracoes)
+    navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
+}
+
+/**
+ * Moldura da conversa: a lista rola sozinha e o campo sobe com o teclado. Não usa rolagem externa,
+ * porque uma lista dentro de rolagem vertical recebe altura infinita.
+ */
+@Composable
+internal fun ConversaFrame(
+    title: String,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LensSubHeader(title = title, onBack = onBack, onOpenSettings = onOpenSettings)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .imePadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+/** Tela de área raiz: cabeçalho da marca e conteúdo com rolagem e espaço para o teclado. */
+@Composable
+internal fun AreaFrame(onOpenSettings: () -> Unit, content: @Composable () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LensBrandHeader(onOpenSettings = onOpenSettings)
+        content()
+    }
+}
+
+/** Tela empilhada: voltar e nome da área no topo; o conteúdo rola e sobe com o teclado. */
+@Composable
+internal fun DetailFrame(
+    title: String,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        LensSubHeader(title = title, onBack = onBack, onOpenSettings = onOpenSettings)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun LensRail(current: LensDestination, onSelect: (LensDestination) -> Unit) {
+    val colors = LensTheme.colors
+    Column(
+        modifier = Modifier
+            .width(RailWidth)
+            .fillMaxHeight()
+            .background(colors.navigation)
+            .padding(top = 24.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        LensDestination.entries.forEach { dest ->
+            val selected = dest == current
+            val label = stringResource(dest.labelRes)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 72.dp)
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(dest) })
+                    .semantics(mergeDescendants = true) {}
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                AreaPill(dest = dest, selected = selected)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (selected) colors.accent else colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LensBottomBar(current: LensDestination, onSelect: (LensDestination) -> Unit) {
+    val colors = LensTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.navigation)
+            .border(width = 1.dp, color = colors.divider)
+            .padding(top = 9.dp, bottom = 4.dp, start = 5.dp, end = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LensDestination.entries.forEach { dest ->
+            val selected = dest == current
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 56.dp)
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(dest) })
+                    .semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                AreaPill(dest = dest, selected = selected)
+                Text(
+                    text = stringResource(dest.shortLabelRes()),
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (selected) colors.accent else colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** Com fonte ampliada, os rótulos não cabem em cinco colunas: o menu lista as áreas por extenso. */
+@Composable
+private fun LensAreaMenu(current: LensDestination, onSelect: (LensDestination) -> Unit) {
+    val colors = LensTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.navigation)
+            .border(width = 1.dp, color = colors.divider),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 64.dp)
+                .clickable(role = Role.Button, onClick = { expanded = true })
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(current.labelRes),
+                style = LensTheme.type.action,
+                color = colors.text,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_right),
+                contentDescription = stringResource(R.string.area_menu_cd),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            LensDestination.entries.forEach { dest ->
+                DropdownMenuItem(
+                    text = { Text(text = stringResource(dest.labelRes), style = LensTheme.type.action) },
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(dest.iconRes),
+                            contentDescription = null,
+                            tint = if (dest == current) colors.accent else colors.textSecondary,
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(dest)
+                    },
+                    modifier = Modifier.semantics { selected = dest == current },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AreaPill(dest: LensDestination, selected: Boolean) {
+    val colors = LensTheme.colors
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) colors.accent.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent)
+            .padding(horizontal = 15.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(dest.iconRes),
+            contentDescription = null,
+            tint = if (selected) colors.accent else colors.textSecondary,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+/** Rótulo curto da barra inferior (Ajustes), mesmo nome que a tela de Configurações usa no título. */
+private fun LensDestination.shortLabelRes(): Int = when (this) {
+    LensDestination.Configuracoes -> R.string.area_configuracoes_short
+    else -> labelRes
+}
+
+/** Navegação entre áreas: cada uma guarda sua pilha ao sair e a restaura ao voltar. */
+internal fun navigateToArea(navController: NavHostController, destination: LensDestination) {
+    navController.navigate(destination.graphRoute) {
+        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+/** Movimento reduzido do sistema (escala de animação zero): trocas de tela sem animação. */
+@Composable
+fun rememberReduceMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+}
