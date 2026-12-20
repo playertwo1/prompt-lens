@@ -125,6 +125,9 @@ impl WorkspaceChangesetApplier {
         if relative_path.starts_with('/') || relative_path.starts_with('\\') {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
+        if matches!(relative_path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) {
+            return Err(format!("absolute path rejected: {relative_path}"));
+        }
 
         let rel = Path::new(relative_path);
         if rel.is_absolute() {
