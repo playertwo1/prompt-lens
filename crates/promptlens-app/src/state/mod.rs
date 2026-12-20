@@ -56,7 +56,7 @@ use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
     CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level,
-    OmittedItem, Request,
+    OmittedItem, Request, discover_workspace_mcp_configs,
 };
 use promptlens_core::eval_structure::{
     EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
@@ -88,6 +88,7 @@ use promptlens_core::storage::{
     write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
+use promptlens_core::tools_mcp::{McpImportWarning, McpServerScope};
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::{AutostartError, is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
@@ -365,6 +366,7 @@ pub struct AppState {
     /// Variáveis vivas (`{{branch}}`, `{{workspace}}`) do projeto atual, sem o clipboard.
     pub live_vars: Variables,
     live_vars_gen: u64,
+    mcp_discovery_gen: u64,
     /// Última seleção capturada de outra janela para expandir `{{selection}}`.
     pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
@@ -653,6 +655,7 @@ impl AppState {
             profile_test_gen: 0,
             live_vars: Variables::default(),
             live_vars_gen: 0,
+            mcp_discovery_gen: 0,
             captured_selection: None,
             session_hydrated: false,
             paste_recovery: None,
