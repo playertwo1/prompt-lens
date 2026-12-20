@@ -10,8 +10,21 @@ import com.collectiveidea.oauth.TokenResponse
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentAccount
 import io.github.playertwo1.promptlens.agent.AgentFailure
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.lang.ref.WeakReference
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,13 +42,23 @@ data class OAuthKmpProviderConfig(
     val oauthBaseUrl: String,
     val redirectUrl: String,
     val scopes: List<String> = emptyList(),
+    val authorizeUrl: String? = null,
+    val extraAuthParams: Map<String, String> = emptyMap(),
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 180_000L
         const val REDIRECT_SCHEME = "promptlens"
-        const val CODEX_REDIRECT_URL = "$REDIRECT_SCHEME://oauth/codex/callback"
-        const val CLAUDE_REDIRECT_URL = "$REDIRECT_SCHEME://oauth/claude/callback"
+        const val CODEX_REDIRECT_URL = "http://localhost:1455/auth/callback"
+        const val CLAUDE_REDIRECT_URL = "http://localhost:1455/callback"
+        val CODEX_EXTRA_AUTH_PARAMS: Map<String, String> = linkedMapOf(
+            "id_token_add_organizations" to "true",
+            "codex_cli_simplified_flow" to "true",
+            "originator" to "codex_cli_rs",
+        )
+        val CLAUDE_EXTRA_AUTH_PARAMS: Map<String, String> = linkedMapOf(
+            "code" to "true",
+        )
     }
 }
 
@@ -132,10 +155,61 @@ class OAuthKmpAuthenticator(
     private val isReadyCheck: () -> Boolean = {
         if (platformPKCEFlow is AndroidOAuthKmpSessionHost) platformPKCEFlow.isHostReady() else true
     },
+    private val useLoopbackListener: Boolean = platformPKCEFlow is AndroidOAuthKmpSessionHost,
+    private val stateRef: AtomicReference<String?> = AtomicReference(null),
 ) : PrimaryOAuthAuthenticator {
 
+    private val activeServerSocket = AtomicReference<ServerSocket?>(null)
+    private val activeCompletion = AtomicReference<((String?, String?) -> Unit)?>(null)
+    private val secureRandom = SecureRandom()
+
+    private val enrichingPlatformFlow: PlatformPKCEFlow = object : PlatformPKCEFlow {
+        override fun startSignIn(
+            signInUrl: String,
+            redirectUrl: String,
+            completionHandler: (String?, String?) -> Unit,
+        ) {
+            val state = stateRef.get()?.takeIf { it.isNotBlank() } ?: generateState().also {
+                stateRef.set(it)
+            }
+            val enrichedUrl = buildAuthorizationUrl(signInUrl, state)
+            val completed = AtomicBoolean(false)
+            val safeComplete: (String?, String?) -> Unit = { callbackUrl, error ->
+                if (completed.compareAndSet(false, true)) {
+                    closeActiveLoopback()
+                    if (error != null) {
+                        completionHandler(null, error)
+                    } else if (callbackUrl != null) {
+                        val validated = validateAndNormalizeCallback(callbackUrl, state)
+                        if (validated.error != null) {
+                            completionHandler(null, validated.error)
+                        } else {
+                            completionHandler(validated.callbackUrl, null)
+                        }
+                    } else {
+                        completionHandler(null, "oauth_kmp_empty_callback")
+                    }
+                }
+            }
+            activeCompletion.set(safeComplete)
+
+            val loopbackUri = parseLoopbackRedirect(config.redirectUrl)
+            if (loopbackUri != null && useLoopbackListener) {
+                startLoopbackListener(loopbackUri, state, safeComplete)
+            }
+
+            platformPKCEFlow.startSignIn(enrichedUrl, config.redirectUrl) { cb, err ->
+                // Em Custom Tabs com redirect_uri loopback, a aba pode retornar sem callback URL;
+                // ignorar apenas se cb == null && err == null enquanto o loopback aguarda.
+                if (cb != null || err != null) {
+                    safeComplete(cb, err)
+                }
+            }
+        }
+    }
+
     val pkceFlow: PKCEFlow = PKCEFlow(
-        platformPKCEFlow = platformPKCEFlow,
+        platformPKCEFlow = enrichingPlatformFlow,
         oauthService = oauthService,
         oauthBaseUrl = config.oauthBaseUrl,
         redirectUrl = config.redirectUrl,
@@ -151,9 +225,68 @@ class OAuthKmpAuthenticator(
         }
     }
 
-    /** Encaminha um redirect recebido por `onNewIntent` para o [PKCEFlow]. */
+    /** Encaminha um redirect recebido por `onNewIntent` para o [PKCEFlow] com validação de `state`. */
     fun handleRedirectCallback(callbackUrl: String) {
-        pkceFlow.continueSignInWithCallbackOrError(callbackUrl = callbackUrl, errorMessage = null)
+        val complete = activeCompletion.get()
+        if (complete != null) {
+            complete(callbackUrl, null)
+            return
+        }
+        val expectedState = stateRef.get()
+        if (!expectedState.isNullOrBlank()) {
+            val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
+            if (validated.error != null) {
+                pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
+                return
+            }
+            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
+        } else {
+            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = callbackUrl, errorMessage = null)
+        }
+    }
+
+    /**
+     * Enriquece a URL gerada por `PKCEFlow` (0.1.2) com:
+     * - URL de autorização exata ([OAuthKmpProviderConfig.authorizeUrl]) quando configurada;
+     * - `client_id`, `redirect_uri` exato, `response_type=code`, `scope` do provedor;
+     * - `code_challenge` e `code_challenge_method=S256` preservados;
+     * - `state` aleatório (CSRF);
+     * - parâmetros extras obrigatórios do provedor ([OAuthKmpProviderConfig.extraAuthParams]).
+     */
+    internal fun buildAuthorizationUrl(rawSignInUrl: String, state: String): String {
+        val rawUri = URI(rawSignInUrl)
+        val rawParams = parseQuery(rawUri.rawQuery.orEmpty())
+        val baseUrl = config.authorizeUrl?.takeIf { it.isNotBlank() }
+            ?: "${rawUri.scheme}://${rawUri.rawAuthority}${rawUri.rawPath}"
+
+        val params = LinkedHashMap<String, String>()
+        // Preserva PKCE gerado pelo PKCEFlow
+        rawParams.forEach { (key, value) ->
+            if (key != "scope" && key != "redirect_uri" && key != "state") {
+                params[key] = value
+            }
+        }
+        if (config.clientId.isNotBlank()) {
+            params["client_id"] = config.clientId
+        }
+        params["response_type"] = "code"
+        params["redirect_uri"] = config.redirectUrl
+        if (config.scopes.isNotEmpty()) {
+            params["scope"] = config.scopes.joinToString(" ")
+        } else {
+            rawParams["scope"]?.let { params["scope"] = it }
+        }
+        params["code_challenge_method"] = params["code_challenge_method"]?.takeIf { it.isNotBlank() } ?: "S256"
+        params["state"] = state
+        config.extraAuthParams.forEach { (key, value) ->
+            params[key] = value
+        }
+
+        val query = params.entries.joinToString("&") { (key, value) ->
+            "${encodeQueryComponent(key)}=${encodeQueryComponent(value)}"
+        }
+        val separator = if (baseUrl.contains('?')) "&" else "?"
+        return "$baseUrl$separator$query"
     }
 
     override suspend fun authenticate(reauth: AccountRef?): OAuthAttemptResult {
@@ -165,6 +298,9 @@ class OAuthKmpAuthenticator(
             )
         }
 
+        closeActiveLoopback()
+        activeCompletion.set(null)
+        stateRef.set(generateState())
         pkceFlow.resetState()
         return try {
             pkceFlow.startSignIn()
@@ -201,7 +337,175 @@ class OAuthKmpAuthenticator(
                 sanitizedReason = sanitized,
             )
         } finally {
+            closeActiveLoopback()
+            activeCompletion.set(null)
+            stateRef.set(null)
             pkceFlow.resetState()
+        }
+    }
+
+    private fun startLoopbackListener(
+        loopbackUri: URI,
+        expectedState: String,
+        onComplete: (String?, String?) -> Unit,
+    ) {
+        val port = loopbackUri.port
+        val expectedPath = loopbackUri.path.orEmpty().ifBlank { "/callback" }
+        val server = try {
+            ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).apply {
+                soTimeout = config.timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            }
+        } catch (_: Throwable) {
+            onComplete(null, "loopback_port_unavailable")
+            return
+        }
+        activeServerSocket.getAndSet(server)?.let { previous ->
+            runCatching { previous.close() }
+        }
+        thread(isDaemon = true, name = "oauth-kmp-loopback-${config.providerId}") {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    val handled = socket.use { s ->
+                        handleLoopbackSocket(s, expectedPath, expectedState, onComplete)
+                    }
+                    if (handled) break
+                }
+            } catch (_: SocketTimeoutException) {
+                onComplete(null, "oauth_kmp_timeout")
+            } catch (_: Throwable) {
+                if (!server.isClosed) {
+                    onComplete(null, "loopback_listener_error")
+                }
+            } finally {
+                if (activeServerSocket.compareAndSet(server, null)) {
+                    runCatching { server.close() }
+                }
+            }
+        }
+    }
+
+    private fun handleLoopbackSocket(
+        socket: Socket,
+        expectedPath: String,
+        expectedState: String,
+        onComplete: (String?, String?) -> Unit,
+    ): Boolean {
+        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+        val requestLine = reader.readLine() ?: return false
+        val target = requestLine.split(" ").getOrNull(1) ?: return false
+        val uri = runCatching { URI("http://localhost$target") }.getOrNull() ?: return false
+        val path = uri.path.orEmpty()
+
+        if (path == "/cancel") {
+            writeHtmlResponse(socket, "<html><body><h2>Login cancelado</h2></body></html>")
+            onComplete(null, "oauth_cancelled")
+            return true
+        }
+        if (path != expectedPath) {
+            writeHtmlResponse(socket, "<html><body>Not found</body></html>", status = "404 Not Found")
+            return false
+        }
+
+        val params = parseQuery(uri.rawQuery.orEmpty())
+        if (params.containsKey("error")) {
+            writeHtmlResponse(socket, "<html><body><h2>Erro no login</h2></body></html>")
+            onComplete(null, "oauth_provider_error")
+            return true
+        }
+
+        val rawCode = params["code"]
+        val cleanCode = rawCode?.substringBefore('#')
+        val receivedState = params["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
+        if (receivedState.isNullOrBlank() || receivedState != expectedState) {
+            writeHtmlResponse(socket, "<html><body><h2>Estado inválido</h2></body></html>")
+            onComplete(null, "invalid_oauth_state")
+            return true
+        }
+
+        if (cleanCode.isNullOrBlank()) {
+            writeHtmlResponse(socket, "<html><body><h2>Código ausente</h2></body></html>")
+            onComplete(null, "oauth_code_missing")
+            return true
+        }
+
+        writeHtmlResponse(socket, "<html><body><h2>Login concluído! Pode voltar ao PromptLens.</h2></body></html>")
+        val normalizedUrl = "${config.redirectUrl}?code=${encodeQueryComponent(cleanCode)}&state=${encodeQueryComponent(receivedState)}"
+        onComplete(normalizedUrl, null)
+        return true
+    }
+
+    private fun validateAndNormalizeCallback(callbackUrl: String, expectedState: String): CallbackValidation {
+        val uri = runCatching { URI(callbackUrl) }.getOrNull()
+            ?: return CallbackValidation(callbackUrl = null, error = "invalid_callback_url")
+        val params = parseQuery(uri.rawQuery.orEmpty())
+        if (params.containsKey("error")) {
+            return CallbackValidation(callbackUrl = null, error = "oauth_provider_error")
+        }
+        val rawCode = params["code"]
+        val cleanCode = rawCode?.substringBefore('#')
+        val receivedState = params["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
+        if (receivedState != null && receivedState != expectedState) {
+            return CallbackValidation(callbackUrl = null, error = "invalid_oauth_state")
+        }
+        if (cleanCode.isNullOrBlank()) {
+            return CallbackValidation(callbackUrl = null, error = "oauth_code_missing")
+        }
+        val base = callbackUrl.substringBefore('?')
+        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}" +
+            (receivedState?.let { "&state=${encodeQueryComponent(it)}" }.orEmpty())
+        return CallbackValidation(callbackUrl = normalized, error = null)
+    }
+
+    private fun closeActiveLoopback() {
+        activeServerSocket.getAndSet(null)?.let { socket ->
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun writeHtmlResponse(socket: Socket, html: String, status: String = "200 OK") {
+        val bodyBytes = html.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 $status\r\n")
+            append("Content-Type: text/html; charset=utf-8\r\n")
+            append("Content-Length: ${bodyBytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
+        socket.getOutputStream().apply {
+            write(headers)
+            write(bodyBytes)
+            flush()
+        }
+    }
+
+    private fun parseLoopbackRedirect(redirectUrl: String): URI? {
+        val uri = runCatching { URI(redirectUrl) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (uri.scheme?.lowercase() != "http") return null
+        if (host != "localhost" && host != "127.0.0.1") return null
+        if (uri.port <= 0) return null
+        return uri
+    }
+
+    private fun parseQuery(rawQuery: String): Map<String, String> {
+        if (rawQuery.isEmpty()) return emptyMap()
+        return rawQuery.split("&").mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx <= 0) return@mapNotNull null
+            val key = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+            val value = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            key to value
+        }.toMap(LinkedHashMap())
+    }
+
+    private fun encodeQueryComponent(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun generateState(): String {
+        return buildString(STATE_LENGTH) {
+            repeat(STATE_LENGTH) {
+                append(STATE_CHARSET[secureRandom.nextInt(STATE_CHARSET.length)])
+            }
         }
     }
 
@@ -213,5 +517,15 @@ class OAuthKmpAuthenticator(
                 AgentFailure.BrowserUnavailable
             else -> AgentFailure.Unexpected
         }
+    }
+
+    private data class CallbackValidation(
+        val callbackUrl: String?,
+        val error: String?,
+    )
+
+    companion object {
+        private const val STATE_LENGTH = 32
+        private const val STATE_CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     }
 }
