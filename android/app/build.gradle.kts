@@ -43,8 +43,8 @@ android {
         applicationId = "io.github.playertwo1.promptlens"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3040000
-        versionName = "0.3.4"
+        versionCode = 3050000
+        versionName = "0.3.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

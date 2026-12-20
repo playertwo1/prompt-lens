@@ -488,6 +488,55 @@ class OAuthFallbackCoordinatorTest {
     }
 
     @Test
+    fun `idle connection does not block Claude HTTP keep-alive callback`() = runBlocking {
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                val state = parseQueryParams(URI(signInUrl).rawQuery)["state"].orEmpty()
+                java.net.Socket("127.0.0.1", 1455).use {
+                    java.net.Socket("localhost", 1455).use { client ->
+                        client.soTimeout = 2000
+                        val request = "GET /callback?code=claude_ok&state=$state HTTP/1.1\r\n" +
+                            "Host: localhost:1455\r\nConnection: keep-alive\r\n\r\n"
+                        client.getOutputStream().write(request.toByteArray())
+                        val response = client.getInputStream().bufferedReader().readText()
+                        val body = response.substringAfter("\r\n\r\n")
+                        assertTrue(response.startsWith("HTTP/1.1 200 OK"))
+                        assertTrue(response.contains("Content-Length: ${body.toByteArray().size}\r\n"))
+                        assertTrue(response.contains("Connection: close\r\n"))
+                        assertTrue(response.contains("Content-Type: text/html; charset=utf-8"))
+                        assertTrue(body.contains("Login concluído"))
+                    }
+                }
+            }
+        }
+        val auth = OAuthKmpAuthenticator(
+            config = ProviderOAuthFactories.claudeOAuthConfig().copy(timeoutMs = 5000),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = ClaudeAdapter.CLIENT_ID
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse {
+                    assertEquals("claude_ok", code)
+                    assertEquals("http://localhost:1455/callback", redirectUrl)
+                    return TokenResponse("tok", "Bearer", 3600, "ref", 1_700_000_000)
+                }
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> account(ClaudeAdapter.PROVIDER_ID, "claude-url-test") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = true,
+        )
+
+
+        val result = auth.authenticate(reauth = null)
+        assertTrue(result is OAuthAttemptResult.Success)
+    }
+
+    @Test
     fun `claude authorization url includes loopback redirect state PKCE and code true`() = runTest {
         var capturedSignInUrl: String? = null
         var capturedRedirectUrl: String? = null

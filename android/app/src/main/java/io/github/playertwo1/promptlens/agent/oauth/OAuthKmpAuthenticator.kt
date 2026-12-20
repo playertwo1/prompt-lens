@@ -16,9 +16,9 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.lang.ref.WeakReference
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -182,7 +182,7 @@ class OAuthKmpAuthenticator(
     private val stateRef: AtomicReference<String?> = AtomicReference(null),
 ) : PrimaryOAuthAuthenticator {
 
-    private val activeServerSocket = AtomicReference<ServerSocket?>(null)
+    private val activeServers = AtomicReference<List<ServerSocket>?>(null)
     private val activeCompletion = AtomicReference<((String?, String?) -> Unit)?>(null)
     private val secureRandom = SecureRandom()
 
@@ -219,6 +219,7 @@ class OAuthKmpAuthenticator(
             val loopbackUri = parseLoopbackRedirect(config.redirectUrl)
             if (loopbackUri != null && useLoopbackListener) {
                 startLoopbackListener(loopbackUri, state, safeComplete)
+                if (completed.get()) return
             }
 
             if (config.preferExternalBrowser && platformPKCEFlow is AndroidOAuthKmpSessionHost) {
@@ -380,36 +381,57 @@ class OAuthKmpAuthenticator(
         expectedState: String,
         onComplete: (String?, String?) -> Unit,
     ) {
-        val port = loopbackUri.port
-        val server = try {
-            ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).apply {
-                soTimeout = config.timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val addresses = when (loopbackUri.host) {
+            "127.0.0.1" -> listOf("127.0.0.1")
+            else -> listOf("127.0.0.1", "::1")
+        }
+        val servers = addresses.mapNotNull { address ->
+            val server = ServerSocket()
+            try {
+                server.reuseAddress = true
+                server.bind(InetSocketAddress(InetAddress.getByName(address), loopbackUri.port), 8)
+                server
+            } catch (_: java.io.IOException) {
+                server.close()
+                null
             }
-        } catch (_: Throwable) {
+        }
+        if (servers.isEmpty()) {
             onComplete(null, "loopback_port_unavailable")
             return
         }
-        activeServerSocket.getAndSet(server)?.let { previous ->
-            runCatching { previous.close() }
-        }
-        thread(isDaemon = true, name = "oauth-kmp-loopback-${config.providerId}") {
-            try {
-                while (!server.isClosed) {
-                    val socket = server.accept()
-                    val handled = socket.use { s ->
-                        handleLoopbackSocket(s, expectedState, onComplete)
+        activeServers.getAndSet(servers)?.forEach { runCatching { it.close() } }
+        // Browsers may preconnect without sending a request. Keep accepting the actual callback.
+        val slots = java.util.concurrent.Semaphore(8)
+        servers.forEach { server ->
+            thread(isDaemon = true, name = "oauth-kmp-loopback-${config.providerId}") {
+                try {
+                    while (!server.isClosed) {
+                        val socket = server.accept()
+                        if (!slots.tryAcquire()) {
+                            socket.close()
+                            continue
+                        }
+                        thread(isDaemon = true, name = "oauth-kmp-request") {
+                            try {
+                                socket.use {
+                                    it.soTimeout = 3000
+                                    if (activeServers.get() === servers) {
+                                        handleLoopbackSocket(it, expectedState) { url, error ->
+                                            it.close()
+                                            if (activeServers.get() === servers) onComplete(url, error)
+                                        }
+                                    }
+                                }
+                            } catch (_: java.io.IOException) {
+                                // A stale or disconnected client must not terminate the login.
+                            } finally {
+                                slots.release()
+                            }
+                        }
                     }
-                    if (handled) break
-                }
-            } catch (_: SocketTimeoutException) {
-                onComplete(null, "oauth_kmp_timeout")
-            } catch (_: Throwable) {
-                if (!server.isClosed) {
-                    onComplete(null, "loopback_listener_error")
-                }
-            } finally {
-                if (activeServerSocket.compareAndSet(server, null)) {
-                    runCatching { server.close() }
+                } catch (_: java.io.IOException) {
+                    if (!server.isClosed) onComplete(null, "loopback_listener_error")
                 }
             }
         }
@@ -419,28 +441,36 @@ class OAuthKmpAuthenticator(
         socket: Socket,
         expectedState: String,
         onComplete: (String?, String?) -> Unit,
-    ): Boolean {
+    ) {
         val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-        val requestLine = reader.readLine() ?: return false
-        val target = requestLine.split(" ").getOrNull(1) ?: return false
-        val uri = runCatching { URI("http://localhost$target") }.getOrNull() ?: return false
+        val requestLine = reader.readLine() ?: return
+        var remaining = 16384
+        while (true) {
+            val header = reader.readLine() ?: return
+            if (header.isEmpty()) break
+            remaining -= header.length
+            if (remaining < 0) return
+        }
+
+        val target = requestLine.split(" ").getOrNull(1) ?: return
+        val uri = runCatching { URI("http://localhost$target") }.getOrNull() ?: return
         val path = uri.path.orEmpty()
 
         if (path == "/cancel") {
             writeHtmlResponse(socket, "<html><body><h2>Login cancelado</h2></body></html>")
             onComplete(null, "oauth_cancelled")
-            return true
+            return
         }
         if (!config.acceptsLoopbackPath(path)) {
             writeHtmlResponse(socket, "<html><body>Not found</body></html>", status = "404 Not Found")
-            return false
+            return
         }
 
         val params = parseQuery(uri.rawQuery.orEmpty())
         if (params.containsKey("error")) {
             writeHtmlResponse(socket, "<html><body><h2>Erro no login</h2></body></html>")
             onComplete(null, "oauth_provider_error")
-            return true
+            return
         }
 
         val rawCode = params["code"]
@@ -449,19 +479,19 @@ class OAuthKmpAuthenticator(
         if (receivedState.isNullOrBlank() || receivedState != expectedState) {
             writeHtmlResponse(socket, "<html><body><h2>Estado inválido</h2></body></html>")
             onComplete(null, "invalid_oauth_state")
-            return true
+            return
         }
 
         if (cleanCode.isNullOrBlank()) {
             writeHtmlResponse(socket, "<html><body><h2>Código ausente</h2></body></html>")
             onComplete(null, "oauth_code_missing")
-            return true
+            return
         }
 
         writeHtmlResponse(socket, "<html><body><h2>Login concluído! Pode voltar ao PromptLens.</h2></body></html>")
         val normalizedUrl = "${config.redirectUrl}?code=${encodeQueryComponent(cleanCode)}&state=${encodeQueryComponent(receivedState)}"
         onComplete(normalizedUrl, null)
-        return true
+        return
     }
 
     private fun validateAndNormalizeCallback(callbackUrl: String, expectedState: String): CallbackValidation {
@@ -487,7 +517,7 @@ class OAuthKmpAuthenticator(
     }
 
     private fun closeActiveLoopback() {
-        activeServerSocket.getAndSet(null)?.let { socket ->
+        activeServers.getAndSet(null)?.forEach { socket ->
             runCatching { socket.close() }
         }
     }
