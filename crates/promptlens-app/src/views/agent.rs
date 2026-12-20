@@ -4,12 +4,15 @@
 //! mutações reativas no `AppState`.
 
 use crate::app::PromptLens;
-use crate::state::{AgentSubTab, AppState};
-use crate::theme::{RADIUS_SM, TEXT_SMALL};
+use crate::i18n::L;
+use crate::state::{AgentSubTab, AppState, SwarmStatus};
+use crate::theme::{RADIUS_FULL, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::*, px,
 };
+use promptlens_core::agent_session::{TurnRole, TurnState};
 use promptlens_core::autonomy::AutonomyMode;
 
 fn sub_tab_label(ui: &Ui, tab: AgentSubTab) -> SharedString {
@@ -31,56 +34,150 @@ fn autonomy_label(ui: &Ui, mode: AutonomyMode) -> SharedString {
     }
 }
 
+fn turn_role_label(l: L, role: TurnRole) -> SharedString {
+    match role {
+        TurnRole::User => l.t("ui.agent_role_user"),
+        TurnRole::Assistant => l.t("ui.agent_role_assistant"),
+        TurnRole::System => l.t("ui.agent_role_system"),
+    }
+}
+
+fn turn_state_label(l: L, state: TurnState) -> SharedString {
+    match state {
+        TurnState::Pending => l.t("ui.agent_turn_state_pending"),
+        TurnState::Streaming => l.t("ui.agent_turn_state_streaming"),
+        TurnState::Completed => l.t("ui.agent_turn_state_completed"),
+        TurnState::Cancelled => l.t("ui.agent_turn_state_cancelled"),
+        TurnState::Failed => l.t("ui.agent_turn_state_failed"),
+        TurnState::Uncertain => l.t("ui.agent_turn_state_uncertain"),
+    }
+}
+
+fn turn_state_badge(ui: &Ui, state: TurnState) -> Div {
+    let p = ui.p;
+    let (bg, fg) = match state {
+        TurnState::Pending | TurnState::Streaming => (p.primary_tint(), p.primary()),
+        TurnState::Completed => (p.success_tint(), p.success()),
+        TurnState::Cancelled => (p.hover(), p.muted()),
+        TurnState::Failed => (p.danger_tint(), p.danger()),
+        TurnState::Uncertain => (p.warning_tint(), p.warning()),
+    };
+    div()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(RADIUS_FULL))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(TEXT_MICRO))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(turn_state_label(ui.l, state))
+}
+
+fn swarm_status_label(l: L, status: SwarmStatus) -> SharedString {
+    match status {
+        SwarmStatus::Idle => l.t("ui.agent_swarm_idle"),
+        SwarmStatus::Running => l.t("ui.agent_swarm_running"),
+        SwarmStatus::Paused => l.t("ui.agent_swarm_paused"),
+    }
+}
+
+fn format_task_count(l: L, count: usize) -> String {
+    let count_str = count.to_string();
+    let key = if count == 1 {
+        "ui.agent_task_count_one"
+    } else {
+        "ui.agent_task_count_many"
+    };
+    l.f(key, &[("count", &count_str)])
+}
+
+fn format_retention_ttl(l: L, ttl_ms: Option<i64>) -> String {
+    let Some(ms) = ttl_ms else {
+        return l.t("ui.agent_ttl_manual").to_string();
+    };
+    const SEC_MS: i64 = 1_000;
+    const MIN_MS: i64 = 60 * SEC_MS;
+    const HOUR_MS: i64 = 60 * MIN_MS;
+    const DAY_MS: i64 = 24 * HOUR_MS;
+
+    if ms <= 0 {
+        return l.f("ui.agent_ttl_seconds", &[("count", "0")]);
+    }
+    if ms >= DAY_MS {
+        let days = ms / DAY_MS;
+        let count = days.to_string();
+        let key = if days == 1 {
+            "ui.agent_ttl_days_one"
+        } else {
+            "ui.agent_ttl_days_many"
+        };
+        return l.f(key, &[("count", &count)]);
+    }
+    if ms >= HOUR_MS {
+        let hours = ms / HOUR_MS;
+        let count = hours.to_string();
+        let key = if hours == 1 {
+            "ui.agent_ttl_hours_one"
+        } else {
+            "ui.agent_ttl_hours_many"
+        };
+        return l.f(key, &[("count", &count)]);
+    }
+    if ms >= MIN_MS {
+        let mins = (ms / MIN_MS).to_string();
+        return l.f("ui.agent_ttl_minutes", &[("count", &mins)]);
+    }
+    let secs = ms.unsigned_abs().div_ceil(SEC_MS as u64).to_string();
+    l.f("ui.agent_ttl_seconds", &[("count", &secs)])
+}
+
+fn on_off_label(l: L, active: bool) -> SharedString {
+    if active {
+        l.t("ui.agent_state_on")
+    } else {
+        l.t("ui.agent_state_off")
+    }
+}
+
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let agent = &s.agent;
 
     let header = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(12.))
+        .min_w_0()
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
+                .min_w_0()
                 .child(ui.headline_lg(ui.l.t("ui.agent_title")))
-                .child(ui.body_sm(agent.summary_badge()).text_color(p.text2())),
+                .child(
+                    ui.body_sm(agent.summary_badge(ui.l.lang()))
+                        .text_color(p.text2()),
+                ),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    ui.pill(
-                        "agent-cycle-autonomy",
-                        autonomy_label(ui, agent.autonomy_mode),
-                        true,
-                        this.focus.get("agent-cycle-autonomy", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.agent.cycle_autonomy_mode();
-                            cx.notify();
-                        });
-                    }),
+            div().flex().flex_wrap().items_center().gap(px(8.)).child(
+                ui.pill(
+                    "agent-private-mode",
+                    ui.l.t("ui.agent_private_mode"),
+                    agent.private_mode,
+                    this.focus.get("agent-private-mode", cx),
                 )
-                .child(
-                    ui.pill(
-                        "agent-private-mode",
-                        ui.l.t("ui.agent_private_mode"),
-                        agent.private_mode,
-                        this.focus.get("agent-private-mode", cx),
-                    )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.agent.toggle_private_mode();
-                            cx.notify();
-                        });
-                    }),
-                ),
+                .on_activate(cx, |this, _window, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.agent.toggle_private_mode();
+                        cx.notify();
+                    });
+                }),
+            ),
         );
 
     let sub_tabs =
@@ -138,6 +235,7 @@ fn render_session(
 ) -> AnyElement {
     let p = ui.p;
     let agent = &s.agent;
+    let can_cancel = agent.has_active_turn();
 
     let modes = [
         AutonomyMode::Supervised,
@@ -165,6 +263,48 @@ fn render_session(
                 })
             }));
 
+    let turns_body: AnyElement = if agent.turns.is_empty() {
+        ui.body_sm(ui.l.t("ui.agent_turns_empty"))
+            .text_color(p.muted())
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(agent.turns.iter().enumerate().map(|(i, turn)| {
+                div()
+                    .id(("agent-turn", i))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(RADIUS_SM))
+                    .bg(p.surface())
+                    .border_1()
+                    .border_color(p.border())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                ui.mono(
+                                    format!("#{} · {}", turn.id, turn_role_label(ui.l, turn.role)),
+                                    TEXT_SMALL,
+                                )
+                                .text_color(p.muted()),
+                            )
+                            .child(turn_state_badge(ui, turn.state)),
+                    )
+                    .child(ui.body_sm(turn.content.clone()))
+            }))
+            .into_any_element()
+    };
+
     let turns_card = ui
         .card()
         .p(px(14.))
@@ -174,20 +314,25 @@ fn render_session(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(ui.headline_md(ui.l.t("ui.agent_session_turns")))
                 .child(
-                    ui.btn_secondary(
+                    ui.btn_secondary_state(
                         "agent-cancel-turn",
                         ui.l.t("ui.agent_cancel_turn"),
+                        can_cancel,
                         this.focus.get("agent-cancel-turn", cx),
                     )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.agent.cancel_active_turn();
-                            cx.notify();
-                        });
+                    .when(can_cancel, |d| {
+                        d.on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.agent.cancel_active_turn();
+                                cx.notify();
+                            });
+                        })
                     }),
                 ),
         )
@@ -200,21 +345,7 @@ fn render_session(
             ))
             .text_color(p.text2()),
         )
-        .children(agent.turns.iter().enumerate().map(|(i, turn)| {
-            div()
-                .id(("agent-turn", i))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(RADIUS_SM))
-                .bg(p.surface())
-                .border_1()
-                .border_color(p.border())
-                .child(
-                    ui.mono(format!("#{} {:?}", turn.id, turn.role), TEXT_SMALL)
-                        .text_color(p.muted()),
-                )
-                .child(ui.body_sm(turn.content.clone()))
-        }));
+        .child(turns_body);
 
     let approvals_card = ui
         .card()
@@ -231,12 +362,65 @@ fn render_session(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .children(agent.pending_approvals.iter().map(|item| {
-                    ui.body_sm(format!(
-                        "[{}] {} — {}",
-                        item.id, item.destination, item.summary
-                    ))
+                .gap(px(8.))
+                .children(agent.pending_approvals.iter().enumerate().map(|(i, item)| {
+                    let approve_id = item.id.clone();
+                    let reject_id = item.id.clone();
+                    div()
+                        .id(("agent-approval", i))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(RADIUS_SM))
+                        .bg(p.surface())
+                        .border_1()
+                        .border_color(p.border())
+                        .child(div().min_w_0().flex_1().child(ui.body_sm(format!(
+                            "[{}] {} — {}",
+                            item.id, item.destination, item.summary
+                        ))))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    ui.btn_secondary(
+                                        ("agent-approve", i),
+                                        ui.l.t("ui.agent_approve"),
+                                        this.focus.get(format!("agent-approve:{i}"), cx),
+                                    )
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
+                                            this.st.update(cx, |s, cx| {
+                                                s.agent.approve_pending(&approve_id);
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    ui.btn_danger(
+                                        ("agent-reject", i),
+                                        ui.l.t("ui.agent_reject"),
+                                        this.focus.get(format!("agent-reject:{i}"), cx),
+                                    )
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
+                                            this.st.update(cx, |s, cx| {
+                                                s.agent.reject_pending(&reject_id);
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                ),
+                        )
                 }))
                 .into_any_element()
         });
@@ -272,9 +456,9 @@ fn render_accounts(ui: &Ui, s: &AppState) -> AnyElement {
         .get_window("local-default", "5h")
         .is_some()
     {
-        "5h"
+        SharedString::from("5h")
     } else {
-        "n/d"
+        ui.l.t("ui.agent_not_available")
     };
     ui.card()
         .p(px(14.))
@@ -284,10 +468,12 @@ fn render_accounts(ui: &Ui, s: &AppState) -> AnyElement {
         .child(ui.headline_md(ui.l.t("ui.agent_tab_accounts")))
         .child(
             ui.body_sm(format!(
-                "{}: {} · Contas ativas: {} · Janela: {}",
+                "{}: {} · {}: {} · {}: {}",
                 ui.l.t("ui.agent_routing_label"),
-                agent.routing_summary,
+                agent.routing_label(ui.l.lang()),
+                ui.l.t("ui.agent_active_accounts_label"),
                 available,
+                ui.l.t("ui.agent_quota_window_label"),
                 quota_state,
             ))
             .text_color(p.text2()),
@@ -302,6 +488,7 @@ fn render_accounts(ui: &Ui, s: &AppState) -> AnyElement {
 fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let agent = &s.agent;
+    let lang = ui.l.lang();
 
     let preview = agent
         .last_handoff_preview
@@ -316,8 +503,10 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(ui.headline_md(ui.l.t("ui.agent_tab_memory")))
                 .child(
                     ui.btn_primary(
@@ -326,9 +515,9 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                         None,
                         this.focus.get("agent-build-handoff", cx),
                     )
-                    .on_activate(cx, |this, _window, cx| {
+                    .on_activate(cx, move |this, _window, cx| {
                         this.st.update(cx, |s, cx| {
-                            let _ = s.agent.build_sanitized_handoff();
+                            let _ = s.agent.build_sanitized_handoff(lang);
                             cx.notify();
                         });
                     }),
@@ -338,12 +527,8 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
             ui.body_sm(format!(
                 "{}: {} · TTL: {}",
                 ui.l.t("ui.agent_private_mode"),
-                if agent.private_mode { "ON" } else { "OFF" },
-                agent
-                    .retention_policy
-                    .ttl_for("turns")
-                    .map(|ms| format!("{ms}ms"))
-                    .unwrap_or_else(|| "manual".to_owned()),
+                on_off_label(ui.l, agent.private_mode),
+                format_retention_ttl(ui.l, agent.retention_policy.ttl_for("turns")),
             ))
             .text_color(p.text2()),
         )
@@ -393,11 +578,7 @@ fn render_workspace(ui: &Ui, s: &AppState) -> AnyElement {
             ui.body_sm(format!(
                 "{}: {}",
                 ui.l.t("ui.agent_github_guard_label"),
-                if agent.github_policy_active {
-                    "ON"
-                } else {
-                    "OFF"
-                }
+                on_off_label(ui.l, agent.github_policy_active),
             ))
             .text_color(p.muted()),
         )
@@ -440,6 +621,7 @@ fn render_tools(ui: &Ui, s: &AppState) -> AnyElement {
 fn render_swarm(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let agent = &s.agent;
+    let can_toggle = agent.can_toggle_swarm();
 
     let toggle_label = if agent.swarm_paused {
         ui.l.t("ui.agent_swarm_resume")
@@ -455,29 +637,104 @@ fn render_swarm(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(ui.headline_md(ui.l.t("ui.agent_tab_swarm")))
                 .child(
-                    ui.btn_secondary(
+                    ui.btn_secondary_state(
                         "agent-swarm-toggle",
                         toggle_label,
+                        can_toggle,
                         this.focus.get("agent-swarm-toggle", cx),
                     )
-                    .on_activate(cx, |this, _window, cx| {
-                        this.st.update(cx, |s, cx| {
-                            s.agent.toggle_swarm_pause();
-                            cx.notify();
-                        });
+                    .when(can_toggle, |d| {
+                        d.on_activate(cx, |this, _window, cx| {
+                            this.st.update(cx, |s, cx| {
+                                s.agent.toggle_swarm_pause();
+                                cx.notify();
+                            });
+                        })
                     }),
                 ),
         )
         .child(
             ui.body_sm(format!(
-                "{} · {} tarefas",
-                agent.swarm_status, agent.swarm_task_count
+                "{} · {}",
+                swarm_status_label(ui.l, agent.swarm_status),
+                format_task_count(ui.l, agent.swarm_task_count),
             ))
             .text_color(p.text2()),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn turn_roles_and_states_localize_without_debug_leak() {
+        let pt = L(Lang::PtBr);
+        let en = L(Lang::En);
+
+        assert_eq!(turn_role_label(pt, TurnRole::User), "Usuário");
+        assert_eq!(turn_role_label(en, TurnRole::User), "User");
+        assert_eq!(turn_role_label(pt, TurnRole::Assistant), "Assistente");
+        assert_eq!(turn_role_label(en, TurnRole::Assistant), "Assistant");
+        assert_eq!(turn_role_label(pt, TurnRole::System), "Sistema");
+        assert_eq!(turn_role_label(en, TurnRole::System), "System");
+
+        assert_eq!(turn_state_label(pt, TurnState::Pending), "Pendente");
+        assert_eq!(turn_state_label(en, TurnState::Pending), "Pending");
+        assert_eq!(turn_state_label(pt, TurnState::Streaming), "Em andamento");
+        assert_eq!(turn_state_label(en, TurnState::Streaming), "Streaming");
+        assert_eq!(turn_state_label(pt, TurnState::Completed), "Concluído");
+        assert_eq!(turn_state_label(en, TurnState::Completed), "Completed");
+        assert_eq!(turn_state_label(pt, TurnState::Cancelled), "Cancelado");
+        assert_eq!(turn_state_label(en, TurnState::Cancelled), "Cancelled");
+        assert_eq!(turn_state_label(pt, TurnState::Failed), "Falhou");
+        assert_eq!(turn_state_label(en, TurnState::Failed), "Failed");
+        assert_eq!(turn_state_label(pt, TurnState::Uncertain), "Incerto");
+        assert_eq!(turn_state_label(en, TurnState::Uncertain), "Uncertain");
+    }
+
+    #[test]
+    fn retention_ttl_and_swarm_labels_format_in_both_languages() {
+        let pt = L(Lang::PtBr);
+        let en = L(Lang::En);
+
+        assert_eq!(format_retention_ttl(pt, None), "Manual");
+        assert_eq!(format_retention_ttl(en, None), "Manual");
+        assert_eq!(format_retention_ttl(pt, Some(0)), "0 seg");
+        assert_eq!(format_retention_ttl(en, Some(0)), "0 sec");
+        assert_eq!(format_retention_ttl(pt, Some(500)), "1 seg");
+        assert_eq!(format_retention_ttl(en, Some(500)), "1 sec");
+        assert_eq!(format_retention_ttl(pt, Some(120_000)), "2 min");
+        assert_eq!(format_retention_ttl(en, Some(120_000)), "2 min");
+        assert_eq!(format_retention_ttl(pt, Some(3_600_000)), "1 hora");
+        assert_eq!(format_retention_ttl(en, Some(3_600_000)), "1 hour");
+        assert_eq!(format_retention_ttl(pt, Some(7_200_000)), "2 horas");
+        assert_eq!(format_retention_ttl(en, Some(7_200_000)), "2 hours");
+        assert_eq!(format_retention_ttl(pt, Some(86_400_000)), "1 dia");
+        assert_eq!(format_retention_ttl(en, Some(86_400_000)), "1 day");
+        assert_eq!(format_retention_ttl(pt, Some(7 * 86_400_000)), "7 dias");
+        assert_eq!(format_retention_ttl(en, Some(7 * 86_400_000)), "7 days");
+
+        assert_eq!(swarm_status_label(pt, SwarmStatus::Idle), "Ocioso");
+        assert_eq!(swarm_status_label(en, SwarmStatus::Idle), "Idle");
+        assert_eq!(swarm_status_label(pt, SwarmStatus::Running), "Ativo");
+        assert_eq!(swarm_status_label(en, SwarmStatus::Running), "Running");
+        assert_eq!(swarm_status_label(pt, SwarmStatus::Paused), "Pausado");
+        assert_eq!(swarm_status_label(en, SwarmStatus::Paused), "Paused");
+
+        assert_eq!(format_task_count(pt, 0), "0 tarefas");
+        assert_eq!(format_task_count(en, 0), "0 tasks");
+        assert_eq!(format_task_count(pt, 1), "1 tarefa");
+        assert_eq!(format_task_count(en, 1), "1 task");
+        assert_eq!(format_task_count(pt, 3), "3 tarefas");
+        assert_eq!(format_task_count(en, 3), "3 tasks");
+    }
 }
