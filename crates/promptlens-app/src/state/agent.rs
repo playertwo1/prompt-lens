@@ -9,6 +9,7 @@ use promptlens_core::autonomy::AutonomyMode;
 use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
+use promptlens_core::tools_mcp::{McpCatalog, McpGate};
 
 /// Sub-abas do Hub de Agentes V3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub struct AgentHubState {
     // W6: Skills e MCP
     pub skill_count: usize,
     pub mcp_server_count: usize,
+    pub mcp_connected_count: usize,
+    pub mcp_discovered_tool_count: usize,
     pub mcp_denied_count: usize,
 
     // W7: Enxame (Swarm)
@@ -123,6 +126,8 @@ impl AgentHubState {
             github_policy_active: true,
             skill_count: 0,
             mcp_server_count: 0,
+            mcp_connected_count: 0,
+            mcp_discovered_tool_count: 0,
             mcp_denied_count: 0,
             swarm_status: "Ocioso".to_owned(),
             swarm_paused: false,
@@ -237,6 +242,14 @@ impl AgentHubState {
         preview.sanitized_text
     }
 
+    /// Sincroniza contadores MCP a partir do catálogo e do portão de permissões.
+    pub fn sync_mcp_summary(&mut self, catalog: &McpCatalog, gate: &McpGate) {
+        self.mcp_server_count = catalog.server_count();
+        self.mcp_connected_count = catalog.connected_server_count();
+        self.mcp_discovered_tool_count = catalog.total_discovered_tool_count();
+        self.mcp_denied_count = gate.audit_log().iter().filter(|r| !r.allowed).count();
+    }
+
     /// Alterna pausa/retomada do enxame de agentes e retorna o novo estado de pausa.
     pub fn toggle_swarm_pause(&mut self) -> bool {
         self.swarm_paused = !self.swarm_paused;
@@ -306,5 +319,53 @@ mod tests {
         assert_eq!(state.swarm_status, "Pausado");
         assert!(!state.toggle_swarm_pause());
         assert_eq!(state.swarm_status, "Ativo");
+    }
+
+    #[test]
+    fn mcp_summary_reflects_connected_servers_and_discovered_tools() {
+        use promptlens_core::tools_mcp::{
+            McpPermission, McpPermissionKey, McpServerConfig, McpServerState, McpToolDescriptor,
+            McpTransport,
+        };
+
+        let mut catalog = McpCatalog::new();
+        catalog
+            .register(McpServerConfig {
+                id: "srv-1".to_owned(),
+                name: "Notion".to_owned(),
+                transport: McpTransport::HttpsRemote,
+                endpoint: "https://mcp.example.com/rpc".to_owned(),
+            })
+            .unwrap();
+        catalog
+            .update_discovered_tools(
+                "srv-1",
+                vec![
+                    McpToolDescriptor {
+                        name: "search_notes".to_owned(),
+                        description: "Search notes".to_owned(),
+                        is_write_operation: false,
+                    },
+                    McpToolDescriptor {
+                        name: "create_task".to_owned(),
+                        description: "Create task".to_owned(),
+                        is_write_operation: true,
+                    },
+                ],
+                McpServerState::Connected,
+            )
+            .unwrap();
+
+        let mut gate = McpGate::new();
+        let denied_key = McpPermissionKey::new("srv-1", "create_task", "proj-1");
+        gate.set_permission(denied_key.clone(), McpPermission::Deny);
+        assert!(!gate.check_and_record(&denied_key, "blocked call"));
+
+        let mut state = AgentHubState::new();
+        state.sync_mcp_summary(&catalog, &gate);
+        assert_eq!(state.mcp_server_count, 1);
+        assert_eq!(state.mcp_connected_count, 1);
+        assert_eq!(state.mcp_discovered_tool_count, 2);
+        assert_eq!(state.mcp_denied_count, 1);
     }
 }

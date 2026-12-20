@@ -18,13 +18,19 @@ import io.github.playertwo1.promptlens.skills.SkillScope
 import io.github.playertwo1.promptlens.skills.SkillStore
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -212,7 +218,16 @@ class Marco7SkillsMcpTest {
         server.start()
         try {
             server.enqueue(
-                MockResponse().setBody("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"""),
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setHeader("Mcp-Session-Id", "sess-init-1")
+                    .setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}"""),
+            )
+            server.enqueue(MockResponse().setResponseCode(202))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"""),
             )
             val manager = McpConnectionManager()
             val catalog = McpCatalogStore()
@@ -228,8 +243,28 @@ class Marco7SkillsMcpTest {
                 arguments = buildJsonObject { put("q", "promptlens") },
             )
             assertTrue(result.success)
-            val recorded = server.takeRequest()
-            assertEquals("Bearer tok-123", recorded.getHeader("Authorization"))
+
+            val initReq = server.takeRequest()
+            assertEquals("Bearer tok-123", initReq.getHeader("Authorization"))
+            assertEquals(McpConnectionManager.ACCEPT_HEADER, initReq.getHeader("Accept"))
+            assertTrue(initReq.getHeader("Content-Type").orEmpty().startsWith("application/json"))
+            val initBody = Json.parseToJsonElement(initReq.body.readUtf8()).jsonObject
+            assertEquals("initialize", initBody["method"]?.jsonPrimitive?.content)
+            assertEquals(
+                McpConnectionManager.PROTOCOL_VERSION,
+                initBody["params"]?.jsonObject?.get("protocolVersion")?.jsonPrimitive?.content,
+            )
+
+            val notifyReq = server.takeRequest()
+            assertEquals("sess-init-1", notifyReq.getHeader("Mcp-Session-Id"))
+            assertEquals(McpConnectionManager.ACCEPT_HEADER, notifyReq.getHeader("Accept"))
+            val notifyBody = Json.parseToJsonElement(notifyReq.body.readUtf8()).jsonObject
+            assertEquals("notifications/initialized", notifyBody["method"]?.jsonPrimitive?.content)
+
+            val callReq = server.takeRequest()
+            assertEquals("Bearer tok-123", callReq.getHeader("Authorization"))
+            assertEquals("sess-init-1", callReq.getHeader("Mcp-Session-Id"))
+            assertEquals(McpConnectionManager.ACCEPT_HEADER, callReq.getHeader("Accept"))
 
             val insecure = catalog.registerManual(
                 name = "insecure-http",
@@ -256,6 +291,216 @@ class Marco7SkillsMcpTest {
                 binaryBlocked = true
             }
             assertTrue(binaryBlocked)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun a4j_streamableHttpSseResponseAndMultiPageToolsDiscovery() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                val method = body["method"]?.jsonPrimitive?.content
+                val id = body["id"]?.jsonPrimitive?.content
+                return when (method) {
+                    "initialize" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setHeader("Mcp-Session-Id", "sess-sse-42")
+                        .setBody(
+                            """
+                            : keepalive
+                            event: message
+                            data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}
+
+                            event: message
+                            data: {"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}
+
+                            """.trimIndent(),
+                        )
+                    "notifications/initialized" -> {
+                        if (request.getHeader("Mcp-Session-Id") != "sess-sse-42") {
+                            MockResponse().setResponseCode(400)
+                        } else {
+                            MockResponse().setResponseCode(202)
+                        }
+                    }
+                    "tools/list" -> {
+                        val cursor = body["params"]?.jsonObject?.get("cursor")?.jsonPrimitive?.content
+                        if (cursor == null) {
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody(
+                                    """{"jsonrpc":"2.0","id":$id,"result":{"tools":[{"name":"read_notes","description":"Reads notes","annotations":{"readOnlyHint":true}}],"nextCursor":"page-2"}}""",
+                                )
+                        } else {
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "text/event-stream")
+                                .setBody(
+                                    """
+                                    data: {"jsonrpc":"2.0","id":$id,"result":{"tools":[{"name":"delete_note","description":"Deletes a note","annotations":{"destructiveHint":true}}],"nextCursor":null}}
+
+                                    """.trimIndent(),
+                                )
+                        }
+                    }
+                    "tools/call" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody(
+                            """
+                            data: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"working"}}
+
+                            data: {"jsonrpc":"2.0","id":$id,"result":{"content":[{"type":"text","text":"sse-ok"}]}}
+
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(400)
+                }
+            }
+        }
+        server.start()
+        try {
+            val manager = McpConnectionManager()
+            val catalog = McpCatalogStore()
+            val remote = catalog.registerManual(
+                name = "sse-server",
+                transport = McpTransport.HTTPS_REMOTE,
+                endpointUrl = server.url("/mcp").toString(),
+            )
+            manager.setCredential(remote.id, "tok-sse")
+
+            val discovery = manager.discoverTools(remote, catalog)
+            assertTrue(discovery.success)
+            assertEquals(2, discovery.tools.size)
+            assertEquals("read_notes", discovery.tools[0].name)
+            assertFalse(discovery.tools[0].isWriteOperation)
+            assertEquals("delete_note", discovery.tools[1].name)
+            assertTrue(discovery.tools[1].isWriteOperation)
+
+            val stored = catalog.get(remote.id)
+            assertNotNull(stored)
+            assertEquals(McpServerState.CONNECTED, stored?.state)
+            assertEquals(2, stored?.discoveredTools?.size)
+            assertEquals("sess-sse-42", manager.sessionIdFor(remote.id))
+
+            val callRes = manager.callRemoteTool(remote, "read_notes")
+            assertTrue(callRes.success)
+            assertTrue(callRes.resultJson.orEmpty().contains("sse-ok"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun a4j_expiredSession404ReinitializesOnceAndDisconnectSendsDelete() = runBlocking {
+        val server = MockWebServer()
+        var sessionCounter = 0
+        var expiredOnce = false
+        var deleteSessionHeader: String? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "DELETE") {
+                    deleteSessionHeader = request.getHeader("Mcp-Session-Id")
+                    return MockResponse().setResponseCode(204)
+                }
+                val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                val method = body["method"]?.jsonPrimitive?.content
+                val id = body["id"]?.jsonPrimitive?.content
+                return when (method) {
+                    "initialize" -> {
+                        sessionCounter += 1
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setHeader("Mcp-Session-Id", "sess-$sessionCounter")
+                            .setBody("""{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}""")
+                    }
+                    "notifications/initialized" -> MockResponse().setResponseCode(202)
+                    "tools/call" -> {
+                        val sid = request.getHeader("Mcp-Session-Id")
+                        if (sid == "sess-1" && !expiredOnce) {
+                            expiredOnce = true
+                            MockResponse().setResponseCode(404).setBody("Session expired")
+                        } else if (sid == "sess-2") {
+                            MockResponse()
+                                .setResponseCode(200)
+                                .setHeader("Content-Type", "application/json")
+                                .setBody("""{"jsonrpc":"2.0","id":$id,"result":{"recovered":true}}""")
+                        } else {
+                            MockResponse().setResponseCode(400)
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(400)
+                }
+            }
+        }
+        server.start()
+        try {
+            val manager = McpConnectionManager()
+            val catalog = McpCatalogStore()
+            val remote = catalog.registerManual(
+                name = "expiring-server",
+                transport = McpTransport.HTTPS_REMOTE,
+                endpointUrl = server.url("/mcp").toString(),
+            )
+            val result = manager.callRemoteTool(remote, "ping")
+            assertTrue(result.success)
+            assertTrue(result.resultJson.orEmpty().contains("recovered"))
+            assertEquals(2, sessionCounter)
+            assertEquals("sess-2", manager.sessionIdFor(remote.id))
+
+            manager.disconnectAndAwait(remote.id)
+            assertNull(manager.sessionIdFor(remote.id))
+            assertEquals("sess-2", deleteSessionHeader)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun a4j_toolsListEnforcesMaxPageLimitAndMarksError() = runBlocking {
+        val server = MockWebServer()
+        var page = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                val method = body["method"]?.jsonPrimitive?.content
+                val id = body["id"]?.jsonPrimitive?.content
+                return when (method) {
+                    "initialize" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}""")
+                    "notifications/initialized" -> MockResponse().setResponseCode(202)
+                    "tools/list" -> {
+                        page += 1
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"jsonrpc":"2.0","id":$id,"result":{"tools":[{"name":"t$page"}],"nextCursor":"cursor-$page"}}""")
+                    }
+                    else -> MockResponse().setResponseCode(400)
+                }
+            }
+        }
+        server.start()
+        try {
+            val manager = McpConnectionManager()
+            val catalog = McpCatalogStore()
+            val remote = catalog.registerManual(
+                name = "infinite-cursor",
+                transport = McpTransport.HTTPS_REMOTE,
+                endpointUrl = server.url("/mcp").toString(),
+            )
+            val discovery = manager.discoverTools(remote, catalog)
+            assertFalse(discovery.success)
+            assertEquals(McpConnectionManager.MAX_TOOLS_LIST_PAGES, page)
+            assertEquals(McpServerState.ERROR, catalog.get(remote.id)?.state)
         } finally {
             server.shutdown()
         }

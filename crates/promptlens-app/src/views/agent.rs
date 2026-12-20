@@ -416,6 +416,16 @@ fn render_tools(ui: &Ui, s: &AppState) -> AnyElement {
         .child(ui.headline_md(ui.l.t("ui.agent_tab_tools")))
         .child(ui.body_sm(format!("Skills: {}", agent.skill_count)))
         .child(ui.body_sm(format!("MCP: {}", agent.mcp_server_count)))
+        .child(ui.body_sm(format!(
+            "{}: {}",
+            ui.l.t("ui.agent_mcp_connected_label"),
+            agent.mcp_connected_count
+        )))
+        .child(ui.body_sm(format!(
+            "{}: {}",
+            ui.l.t("ui.agent_mcp_tools_label"),
+            agent.mcp_discovered_tool_count
+        )))
         .child(
             ui.body_sm(format!(
                 "{}: {}",

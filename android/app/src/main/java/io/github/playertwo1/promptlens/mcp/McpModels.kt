@@ -35,6 +35,12 @@ data class McpCallResult(
     val errorMessage: String? = null,
 )
 
+data class McpDiscoveryResult(
+    val success: Boolean,
+    val tools: List<McpToolDescriptor> = emptyList(),
+    val errorMessage: String? = null,
+)
+
 class McpValidationException(message: String) : IllegalArgumentException(message)
 
 class McpSecurityException(message: String) : SecurityException(message)

@@ -80,7 +80,7 @@ class McpPermissionGate(
     @Synchronized
     fun revokeServer(serverId: String) {
         grants.keys.removeAll { it.serverId == serverId }
-        connectionManager.cancelServerCalls(serverId)
+        connectionManager.disconnect(serverId)
     }
 
     fun recordActivity(
@@ -107,6 +107,7 @@ class McpPermissionGate(
     private fun sanitizeNote(raw: String): String {
         return raw
             .replace(Regex("Bearer\\s+[A-Za-z0-9._\\-]+", RegexOption.IGNORE_CASE), "Bearer [REDACTED]")
+            .replace(Regex("Mcp-Session-Id\\s*[:=]\\s*[A-Za-z0-9._\\-]+", RegexOption.IGNORE_CASE), "Mcp-Session-Id: [REDACTED]")
             .replace(Regex("(sk-|ghp_|gho_)[A-Za-z0-9_\\-]+"), "[REDACTED_TOKEN]")
     }
 }

@@ -99,6 +99,20 @@ class McpCatalogStore {
         return updated
     }
 
+    fun updateDiscoveredTools(
+        id: String,
+        tools: List<McpToolDescriptor>,
+        state: McpServerState = McpServerState.CONNECTED,
+    ): McpServerEntry {
+        val existing = get(id) ?: throw McpValidationException("Servidor MCP '$id' não encontrado.")
+        val updated = existing.copy(
+            discoveredTools = tools,
+            state = state,
+        )
+        _servers.update { list -> list.map { if (it.id == id) updated else it } }
+        return updated
+    }
+
     fun delete(id: String): Boolean {
         var removed = false
         _servers.update { list ->

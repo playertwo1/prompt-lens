@@ -809,6 +809,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Force-push/main guard",
     ),
     (
+        "ui.agent_mcp_connected_label",
+        "Servidores conectados",
+        "Connected servers",
+    ),
+    (
+        "ui.agent_mcp_tools_label",
+        "Ferramentas descobertas",
+        "Discovered tools",
+    ),
+    (
         "ui.agent_mcp_denied_label",
         "Chamadas bloqueadas",
         "Blocked calls",
