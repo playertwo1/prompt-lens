@@ -138,12 +138,26 @@ impl Default for AgentHubState {
     }
 }
 
+const GLOBAL_PROJECT_KEY: &str = "global";
+
+fn normalize_project_key(project_key: Option<&str>) -> String {
+    project_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or(GLOBAL_PROJECT_KEY)
+        .to_owned()
+}
+
+fn session_id_for_project(project_key: &str) -> String {
+    format!("project:{project_key}")
+}
+
 impl AgentHubState {
     /// Cria um novo controlador de estado V3 com valores iniciais seguros.
     #[must_use]
     pub fn new() -> Self {
-        let session_id = "default-session".to_owned();
-        let project_key = "global".to_owned();
+        let project_key = normalize_project_key(None);
+        let session_id = session_id_for_project(&project_key);
         let session_store = AgentSessionStore::new();
         session_store.open_session(
             AgentSessionId::new(&session_id),
@@ -215,21 +229,22 @@ impl AgentHubState {
 
     /// Sincroniza a chave de projeto ativa sem I/O síncrono.
     pub fn sync_project(&mut self, project_key: Option<&str>) {
-        let next_key = project_key
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .unwrap_or("global")
-            .to_owned();
+        let next_key = normalize_project_key(project_key);
         if self.project_key == next_key {
             return;
         }
-        self.project_key = next_key;
-        self.clear_project_mcp();
-        self.session_store.open_session(
-            AgentSessionId::new(&self.session_id),
-            Some(self.project_key.clone()),
+        let next_session_id = session_id_for_project(&next_key);
+        let session = self.session_store.open_session(
+            AgentSessionId::new(&next_session_id),
+            Some(next_key.clone()),
             "local-default",
         );
+        self.project_key = next_key;
+        self.session_id = next_session_id;
+        self.turns = session.turns;
+        self.active_turn_id = None;
+        self.last_handoff_preview = None;
+        self.clear_project_mcp();
     }
 
     /// Quantidade atual de servidores MCP registrados (derivada do `McpCatalog`).
@@ -317,14 +332,30 @@ impl AgentHubState {
         self.record_turn(TurnRole::Assistant, reply);
     }
 
+    /// Registra um turno do assistente na sessão especificada, evitando gravar respostas
+    /// tardias na sessão de outro projeto após uma troca de projeto.
+    pub fn record_assistant_turn_for_session(&mut self, session_id: &str, reply: &str) {
+        self.record_turn_in_session(session_id, TurnRole::Assistant, reply);
+    }
+
     fn record_turn(&mut self, role: TurnRole, content: &str) {
-        let sid = AgentSessionId::new(&self.session_id);
+        let session_id = self.session_id.clone();
+        self.record_turn_in_session(&session_id, role, content);
+    }
+
+    fn record_turn_in_session(&mut self, session_id: &str, role: TurnRole, content: &str) {
+        let sid = AgentSessionId::new(session_id);
         if let Some((turn_id, revision)) = self.session_store.begin_turn(&sid, role, content) {
-            self.active_turn_id = Some(turn_id);
+            let is_active_session = self.session_id == session_id;
+            if is_active_session {
+                self.active_turn_id = Some(turn_id);
+            }
             let _ = self.session_store.complete_turn(&sid, turn_id, revision);
-            self.active_turn_id = None;
-            if let Some(snapshot) = self.session_store.snapshot(&sid) {
-                self.turns = snapshot.turns;
+            if is_active_session {
+                self.active_turn_id = None;
+                if let Some(snapshot) = self.session_store.snapshot(&sid) {
+                    self.turns = snapshot.turns;
+                }
             }
         }
     }
@@ -516,11 +547,16 @@ mod tests {
     #[test]
     fn project_sync_and_swarm_status_transitions() {
         let mut state = AgentHubState::new();
+        assert_eq!(state.project_key, "global");
+        assert_eq!(state.session_id, "project:global");
+
         state.sync_project(Some("  meu-projeto  "));
         assert_eq!(state.project_key, "meu-projeto");
+        assert_eq!(state.session_id, "project:meu-projeto");
 
         state.sync_project(None);
         assert_eq!(state.project_key, "global");
+        assert_eq!(state.session_id, "project:global");
 
         // Idle guard: toggling with zero tasks is a no-op.
         assert!(!state.can_toggle_swarm());
@@ -660,5 +696,87 @@ mod tests {
         // Removing a server updates count and revokes its gate permissions.
         assert!(state.remove_mcp_server("global:personal-docs"));
         assert_eq!(state.mcp_server_count(), 0);
+    }
+
+    #[test]
+    fn project_sync_isolates_sessions_turns_and_handoff_previews() {
+        let mut state = AgentHubState::new();
+        state.record_user_turn("Prompt global");
+        let global_handoff = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(global_handoff.contains("Prompt global"));
+        assert!(state.last_handoff_preview.is_some());
+
+        // Switching to project A isolates turns and clears the stale handoff preview.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.project_key, "proj-a");
+        assert_eq!(state.session_id, "project:proj-a");
+        assert!(state.turns.is_empty());
+        assert!(state.last_handoff_preview.is_none());
+
+        state.record_user_turn("Prompt do projeto A");
+        state.record_assistant_turn("Resposta do projeto A");
+        let handoff_a = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_a.contains("Prompt do projeto A"));
+        assert!(handoff_a.contains("Resposta do projeto A"));
+        assert!(!handoff_a.contains("Prompt global"));
+        assert!(state.last_handoff_preview.is_some());
+
+        // Switching to project B isolates from project A and clears preview.
+        state.sync_project(Some("proj-b"));
+        assert_eq!(state.project_key, "proj-b");
+        assert_eq!(state.session_id, "project:proj-b");
+        assert!(state.turns.is_empty());
+        assert!(state.last_handoff_preview.is_none());
+
+        state.record_user_turn("Prompt do projeto B");
+        let handoff_b = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_b.contains("Prompt do projeto B"));
+        assert!(!handoff_b.contains("Prompt do projeto A"));
+        assert!(!handoff_b.contains("Prompt global"));
+
+        // Switching back to project A restores its prior turns and clears project B's preview.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.session_id, "project:proj-a");
+        assert_eq!(state.turns.len(), 2);
+        assert_eq!(state.turns[0].content, "Prompt do projeto A");
+        assert_eq!(state.turns[1].content, "Resposta do projeto A");
+        assert!(state.last_handoff_preview.is_none());
+
+        // Whitespace-only project key normalizes to global and restores global turns.
+        state.sync_project(Some("   "));
+        assert_eq!(state.project_key, "global");
+        assert_eq!(state.session_id, "project:global");
+        assert_eq!(state.turns.len(), 1);
+        assert_eq!(state.turns[0].content, "Prompt global");
+        assert!(state.last_handoff_preview.is_none());
+
+        // Re-syncing the same project is a no-op and preserves turns and preview.
+        let _ = state.build_sanitized_handoff(Lang::PtBr);
+        state.sync_project(None);
+        assert_eq!(state.turns.len(), 1);
+        assert!(state.last_handoff_preview.is_some());
+    }
+
+    #[test]
+    fn late_assistant_turn_routes_to_originating_project_session() {
+        let mut state = AgentHubState::new();
+        state.sync_project(Some("proj-a"));
+        state.record_user_turn("Pergunta de A");
+        let origin_session_id = state.session_id.clone();
+
+        // User switches to project B before the assistant reply arrives.
+        state.sync_project(Some("proj-b"));
+        state.record_assistant_turn_for_session(&origin_session_id, "Resposta tardia de A");
+
+        // Project B must remain clean.
+        assert!(state.turns.is_empty());
+        let handoff_b = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(!handoff_b.contains("Resposta tardia de A"));
+
+        // Switching back to project A shows both the prompt and the routed reply.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.turns.len(), 2);
+        assert_eq!(state.turns[0].content, "Pergunta de A");
+        assert_eq!(state.turns[1].content, "Resposta tardia de A");
     }
 }

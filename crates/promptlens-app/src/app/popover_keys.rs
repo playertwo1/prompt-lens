@@ -13,6 +13,20 @@ impl PromptLens {
         markdown::has_vertical_scroll_more(max_y, offset_y)
     }
 
+    /// Rola o popover ativo para manter a linha selecionada (`pop_sel`) visível.
+    pub(crate) fn scroll_pop_to_selection(&self, pop: Pop, cx: &Context<Self>) {
+        if let Some(child_ix) = crate::views::shared::pop_scroll_target(self, pop, self.pop_sel, cx)
+        {
+            self.pop_scroll.scroll_to_item(child_ix);
+        }
+    }
+
+    /// Volta o scroll do popover ativo para o topo (ao abrir no índice 0 ou alterar filtro).
+    pub(crate) fn reset_pop_scroll(&self) {
+        self.pop_scroll.set_offset(Point::default());
+        self.pop_scroll.scroll_to_item(0);
+    }
+
     pub fn on_overlay_key(
         &mut self,
         event: &KeyDownEvent,
@@ -29,29 +43,35 @@ impl PromptLens {
             if key == "backspace" {
                 self.style_query.pop();
                 self.pop_sel = 0;
+                self.reset_pop_scroll();
                 cx.stop_propagation();
             } else if key == "space" {
                 self.style_query.push(' ');
                 self.pop_sel = 0;
+                self.reset_pop_scroll();
                 cx.stop_propagation();
             } else if key.chars().count() == 1 && key.chars().all(char::is_alphanumeric) {
                 self.style_query.push_str(key);
                 self.pop_sel = 0;
+                self.reset_pop_scroll();
                 cx.stop_propagation();
             }
         }
         let count = crate::views::shared::pop_len(self, pop, cx);
         if count > 0 && self.pop_sel >= count {
             self.pop_sel = 0;
+            self.reset_pop_scroll();
         }
         match key {
             "down" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + 1) % count;
+                self.scroll_pop_to_selection(pop, cx);
                 self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }
             "up" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + count - 1) % count;
+                self.scroll_pop_to_selection(pop, cx);
                 self.focus_pop_container(pop, window, cx);
                 cx.stop_propagation();
             }

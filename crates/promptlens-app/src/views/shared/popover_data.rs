@@ -294,6 +294,83 @@ pub fn pin_file_entries(s: &AppState, query: &str) -> Vec<String> {
     out
 }
 
+/// Mapeia `pop_sel` para o índice de filho direto em `projects-scroll`,
+/// descontando cabeçalhos opcionais (`Pinned` / `Recent`) e a mensagem de estado vazio,
+/// e ignorando o rodapé fixo `proj-add`.
+pub(crate) fn projects_scroll_child_index(
+    entries: &[Project],
+    filter: &str,
+    pop_sel: usize,
+) -> Option<usize> {
+    let pinned_indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.pinned.then_some(i))
+        .collect();
+    let recent_indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| (!p.pinned).then_some(i))
+        .collect();
+
+    let mut child_idx = 0;
+    if !pinned_indices.is_empty() {
+        child_idx += 1; // cabeçalho `Pinned`
+        if let Some(pos) = pinned_indices.iter().position(|&idx| idx == pop_sel) {
+            return Some(child_idx + pos);
+        }
+        child_idx += pinned_indices.len();
+    }
+    if !recent_indices.is_empty() {
+        child_idx += 1; // cabeçalho `Recent`
+        if let Some(pos) = recent_indices.iter().position(|&idx| idx == pop_sel) {
+            return Some(child_idx + pos);
+        }
+        child_idx += recent_indices.len();
+    }
+    if show_projects_empty(filter, entries.is_empty()) {
+        child_idx += 1; // mensagem de busca sem resultados
+    }
+    if pop_sel == entries.len() {
+        return Some(child_idx); // linha `proj-none`
+    }
+    None
+}
+
+/// Mapeia `pop_sel` para o índice de filho direto nos popovers sem seções agrupadas.
+/// Retorna `None` quando `pop_sel` aponta para um rodapé fixo (`cli-wt`, `model-pop-configure`,
+/// `pop-attach-more`) ou fora do intervalo rolável.
+pub(crate) fn flat_popover_scroll_child_index(
+    pop: Pop,
+    pop_sel: usize,
+    total_count: usize,
+) -> Option<usize> {
+    let scrollable_count = match pop {
+        Pop::Cli | Pop::Model | Pop::Attachments => total_count.saturating_sub(1),
+        Pop::Level => total_count.min(LEVELS.len()),
+        _ => total_count,
+    };
+    (pop_sel < scrollable_count).then_some(pop_sel)
+}
+
+/// Retorna o índice de filho direto a rolar no contêiner do popover ativo, ou `None` quando
+/// o item selecionado está em um rodapé fixo ou a lista está vazia.
+pub fn pop_scroll_target(
+    this: &PromptLens,
+    pop: Pop,
+    pop_sel: usize,
+    cx: &Context<PromptLens>,
+) -> Option<usize> {
+    if pop == Pop::Projects {
+        let s = this.st.read(cx);
+        let filter = this.inp.project_filter.read(cx).value();
+        let entries = project_entries(s, filter.as_ref());
+        return projects_scroll_child_index(&entries, filter.as_ref(), pop_sel);
+    }
+    let total_count = pop_len(this, pop, cx);
+    flat_popover_scroll_child_index(pop, pop_sel, total_count)
+}
+
 pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
     let s = this.st.read(cx);
     let ui = Ui {

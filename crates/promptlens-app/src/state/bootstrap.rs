@@ -375,6 +375,8 @@ impl AppState {
                 .last_project
                 .as_ref()
                 .and_then(|path| snap.projects.iter().find(|p| &p.path == path).cloned());
+            self.agent
+                .sync_project(self.project.as_ref().map(|p| p.key.as_str()));
         }
         self.settings = snap.settings;
         self.prefs = snap.prefs;
