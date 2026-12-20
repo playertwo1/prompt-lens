@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.github
 
 import java.io.File
+import java.io.IOException
 
 /**
  * Cache privado e isolado por conta GitHub e repositório:
@@ -28,7 +29,10 @@ class GitHubProjectCache(
         require(target.path.startsWith(root.path + File.separator) || target == root) {
             "Invalid relative path: $relativePath"
         }
-        target.parentFile?.mkdirs()
+        val parent = target.parentFile
+        if (parent != null && !(parent.isDirectory || parent.mkdirs() || parent.isDirectory)) {
+            throw IOException("Failed to create cache directory: ${parent.path}")
+        }
         target.writeText(content, Charsets.UTF_8)
         return target
     }

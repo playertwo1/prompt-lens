@@ -114,6 +114,8 @@ pub enum ExecutionOutcome {
 pub enum ApprovalError {
     AlreadyConsumed,
     BindingMismatch,
+    DuplicateId,
+    NotExecuting,
     NotFound,
     RejectedOrRevoked,
     UncertainBlocked,
@@ -164,14 +166,22 @@ impl EffectBarrier {
 
     /// Submits an [`ActionRequest`] to the barrier.
     ///
-    /// If an action with the same `id` is already in [`EffectState::Uncertain`],
-    /// returns `Err(ApprovalError::UncertainBlocked)` to prevent automatic retry.
+    /// Duplicate `req.id` submissions are rejected without modifying the existing entry:
+    /// - [`EffectState::Uncertain`] returns `Err(ApprovalError::UncertainBlocked)` to prevent automatic retry.
+    /// - [`EffectState::Rejected`] or [`EffectState::Revoked`] returns `Err(ApprovalError::RejectedOrRevoked)`.
+    /// - [`EffectState::Executing`], [`EffectState::Succeeded`], or [`EffectState::Failed`] returns `Err(ApprovalError::AlreadyConsumed)`.
+    /// - [`EffectState::AwaitingApproval`] returns `Err(ApprovalError::DuplicateId)`.
     pub fn submit(&self, req: ActionRequest) -> Result<BarrierDecision, ApprovalError> {
         let mut guard = self.inner.lock().expect("EffectBarrier mutex poisoned");
-        if let Some(existing) = guard.entries.get(&req.id)
-            && existing.state == EffectState::Uncertain
-        {
-            return Err(ApprovalError::UncertainBlocked);
+        if let Some(existing) = guard.entries.get(&req.id) {
+            return Err(match existing.state {
+                EffectState::Uncertain => ApprovalError::UncertainBlocked,
+                EffectState::Rejected | EffectState::Revoked => ApprovalError::RejectedOrRevoked,
+                EffectState::Executing | EffectState::Succeeded | EffectState::Failed(_) => {
+                    ApprovalError::AlreadyConsumed
+                }
+                EffectState::AwaitingApproval => ApprovalError::DuplicateId,
+            });
         }
 
         let binding = req.binding();
@@ -272,9 +282,23 @@ impl EffectBarrier {
     }
 
     /// Records the execution outcome for `id`.
+    ///
+    /// Only entries currently in [`EffectState::Executing`] may transition to an
+    /// outcome state; all other states return an error without modifying the entry.
     pub fn record_outcome(&self, id: &str, outcome: ExecutionOutcome) -> Result<(), ApprovalError> {
         let mut guard = self.inner.lock().expect("EffectBarrier mutex poisoned");
         let entry = guard.entries.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        match entry.state {
+            EffectState::Executing => {}
+            EffectState::Uncertain => return Err(ApprovalError::UncertainBlocked),
+            EffectState::Rejected | EffectState::Revoked => {
+                return Err(ApprovalError::RejectedOrRevoked);
+            }
+            EffectState::Succeeded | EffectState::Failed(_) => {
+                return Err(ApprovalError::AlreadyConsumed);
+            }
+            EffectState::AwaitingApproval => return Err(ApprovalError::NotExecuting),
+        }
         entry.state = match outcome {
             ExecutionOutcome::Succeeded => EffectState::Succeeded,
             ExecutionOutcome::Failed(reason) => EffectState::Failed(reason),
@@ -606,5 +630,214 @@ mod tests {
 
         // Resubmitting the same action ID must be blocked, never automatically retried.
         assert_eq!(barrier.submit(req), Err(ApprovalError::UncertainBlocked));
+    }
+
+    #[test]
+    fn duplicate_submit_rejected_across_all_effect_states() {
+        let barrier = EffectBarrier::new(AutonomyMode::Advanced);
+
+        // 1. AwaitingApproval -> DuplicateId, preserving original ApprovalBinding and state.
+        let req_await = sample_request("dup-await", ActionKind::WriteFile);
+        let original_binding = match barrier.submit(req_await.clone()).unwrap() {
+            BarrierDecision::RequiresApproval(b) => b,
+            BarrierDecision::AllowedAutomatically => panic!("WriteFile must require approval"),
+        };
+        let mut modified_await = req_await;
+        modified_await.payload_bytes = b"fn main() { panic!() }".to_vec();
+        let modified_binding = modified_await.binding();
+        assert_ne!(original_binding, modified_binding);
+        assert_eq!(
+            barrier.submit(modified_await),
+            Err(ApprovalError::DuplicateId)
+        );
+        assert_eq!(
+            barrier.state("dup-await"),
+            Some(EffectState::AwaitingApproval)
+        );
+        assert_eq!(
+            barrier.approve_and_consume("dup-await", &modified_binding),
+            Err(ApprovalError::BindingMismatch)
+        );
+        assert!(
+            barrier
+                .approve_and_consume("dup-await", &original_binding)
+                .is_ok()
+        );
+        assert_eq!(barrier.state("dup-await"), Some(EffectState::Executing));
+
+        // 2. Executing -> AlreadyConsumed, state unchanged.
+        let req_exec = sample_request("dup-exec", ActionKind::ReadAuthorized);
+        assert_eq!(
+            barrier.submit(req_exec.clone()).unwrap(),
+            BarrierDecision::AllowedAutomatically
+        );
+        assert_eq!(
+            barrier.submit(req_exec),
+            Err(ApprovalError::AlreadyConsumed)
+        );
+        assert_eq!(barrier.state("dup-exec"), Some(EffectState::Executing));
+
+        // 3. Succeeded -> AlreadyConsumed, state unchanged.
+        let req_ok = sample_request("dup-ok", ActionKind::ReadAuthorized);
+        assert_eq!(
+            barrier.submit(req_ok.clone()).unwrap(),
+            BarrierDecision::AllowedAutomatically
+        );
+        barrier
+            .record_outcome("dup-ok", ExecutionOutcome::Succeeded)
+            .unwrap();
+        assert_eq!(barrier.submit(req_ok), Err(ApprovalError::AlreadyConsumed));
+        assert_eq!(barrier.state("dup-ok"), Some(EffectState::Succeeded));
+
+        // 4. Failed(_) -> AlreadyConsumed, state and reason unchanged.
+        let req_fail = sample_request("dup-fail", ActionKind::ReadAuthorized);
+        assert_eq!(
+            barrier.submit(req_fail.clone()).unwrap(),
+            BarrierDecision::AllowedAutomatically
+        );
+        barrier
+            .record_outcome("dup-fail", ExecutionOutcome::Failed("disk full".into()))
+            .unwrap();
+        assert_eq!(
+            barrier.submit(req_fail),
+            Err(ApprovalError::AlreadyConsumed)
+        );
+        assert_eq!(
+            barrier.state("dup-fail"),
+            Some(EffectState::Failed("disk full".into()))
+        );
+
+        // 5. Rejected -> RejectedOrRevoked, state unchanged.
+        let req_rej = sample_request("dup-rej", ActionKind::ExecuteCommand);
+        barrier.submit(req_rej.clone()).unwrap();
+        barrier.reject("dup-rej").unwrap();
+        assert_eq!(
+            barrier.submit(req_rej),
+            Err(ApprovalError::RejectedOrRevoked)
+        );
+        assert_eq!(barrier.state("dup-rej"), Some(EffectState::Rejected));
+
+        // 6. Revoked -> RejectedOrRevoked, state unchanged.
+        let req_rev = sample_request("dup-rev", ActionKind::ExecuteCommand);
+        barrier.submit(req_rev.clone()).unwrap();
+        barrier.revoke("dup-rev").unwrap();
+        assert_eq!(
+            barrier.submit(req_rev),
+            Err(ApprovalError::RejectedOrRevoked)
+        );
+        assert_eq!(barrier.state("dup-rev"), Some(EffectState::Revoked));
+
+        // 7. Uncertain -> UncertainBlocked, state unchanged.
+        let req_unc = sample_request("dup-unc", ActionKind::ReversibleLocalTask);
+        barrier.submit(req_unc.clone()).unwrap();
+        barrier
+            .record_outcome("dup-unc", ExecutionOutcome::Uncertain)
+            .unwrap();
+        assert_eq!(
+            barrier.submit(req_unc),
+            Err(ApprovalError::UncertainBlocked)
+        );
+        assert_eq!(barrier.state("dup-unc"), Some(EffectState::Uncertain));
+    }
+
+    #[test]
+    fn record_outcome_rejected_from_every_non_executing_state() {
+        let barrier = EffectBarrier::new(AutonomyMode::Advanced);
+        let outcomes = || {
+            [
+                ExecutionOutcome::Succeeded,
+                ExecutionOutcome::Failed("boom".into()),
+                ExecutionOutcome::Uncertain,
+            ]
+        };
+
+        // Unknown ID -> NotFound.
+        assert_eq!(
+            barrier.record_outcome("missing", ExecutionOutcome::Succeeded),
+            Err(ApprovalError::NotFound)
+        );
+
+        // 1. AwaitingApproval -> NotExecuting, state unchanged.
+        let req_await = sample_request("out-await", ActionKind::WriteFile);
+        barrier.submit(req_await).unwrap();
+        for outcome in outcomes() {
+            assert_eq!(
+                barrier.record_outcome("out-await", outcome),
+                Err(ApprovalError::NotExecuting)
+            );
+            assert_eq!(
+                barrier.state("out-await"),
+                Some(EffectState::AwaitingApproval)
+            );
+        }
+
+        // 2. Succeeded -> AlreadyConsumed, state unchanged.
+        let req_ok = sample_request("out-ok", ActionKind::ReadAuthorized);
+        barrier.submit(req_ok).unwrap();
+        barrier
+            .record_outcome("out-ok", ExecutionOutcome::Succeeded)
+            .unwrap();
+        for outcome in outcomes() {
+            assert_eq!(
+                barrier.record_outcome("out-ok", outcome),
+                Err(ApprovalError::AlreadyConsumed)
+            );
+            assert_eq!(barrier.state("out-ok"), Some(EffectState::Succeeded));
+        }
+
+        // 3. Failed(_) -> AlreadyConsumed, state and original reason unchanged.
+        let req_fail = sample_request("out-fail", ActionKind::ReadAuthorized);
+        barrier.submit(req_fail).unwrap();
+        barrier
+            .record_outcome("out-fail", ExecutionOutcome::Failed("timeout".into()))
+            .unwrap();
+        for outcome in outcomes() {
+            assert_eq!(
+                barrier.record_outcome("out-fail", outcome),
+                Err(ApprovalError::AlreadyConsumed)
+            );
+            assert_eq!(
+                barrier.state("out-fail"),
+                Some(EffectState::Failed("timeout".into()))
+            );
+        }
+
+        // 4. Rejected -> RejectedOrRevoked, state unchanged.
+        let req_rej = sample_request("out-rej", ActionKind::ExternalSend);
+        barrier.submit(req_rej).unwrap();
+        barrier.reject("out-rej").unwrap();
+        for outcome in outcomes() {
+            assert_eq!(
+                barrier.record_outcome("out-rej", outcome),
+                Err(ApprovalError::RejectedOrRevoked)
+            );
+            assert_eq!(barrier.state("out-rej"), Some(EffectState::Rejected));
+        }
+
+        // 5. Revoked -> RejectedOrRevoked, state unchanged.
+        let req_rev = sample_request("out-rev", ActionKind::ExternalSend);
+        barrier.submit(req_rev).unwrap();
+        barrier.revoke("out-rev").unwrap();
+        for outcome in outcomes() {
+            assert_eq!(
+                barrier.record_outcome("out-rev", outcome),
+                Err(ApprovalError::RejectedOrRevoked)
+            );
+            assert_eq!(barrier.state("out-rev"), Some(EffectState::Revoked));
+        }
+
+        // 6. Uncertain -> UncertainBlocked, state remains Uncertain even for Failed/Succeeded.
+        let req_unc = sample_request("out-unc", ActionKind::ReversibleLocalTask);
+        barrier.submit(req_unc).unwrap();
+        barrier
+            .record_outcome("out-unc", ExecutionOutcome::Uncertain)
+            .unwrap();
+        for outcome in outcomes() {
+            assert_eq!(
+                barrier.record_outcome("out-unc", outcome),
+                Err(ApprovalError::UncertainBlocked)
+            );
+            assert_eq!(barrier.state("out-unc"), Some(EffectState::Uncertain));
+        }
     }
 }
