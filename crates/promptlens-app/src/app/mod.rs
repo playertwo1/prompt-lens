@@ -29,14 +29,14 @@ pub use window::*;
 
 use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
-use crate::prefs::MiniCorner;
+use crate::prefs::{MiniAnchor, MiniCorner};
 use crate::state::{
     AppState, CompareBase, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, RulesTab,
     StateEvent, Tab, UndoEntry,
 };
 use crate::theme::{
-    self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_SIZE, MINI_SIZE, Palette,
-    WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
+    self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_HORIZONTAL_SIZE,
+    MINI_PEEK_VERTICAL_SIZE, MINI_SIZE, Palette, WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
 use crate::views::improve::comparison::{self, AbDiffMode, DiffResult};
 use crate::views::shared::{CachedPackedContextPreview, ParsedCodePreview, parse_code_preview};
@@ -51,13 +51,13 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::CliKind;
-use promptlens_core::context::Level;
+use promptlens_core::context::{ContextFormat, Level};
 use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers_at};
 use promptlens_core::storage::{
     Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
     load_session_draft, save_session_draft,
 };
-use promptlens_platform::geometry::point_in_rect;
+use promptlens_platform::geometry::{permille_to_ratio, point_in_rect};
 use promptlens_platform::terminal::{LaunchRequest, LaunchTarget};
 use promptlens_platform::traits::{
     HotkeyError, HotkeyParseError, HotkeySpec, Notifier as _, PasteError, PasteMode, PastePolicy,
@@ -67,9 +67,9 @@ use promptlens_platform::windows::{
     ClipboardSnapshot, SnapshotCapture, TrayLabels, WindowsNotifier, WindowsPasteBack,
     WindowsTerminalLauncher, activate_editor, active_monitor, capture_clipboard_snapshot,
     center_window, clipboard_sequence_number, copy_to_clipboard, cursor_pos,
-    logical_to_physical_size, paste_keys_released, position_window_corner,
-    restore_clipboard_snapshot_if_unchanged, set_window_min_size, should_restore_clipboard,
-    trim_working_set, window_rect,
+    logical_to_physical_size, paste_keys_released, position_window_dock,
+    restore_clipboard_snapshot_if_unchanged, set_mini_drag_snap_enabled, set_window_min_size,
+    should_restore_clipboard, take_pending_mini_snap, trim_working_set, window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
@@ -117,6 +117,8 @@ struct PackedContextFingerprint {
     hash: u64,
     active_count: usize,
     total_bytes: usize,
+    format: ContextFormat,
+    line_numbers: bool,
 }
 
 fn packed_context_fingerprint(s: &AppState) -> PackedContextFingerprint {
@@ -137,10 +139,14 @@ fn packed_context_fingerprint(s: &AppState) -> PackedContextFingerprint {
         item.content.hash(&mut hasher);
     }
     active_count.hash(&mut hasher);
+    s.context_export_format.hash(&mut hasher);
+    s.context_export_line_numbers.hash(&mut hasher);
     PackedContextFingerprint {
         hash: hasher.finish(),
         active_count,
         total_bytes,
+        format: s.context_export_format,
+        line_numbers: s.context_export_line_numbers,
     }
 }
 
@@ -286,6 +292,9 @@ pub struct PromptLens {
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
+    pub modal_model_scroll: ScrollHandle,
+    pub pop_scroll: ScrollHandle,
+    pub inline_trigger_scroll: ScrollHandle,
     /// Chave i18n do erro inline do campo de timeout nas Configurações (`None` = válido).
     pub timeout_error: Option<&'static str>,
     pub improve_scroll: ScrollHandle,
@@ -672,6 +681,14 @@ impl Render for PromptLens {
         // No Windows o GPUI não emite `MouseExited` ao sair da janela, então `on_hover(false)` não
         // dispara; `WM_MOUSELEAVE` só atualiza `is_window_hovered` e redesenha.
         if mode == Mode::Mini {
+            if let Some((anchor, pos)) = take_pending_mini_snap() {
+                self.st.update(cx, |s, cx| {
+                    s.prefs
+                        .set_mini_anchor(MiniAnchor::from_platform(anchor), pos);
+                    s.save_prefs(cx);
+                    cx.notify();
+                });
+            }
             let hovered = window.is_window_hovered();
             if hovered != self.mini_hovered {
                 self.on_mini_hover(hovered, window, cx);

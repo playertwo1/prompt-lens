@@ -48,7 +48,7 @@ Usar o editor e comandar um agente completo pelo balão, com acesso a projetos a
 | [A8k](android/A8k-PAINEL.md) | Painel do enxame e controles pelo balão | CPA8k | Concluída (simulado) |
 | [A9](android/A9-ACEITE.md) | Validação integrada e entrega | CPA9 | Concluída (simulado) |
 
-[Galeria refinada V2](../design/android/index.html) · [61 telas nos dois temas](../design/android/TELAS.md) · [Sistema visual e animações](../design/android/README.md) · [V1 preservada](../design/android/v1/index.html) · V2 aprovada. V1 apenas para comparação.
+[Galeria refinada V2](../design/android/index.html) · [61 telas nos dois temas](../design/android/TELAS.md) · [Sistema visual e animações](../design/android/README.md) · V2 aprovada. A V1 foi removida da árvore rastreada e permanece disponível no histórico Git (commit `937567d`) apenas para comparação.
 
 ## Execução e evidências
 

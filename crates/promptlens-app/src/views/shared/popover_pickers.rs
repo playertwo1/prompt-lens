@@ -131,6 +131,7 @@ pub fn projects_popover(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.pop_scroll)
                 .px(px(6.))
                 .pb(px(6.))
                 .flex()
@@ -446,6 +447,7 @@ pub fn quick_prompts_popover(
                                 .on_activate(cx, move |this, window, cx| {
                                     this.quick_pop_scope = scope;
                                     this.pop_sel = 0;
+                                    this.reset_pop_scroll();
                                     this.inp
                                         .quick_search
                                         .update(cx, |input, cx| input.focus(window, cx));
@@ -460,6 +462,7 @@ pub fn quick_prompts_popover(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.pop_scroll)
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -535,118 +538,117 @@ pub fn level_popover(
         ("ui.ctx_item_files", Level::GIT_CHANGES),
         ("ui.ctx_item_max", Level::Max),
     ];
-    let panel =
-        ui.popover_surface()
-            .w(px(width))
-            .max_h(px(max_height))
-            .flex()
-            .flex_col()
-            .child(popover_header(
-                ui,
-                ui.l.t("ui.ctx_depth"),
-                Some(
-                    ui.mono(budget_text, TEXT_MICRO)
-                        .text_color(p.text2())
-                        .into_any_element(),
+    let panel = ui
+        .popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            ui.l.t("ui.ctx_depth"),
+            Some(
+                ui.mono(budget_text, TEXT_MICRO)
+                    .text_color(p.text2())
+                    .into_any_element(),
+            ),
+        ))
+        .child(
+            div()
+                .id("level-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&this.pop_scroll)
+                .pt(px(6.))
+                .flex()
+                .flex_col()
+                .children(LEVELS.iter().enumerate().map(|(i, level)| {
+                    let active = s.level == *level;
+                    ui.menu_row(
+                        ("level", i),
+                        this.pop_sel == i,
+                        this.focus.get(format!("pop-level:{i}"), cx),
+                    )
+                    .mx(px(6.))
+                    .child(
+                        div().min_w(px(30.)).child(
+                            ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
+                                .text_color(if active { p.primary() } else { p.muted() }),
+                        ),
+                    )
+                    .child(
+                        ui.label(ui.l.t(level_label_key(*level)))
+                            .text_color(if active { p.primary() } else { p.text() }),
+                    )
+                    .when(active, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .justify_end()
+                                .text_color(p.primary())
+                                .child("✓"),
+                        )
+                    })
+                    .on_activate(cx, move |this, window, cx| {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
+                        this.close_pop(window, cx);
+                    })
+                }))
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .border_t_1()
+                        .border_color(p.border())
+                        .px(px(14.))
+                        .py(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(checklist.iter().map(|(key, min)| {
+                            let on = s.level.at_least(*min) && s.level != Level::Off;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(ui.checkbox_mark(on))
+                                .child(ui.body_sm(ui.l.t(key)).text_color(if on {
+                                    p.text()
+                                } else {
+                                    p.muted()
+                                }))
+                        })),
                 ),
-            ))
-            .child(
-                div()
-                    .id("level-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .child(div().flex().flex_col().p(px(6.)).children(
-                        LEVELS.iter().enumerate().map(|(i, level)| {
-                            let active = s.level == *level;
-                            ui.menu_row(
-                                ("level", i),
-                                this.pop_sel == i,
-                                this.focus.get(format!("pop-level:{i}"), cx),
-                            )
-                            .child(
-                                div().min_w(px(30.)).child(
-                                    ui.mono(format!("{}/5", i + 1), TEXT_MICRO)
-                                        .text_color(if active { p.primary() } else { p.muted() }),
-                                ),
-                            )
-                            .child(
-                                ui.label(ui.l.t(level_label_key(*level)))
-                                    .text_color(if active { p.primary() } else { p.text() }),
-                            )
-                            .when(active, |d| {
-                                d.child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .justify_end()
-                                        .text_color(p.primary())
-                                        .child("✓"),
-                                )
-                            })
-                            .on_activate(
-                                cx,
-                                move |this, window, cx| {
-                                    let prompt = this.composer_text(cx);
-                                    this.st
-                                        .update(cx, |s, cx| s.set_level(LEVELS[i], prompt, cx));
-                                    this.close_pop(window, cx);
-                                },
-                            )
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(p.border())
-                            .px(px(14.))
-                            .py(px(10.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .children(checklist.iter().map(|(key, min)| {
-                                let on = s.level.at_least(*min) && s.level != Level::Off;
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(ui.checkbox_mark(on))
-                                    .child(ui.body_sm(ui.l.t(key)).text_color(if on {
-                                        p.text()
-                                    } else {
-                                        p.muted()
-                                    }))
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(p.border())
-                    .px(px(14.))
-                    .py(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
-                    .child(
-                        ui.micro(if s.prefs.mask_secrets {
-                            ui.l.t("ui.secret_filter_on")
-                        } else {
-                            ui.l.t("ui.secret_filter_off")
-                        })
-                        .text_color(if s.prefs.mask_secrets {
-                            p.success()
-                        } else {
-                            p.warning()
-                        }),
-                    ),
-            );
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(p.border())
+                .px(px(14.))
+                .py(px(8.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.micro(ui.l.t("ui.ctx_select_hint")))
+                .child(
+                    ui.micro(if s.prefs.mask_secrets {
+                        ui.l.t("ui.secret_filter_on")
+                    } else {
+                        ui.l.t("ui.secret_filter_off")
+                    })
+                    .text_color(if s.prefs.mask_secrets {
+                        p.success()
+                    } else {
+                        p.warning()
+                    }),
+                ),
+        );
     panel.into_any_element()
 }
 
@@ -677,6 +679,7 @@ pub fn skills_popover(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.pop_scroll)
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -753,6 +756,7 @@ pub fn cli_popover(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.pop_scroll)
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -908,6 +912,7 @@ pub fn menu_popover(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.pop_scroll)
                 .p(px(6.))
                 .flex()
                 .flex_col()

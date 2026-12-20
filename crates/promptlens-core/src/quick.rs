@@ -160,6 +160,36 @@ fn clip(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
 }
 
+fn resolve_snippet_title(title: &str, text: &str) -> String {
+    let clipped = clip(title, MAX_QUICK_TITLE_CHARS);
+    if clipped.is_empty() {
+        clip(text.lines().next().unwrap_or_default(), 40)
+    } else {
+        clipped
+    }
+}
+
+/// Motivo de um aviso estruturado gerado durante importação ou mesclagem de snippets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickImportWarningKind {
+    /// Gatilho descartado por ser inválido (ex.: contém espaços).
+    InvalidTrigger { trigger: String },
+    /// Gatilho descartado por estar duplicado no mesmo arquivo importado.
+    DuplicateTriggerInFile { trigger: String },
+    /// Gatilho descartado por colidir com um snippet já existente na biblioteca no mesmo escopo.
+    CollidingTriggerInLibrary { trigger: String },
+    /// Placeholders não suportados mantidos em texto bruto no snippet importado.
+    UnsupportedPlaceholders { tokens: Vec<String> },
+}
+
+/// Aviso estruturado por snippet gerado durante importação ou mesclagem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickImportWarning {
+    pub snippet_id: String,
+    pub snippet_title: String,
+    pub kind: QuickImportWarningKind,
+}
+
 fn clean_scope(scope: QuickScope) -> QuickScope {
     match scope {
         QuickScope::Project(p) if !p.trim().is_empty() => QuickScope::project(p.trim()),
@@ -183,6 +213,12 @@ pub fn sanitize_trigger(raw: &str) -> Option<String> {
 /// válidos, gatilhos válidos e **no máximo um snippet por slot ou gatilho dentro de cada escopo**
 /// (o primeiro da lista fica).
 pub fn sanitize_library(lib: QuickLibrary) -> QuickLibrary {
+    sanitize_library_with_trigger_warnings(lib).0
+}
+
+fn sanitize_library_with_trigger_warnings(
+    lib: QuickLibrary,
+) -> (QuickLibrary, usize, Vec<QuickImportWarning>) {
     let mut seen = HashSet::new();
     let mut folders = Vec::new();
     for mut f in lib.folders {
@@ -205,16 +241,15 @@ pub fn sanitize_library(lib: QuickLibrary) -> QuickLibrary {
     let mut taken: HashSet<(QuickScope, u8)> = HashSet::new();
     let mut taken_triggers: HashSet<(QuickScope, String)> = HashSet::new();
     let mut prompts = Vec::new();
+    let mut dropped_triggers = 0usize;
+    let mut warnings = Vec::new();
     for mut p in lib.prompts {
         p.id = p.id.trim().to_string();
         p.text = p.text.chars().take(MAX_QUICK_TEXT_CHARS).collect();
         if p.id.is_empty() || p.text.trim().is_empty() || !seen.insert(p.id.clone()) {
             continue;
         }
-        p.title = clip(&p.title, MAX_QUICK_TITLE_CHARS);
-        if p.title.is_empty() {
-            p.title = clip(p.text.lines().next().unwrap_or_default(), 40);
-        }
+        p.title = resolve_snippet_title(&p.title, &p.text);
         p.icon = clip(&p.icon, 8);
         p.color = clip(&p.color, 16);
         p.scope = clean_scope(p.scope);
@@ -225,18 +260,49 @@ pub fn sanitize_library(lib: QuickLibrary) -> QuickLibrary {
         {
             p.pin_slot = None;
         }
-        p.trigger = p.trigger.as_deref().and_then(sanitize_trigger);
-        if let Some(ref trig) = p.trigger
-            && !taken_triggers.insert((p.scope.clone(), trig.to_lowercase()))
-        {
-            p.trigger = None;
+        let raw_trigger = p.trigger.take();
+        if let Some(raw_trig) = raw_trigger {
+            let trimmed = raw_trig.trim();
+            if !trimmed.is_empty() {
+                match sanitize_trigger(trimmed) {
+                    Some(valid)
+                        if taken_triggers.insert((p.scope.clone(), valid.to_lowercase())) =>
+                    {
+                        p.trigger = Some(valid);
+                    }
+                    Some(duplicate) => {
+                        dropped_triggers += 1;
+                        warnings.push(QuickImportWarning {
+                            snippet_id: p.id.clone(),
+                            snippet_title: p.title.clone(),
+                            kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                                trigger: duplicate,
+                            },
+                        });
+                    }
+                    None => {
+                        dropped_triggers += 1;
+                        warnings.push(QuickImportWarning {
+                            snippet_id: p.id.clone(),
+                            snippet_title: p.title.clone(),
+                            kind: QuickImportWarningKind::InvalidTrigger {
+                                trigger: trimmed.to_string(),
+                            },
+                        });
+                    }
+                }
+            }
         }
         prompts.push(p);
         if prompts.len() >= MAX_QUICK_PROMPTS {
             break;
         }
     }
-    QuickLibrary { folders, prompts }
+    (
+        QuickLibrary { folders, prompts },
+        dropped_triggers,
+        warnings,
+    )
 }
 
 /// Snippets visíveis no projeto atual: os globais e os do projeto.
@@ -1026,34 +1092,49 @@ pub struct QuickMergeReport {
     pub library: QuickLibrary,
     pub added: usize,
     pub dropped_triggers: usize,
+    pub warnings: Vec<QuickImportWarning>,
 }
 
 /// Mescla `imported` em `existing` e informa quantos gatilhos importados foram descartados
-/// por colisão de escopo durante a sanitização.
+/// por colisão de escopo durante a sanitização, junto dos avisos estruturados por snippet.
 pub fn merge_imported_library_with_report(
     existing: QuickLibrary,
     imported: QuickLibrary,
 ) -> QuickMergeReport {
     let existing_prompt_ids: HashSet<String> =
         existing.prompts.iter().map(|p| p.id.clone()).collect();
-    let imported_with_trigger_ids: HashSet<String> = imported
+    let imported_triggers: std::collections::HashMap<String, String> = imported
         .prompts
         .iter()
-        .filter(|p| !existing_prompt_ids.contains(&p.id) && p.trigger.is_some())
-        .map(|p| p.id.clone())
+        .filter(|p| !existing_prompt_ids.contains(&p.id))
+        .filter_map(|p| p.trigger.as_ref().map(|t| (p.id.clone(), t.clone())))
         .collect();
 
     let (library, added) = merge_imported_library(existing, imported);
-    let dropped_triggers = library
+    let warnings: Vec<QuickImportWarning> = library
         .prompts
         .iter()
-        .filter(|p| imported_with_trigger_ids.contains(&p.id) && p.trigger.is_none())
-        .count();
+        .filter_map(|p| {
+            if p.trigger.is_some() {
+                return None;
+            }
+            let trigger = imported_triggers.get(&p.id)?;
+            Some(QuickImportWarning {
+                snippet_id: p.id.clone(),
+                snippet_title: p.title.clone(),
+                kind: QuickImportWarningKind::CollidingTriggerInLibrary {
+                    trigger: trigger.clone(),
+                },
+            })
+        })
+        .collect();
+    let dropped_triggers = warnings.len();
 
     QuickMergeReport {
         library,
         added,
         dropped_triggers,
+        warnings,
     }
 }
 
@@ -1496,12 +1577,13 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
     }
 }
 
-/// Resultado da importação de snippets com contadores de avisos de conversão.
+/// Resultado da importação de snippets com contadores e avisos estruturados de conversão.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuickImportReport {
     pub library: QuickLibrary,
     pub dropped_triggers: usize,
     pub unsupported_placeholders: usize,
+    pub warnings: Vec<QuickImportWarning>,
 }
 
 impl QuickImportReport {
@@ -1545,25 +1627,16 @@ pub fn parse_imported_snippets_with_report(
     }
 
     if is_yaml_hint || trimmed.contains("matches:") {
-        let lib = parse_espanso_yaml(trimmed, now)?;
-        if !lib.prompts.is_empty() {
-            return Ok(QuickImportReport {
-                library: lib,
-                dropped_triggers: 0,
-                unsupported_placeholders: 0,
-            });
+        let report = parse_espanso_yaml_with_report(trimmed, now)?;
+        if !report.library.prompts.is_empty() {
+            return Ok(report);
         }
         return Err("no valid Espanso matches found".into());
     }
 
     // Fallback: attempt JSON even if leading BOM/whitespace differed, then Espanso YAML.
-    parse_json_snippets_with_report(trimmed, now).or_else(|_| {
-        parse_espanso_yaml(trimmed, now).map(|library| QuickImportReport {
-            library,
-            dropped_triggers: 0,
-            unsupported_placeholders: 0,
-        })
-    })
+    parse_json_snippets_with_report(trimmed, now)
+        .or_else(|_| parse_espanso_yaml_with_report(trimmed, now))
 }
 
 fn parse_json_snippets_with_report(
@@ -1588,65 +1661,82 @@ fn parse_json_snippets_with_report(
             .filter(|e| !e.deleted)
             .filter_map(|e| e.value)
             .collect();
+        let (library, dropped_triggers, warnings) =
+            sanitize_library_with_trigger_warnings(QuickLibrary { folders, prompts });
         return Ok(QuickImportReport {
-            library: sanitize_library(QuickLibrary { folders, prompts }),
-            dropped_triggers: 0,
+            library,
+            dropped_triggers,
             unsupported_placeholders: 0,
+            warnings,
         });
     }
 
     if value.get("prompts").is_some() || value.get("folders").is_some() {
         let lib: QuickLibrary =
             serde_json::from_value(value).map_err(|e| format!("invalid QuickLibrary JSON: {e}"))?;
+        let (library, dropped_triggers, warnings) = sanitize_library_with_trigger_warnings(lib);
         return Ok(QuickImportReport {
-            library: sanitize_library(lib),
-            dropped_triggers: 0,
+            library,
+            dropped_triggers,
             unsupported_placeholders: 0,
+            warnings,
         });
     }
 
     if value.is_array() {
         let items: Vec<SimpleSnippetItem> = serde_json::from_value(value)
             .map_err(|e| format!("invalid snippet array JSON: {e}"))?;
-        let mut dropped_triggers = 0usize;
-        let mut unsupported_placeholders = 0usize;
-        let mut taken_triggers: HashSet<String> = HashSet::new();
         let mut prompts = Vec::new();
+        let mut placeholder_warnings = Vec::new();
         for (idx, item) in items.into_iter().enumerate() {
             if item.text.trim().is_empty() {
                 continue;
             }
-            let (translated_text, unsupported) = translate_raycast_placeholders(&item.text);
-            unsupported_placeholders += unsupported;
-            let id = item.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-                format!(
-                    "imported-json-{}-{idx}",
-                    short_hash(&item.title, &translated_text)
-                )
-            });
-            let mut prompt = QuickPrompt::new(id, item.title, translated_text, now);
-            if let Some(raw_trigger) = item.trigger.as_deref() {
-                let trimmed = raw_trigger.trim();
-                if !trimmed.is_empty() {
-                    match sanitize_trigger(trimmed) {
-                        Some(valid) if taken_triggers.insert(valid.to_lowercase()) => {
-                            prompt.trigger = Some(valid);
-                        }
-                        Some(_) | None => {
-                            dropped_triggers += 1;
-                        }
-                    }
-                }
+            let (translated_text, unsupported_tokens) = translate_raycast_placeholders(&item.text);
+            let id = item
+                .id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    format!(
+                        "imported-json-{}-{idx}",
+                        short_hash(&item.title, &translated_text)
+                    )
+                });
+            let resolved_title = resolve_snippet_title(&item.title, &translated_text);
+            if !unsupported_tokens.is_empty() {
+                placeholder_warnings.push(QuickImportWarning {
+                    snippet_id: id.clone(),
+                    snippet_title: resolved_title,
+                    kind: QuickImportWarningKind::UnsupportedPlaceholders {
+                        tokens: unsupported_tokens,
+                    },
+                });
             }
+            let mut prompt = QuickPrompt::new(id, item.title, translated_text, now);
+            prompt.trigger = item.trigger;
             prompts.push(prompt);
         }
-        return Ok(QuickImportReport {
-            library: sanitize_library(QuickLibrary {
+        let (library, dropped_triggers, mut warnings) =
+            sanitize_library_with_trigger_warnings(QuickLibrary {
                 folders: Vec::new(),
                 prompts,
-            }),
+            });
+        let surviving_ids: HashSet<&str> = library.prompts.iter().map(|p| p.id.as_str()).collect();
+        let mut unsupported_placeholders = 0usize;
+        for w in placeholder_warnings {
+            if surviving_ids.contains(w.snippet_id.as_str()) {
+                if let QuickImportWarningKind::UnsupportedPlaceholders { ref tokens } = w.kind {
+                    unsupported_placeholders += tokens.len();
+                }
+                warnings.push(w);
+            }
+        }
+        return Ok(QuickImportReport {
+            library,
             dropped_triggers,
             unsupported_placeholders,
+            warnings,
         });
     }
 
@@ -1797,9 +1887,9 @@ fn parse_raycast_argument_token(attrs: &str) -> Option<String> {
     })
 }
 
-fn translate_raycast_placeholders(text: &str) -> (String, usize) {
+fn translate_raycast_placeholders(text: &str) -> (String, Vec<String>) {
     let mut out = String::with_capacity(text.len());
-    let mut unsupported = 0usize;
+    let mut unsupported = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0usize;
 
@@ -1857,7 +1947,7 @@ fn translate_raycast_placeholders(text: &str) -> (String, usize) {
                     out.push_str("}}");
                 } else {
                     out.push_str(raw_token);
-                    unsupported += 1;
+                    unsupported.push(raw_token.to_string());
                 }
             }
             "argument" => {
@@ -1865,12 +1955,12 @@ fn translate_raycast_placeholders(text: &str) -> (String, usize) {
                     out.push_str(&translated);
                 } else {
                     out.push_str(raw_token);
-                    unsupported += 1;
+                    unsupported.push(raw_token.to_string());
                 }
             }
             _ => {
                 out.push_str(raw_token);
-                unsupported += 1;
+                unsupported.push(raw_token.to_string());
             }
         }
 
@@ -2319,7 +2409,10 @@ struct EspansoMatch {
     form_fields: HashMap<String, EspansoFormField>,
 }
 
-fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, String> {
+fn parse_espanso_yaml_with_report(
+    raw: &str,
+    now: i64,
+) -> std::result::Result<QuickImportReport, String> {
     let lines: Vec<&str> = raw.lines().collect();
     let mut in_matches = false;
     let mut matches_indent = 0usize;
@@ -2477,10 +2570,17 @@ fn parse_espanso_yaml(raw: &str, now: i64) -> std::result::Result<QuickLibrary, 
         })
         .collect();
 
-    Ok(sanitize_library(QuickLibrary {
-        folders: Vec::new(),
-        prompts,
-    }))
+    let (library, dropped_triggers, warnings) =
+        sanitize_library_with_trigger_warnings(QuickLibrary {
+            folders: Vec::new(),
+            prompts,
+        });
+    Ok(QuickImportReport {
+        library,
+        dropped_triggers,
+        unsupported_placeholders: 0,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -3864,5 +3964,128 @@ matches:
         assert_eq!(by_id("new-1").trigger, None);
         assert_eq!(by_id("new-2").trigger.as_deref(), Some(";ok"));
         assert_eq!(by_id("new-3").trigger.as_deref(), Some(";sig"));
+
+        assert_eq!(
+            merge.warnings,
+            vec![QuickImportWarning {
+                snippet_id: "new-1".into(),
+                snippet_title: "Imported Sig".into(),
+                kind: QuickImportWarningKind::CollidingTriggerInLibrary {
+                    trigger: ";SIG".into(),
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_imported_raycast_json_records_structured_per_snippet_warnings() {
+        let raw = r#"[
+            {
+                "id": "r-first",
+                "name": "First",
+                "keyword": ";dup",
+                "text": "Tomorrow: {date offset=\"+1d\"} and {uuid}"
+            },
+            {
+                "id": "r-dup",
+                "name": "Duplicate Trigger",
+                "keyword": ";DUP",
+                "text": "Nested {snippet name=\"sig\"} and {clipboard | uppercase}"
+            },
+            {
+                "id": "r-invalid",
+                "name": "Invalid Trigger",
+                "keyword": "has space",
+                "text": "Encoded {argument name=\"q\" percent-encoded=\"true\"} ok {date}"
+            }
+        ]"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 100).unwrap();
+        assert_eq!(report.dropped_triggers, 2);
+        assert_eq!(report.unsupported_placeholders, 5);
+        assert_eq!(report.warnings.len(), 5);
+
+        assert!(report.warnings.contains(&QuickImportWarning {
+            snippet_id: "r-dup".into(),
+            snippet_title: "Duplicate Trigger".into(),
+            kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                trigger: ";DUP".into(),
+            },
+        }));
+        assert!(report.warnings.contains(&QuickImportWarning {
+            snippet_id: "r-invalid".into(),
+            snippet_title: "Invalid Trigger".into(),
+            kind: QuickImportWarningKind::InvalidTrigger {
+                trigger: "has space".into(),
+            },
+        }));
+        assert!(report.warnings.contains(&QuickImportWarning {
+            snippet_id: "r-first".into(),
+            snippet_title: "First".into(),
+            kind: QuickImportWarningKind::UnsupportedPlaceholders {
+                tokens: vec!["{date offset=\"+1d\"}".into(), "{uuid}".into()],
+            },
+        }));
+        assert!(report.warnings.contains(&QuickImportWarning {
+            snippet_id: "r-dup".into(),
+            snippet_title: "Duplicate Trigger".into(),
+            kind: QuickImportWarningKind::UnsupportedPlaceholders {
+                tokens: vec![
+                    "{snippet name=\"sig\"}".into(),
+                    "{clipboard | uppercase}".into(),
+                ],
+            },
+        }));
+        assert!(report.warnings.contains(&QuickImportWarning {
+            snippet_id: "r-invalid".into(),
+            snippet_title: "Invalid Trigger".into(),
+            kind: QuickImportWarningKind::UnsupportedPlaceholders {
+                tokens: vec!["{argument name=\"q\" percent-encoded=\"true\"}".into()],
+            },
+        }));
+    }
+
+    #[test]
+    fn parse_espanso_yaml_reports_invalid_and_duplicate_triggers() {
+        let raw = r#"
+matches:
+  - trigger: ":ok"
+    label: "First OK"
+    replace: "Hello"
+  - trigger: ":OK"
+    label: "Dup Trigger"
+    replace: "World"
+  - trigger: "bad trigger"
+    label: "Spaced Trigger"
+    replace: "Body"
+"#;
+
+        let report = parse_imported_snippets_with_report(raw, Some("base.yml"), 100).unwrap();
+        assert_eq!(report.library.prompts.len(), 3);
+        assert_eq!(report.dropped_triggers, 2);
+        assert_eq!(report.unsupported_placeholders, 0);
+        assert_eq!(report.warnings.len(), 2);
+
+        let dup_id = report.library.prompts[1].id.clone();
+        let bad_id = report.library.prompts[2].id.clone();
+        assert_eq!(
+            report.warnings,
+            vec![
+                QuickImportWarning {
+                    snippet_id: dup_id,
+                    snippet_title: "Dup Trigger".into(),
+                    kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                        trigger: ":OK".into(),
+                    },
+                },
+                QuickImportWarning {
+                    snippet_id: bad_id,
+                    snippet_title: "Spaced Trigger".into(),
+                    kind: QuickImportWarningKind::InvalidTrigger {
+                        trigger: "bad trigger".into(),
+                    },
+                },
+            ]
+        );
     }
 }

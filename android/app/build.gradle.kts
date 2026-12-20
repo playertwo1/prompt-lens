@@ -43,8 +43,8 @@ android {
         applicationId = "io.github.playertwo1.promptlens"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3000000
-        versionName = "0.3.0"
+        versionCode = 3060000
+        versionName = "0.3.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -108,6 +108,7 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":codex"))
     implementation(libs.okhttp)
+    implementation(libs.oauth.core)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

@@ -76,8 +76,6 @@ for d, s in sizes.items():
     os.makedirs(dd, exist_ok=True)
     src.resize((s, s), Image.LANCZOS).save(os.path.join(dd, "ic_launcher.png"), optimize=True)
     round_src.resize((s, s), Image.LANCZOS).save(os.path.join(dd, "ic_launcher_round.png"), optimize=True)
-# marca original (ícone completo, sem recorte) para a barra do app
-src.resize((192, 192), Image.LANCZOS).save(os.path.join(OUT, "drawable-nodpi", "ic_brand.png"), optimize=True)
 # legacy previews
 lp = Image.new("RGBA", (192 + 20 + 192, 192), (240, 240, 240, 255))
 lp.alpha_composite(src.resize((192, 192), Image.LANCZOS), (0, 0))

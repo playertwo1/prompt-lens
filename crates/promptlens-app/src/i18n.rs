@@ -96,6 +96,10 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.corner_tr", "Superior direito", "Top right"),
     ("ui.corner_bl", "Inferior esquerdo", "Bottom left"),
     ("ui.corner_br", "Inferior direito", "Bottom right"),
+    ("ui.anchor_top", "Borda superior", "Top edge"),
+    ("ui.anchor_bottom", "Borda inferior", "Bottom edge"),
+    ("ui.anchor_left", "Borda esquerda", "Left edge"),
+    ("ui.anchor_right", "Borda direita", "Right edge"),
     ("ui.close", "Fechar", "Close"),
     ("ui.cancel", "Cancelar", "Cancel"),
     ("ui.save", "Salvar", "Save"),
@@ -582,14 +586,36 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.copy_context", "Copiar contexto", "Copy context"),
     ("ui.copy_full_xml", "Copiar XML completo", "Copy full XML"),
     (
+        "ui.copy_full_markdown",
+        "Copiar Markdown completo",
+        "Copy full Markdown",
+    ),
+    ("ui.payload_format_xml", "XML", "XML"),
+    ("ui.payload_format_markdown", "Markdown", "Markdown"),
+    (
+        "ui.payload_line_numbers",
+        "Números de linha",
+        "Line numbers",
+    ),
+    (
         "ui.payload_bar_meta",
         "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
         "XML · {lines} lines · ~{tokens} tokens (copy includes full payload)",
     ),
     (
+        "ui.payload_bar_meta_markdown",
+        "Markdown · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
+        "Markdown · {lines} lines · ~{tokens} tokens (copy includes full payload)",
+    ),
+    (
         "ui.context_copied_toast",
-        "Contexto copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
-        "Context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
+        "Contexto XML copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
+        "XML context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
+    ),
+    (
+        "ui.context_copied_toast_markdown",
+        "Contexto Markdown copiado ({items} itens · ~{tokens} tokens · {secrets} segredos mascarados)",
+        "Markdown context copied ({items} items · ~{tokens} tokens · {secrets} secrets masked)",
     ),
     (
         "ui.omitted_by_budget",
@@ -721,6 +747,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     // --- agent hub (V3) ---
     ("ui.agent_title", "Agente V3", "Agent V3"),
     ("ui.agent_private_mode", "Modo Privado", "Private Mode"),
+    ("ui.agent_private_badge", "Privado", "Private"),
     ("ui.agent_tab_session", "Sessão", "Session"),
     (
         "ui.agent_tab_accounts",
@@ -756,6 +783,26 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Turnos da Sessão",
         "Session Turns",
     ),
+    ("ui.agent_turn_count_one", "{count} turno", "{count} turn"),
+    (
+        "ui.agent_turn_count_many",
+        "{count} turnos",
+        "{count} turns",
+    ),
+    (
+        "ui.agent_turns_empty",
+        "Nenhum turno registrado nesta sessão ainda. Melhore um prompt para iniciar o histórico.",
+        "No turns recorded in this session yet. Enhance a prompt to start the history.",
+    ),
+    ("ui.agent_role_user", "Usuário", "User"),
+    ("ui.agent_role_assistant", "Assistente", "Assistant"),
+    ("ui.agent_role_system", "Sistema", "System"),
+    ("ui.agent_turn_state_pending", "Pendente", "Pending"),
+    ("ui.agent_turn_state_streaming", "Em andamento", "Streaming"),
+    ("ui.agent_turn_state_completed", "Concluído", "Completed"),
+    ("ui.agent_turn_state_cancelled", "Cancelado", "Cancelled"),
+    ("ui.agent_turn_state_failed", "Falhou", "Failed"),
+    ("ui.agent_turn_state_uncertain", "Incerto", "Uncertain"),
     ("ui.agent_cancel_turn", "Cancelar turno", "Cancel turn"),
     (
         "ui.agent_pending_approvals",
@@ -767,11 +814,21 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Nenhuma ação pendente de aprovação.",
         "No actions awaiting approval.",
     ),
+    ("ui.agent_approve", "Aprovar", "Approve"),
+    ("ui.agent_reject", "Rejeitar", "Reject"),
     (
         "ui.agent_routing_label",
         "Roteamento ativo",
         "Active routing",
     ),
+    ("ui.agent_routing_default", "Padrão", "Default"),
+    (
+        "ui.agent_active_accounts_label",
+        "Contas ativas",
+        "Active accounts",
+    ),
+    ("ui.agent_quota_window_label", "Janela", "Window"),
+    ("ui.agent_not_available", "n/d", "N/A"),
     (
         "ui.agent_accounts_note",
         "Credenciais protegidas via Windows Credential Manager. Sem saldo fabricado.",
@@ -783,10 +840,24 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Build sanitized handoff",
     ),
     (
+        "ui.agent_handoff_objective",
+        "Continuidade do projeto {project}",
+        "Project continuity for {project}",
+    ),
+    (
         "ui.agent_handoff_empty",
         "Nenhum resumo de continuidade gerado ainda.",
         "No continuity handoff generated yet.",
     ),
+    ("ui.agent_ttl_manual", "Manual", "Manual"),
+    ("ui.agent_ttl_days_one", "{count} dia", "{count} day"),
+    ("ui.agent_ttl_days_many", "{count} dias", "{count} days"),
+    ("ui.agent_ttl_hours_one", "{count} hora", "{count} hour"),
+    ("ui.agent_ttl_hours_many", "{count} horas", "{count} hours"),
+    ("ui.agent_ttl_minutes", "{count} min", "{count} min"),
+    ("ui.agent_ttl_seconds", "{count} seg", "{count} sec"),
+    ("ui.agent_state_on", "Ativo", "On"),
+    ("ui.agent_state_off", "Inativo", "Off"),
     ("ui.agent_none", "Nenhum", "None"),
     (
         "ui.agent_changeset_label",
@@ -813,8 +884,17 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Chamadas bloqueadas",
         "Blocked calls",
     ),
+    ("ui.agent_swarm_idle", "Ocioso", "Idle"),
+    ("ui.agent_swarm_running", "Ativo", "Running"),
+    ("ui.agent_swarm_paused", "Pausado", "Paused"),
     ("ui.agent_swarm_pause", "Pausar enxame", "Pause swarm"),
     ("ui.agent_swarm_resume", "Retomar enxame", "Resume swarm"),
+    ("ui.agent_task_count_one", "{count} tarefa", "{count} task"),
+    (
+        "ui.agent_task_count_many",
+        "{count} tarefas",
+        "{count} tasks",
+    ),
     ("ui.projects_label", "PROJETOS", "PROJECTS"),
     ("ui.original_idea", "Ideia original", "Original idea"),
     ("ui.style", "Estilo", "Style"),
@@ -924,6 +1004,51 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Environment API keys enabled.",
     ),
     ("ui.quick_import", "Importar snippets", "Import Snippets"),
+    (
+        "ui.quick_import_tooltip",
+        "Importar snippets de PromptLens JSON, Raycast JSON ou Espanso YAML.",
+        "Import snippets from PromptLens JSON, Raycast JSON, or Espanso YAML.",
+    ),
+    (
+        "ui.quick_import_prompt",
+        "Selecionar arquivo de snippets (PromptLens JSON, Raycast JSON ou Espanso YAML)",
+        "Select snippet file (PromptLens JSON, Raycast JSON, or Espanso YAML)",
+    ),
+    (
+        "ui.quick_import_warnings_banner",
+        "{count} snippet(s) importado(s) com {warnings} aviso(s).",
+        "Imported {count} snippet(s) with {warnings} warning(s).",
+    ),
+    (
+        "ui.quick_import_warnings_show",
+        "Mostrar avisos",
+        "Show warnings",
+    ),
+    (
+        "ui.quick_import_warnings_hide",
+        "Recolher avisos",
+        "Hide warnings",
+    ),
+    (
+        "ui.quick_import_warn_invalid_trigger",
+        "Gatilho inválido descartado: {trigger}",
+        "Invalid trigger dropped: {trigger}",
+    ),
+    (
+        "ui.quick_import_warn_duplicate_trigger",
+        "Gatilho duplicado no arquivo: {trigger}",
+        "Duplicate trigger in file: {trigger}",
+    ),
+    (
+        "ui.quick_import_warn_colliding_trigger",
+        "Gatilho em conflito na biblioteca: {trigger}",
+        "Trigger collides with existing snippet: {trigger}",
+    ),
+    (
+        "ui.quick_import_warn_unsupported_placeholders",
+        "Placeholder(s) não suportado(s): {tokens}",
+        "Unsupported placeholder(s): {tokens}",
+    ),
     ("ui.quick_export_json", "Exportar JSON", "Export JSON"),
     ("ui.quick_export_yaml", "Exportar YAML", "Export YAML"),
     (
@@ -1482,13 +1607,23 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "ui.paste_custom_apps_placeholder",
-        "ex.: myterm.exe, tabby.exe",
-        "e.g. myterm.exe, tabby.exe",
+        "ex.: myterm.exe, cmder.exe",
+        "e.g. myterm.exe, cmder.exe",
     ),
     (
         "ui.paste_custom_apps_hint",
         "Separe executáveis por vírgula (ex.: myterm.exe). Usado apenas no modo Auto.",
         "Separate executable names with commas (e.g. myterm.exe). Used only in Auto mode.",
+    ),
+    (
+        "ui.paste_builtin_apps",
+        "Terminais reconhecidos automaticamente: {apps}",
+        "Built-in terminals detected automatically: {apps}",
+    ),
+    (
+        "ui.paste_custom_apps_saved",
+        "Executáveis extras de paste-back salvos.",
+        "Extra paste-back executables saved.",
     ),
     (
         "ui.capture_selection",
@@ -1576,8 +1711,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_new_folder", "Nova pasta", "New folder"),
     (
         "ui.quick_empty",
-        "Nenhum snippet ainda. Crie o primeiro e fixe-o num slot 1–8.",
-        "No snippets yet. Create the first one and pin it to a slot 1–8.",
+        "Nenhum snippet ainda. Crie o primeiro, fixe-o num slot 1–8 ou importe de PromptLens JSON, Raycast JSON ou Espanso YAML.",
+        "No snippets yet. Create the first one, pin it to a slot 1–8, or import from PromptLens JSON, Raycast JSON, or Espanso YAML.",
     ),
     ("ui.quick_grid", "Grade", "Grid"),
     ("ui.quick_list", "Lista", "List"),
@@ -3131,6 +3266,10 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         for key in [
             "ui.copy_context",
             "ui.copy_full_xml",
+            "ui.copy_full_markdown",
+            "ui.payload_format_xml",
+            "ui.payload_format_markdown",
+            "ui.payload_line_numbers",
             "ui.omission_budget_exhausted",
             "ui.omission_insufficient_room",
             "ui.omitted_pin_action",
@@ -3170,8 +3309,28 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         assert_ne!(fallback.as_ref(), "unknown_future_kind");
 
         let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
-        assert!(toast.contains('4') && toast.contains("3.0k") && toast.contains('2'));
+        assert!(
+            toast.contains("XML")
+                && toast.contains('4')
+                && toast.contains("3.0k")
+                && toast.contains('2')
+        );
         assert!(!toast.contains('{') && !toast.contains('}'));
+
+        let md_toast = crate::views::shared::format_packed_context_copied_toast_for(
+            l,
+            promptlens_core::context::ContextFormat::Markdown,
+            4,
+            3_000,
+            2,
+        );
+        assert!(
+            md_toast.contains("Markdown")
+                && md_toast.contains('4')
+                && md_toast.contains("3.0k")
+                && md_toast.contains('2')
+        );
+        assert!(!md_toast.contains('{') && !md_toast.contains('}'));
 
         let bar_meta = l.f(
             "ui.payload_bar_meta",
@@ -3179,6 +3338,17 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         );
         assert!(bar_meta.contains("342") && bar_meta.contains("3.0k"));
         assert!(!bar_meta.contains('{') && !bar_meta.contains('}'));
+
+        let md_bar_meta = l.f(
+            "ui.payload_bar_meta_markdown",
+            &[("lines", "342"), ("tokens", "3.0k")],
+        );
+        assert!(
+            md_bar_meta.contains("Markdown")
+                && md_bar_meta.contains("342")
+                && md_bar_meta.contains("3.0k")
+        );
+        assert!(!md_bar_meta.contains('{') && !md_bar_meta.contains('}'));
 
         let omitted_header = l.f("ui.omitted_by_budget", &[("count", "3")]);
         assert!(omitted_header.contains('3'));
@@ -3202,4 +3372,59 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
     }
     assert_eq!(crate::views::shared::format_compact_count(850), "850");
     assert_eq!(crate::views::shared::format_compact_count(4_200), "4.2k");
+}
+
+#[test]
+fn quick_import_warnings_and_format_hints_localize_in_both_languages() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.quick_import_tooltip",
+            "ui.quick_import_prompt",
+            "ui.quick_empty",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(
+                val.contains("PromptLens JSON")
+                    && val.contains("Raycast JSON")
+                    && val.contains("Espanso YAML"),
+                "{key} in {lang:?} must mention all three supported formats, got: {val}"
+            );
+        }
+
+        for key in [
+            "ui.quick_import_warnings_show",
+            "ui.quick_import_warnings_hide",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(!val.is_empty());
+        }
+
+        let banner = l.f(
+            "ui.quick_import_warnings_banner",
+            &[("count", "4"), ("warnings", "2")],
+        );
+        assert!(banner.contains('4') && banner.contains('2'));
+        assert!(!banner.contains('{') && !banner.contains('}'));
+
+        for key in [
+            "ui.quick_import_warn_invalid_trigger",
+            "ui.quick_import_warn_duplicate_trigger",
+            "ui.quick_import_warn_colliding_trigger",
+        ] {
+            let formatted = l.f(key, &[("trigger", ":dup")]);
+            assert!(formatted.contains(":dup"), "{key} in {lang:?}: {formatted}");
+            assert!(!formatted.contains('{') && !formatted.contains('}'));
+        }
+
+        let placeholders = l.f(
+            "ui.quick_import_warn_unsupported_placeholders",
+            &[("tokens", "{uuid}, {date offset=\"+1d\"}")],
+        );
+        assert!(placeholders.contains("{uuid}"));
+        assert!(placeholders.contains("{date offset=\"+1d\"}"));
+        assert!(!placeholders.contains("{tokens}"));
+    }
 }

@@ -331,6 +331,8 @@ impl PromptLens {
                     || self.inline_triggers.selected >= count
                 {
                     self.inline_triggers.selected = 0;
+                    self.inline_trigger_scroll.set_offset(Point::default());
+                    self.inline_trigger_scroll.scroll_to_item(0);
                 }
                 self.inline_triggers.token = Some(token);
                 self.inline_triggers.range = Some(range);
@@ -395,6 +397,8 @@ impl PromptLens {
         self.inline_triggers.token = None;
         self.inline_triggers.range = None;
         self.inline_triggers.selected = 0;
+        self.inline_trigger_scroll.set_offset(Point::default());
+        self.inline_trigger_scroll.scroll_to_item(0);
     }
 
     pub fn select_inline_trigger_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -404,6 +408,7 @@ impl PromptLens {
         }
         let next = (self.inline_triggers.selected as isize + delta).rem_euclid(count as isize);
         self.inline_triggers.selected = next as usize;
+        self.inline_trigger_scroll.scroll_to_item(next as usize);
         cx.notify();
     }
 

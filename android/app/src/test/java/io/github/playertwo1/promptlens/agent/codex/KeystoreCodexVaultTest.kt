@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.agent.codex
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.DisconnectResult
+import io.github.playertwo1.promptlens.agent.VaultKeys
 import io.github.playertwo1.promptlens.agent.assertEquals
 import io.github.playertwo1.promptlens.agent.assertTrue
 import io.github.playertwo1.promptlens.codex.CodexAccount

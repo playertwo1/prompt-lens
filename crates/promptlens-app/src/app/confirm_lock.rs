@@ -385,13 +385,14 @@ impl PromptLens {
     }
 
     pub fn copy_packed_context(&mut self, cx: &mut Context<Self>) {
-        let (xml, items, tokens, secrets) = {
+        let (xml, format, items, tokens, secrets) = {
             let s = self.st.read(cx);
             let xml = self.packed_context_xml(s);
+            let format = s.context_export_format;
             let items = s.active_context_count();
-            let tokens = s.context_chars().div_ceil(4);
+            let tokens = xml.chars().count().div_ceil(4);
             let secrets = s.active_context_secrets();
-            (xml, items, tokens, secrets)
+            (xml, format, items, tokens, secrets)
         };
         if xml.trim().is_empty() {
             return;
@@ -399,7 +400,13 @@ impl PromptLens {
         cx.write_to_clipboard(ClipboardItem::new_string(xml));
         let msg = {
             let s = self.st.read(cx);
-            crate::views::shared::format_packed_context_copied_toast(s.l(), items, tokens, secrets)
+            crate::views::shared::format_packed_context_copied_toast_for(
+                s.l(),
+                format,
+                items,
+                tokens,
+                secrets,
+            )
         };
         self.st.update(cx, |s, cx| s.notify_user(msg, cx));
     }
@@ -446,6 +453,16 @@ impl PromptLens {
     }
 
     pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_text_with_cursor_rewind(text, 0, window, cx);
+    }
+
+    pub fn paste_text_with_cursor_rewind(
+        &mut self,
+        text: String,
+        cursor_rewind: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if text.trim().is_empty() || !begin_paste_in_flight(&mut self.paste_in_flight) {
             return;
         }
@@ -525,6 +542,7 @@ impl PromptLens {
                                 window_mode,
                                 lang,
                                 backup,
+                                cursor_rewind,
                             },
                         );
                     }
@@ -643,11 +661,20 @@ impl PromptLens {
         cx: &mut Context<Self>,
         on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
     ) {
+        self.pick_single_file_with_prompt(None, cx, on_pick);
+    }
+
+    pub(crate) fn pick_single_file_with_prompt(
+        &mut self,
+        prompt: Option<SharedString>,
+        cx: &mut Context<Self>,
+        on_pick: impl FnOnce(&mut AppState, PathBuf, &mut Context<AppState>) + 'static,
+    ) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: None,
+            prompt,
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await

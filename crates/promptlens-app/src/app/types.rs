@@ -691,6 +691,7 @@ impl PromptLens {
             |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.pop_sel = 0;
+                    this.reset_pop_scroll();
                     cx.notify();
                 }
             },
@@ -701,6 +702,7 @@ impl PromptLens {
             |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.pop_sel = 0;
+                    this.reset_pop_scroll();
                     cx.notify();
                 }
             },
@@ -711,6 +713,7 @@ impl PromptLens {
             |this, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.pop_sel = 0;
+                    this.reset_pop_scroll();
                     cx.notify();
                 }
             },
@@ -755,6 +758,8 @@ impl PromptLens {
                             d.model_highlight = 0;
                         }
                     });
+                    this.modal_model_scroll.set_offset(Point::default());
+                    this.modal_model_scroll.scroll_to_item(0);
                     cx.notify();
                 }
             },
@@ -813,6 +818,10 @@ impl PromptLens {
             (&inp.editor, PromptLens::apply_editor_input),
             (&inp.cli_template, PromptLens::apply_cli_template_input),
             (&inp.sync_path, PromptLens::apply_sync_path_input),
+            (
+                &inp.paste_ctrl_shift_apps,
+                PromptLens::apply_paste_ctrl_shift_apps_input,
+            ),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -885,6 +894,9 @@ impl PromptLens {
             rules_scroll: ScrollHandle::new(),
             quick_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            modal_model_scroll: ScrollHandle::new(),
+            pop_scroll: ScrollHandle::new(),
+            inline_trigger_scroll: ScrollHandle::new(),
             timeout_error: None,
             improve_scroll: ScrollHandle::new(),
             improve_scroll_tracker: crate::views::improve::StackedScrollTracker::default(),

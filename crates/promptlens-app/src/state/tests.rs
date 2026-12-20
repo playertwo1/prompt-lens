@@ -1599,6 +1599,8 @@ fn capture_snapshot_and_apply_snapshot_fields_round_trip_mutations() {
         restored.project.as_ref().map(|p| p.path.as_str()),
         Some("C:/Work/Demo")
     );
+    assert_eq!(restored.agent.project_key, "c:/work/demo");
+    assert_eq!(restored.agent.session_id, "project:c:/work/demo");
     assert_eq!(restored.projects.len(), 1);
     assert_eq!(restored.profiles.len(), 1);
     assert_eq!(restored.rules.len(), 1);
@@ -3748,6 +3750,74 @@ fn select_project_clears_undo_buffer() {
         state.undo.is_empty(),
         "switching projects must clear AppState::undo"
     );
+    assert_eq!(state.agent.project_key, "proj-a");
+    assert_eq!(state.agent.session_id, "project:proj-a");
+}
+
+#[test]
+fn late_enhance_outcome_after_project_switch_routes_reply_to_originating_session() {
+    let mut state = AppState::new();
+    let proj_a = Project {
+        key: "proj-a".into(),
+        path: "C:/Work/ProjA".into(),
+        name: "ProjA".into(),
+        pinned: false,
+        last_used_ms: 1,
+    };
+    let proj_b = Project {
+        key: "proj-b".into(),
+        path: "C:/Work/ProjB".into(),
+        name: "ProjB".into(),
+        pinned: false,
+        last_used_ms: 2,
+    };
+
+    state.apply_select_project_state(Some(proj_a.clone()));
+    state.agent.record_user_turn("Prompt de A");
+    let (generation, _cancel) = state.begin_enhance_state("Prompt de A".into());
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+
+    // Switch to project B while enhancement for project A is still in flight.
+    state.apply_select_project_state(Some(proj_b));
+    assert_eq!(state.agent.project_key, "proj-b");
+    assert!(state.agent.turns.is_empty());
+
+    let outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "Resposta tardia de A".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("m1".into()),
+            ms: 50,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Prompt de A".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    let out = state.apply_enhance_outcome(
+        generation,
+        &outcome,
+        &ContextBlock::default(),
+        "Prompt de A".into(),
+        QuickSel::Auto,
+        Lang::PtBr,
+    );
+    assert!(out.is_some());
+
+    // Project B must not receive project A's late assistant reply.
+    assert!(state.agent.turns.is_empty());
+
+    // Switching back to project A restores both the user prompt and the late reply.
+    state.apply_select_project_state(Some(proj_a));
+    assert_eq!(state.agent.turns.len(), 2);
+    assert_eq!(state.agent.turns[0].content, "Prompt de A");
+    assert_eq!(state.agent.turns[1].content, "Resposta tardia de A");
 }
 
 #[test]
@@ -4988,4 +5058,144 @@ fn run_sync_updates_warm_cache_stamps_while_alive_and_after_entity_drop() {
 
     let _ = std::fs::remove_dir_all(&local_dir);
     let _ = std::fs::remove_dir_all(&remote_dir);
+}
+
+#[test]
+fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismiss() {
+    use promptlens_core::quick::{QuickScope, merge_imported_library_with_report};
+
+    let mut state = AppState::new();
+    let mut existing = QuickPrompt::new("existing-1", "Existing Sig", "Best regards", 1);
+    existing.trigger = Some(";sig".into());
+    existing.scope = QuickScope::Global;
+    state.quick_lib.prompts.push(existing);
+
+    let raw = r#"[
+        {
+            "id": "imp-collide",
+            "name": "Imported Sig",
+            "keyword": ";SIG",
+            "text": "Hello {uuid} and {date offset=\"+1d\"}"
+        },
+        {
+            "id": "imp-invalid",
+            "name": "Bad Trigger",
+            "keyword": "has space",
+            "text": "Simple text"
+        },
+        {
+            "id": "existing-1",
+            "name": "Duplicate Existing ID",
+            "keyword": "bad trigger",
+            "text": "Ignored {uuid}"
+        }
+    ]"#;
+
+    let report = parse_imported_snippets_with_report(raw, Some("raycast.json"), 10).unwrap();
+    let existing_ids: std::collections::HashSet<String> = state
+        .quick_lib
+        .prompts
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    let merge = merge_imported_library_with_report(state.quick_lib.clone(), report.library.clone());
+
+    state.apply_quick_import_warnings(&existing_ids, &report, &merge);
+    let summary = state
+        .quick_import_warnings
+        .as_ref()
+        .expect("warnings banner populated");
+    assert_eq!(summary.imported_count, 2);
+    assert!(summary.expanded);
+    assert_eq!(summary.warnings.len(), 3);
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .all(|w| w.snippet_id != "existing-1"),
+        "warnings for skipped existing IDs must not be included"
+    );
+    assert!(summary.warnings.iter().any(|w| {
+        w.snippet_id == "imp-collide"
+            && matches!(
+                &w.kind,
+                QuickImportWarningKind::CollidingTriggerInLibrary { trigger } if trigger == ";SIG"
+            )
+    }));
+    assert!(summary.warnings.iter().any(|w| {
+        w.snippet_id == "imp-collide"
+            && matches!(
+                &w.kind,
+                QuickImportWarningKind::UnsupportedPlaceholders { tokens }
+                if tokens == &vec!["{uuid}".to_string(), "{date offset=\"+1d\"}".to_string()]
+            )
+    }));
+    assert!(summary.warnings.iter().any(|w| {
+        w.snippet_id == "imp-invalid"
+            && matches!(
+                &w.kind,
+                QuickImportWarningKind::InvalidTrigger { trigger } if trigger == "has space"
+            )
+    }));
+
+    // Toggling expand/collapse flips expanded state.
+    assert!(state.toggle_quick_import_warnings_expanded());
+    assert!(!state.quick_import_warnings.as_ref().unwrap().expanded);
+    assert!(state.toggle_quick_import_warnings_expanded());
+    assert!(state.quick_import_warnings.as_ref().unwrap().expanded);
+
+    // Saving imp-collide with a new trigger and fixing only `{uuid}` clears the trigger collision
+    // warning and trims `{uuid}` while keeping the remaining raw placeholder token.
+    let mut partial_fix = QuickPrompt::new(
+        "imp-collide",
+        "Imported Sig Renamed",
+        "Hello fixed and {date offset=\"+1d\"}",
+        20,
+    );
+    partial_fix.trigger = Some(";sig2".into());
+    state.resolve_quick_import_warnings_for_saved(&partial_fix);
+    let after_partial = state.quick_import_warnings.as_ref().unwrap();
+    assert_eq!(after_partial.warnings.len(), 2);
+    let remaining_placeholder = after_partial
+        .warnings
+        .iter()
+        .find(|w| w.snippet_id == "imp-collide")
+        .expect("remaining placeholder warning");
+    assert_eq!(remaining_placeholder.snippet_title, "Imported Sig Renamed");
+    assert_eq!(
+        remaining_placeholder.kind,
+        QuickImportWarningKind::UnsupportedPlaceholders {
+            tokens: vec!["{date offset=\"+1d\"}".into()],
+        }
+    );
+
+    // Fixing the remaining placeholder clears imp-collide completely.
+    partial_fix.text = "Hello fixed and {{date}}".into();
+    state.resolve_quick_import_warnings_for_saved(&partial_fix);
+    let after_full = state.quick_import_warnings.as_ref().unwrap();
+    assert_eq!(after_full.warnings.len(), 1);
+    assert_eq!(after_full.warnings[0].snippet_id, "imp-invalid");
+
+    // Deleting the last warned snippet clears the banner completely.
+    state.remove_quick_import_warnings_for_deleted("imp-invalid");
+    assert!(state.quick_import_warnings.is_none());
+    assert!(!state.clear_quick_import_warnings());
+
+    // Re-populate warnings, then verify a clean import clears previous warnings.
+    state.apply_quick_import_warnings(&existing_ids, &report, &merge);
+    assert!(state.quick_import_warnings.is_some());
+
+    let clean_raw =
+        r#"[{"id": "clean-1", "name": "Clean", "keyword": ";clean", "text": "Hi {{date}}"}]"#;
+    let clean_report =
+        parse_imported_snippets_with_report(clean_raw, Some("clean.json"), 30).unwrap();
+    let clean_merge =
+        merge_imported_library_with_report(state.quick_lib.clone(), clean_report.library.clone());
+    state.apply_quick_import_warnings(&existing_ids, &clean_report, &clean_merge);
+    assert!(state.quick_import_warnings.is_none());
+
+    // Re-populate warnings and verify explicit dismiss clears the banner.
+    state.apply_quick_import_warnings(&existing_ids, &report, &merge);
+    assert!(state.clear_quick_import_warnings());
+    assert!(state.quick_import_warnings.is_none());
 }
