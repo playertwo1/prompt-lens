@@ -4,7 +4,9 @@ use crate::clipboard::{
     decode_utf16le_clipboard_bytes,
 };
 use crate::geometry::{
-    Corner, Rect, STANDARD_DPI, centered_rect_clamped, corner_rect, resolve_active_monitor,
+    Corner, DockAnchor, MINI_CORNER_SNAP_THRESHOLD_LOGICAL, Rect, STANDARD_DPI,
+    centered_rect_clamped, corner_rect, dock_rect, ratio_to_permille, resolve_active_monitor,
+    scale_factor_from_dpi, snap_to_dock,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
@@ -74,9 +76,9 @@ use windows::{
             },
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-                SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
-                VK_SHIFT, VK_V,
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL,
+                VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
             },
             Shell::{
                 DefSubclassProc, NIF_INFO, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
@@ -89,8 +91,8 @@ use windows::{
                 HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MINMAXINFO,
                 SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING,
                 SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
-                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
-                WM_NCDESTROY,
+                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_EXITSIZEMOVE,
+                WM_GETMINMAXINFO, WM_NCDESTROY,
             },
         },
     },
@@ -438,6 +440,17 @@ impl WindowsPasteBack {
 
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
     pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), PasteError> {
+        self.paste_clipboard_with_rewind(mode, 0)
+    }
+
+    /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais) e, quando `cursor_rewind > 0`, aguarda
+    /// brevemente o app de destino processar a colagem e envia `cursor_rewind` toques de
+    /// `Left Arrow` estendidos para posicionar o cursor em `{{cursor}}`. Nunca envia `Enter`.
+    pub fn paste_clipboard_with_rewind(
+        &self,
+        mode: PasteMode,
+        cursor_rewind: usize,
+    ) -> Result<(), PasteError> {
         self.validate_target()?;
         if self.is_target_elevated() {
             return Err(PasteError::ElevatedTarget);
@@ -464,6 +477,23 @@ impl WindowsPasteBack {
             };
             if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
                 return Err(PasteError::SendInputIncomplete { mode });
+            }
+        }
+        if cursor_rewind > 0 {
+            std::thread::sleep(PASTE_REWIND_SETTLE_DELAY);
+            let mut remaining = cursor_rewind;
+            while remaining > 0 {
+                if unsafe { GetForegroundWindow() != self.previous() } {
+                    break;
+                }
+                let batch = remaining.min(CURSOR_REWIND_BATCH_STEPS);
+                let rewind_inputs = cursor_rewind_inputs(batch);
+                let sent =
+                    unsafe { SendInput(&rewind_inputs, std::mem::size_of::<INPUT>() as i32) };
+                if sent != rewind_inputs.len() as u32 {
+                    break;
+                }
+                remaining -= batch;
             }
         }
         Ok(())
@@ -1293,6 +1323,48 @@ pub fn position_window_corner(
     }
 }
 
+/// Encaixa a janela `hwnd` na ancoragem `anchor` (canto ou borda) da área de trabalho `work_area`
+/// com área interna de `width_px × height_px` físicos, `ratio` (`0.0..=1.0`) ao longo do eixo
+/// livre, `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`.
+/// Não rouba o foco.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches Win32 SetWindowPos positioning parameters for dock anchors"
+)]
+pub fn position_window_dock(
+    hwnd: isize,
+    work_area: Rect,
+    anchor: DockAnchor,
+    ratio: f32,
+    width_px: i32,
+    height_px: i32,
+    margin_px: i32,
+    topmost: bool,
+) -> Result<(), WindowError> {
+    let window = HWND(hwnd as *mut _);
+    restore_if_maximized(window);
+    let (width, height) = outer_window_size(window, width_px, height_px)?;
+    let rect = dock_rect(work_area, anchor, ratio, width, height, margin_px);
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            }),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+        )
+        .map_err(|e| WindowError::PositionFailed {
+            detail: Some(e.to_string()),
+        })
+    }
+}
+
 /// Centraliza a janela na área de trabalho `work_area` com área interna de `width_px × height_px`
 /// (restaurando antes se estiver maximizada) e tira o "sempre por cima" (Flutuante/Workbench).
 pub fn center_window(
@@ -1322,6 +1394,101 @@ pub fn center_window(
 }
 
 const MIN_SIZE_SUBCLASS_ID: usize = 1;
+const MINI_SNAP_SUBCLASS_ID: usize = 2;
+
+static MINI_SNAP_ENABLED: AtomicBool = AtomicBool::new(false);
+static PENDING_MINI_SNAP: Mutex<Option<(DockAnchor, u16)>> = Mutex::new(None);
+
+/// Ativa ou desativa o snap magnético ao soltar a janela após arrastar (`WM_EXITSIZEMOVE`).
+pub fn set_mini_drag_snap_enabled(hwnd: isize, enabled: bool) -> Result<(), WindowError> {
+    MINI_SNAP_ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        *PENDING_MINI_SNAP.lock().unwrap() = None;
+        return Ok(());
+    }
+    let installed = unsafe {
+        SetWindowSubclass(
+            HWND(hwnd as *mut _),
+            Some(mini_snap_proc),
+            MINI_SNAP_SUBCLASS_ID,
+            0,
+        )
+    };
+    if installed.as_bool() {
+        Ok(())
+    } else {
+        Err(WindowError::PositionFailed {
+            detail: Some("SetWindowSubclass(mini_snap) failed".into()),
+        })
+    }
+}
+
+/// Consome a última ancoragem gravada pelo snap magnético após arrastar o Modo Mini.
+pub fn take_pending_mini_snap() -> Option<(DockAnchor, u16)> {
+    PENDING_MINI_SNAP.lock().unwrap().take()
+}
+
+unsafe extern "system" fn mini_snap_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(mini_snap_proc), id) };
+    }
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if msg == WM_EXITSIZEMOVE
+        && MINI_SNAP_ENABLED.load(Ordering::Relaxed)
+        && !unsafe { IsIconic(hwnd) }.as_bool()
+    {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+            let win_rect = Rect::new(
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
+            let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let work = (!monitor.is_invalid())
+                .then(|| monitor_work_area(monitor))
+                .flatten()
+                .or_else(|| {
+                    work_area_rect()
+                        .ok()
+                        .map(|(x, y, w, h)| Rect::new(x, y, w, h))
+                });
+            if let Some(work_area) = work {
+                let dpi = if !monitor.is_invalid() {
+                    monitor_dpi(monitor, hwnd.0 as isize)
+                } else {
+                    fallback_window_dpi(hwnd.0 as isize)
+                };
+                let threshold = (MINI_CORNER_SNAP_THRESHOLD_LOGICAL * scale_factor_from_dpi(dpi))
+                    .round() as i32;
+                let (anchor, ratio) = snap_to_dock(work_area, win_rect, threshold);
+                let target =
+                    dock_rect(work_area, anchor, ratio, win_rect.width, win_rect.height, 0);
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        target.x,
+                        target.y,
+                        target.width,
+                        target.height,
+                        SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                    )
+                };
+                *PENDING_MINI_SNAP.lock().unwrap() = Some((anchor, ratio_to_permille(ratio)));
+            }
+        }
+    }
+    result
+}
 
 /// Define o tamanho mínimo da área cliente (pixels lógicos) para o redimensionamento; `(0, 0)`
 /// remove o piso. Pode ser chamada de novo a qualquer momento, na thread dona da janela.
@@ -1397,6 +1564,9 @@ pub fn trim_working_set() {
     }
 }
 
+const PASTE_REWIND_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+const CURSOR_REWIND_BATCH_STEPS: usize = 64;
+
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -1412,6 +1582,33 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
             },
         },
     }
+}
+
+fn extended_key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    let flags = if up {
+        KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+    } else {
+        KEYEVENTF_EXTENDEDKEY
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn cursor_rewind_inputs(steps: usize) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(steps.saturating_mul(2));
+    for _ in 0..steps {
+        inputs.push(extended_key(VK_LEFT, false));
+        inputs.push(extended_key(VK_LEFT, true));
+    }
+    inputs
 }
 
 // -------------------------------------------------------------------------------------------
@@ -2186,6 +2383,37 @@ mod tests {
             .paste_clipboard_with(PasteMode::CtrlV)
             .unwrap_err();
         assert_eq!(err, PasteError::PreviousWindowClosed);
+    }
+
+    #[test]
+    fn paste_clipboard_with_rewind_rejects_invalid_targets_before_rewind() {
+        let err = WindowsPasteBack::default()
+            .paste_clipboard_with_rewind(PasteMode::CtrlV, 4)
+            .unwrap_err();
+        assert_eq!(err, PasteError::NoPreviousWindow);
+
+        let err = WindowsPasteBack::from_hwnd(HWND(std::ptr::dangling_mut()))
+            .paste_clipboard_with_rewind(PasteMode::CtrlShiftV, 4)
+            .unwrap_err();
+        assert_eq!(err, PasteError::PreviousWindowClosed);
+    }
+
+    #[test]
+    fn cursor_rewind_inputs_emits_extended_left_arrow_pairs() {
+        assert!(cursor_rewind_inputs(0).is_empty());
+
+        let inputs = cursor_rewind_inputs(3);
+        assert_eq!(inputs.len(), 6);
+        for pair in inputs.as_chunks::<2>().0 {
+            assert_eq!(pair[0].r#type, INPUT_KEYBOARD);
+            assert_eq!(pair[1].r#type, INPUT_KEYBOARD);
+            let down = unsafe { pair[0].Anonymous.ki };
+            let up = unsafe { pair[1].Anonymous.ki };
+            assert_eq!(down.wVk, VK_LEFT);
+            assert_eq!(down.dwFlags, KEYEVENTF_EXTENDEDKEY);
+            assert_eq!(up.wVk, VK_LEFT);
+            assert_eq!(up.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        }
     }
 
     #[test]
