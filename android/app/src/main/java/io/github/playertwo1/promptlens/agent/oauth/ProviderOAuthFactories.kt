@@ -47,6 +47,30 @@ object ProviderOAuthFactories {
     private const val CODEX_CLIENT_ID = "dynamic_agent_client"
     private const val CODEX_SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 
+    internal fun codexOAuthConfig(endpoints: CodexEndpoints = CodexEndpoints()): OAuthKmpProviderConfig =
+        OAuthKmpProviderConfig(
+            providerId = CodexAdapter.PROVIDER_ID,
+            clientId = CODEX_CLIENT_ID,
+            oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorize),
+            redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
+            scopes = CODEX_SCOPES.split(' '),
+            authorizeUrl = endpoints.authorize,
+            extraAuthParams = OAuthKmpProviderConfig.CODEX_EXTRA_AUTH_PARAMS,
+            preferExternalBrowser = false,
+        )
+
+    internal fun claudeOAuthConfig(endpoints: ClaudeEndpoints = ClaudeEndpoints()): OAuthKmpProviderConfig =
+        OAuthKmpProviderConfig(
+            providerId = ClaudeAdapter.PROVIDER_ID,
+            clientId = ClaudeAdapter.CLIENT_ID,
+            oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorizeUrl),
+            redirectUrl = OAuthKmpProviderConfig.CLAUDE_REDIRECT_URL,
+            scopes = ClaudeAdapter.SCOPES.split(' '),
+            authorizeUrl = endpoints.authorizeUrl,
+            extraAuthParams = OAuthKmpProviderConfig.CLAUDE_EXTRA_AUTH_PARAMS,
+            preferExternalBrowser = true,
+        )
+
     /** Cria o coordenador `oauth-kmp` -> loopback fallback para o Codex. */
     fun codexCoordinator(
         vault: CodexVault,
@@ -64,17 +88,8 @@ object ProviderOAuthFactories {
             clock = clock,
             extraFormParams = mapOf("resource" to endpoints.apiBase),
         )
-        val oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorize)
         val authenticator = OAuthKmpAuthenticator(
-            config = OAuthKmpProviderConfig(
-                providerId = CodexAdapter.PROVIDER_ID,
-                clientId = CODEX_CLIENT_ID,
-                oauthBaseUrl = oauthBaseUrl,
-                redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
-                scopes = CODEX_SCOPES.split(' '),
-                authorizeUrl = endpoints.authorize,
-                extraAuthParams = OAuthKmpProviderConfig.CODEX_EXTRA_AUTH_PARAMS,
-            ),
+            config = codexOAuthConfig(endpoints),
             platformPKCEFlow = platformPKCEFlow,
             oauthService = oauthService,
             onTokenExchanged = { tokenResponse, reauth ->
@@ -131,17 +146,8 @@ object ProviderOAuthFactories {
             clock = clock,
             stateProvider = { stateRef.get() },
         )
-        val oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorizeUrl)
         val authenticator = OAuthKmpAuthenticator(
-            config = OAuthKmpProviderConfig(
-                providerId = ClaudeAdapter.PROVIDER_ID,
-                clientId = ClaudeAdapter.CLIENT_ID,
-                oauthBaseUrl = oauthBaseUrl,
-                redirectUrl = OAuthKmpProviderConfig.CLAUDE_REDIRECT_URL,
-                scopes = ClaudeAdapter.SCOPES.split(' '),
-                authorizeUrl = endpoints.authorizeUrl,
-                extraAuthParams = OAuthKmpProviderConfig.CLAUDE_EXTRA_AUTH_PARAMS,
-            ),
+            config = claudeOAuthConfig(endpoints),
             platformPKCEFlow = platformPKCEFlow,
             oauthService = oauthService,
             onTokenExchanged = { tokenResponse, reauth ->

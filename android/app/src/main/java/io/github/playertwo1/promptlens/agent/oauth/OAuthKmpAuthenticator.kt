@@ -2,6 +2,8 @@ package io.github.playertwo1.promptlens.agent.oauth
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import com.collectiveidea.oauth.AndroidPKCEFlow
 import com.collectiveidea.oauth.OAuthService
 import com.collectiveidea.oauth.PKCEFlow
@@ -45,6 +47,7 @@ data class OAuthKmpProviderConfig(
     val authorizeUrl: String? = null,
     val extraAuthParams: Map<String, String> = emptyMap(),
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    val preferExternalBrowser: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 180_000L
@@ -74,6 +77,15 @@ class AndroidOAuthKmpSessionHost(
     @Suppress("UNUSED_PARAMETER") context: Context? = null,
     private val flowFactory: (Activity) -> PlatformPKCEFlow = { AndroidPKCEFlow(it) },
     private val isActivityUsable: (Activity) -> Boolean = { !it.isFinishing && !it.isDestroyed },
+    private val externalBrowserLauncher: (Activity, String) -> Boolean = { activity, url ->
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    },
 ) : PlatformPKCEFlow {
     @Volatile
     private var activeActivityRef: WeakReference<Activity>? = null
@@ -93,6 +105,12 @@ class AndroidOAuthKmpSessionHost(
     fun activeActivity(): Activity? = activeActivityRef?.get()?.takeIf { isActivityUsable(it) }
 
     fun isHostReady(): Boolean = activeActivity() != null
+
+    /** Abre a URL OAuth no navegador padrão completo (`Intent.ACTION_VIEW`), sem Chrome Custom Tab. */
+    fun openExternalBrowser(url: String): Boolean {
+        val activity = activeActivity() ?: return false
+        return externalBrowserLauncher(activity, url)
+    }
 
     /** Registra o handler responsável por um prefixo de redirect (ex.: `promptlens://oauth/codex/callback`). */
     fun registerRedirectHandler(redirectUrl: String, handler: (String) -> Unit) {
@@ -196,6 +214,14 @@ class OAuthKmpAuthenticator(
             val loopbackUri = parseLoopbackRedirect(config.redirectUrl)
             if (loopbackUri != null && useLoopbackListener) {
                 startLoopbackListener(loopbackUri, state, safeComplete)
+            }
+
+            if (config.preferExternalBrowser && platformPKCEFlow is AndroidOAuthKmpSessionHost) {
+                val opened = platformPKCEFlow.openExternalBrowser(enrichedUrl)
+                if (!opened) {
+                    safeComplete(null, "external_browser_unavailable")
+                }
+                return
             }
 
             platformPKCEFlow.startSignIn(enrichedUrl, config.redirectUrl) { cb, err ->

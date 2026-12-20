@@ -551,6 +551,15 @@ class OAuthFallbackCoordinatorTest {
         assertFalse(capturedSignInUrl!!.contains("promptlens://"))
     }
 
+    @Test
+    fun `claude coordinator uses external browser and codex keeps custom tabs`() {
+        val claudeConfig = ProviderOAuthFactories.claudeOAuthConfig()
+        val codexConfig = ProviderOAuthFactories.codexOAuthConfig()
+
+        assertTrue(claudeConfig.preferExternalBrowser)
+        assertFalse(codexConfig.preferExternalBrowser)
+    }
+
     private fun parseQueryParams(rawQuery: String): Map<String, String> {
         if (rawQuery.isBlank()) return emptyMap()
         return rawQuery.split("&").mapNotNull { pair ->
