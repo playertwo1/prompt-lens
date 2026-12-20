@@ -182,6 +182,79 @@ fn row_to_summary(r: &Row<'_>) -> rusqlite::Result<EntrySummary> {
 const COLUMNS: &str = "h.id, h.created_ms, h.project, h.model, h.profile_id, h.style, h.original, h.enhanced, h.duration_ms, h.pinned";
 const SUMMARY_COLUMNS: &str =
     "h.id, h.created_ms, h.project, h.model, h.style, substr(h.original, 1, 240), h.pinned";
+const HISTORY_FROM_PLAIN: &str = "FROM history h";
+const HISTORY_FROM_FTS: &str = "FROM history_fts f JOIN history h ON h.id = f.rowid";
+
+enum TextFilter {
+    Fts(String),
+    Unmatchable,
+    None,
+}
+
+fn classify_text_filter(text: Option<&str>) -> TextFilter {
+    let Some(text) = text else {
+        return TextFilter::None;
+    };
+    if let Some(fts) = fts_query(text) {
+        TextFilter::Fts(fts)
+    } else if !text.trim().is_empty() {
+        // texto sem nenhuma palavra pesquisável (só pontuação): nada casa
+        TextFilter::Unmatchable
+    } else {
+        TextFilter::None
+    }
+}
+
+fn format_where_clause(clauses: &[&str]) -> String {
+    if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    }
+}
+
+struct SqlFilters {
+    clauses: Vec<&'static str>,
+    values: Vec<Value>,
+}
+
+impl SqlFilters {
+    fn for_query(fts: Option<String>, q: &Query, qualified: bool) -> Self {
+        let mut clauses = Vec::new();
+        let mut values = Vec::new();
+        if let Some(fts) = fts {
+            clauses.push("history_fts MATCH ?");
+            values.push(Value::Text(fts));
+        }
+        append_project_model_filters(&mut clauses, &mut values, q, qualified);
+        Self { clauses, values }
+    }
+
+    fn push_clause(&mut self, clause: &'static str) {
+        self.clauses.push(clause);
+    }
+
+    fn push_before(&mut self, before: (bool, i64, i64)) {
+        let (pinned, created_ms, id) = before;
+        self.clauses
+            .push("(h.pinned, h.created_ms, h.id) < (?, ?, ?)");
+        self.values.push(Value::Integer(i64::from(pinned)));
+        self.values.push(Value::Integer(created_ms));
+        self.values.push(Value::Integer(id));
+    }
+
+    fn push_max_id(&mut self, max_id: Option<i64>, qualified: bool) {
+        if let Some(max_id) = max_id {
+            self.clauses
+                .push(if qualified { "h.id <= ?" } else { "id <= ?" });
+            self.values.push(Value::Integer(max_id));
+        }
+    }
+
+    fn finish(self) -> (String, Vec<Value>) {
+        (format_where_clause(&self.clauses), self.values)
+    }
+}
 
 fn append_project_model_filters(
     clauses: &mut Vec<&'static str>,
@@ -237,117 +310,74 @@ fn build_search_sql_inner(
         Some(i64::try_from(if q.limit == 0 { 50 } else { q.limit }).unwrap_or(50))
     };
     let offset = i64::try_from(q.offset).unwrap_or(0);
-    let fts = q.text.as_deref().and_then(fts_query);
-    if let Some(fts) = fts {
-        let mut clauses = vec!["history_fts MATCH ?"];
-        let mut values = vec![Value::Text(fts)];
-        append_project_model_filters(&mut clauses, &mut values, q, true);
-        let pagination = match limit {
-            Some(lim) => {
-                values.push(Value::Integer(lim));
-                values.push(Value::Integer(offset));
-                " LIMIT ? OFFSET ?"
-            }
-            None => "",
-        };
-        let sql = format!(
-            "SELECT {columns} FROM history_fts f JOIN history h ON h.id = f.rowid \
-             WHERE {} ORDER BY f.rank, h.pinned DESC, h.created_ms DESC, h.id DESC{pagination}",
-            clauses.join(" AND ")
-        );
-        Some((sql, values))
-    } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-        // texto sem nenhuma palavra pesquisável (só pontuação): nada casa
-        None
-    } else {
-        let mut clauses: Vec<&'static str> = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-        append_project_model_filters(&mut clauses, &mut values, q, true);
-        if let Some((pinned, created_ms, id)) = q.before {
-            clauses.push("(h.pinned, h.created_ms, h.id) < (?, ?, ?)");
-            values.push(Value::Integer(i64::from(pinned)));
-            values.push(Value::Integer(created_ms));
-            values.push(Value::Integer(id));
-        }
-        let where_sql = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", clauses.join(" AND "))
-        };
-        let pagination = match limit {
-            Some(lim) => {
-                values.push(Value::Integer(lim));
-                if offset > 0 {
+    match classify_text_filter(q.text.as_deref()) {
+        TextFilter::Fts(fts) => {
+            let (where_sql, mut values) = SqlFilters::for_query(Some(fts), q, true).finish();
+            let pagination = match limit {
+                Some(lim) => {
+                    values.push(Value::Integer(lim));
                     values.push(Value::Integer(offset));
                     " LIMIT ? OFFSET ?"
-                } else {
-                    " LIMIT ?"
                 }
+                None => "",
+            };
+            let sql = format!(
+                "SELECT {columns} {HISTORY_FROM_FTS}{where_sql} \
+                 ORDER BY f.rank, h.pinned DESC, h.created_ms DESC, h.id DESC{pagination}"
+            );
+            Some((sql, values))
+        }
+        TextFilter::Unmatchable => None,
+        TextFilter::None => {
+            let mut filters = SqlFilters::for_query(None, q, true);
+            if let Some(before) = q.before {
+                filters.push_before(before);
             }
-            None => "",
-        };
-        let sql = format!(
-            "SELECT {columns} FROM history h{where_sql} \
-             ORDER BY h.pinned DESC, h.created_ms DESC, h.id DESC{pagination}"
-        );
-        Some((sql, values))
+            let (where_sql, mut values) = filters.finish();
+            let pagination = match limit {
+                Some(lim) => {
+                    values.push(Value::Integer(lim));
+                    if offset > 0 {
+                        values.push(Value::Integer(offset));
+                        " LIMIT ? OFFSET ?"
+                    } else {
+                        " LIMIT ?"
+                    }
+                }
+                None => "",
+            };
+            let sql = format!(
+                "SELECT {columns} {HISTORY_FROM_PLAIN}{where_sql} \
+                 ORDER BY h.pinned DESC, h.created_ms DESC, h.id DESC{pagination}"
+            );
+            Some((sql, values))
+        }
     }
 }
 
 fn build_count_sql(q: &Query) -> Option<(String, Vec<Value>)> {
-    let fts = q.text.as_deref().and_then(fts_query);
-    if let Some(fts) = fts {
-        let mut clauses = vec!["history_fts MATCH ?"];
-        let mut values = vec![Value::Text(fts)];
-        append_project_model_filters(&mut clauses, &mut values, q, true);
-        let sql = format!(
-            "SELECT COUNT(*) FROM history_fts f JOIN history h ON h.id = f.rowid WHERE {}",
-            clauses.join(" AND ")
-        );
-        Some((sql, values))
-    } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-        None
-    } else {
-        let mut clauses: Vec<&'static str> = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-        append_project_model_filters(&mut clauses, &mut values, q, true);
-        let where_sql = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", clauses.join(" AND "))
-        };
-        Some((format!("SELECT COUNT(*) FROM history h{where_sql}"), values))
-    }
+    let (from_sql, fts) = match classify_text_filter(q.text.as_deref()) {
+        TextFilter::Fts(fts) => (HISTORY_FROM_FTS, Some(fts)),
+        TextFilter::Unmatchable => return None,
+        TextFilter::None => (HISTORY_FROM_PLAIN, None),
+    };
+    let (where_sql, values) = SqlFilters::for_query(fts, q, true).finish();
+    Some((format!("SELECT COUNT(*) {from_sql}{where_sql}"), values))
 }
 
 fn build_clear_fts_ids_sql(fts: String, q: &Query, max_id: Option<i64>) -> (String, Vec<Value>) {
-    let mut clauses = vec!["history_fts MATCH ?", "h.pinned = 0"];
-    let mut values = vec![Value::Text(fts)];
-    append_project_model_filters(&mut clauses, &mut values, q, true);
-    if let Some(max_id) = max_id {
-        clauses.push("h.id <= ?");
-        values.push(Value::Integer(max_id));
-    }
-    let sql = format!(
-        "SELECT h.id FROM history_fts f JOIN history h ON h.id = f.rowid WHERE {}",
-        clauses.join(" AND ")
-    );
-    (sql, values)
+    let mut filters = SqlFilters::for_query(Some(fts), q, true);
+    filters.push_clause("h.pinned = 0");
+    filters.push_max_id(max_id, true);
+    let (where_sql, values) = filters.finish();
+    (format!("SELECT h.id {HISTORY_FROM_FTS}{where_sql}"), values)
 }
 
 fn build_clear_delete_sql(q: &Query, max_id: Option<i64>) -> (String, Vec<Value>) {
-    let mut clauses: Vec<&'static str> = vec!["pinned = 0"];
-    let mut values: Vec<Value> = Vec::new();
-    append_project_model_filters(&mut clauses, &mut values, q, false);
-    if let Some(max_id) = max_id {
-        clauses.push("id <= ?");
-        values.push(Value::Integer(max_id));
-    }
-    let where_sql = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", clauses.join(" AND "))
-    };
+    let mut filters = SqlFilters::for_query(None, q, false);
+    filters.push_clause("pinned = 0");
+    filters.push_max_id(max_id, false);
+    let (where_sql, values) = filters.finish();
     (format!("DELETE FROM history{where_sql}"), values)
 }
 
@@ -587,38 +617,39 @@ impl History {
             // Itens fixados são protegidos contra limpeza em lote.
             return Ok(0);
         }
-        let fts = q.text.as_deref().and_then(fts_query);
-        if let Some(fts) = fts {
-            let (sql, values) = build_clear_fts_ids_sql(fts, q, max_id);
-            let conn = self.conn.lock().unwrap();
-            let tx = conn.unchecked_transaction()?;
-            let ids: Vec<i64> = {
-                let mut stmt = tx.prepare(&sql)?;
-                stmt.query_map(params_from_iter(values), |r| r.get(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let mut deleted = 0usize;
-            {
-                let mut del = tx.prepare("DELETE FROM history WHERE id = ?1 AND pinned = 0")?;
-                for id in ids {
-                    deleted += del.execute([id])?;
+        match classify_text_filter(q.text.as_deref()) {
+            TextFilter::Fts(fts) => {
+                let (sql, values) = build_clear_fts_ids_sql(fts, q, max_id);
+                let conn = self.conn.lock().unwrap();
+                let tx = conn.unchecked_transaction()?;
+                let ids: Vec<i64> = {
+                    let mut stmt = tx.prepare(&sql)?;
+                    stmt.query_map(params_from_iter(values), |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                let mut deleted = 0usize;
+                {
+                    let mut del = tx.prepare("DELETE FROM history WHERE id = ?1 AND pinned = 0")?;
+                    for id in ids {
+                        deleted += del.execute([id])?;
+                    }
                 }
+                tx.commit()?;
+                if deleted > 0 {
+                    self.refresh_max_id(&conn)?;
+                }
+                Ok(deleted)
             }
-            tx.commit()?;
-            if deleted > 0 {
-                self.refresh_max_id(&conn)?;
+            TextFilter::Unmatchable => Ok(0),
+            TextFilter::None => {
+                let (sql, values) = build_clear_delete_sql(q, max_id);
+                let conn = self.conn.lock().unwrap();
+                let n = conn.execute(&sql, params_from_iter(values))?;
+                if n > 0 {
+                    self.refresh_max_id(&conn)?;
+                }
+                Ok(n)
             }
-            Ok(deleted)
-        } else if q.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            Ok(0)
-        } else {
-            let (sql, values) = build_clear_delete_sql(q, max_id);
-            let conn = self.conn.lock().unwrap();
-            let n = conn.execute(&sql, params_from_iter(values))?;
-            if n > 0 {
-                self.refresh_max_id(&conn)?;
-            }
-            Ok(n)
         }
     }
 
@@ -1306,6 +1337,46 @@ mod tests {
         };
         assert_eq!(h.clear_matching_up_to(&q, cutoff).unwrap(), 0);
         assert_eq!(h.count().unwrap(), 4);
+        assert!(fts_integrity_ok(&h).unwrap());
+    }
+
+    #[test]
+    fn punctuation_only_and_whitespace_text_behave_consistently_across_queries() {
+        let h = seeded();
+        let cutoff = h.max_id().unwrap();
+
+        // Punctuation-only text (even with a matching project filter) yields zero results and deletes nothing.
+        let punct = Query {
+            text: Some("---!!!---".into()),
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert!(punct.has_filters());
+        assert!(h.search_summaries(&punct).unwrap().is_empty());
+        assert!(h.search_entries(&punct).unwrap().is_empty());
+        assert_eq!(h.count_matching(&punct).unwrap(), 0);
+        assert_eq!(h.clear_matching_up_to(&punct, cutoff).unwrap(), 0);
+        assert_eq!(h.count().unwrap(), 4);
+
+        // Whitespace-only text falls back to plain filters across search, count, and clear_matching_up_to.
+        let whitespace = Query {
+            text: Some("   \t\n ".into()),
+            project: Some("c:/work/app".into()),
+            ..Default::default()
+        };
+        assert!(whitespace.has_filters());
+        assert_eq!(ids(&h.search_summaries(&whitespace).unwrap()), [2, 1]);
+        assert_eq!(
+            h.search_entries(&whitespace)
+                .unwrap()
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert_eq!(h.count_matching(&whitespace).unwrap(), 2);
+        assert_eq!(h.clear_matching_up_to(&whitespace, Some(1)).unwrap(), 1);
+        assert_eq!(ids(&h.search_summaries(&whitespace).unwrap()), [2]);
         assert!(fts_integrity_ok(&h).unwrap());
     }
 

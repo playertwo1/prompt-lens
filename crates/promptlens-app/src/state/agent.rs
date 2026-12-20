@@ -3,6 +3,7 @@
 //! Sem I/O síncrono na renderização: mantém apenas estado reativo em memória e
 //! delega persistência/execução para o núcleo.
 
+use crate::i18n::{Lang, trx, tx};
 use promptlens_core::accounts::AccountRegistry;
 use promptlens_core::agent_session::{AgentSessionId, AgentSessionStore, AgentTurn, TurnRole};
 use promptlens_core::autonomy::AutonomyMode;
@@ -33,6 +34,48 @@ impl AgentSubTab {
     ];
 }
 
+/// Modo de roteamento ativo do Hub de Agentes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RoutingMode {
+    #[default]
+    Default,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "custom routing label reserved for provider routing overrides"
+        )
+    )]
+    Custom(String),
+}
+
+impl RoutingMode {
+    /// Retorna o rótulo localizado do modo de roteamento ativo.
+    #[must_use]
+    pub fn label(&self, lang: Lang) -> String {
+        match self {
+            Self::Default => tx(lang, "ui.agent_routing_default").to_owned(),
+            Self::Custom(label) => {
+                let trimmed = label.trim();
+                if trimmed.is_empty() {
+                    tx(lang, "ui.agent_routing_default").to_owned()
+                } else {
+                    trimmed.to_owned()
+                }
+            }
+        }
+    }
+}
+
+/// Estado operacional do enxame (Swarm) de agentes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwarmStatus {
+    #[default]
+    Idle,
+    Running,
+    Paused,
+}
+
 /// Representação leve de uma aprovação pendente para exibição na UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApprovalView {
@@ -58,7 +101,7 @@ pub struct AgentHubState {
     // W2: Contas, cota e roteamento
     pub account_registry: AccountRegistry,
     pub quota_tracker: QuotaTracker,
-    pub routing_summary: String,
+    pub routing_mode: RoutingMode,
 
     // W3: Memória, retenção e continuidade
     pub retention_policy: RetentionPolicy,
@@ -78,7 +121,7 @@ pub struct AgentHubState {
     pub mcp_denied_count: usize,
 
     // W7: Enxame (Swarm)
-    pub swarm_status: String,
+    pub swarm_status: SwarmStatus,
     pub swarm_paused: bool,
     pub swarm_task_count: usize,
 }
@@ -114,7 +157,7 @@ impl AgentHubState {
             active_turn_id: None,
             account_registry: AccountRegistry::new(),
             quota_tracker: QuotaTracker::with_system_clock(),
-            routing_summary: "Padrão".to_owned(),
+            routing_mode: RoutingMode::Default,
             retention_policy: RetentionPolicy::new(),
             last_handoff_preview: None,
             active_changeset_summary: None,
@@ -124,7 +167,7 @@ impl AgentHubState {
             skill_count: 0,
             mcp_server_count: 0,
             mcp_denied_count: 0,
-            swarm_status: "Ocioso".to_owned(),
+            swarm_status: SwarmStatus::Idle,
             swarm_paused: false,
             swarm_task_count: 0,
         }
@@ -141,6 +184,13 @@ impl AgentHubState {
     }
 
     /// Alterna ciclicamente entre `Supervised -> Moderate -> Advanced -> Supervised`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "autonomy cycling helper retained for keyboard/future shortcuts"
+        )
+    )]
     pub fn cycle_autonomy_mode(&mut self) -> AutonomyMode {
         self.autonomy_mode = match self.autonomy_mode {
             AutonomyMode::Supervised => AutonomyMode::Moderate,
@@ -196,23 +246,59 @@ impl AgentHubState {
         }
     }
 
-    /// Cancela o turno ativo (se houver) e atualiza a lista de turnos.
-    pub fn cancel_active_turn(&mut self) {
+    /// Indica se existe algum turno ativo (pendente ou em andamento) passível de cancelamento.
+    #[must_use]
+    pub fn has_active_turn(&self) -> bool {
+        self.active_turn_id.is_some() || self.turns.iter().any(|turn| turn.state.is_active())
+    }
+
+    /// Cancela o turno ativo (se houver) sem tocar turnos já concluídos, atualizando a lista.
+    pub fn cancel_active_turn(&mut self) -> bool {
+        let Some(turn_id) = self.active_turn_id.or_else(|| {
+            self.turns
+                .iter()
+                .rev()
+                .find(|turn| turn.state.is_active())
+                .map(|turn| turn.id)
+        }) else {
+            return false;
+        };
+
         let sid = AgentSessionId::new(&self.session_id);
-        let target_id = self
-            .active_turn_id
-            .or_else(|| self.turns.last().map(|t| t.id));
-        if let Some(turn_id) = target_id {
-            let _ = self.session_store.cancel_turn(&sid, turn_id);
-            self.active_turn_id = None;
-            if let Some(snapshot) = self.session_store.snapshot(&sid) {
-                self.turns = snapshot.turns;
-            }
+        let cancelled = self.session_store.cancel_turn(&sid, turn_id).is_some();
+        self.active_turn_id = None;
+        if let Some(snapshot) = self.session_store.snapshot(&sid) {
+            self.turns = snapshot.turns;
         }
+        cancelled
+    }
+
+    /// Aprova e remove uma ação pendente pelo identificador.
+    pub fn approve_pending(&mut self, id: &str) -> bool {
+        self.take_pending_approval(id).is_some()
+    }
+
+    /// Rejeita e remove uma ação pendente pelo identificador.
+    pub fn reject_pending(&mut self, id: &str) -> bool {
+        self.take_pending_approval(id).is_some()
+    }
+
+    fn take_pending_approval(&mut self, id: &str) -> Option<PendingApprovalView> {
+        let idx = self
+            .pending_approvals
+            .iter()
+            .position(|item| item.id == id)?;
+        Some(self.pending_approvals.remove(idx))
+    }
+
+    /// Retorna o rótulo localizado do modo de roteamento ativo.
+    #[must_use]
+    pub fn routing_label(&self, lang: Lang) -> String {
+        self.routing_mode.label(lang)
     }
 
     /// Gera um resumo local de continuidade sanitizado (sem vazar segredos como `sk-...`).
-    pub fn build_sanitized_handoff(&mut self) -> String {
+    pub fn build_sanitized_handoff(&mut self, lang: Lang) -> String {
         let sources: Vec<HandoffSource> = self
             .turns
             .iter()
@@ -224,12 +310,16 @@ impl AgentHubState {
             .collect();
 
         let draft = HandoffDraft {
-            objective: format!("Continuidade do projeto {}", self.project_key),
+            objective: trx(
+                lang,
+                "ui.agent_handoff_objective",
+                &[("project", &self.project_key)],
+            ),
             decisions: Vec::new(),
             pending_items: Vec::new(),
             sources,
             target_account: "local-default".to_owned(),
-            target_provider: self.routing_summary.clone(),
+            target_provider: self.routing_label(lang),
         };
 
         let preview = HandoffBuilder::build_preview(&draft);
@@ -237,33 +327,55 @@ impl AgentHubState {
         preview.sanitized_text
     }
 
-    /// Alterna pausa/retomada do enxame de agentes e retorna o novo estado de pausa.
+    /// Indica se o enxame possui tarefas ativas para pausar ou retomar.
+    #[must_use]
+    pub fn can_toggle_swarm(&self) -> bool {
+        self.swarm_task_count > 0
+    }
+
+    /// Alterna pausa/retomada do enxame quando há tarefas ativas; ocioso permanece inalterado.
     pub fn toggle_swarm_pause(&mut self) -> bool {
+        if !self.can_toggle_swarm() {
+            self.swarm_paused = false;
+            self.swarm_status = SwarmStatus::Idle;
+            return false;
+        }
         self.swarm_paused = !self.swarm_paused;
         self.swarm_status = if self.swarm_paused {
-            "Pausado".to_owned()
+            SwarmStatus::Paused
         } else {
-            "Ativo".to_owned()
+            SwarmStatus::Running
         };
         self.swarm_paused
     }
 
-    /// Texto curto para badge de resumo no Workbench e Modo Flutuante.
+    /// Texto curto localizado para badge de resumo no Workbench e Modo Flutuante.
     #[must_use]
-    pub fn summary_badge(&self) -> String {
+    pub fn summary_badge(&self, lang: Lang) -> String {
         let mode = match self.autonomy_mode {
-            AutonomyMode::Supervised => "Supervisionado",
-            AutonomyMode::Moderate => "Moderado",
-            AutonomyMode::Advanced => "Avançado",
+            AutonomyMode::Supervised => tx(lang, "ui.agent_autonomy_supervised"),
+            AutonomyMode::Moderate => tx(lang, "ui.agent_autonomy_moderate"),
+            AutonomyMode::Advanced => tx(lang, "ui.agent_autonomy_advanced"),
         };
-        let priv_tag = if self.private_mode { " · Privado" } else { "" };
-        format!("{mode}{priv_tag} · {} turnos", self.turns.len())
+        let count_str = self.turns.len().to_string();
+        let turns_key = if self.turns.len() == 1 {
+            "ui.agent_turn_count_one"
+        } else {
+            "ui.agent_turn_count_many"
+        };
+        let turns = trx(lang, turns_key, &[("count", &count_str)]);
+        if self.private_mode {
+            format!("{mode} · {} · {turns}", tx(lang, "ui.agent_private_badge"))
+        } else {
+            format!("{mode} · {turns}")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use promptlens_core::agent_session::TurnState;
 
     #[test]
     fn autonomy_cycle_and_private_mode() {
@@ -280,20 +392,46 @@ mod tests {
     }
 
     #[test]
-    fn turns_cancellation_and_sanitized_handoff() {
+    fn turns_cancellation_guards_completed_and_cancels_active() {
         let mut state = AgentHubState::new();
+        assert!(!state.has_active_turn());
+        assert!(!state.cancel_active_turn());
+
         state.record_user_turn("Configurar chave sk-1234567890abcdef1234567890abcdef");
         state.record_assistant_turn("Chave recebida.");
         assert_eq!(state.turns.len(), 2);
+        assert!(!state.has_active_turn());
 
-        state.cancel_active_turn();
-        let handoff = state.build_sanitized_handoff();
-        assert!(!handoff.contains("sk-1234567890abcdef1234567890abcdef"));
-        assert!(state.last_handoff_preview.is_some());
+        // Completed turns must not be targeted by cancel_active_turn.
+        assert!(!state.cancel_active_turn());
+        assert!(
+            state
+                .turns
+                .iter()
+                .all(|turn| turn.state == TurnState::Completed)
+        );
+
+        // Start a genuinely active turn and verify cancellation transitions it.
+        let sid = AgentSessionId::new(&state.session_id);
+        let (active_id, _rev) = state
+            .session_store
+            .begin_turn(&sid, TurnRole::Assistant, "Streaming reply...")
+            .expect("begin active turn");
+        state.active_turn_id = Some(active_id);
+        if let Some(snapshot) = state.session_store.snapshot(&sid) {
+            state.turns = snapshot.turns;
+        }
+        assert!(state.has_active_turn());
+        assert!(state.cancel_active_turn());
+        assert!(!state.has_active_turn());
+        assert_eq!(
+            state.turns.last().map(|turn| turn.state),
+            Some(TurnState::Cancelled)
+        );
     }
 
     #[test]
-    fn project_sync_and_swarm_pause_resume() {
+    fn project_sync_and_swarm_status_transitions() {
         let mut state = AgentHubState::new();
         state.sync_project(Some("  meu-projeto  "));
         assert_eq!(state.project_key, "meu-projeto");
@@ -301,10 +439,83 @@ mod tests {
         state.sync_project(None);
         assert_eq!(state.project_key, "global");
 
-        assert!(!state.swarm_paused);
-        assert!(state.toggle_swarm_pause());
-        assert_eq!(state.swarm_status, "Pausado");
+        // Idle guard: toggling with zero tasks is a no-op.
+        assert!(!state.can_toggle_swarm());
+        assert_eq!(state.swarm_status, SwarmStatus::Idle);
         assert!(!state.toggle_swarm_pause());
-        assert_eq!(state.swarm_status, "Ativo");
+        assert!(!state.swarm_paused);
+        assert_eq!(state.swarm_status, SwarmStatus::Idle);
+
+        // With active tasks, pause and resume transition between Paused and Running.
+        state.swarm_task_count = 2;
+        assert!(state.can_toggle_swarm());
+        assert!(state.toggle_swarm_pause());
+        assert!(state.swarm_paused);
+        assert_eq!(state.swarm_status, SwarmStatus::Paused);
+        assert!(!state.toggle_swarm_pause());
+        assert!(!state.swarm_paused);
+        assert_eq!(state.swarm_status, SwarmStatus::Running);
+    }
+
+    #[test]
+    fn pending_approval_resolution_removes_items() {
+        let mut state = AgentHubState::new();
+        state.pending_approvals.push(PendingApprovalView {
+            id: "appr-1".to_owned(),
+            destination: "git".to_owned(),
+            summary: "Create branch".to_owned(),
+        });
+        state.pending_approvals.push(PendingApprovalView {
+            id: "appr-2".to_owned(),
+            destination: "fs".to_owned(),
+            summary: "Write patch".to_owned(),
+        });
+
+        assert!(!state.approve_pending("missing"));
+        assert_eq!(state.pending_approvals.len(), 2);
+
+        assert!(state.approve_pending("appr-1"));
+        assert_eq!(state.pending_approvals.len(), 1);
+        assert_eq!(state.pending_approvals[0].id, "appr-2");
+
+        assert!(state.reject_pending("appr-2"));
+        assert!(state.pending_approvals.is_empty());
+    }
+
+    #[test]
+    fn bilingual_summary_routing_and_sanitized_handoff() {
+        let mut state = AgentHubState::new();
+        state.sync_project(Some("prompt-lens"));
+
+        assert_eq!(state.summary_badge(Lang::PtBr), "Supervisionado · 0 turnos");
+        assert_eq!(state.summary_badge(Lang::En), "Supervised · 0 turns");
+
+        state.record_user_turn("Configurar chave sk-1234567890abcdef1234567890abcdef");
+        state.toggle_private_mode();
+        assert_eq!(
+            state.summary_badge(Lang::PtBr),
+            "Supervisionado · Privado · 1 turno"
+        );
+        assert_eq!(
+            state.summary_badge(Lang::En),
+            "Supervised · Private · 1 turn"
+        );
+
+        assert_eq!(state.routing_label(Lang::PtBr), "Padrão");
+        assert_eq!(state.routing_label(Lang::En), "Default");
+        state.routing_mode = RoutingMode::Custom("  Claude CLI  ".to_owned());
+        assert_eq!(state.routing_label(Lang::PtBr), "Claude CLI");
+        assert_eq!(state.routing_label(Lang::En), "Claude CLI");
+        state.routing_mode = RoutingMode::Custom("   ".to_owned());
+        assert_eq!(state.routing_label(Lang::En), "Default");
+
+        let handoff_pt = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_pt.contains("Continuidade do projeto prompt-lens"));
+        assert!(!handoff_pt.contains("sk-1234567890abcdef1234567890abcdef"));
+
+        let handoff_en = state.build_sanitized_handoff(Lang::En);
+        assert!(handoff_en.contains("Project continuity for prompt-lens"));
+        assert!(!handoff_en.contains("sk-1234567890abcdef1234567890abcdef"));
+        assert!(state.last_handoff_preview.is_some());
     }
 }
