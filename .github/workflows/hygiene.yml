@@ -21,11 +21,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check tracked file sizes, disallowed binaries, and crate-wide allow attributes
+      - name: Check tracked file sizes, media budget, disallowed binaries, and crate-wide allow attributes
         shell: bash
         run: |
           set -euo pipefail
           max_bytes=512000
+          max_media_bytes=8388608
+          media_bytes=0
           failed=0
 
           is_allowlisted() {
@@ -38,6 +40,14 @@ jobs:
           }
 
           while IFS= read -r -d '' file; do
+            size=$(stat -c '%s' "$file")
+
+            case "${file,,}" in
+              *.png|*.gif|*.ttf)
+                media_bytes=$((media_bytes + size))
+                ;;
+            esac
+
             if is_allowlisted "$file"; then
               continue
             fi
@@ -49,12 +59,24 @@ jobs:
                 ;;
             esac
 
-            size=$(stat -c '%s' "$file")
             if (( size > max_bytes )); then
               echo "::error file=${file}::Tracked file exceeds 500 KB (${size} bytes): ${file}. Attach large assets to GitHub Releases or add an explicit allowlist entry."
               failed=1
             fi
+
+            if [[ "$file" == docs/qa/android/capturas/*.png ]]; then
+              base_name=$(basename "$file")
+              if ! git grep -Fq -- "$base_name" -- README.md docs/ ':!docs/qa/android/capturas/'; then
+                echo "::error file=${file}::Unreferenced Android QA capture tracked in Git: ${file}. Reference it in README.md or docs/ or remove the unused PNG."
+                failed=1
+              fi
+            fi
           done < <(git ls-files -z)
+
+          if (( media_bytes > max_media_bytes )); then
+            echo "::error::Aggregate tracked media (.png, .gif, .ttf) exceeds ${max_media_bytes} bytes (${media_bytes} bytes). Recompress PNG/GIF assets, prune superseded captures, or subset fonts."
+            failed=1
+          fi
 
           disallowed_allow_pattern='^[[:space:]]*#[[:space:]]*![[:space:]]*\[[[:space:]]*(allow|cfg_attr[[:space:]]*\(.*,[[:space:]]*allow)[[:space:]]*\('
           while IFS= read -r -d '' file; do
