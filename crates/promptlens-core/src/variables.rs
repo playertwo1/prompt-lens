@@ -8,6 +8,7 @@
 use crate::rules::Structure;
 use std::borrow::Cow;
 use std::path::Path;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Valores atuais das variáveis. `None` = indisponível (o texto da variável é preservado).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -225,6 +226,17 @@ pub fn extract_cursor(text: &str) -> (String, Option<usize>) {
         rest = &rest[advance..];
     }
     (text.to_string(), None)
+}
+
+/// Conta quantos passos de seta esquerda (`Left Arrow`) movem o cursor do fim de `text`
+/// até `cursor_offset`, tratando cada grapheme cluster estendido (multi-byte UTF-8, acentos
+/// combinados, emojis e pares `\r\n`) como um único passo.
+pub fn cursor_rewind_steps(text: &str, cursor_offset: Option<usize>) -> usize {
+    let Some(offset) = cursor_offset else {
+        return 0;
+    };
+    text.get(offset..)
+        .map_or(0, |tail| tail.graphemes(true).count())
 }
 
 /// Expande cada texto de uma lista (regras aplicáveis).
@@ -468,6 +480,43 @@ mod tests {
             extract_cursor("unclosed {{cursor"),
             ("unclosed {{cursor".into(), None)
         );
+    }
+
+    #[test]
+    fn cursor_rewind_steps_counts_extended_graphemes_after_cursor() {
+        let (clean, offset) = extract_cursor("Hello {{cursor}}world");
+        assert_eq!(clean, "Hello world");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 5);
+
+        // Precomposed and decomposed UTF-8 accents each count as one grapheme.
+        let (clean, offset) = extract_cursor("Olá {{cursor}}café");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 4);
+        let (clean, offset) = extract_cursor("a{{cursor}}e\u{0301}!");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 2);
+
+        // Single emoji and multi-codepoint ZWJ emoji sequences each count as one grapheme.
+        let (clean, offset) = extract_cursor("hi {{cursor}}🚀!");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 2);
+        let (clean, offset) = extract_cursor("x{{cursor}}👨‍👩‍👧‍👦");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 1);
+
+        // CRLF newline pairs count as a single grapheme cluster.
+        let (clean, offset) = extract_cursor("line1{{cursor}}\r\nline2");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 6);
+        let (clean, offset) = extract_cursor("line1{{cursor}}\r\n");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 1);
+        let (clean, offset) = extract_cursor("line1{{cursor}}\nline2");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 6);
+
+        // Trailing marker and absent marker require zero rewind steps.
+        let (clean, offset) = extract_cursor("Hello {{cursor}}");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 0);
+        let (clean, offset) = extract_cursor("no cursor here");
+        assert_eq!(cursor_rewind_steps(&clean, offset), 0);
+
+        // Out-of-bounds or non-char-boundary offsets safely return zero.
+        assert_eq!(cursor_rewind_steps("café", Some(100)), 0);
+        assert_eq!(cursor_rewind_steps("café", Some(4)), 0);
     }
 
     #[test]
