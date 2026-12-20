@@ -30,9 +30,9 @@ pub use cancel::{CancellationToken, Cancelled};
 pub use ecosystem::{CapKind, Capability};
 pub use files::IgnoreFilesInfo;
 pub use format::{
-    AttachedImage, OmissionReason, OmittedItem, as_material, build_user_message,
-    build_user_message_with_refinement, escape_attr, fit_budget, fit_budget_with_report,
-    format_project_context,
+    AttachedImage, ContextFormat, ContextFormatOptions, OmissionReason, OmittedItem, as_material,
+    build_user_message, build_user_message_with_refinement, escape_attr, fit_budget,
+    fit_budget_with_report, format_project_context, format_project_context_with,
 };
 pub use secrets::{RedactionEntry, RedactionReport};
 

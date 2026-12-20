@@ -8,6 +8,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.promptlens.R
 
+/** Inter em subconjunto latino (Normal, SemiBold e Bold) para manter pesos idênticos com menor pegada. */
 private val InterFamily = FontFamily(
     Font(R.font.inter_regular, FontWeight.Normal),
     Font(R.font.inter_semibold, FontWeight.SemiBold),
