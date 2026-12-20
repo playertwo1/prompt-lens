@@ -4,7 +4,9 @@ use crate::clipboard::{
     decode_utf16le_clipboard_bytes,
 };
 use crate::geometry::{
-    Corner, Rect, STANDARD_DPI, centered_rect_clamped, corner_rect, resolve_active_monitor,
+    Corner, DockAnchor, MINI_CORNER_SNAP_THRESHOLD_LOGICAL, Rect, STANDARD_DPI,
+    centered_rect_clamped, corner_rect, dock_rect, ratio_to_permille, resolve_active_monitor,
+    scale_factor_from_dpi, snap_to_dock,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
@@ -89,8 +91,8 @@ use windows::{
                 HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MINMAXINFO,
                 SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING,
                 SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
-                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETMINMAXINFO,
-                WM_NCDESTROY,
+                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_EXITSIZEMOVE,
+                WM_GETMINMAXINFO, WM_NCDESTROY,
             },
         },
     },
@@ -1293,6 +1295,48 @@ pub fn position_window_corner(
     }
 }
 
+/// Encaixa a janela `hwnd` na ancoragem `anchor` (canto ou borda) da área de trabalho `work_area`
+/// com área interna de `width_px × height_px` físicos, `ratio` (`0.0..=1.0`) ao longo do eixo
+/// livre, `margin_px` de folga e z-order `HWND_TOPMOST` (Modo Mini) ou `HWND_NOTOPMOST`.
+/// Não rouba o foco.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches Win32 SetWindowPos positioning parameters for dock anchors"
+)]
+pub fn position_window_dock(
+    hwnd: isize,
+    work_area: Rect,
+    anchor: DockAnchor,
+    ratio: f32,
+    width_px: i32,
+    height_px: i32,
+    margin_px: i32,
+    topmost: bool,
+) -> Result<(), WindowError> {
+    let window = HWND(hwnd as *mut _);
+    restore_if_maximized(window);
+    let (width, height) = outer_window_size(window, width_px, height_px)?;
+    let rect = dock_rect(work_area, anchor, ratio, width, height, margin_px);
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            }),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+        )
+        .map_err(|e| WindowError::PositionFailed {
+            detail: Some(e.to_string()),
+        })
+    }
+}
+
 /// Centraliza a janela na área de trabalho `work_area` com área interna de `width_px × height_px`
 /// (restaurando antes se estiver maximizada) e tira o "sempre por cima" (Flutuante/Workbench).
 pub fn center_window(
@@ -1322,6 +1366,101 @@ pub fn center_window(
 }
 
 const MIN_SIZE_SUBCLASS_ID: usize = 1;
+const MINI_SNAP_SUBCLASS_ID: usize = 2;
+
+static MINI_SNAP_ENABLED: AtomicBool = AtomicBool::new(false);
+static PENDING_MINI_SNAP: Mutex<Option<(DockAnchor, u16)>> = Mutex::new(None);
+
+/// Ativa ou desativa o snap magnético ao soltar a janela após arrastar (`WM_EXITSIZEMOVE`).
+pub fn set_mini_drag_snap_enabled(hwnd: isize, enabled: bool) -> Result<(), WindowError> {
+    MINI_SNAP_ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        *PENDING_MINI_SNAP.lock().unwrap() = None;
+        return Ok(());
+    }
+    let installed = unsafe {
+        SetWindowSubclass(
+            HWND(hwnd as *mut _),
+            Some(mini_snap_proc),
+            MINI_SNAP_SUBCLASS_ID,
+            0,
+        )
+    };
+    if installed.as_bool() {
+        Ok(())
+    } else {
+        Err(WindowError::PositionFailed {
+            detail: Some("SetWindowSubclass(mini_snap) failed".into()),
+        })
+    }
+}
+
+/// Consome a última ancoragem gravada pelo snap magnético após arrastar o Modo Mini.
+pub fn take_pending_mini_snap() -> Option<(DockAnchor, u16)> {
+    PENDING_MINI_SNAP.lock().unwrap().take()
+}
+
+unsafe extern "system" fn mini_snap_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(mini_snap_proc), id) };
+    }
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if msg == WM_EXITSIZEMOVE
+        && MINI_SNAP_ENABLED.load(Ordering::Relaxed)
+        && !unsafe { IsIconic(hwnd) }.as_bool()
+    {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+            let win_rect = Rect::new(
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
+            let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let work = (!monitor.is_invalid())
+                .then(|| monitor_work_area(monitor))
+                .flatten()
+                .or_else(|| {
+                    work_area_rect()
+                        .ok()
+                        .map(|(x, y, w, h)| Rect::new(x, y, w, h))
+                });
+            if let Some(work_area) = work {
+                let dpi = if !monitor.is_invalid() {
+                    monitor_dpi(monitor, hwnd.0 as isize)
+                } else {
+                    fallback_window_dpi(hwnd.0 as isize)
+                };
+                let threshold = (MINI_CORNER_SNAP_THRESHOLD_LOGICAL * scale_factor_from_dpi(dpi))
+                    .round() as i32;
+                let (anchor, ratio) = snap_to_dock(work_area, win_rect, threshold);
+                let target =
+                    dock_rect(work_area, anchor, ratio, win_rect.width, win_rect.height, 0);
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        target.x,
+                        target.y,
+                        target.width,
+                        target.height,
+                        SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                    )
+                };
+                *PENDING_MINI_SNAP.lock().unwrap() = Some((anchor, ratio_to_permille(ratio)));
+            }
+        }
+    }
+    result
+}
 
 /// Define o tamanho mínimo da área cliente (pixels lógicos) para o redimensionamento; `(0, 0)`
 /// remove o piso. Pode ser chamada de novo a qualquer momento, na thread dona da janela.
