@@ -374,10 +374,18 @@ impl AppState {
             .collect()
     }
 
-    /// Payload XML `<project_context>` empacotado com os itens ativos atuais (já redigidos).
+    /// Opções ativas de formatação para pré-visualização e cópia do contexto empacotado.
+    pub fn context_format_options(&self) -> ContextFormatOptions {
+        ContextFormatOptions {
+            format: self.context_export_format,
+            line_numbers: self.context_export_line_numbers,
+        }
+    }
+
+    /// Payload empacotado com os itens ativos atuais (já redigidos) no formato selecionado.
     pub fn packed_context_preview(&self) -> String {
         let items = self.active_context_items();
-        promptlens_core::context::format_project_context(&items)
+        promptlens_core::context::format_project_context_with(&items, self.context_format_options())
     }
 
     /// Entradas nomeadas de segredos mascarados nos itens de contexto ativos (pré-envio).

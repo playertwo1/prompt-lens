@@ -5,11 +5,12 @@ use crate::app::{Pop, PromptLens};
 use crate::state::{AbCompareMode, AppState, Phase};
 use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    composer_card, delivery_bar, dropped_attachments_banner, failure_view, fallback_log,
-    format_ctx_budget_chars, level_summary, omitted_context_strip, packed_context_preview_panel,
-    paste_recovery_banner, pre_send_redactions_panel, progress_view, quick_pills,
-    render_parsed_code_preview, result_badge, result_card, secrets_banner, secrets_banner_for_ab,
-    setup_card, streaming_badge, structure_label, style_key, truncation_banner,
+    composer_card, copy_context_button_label, delivery_bar, dropped_attachments_banner,
+    failure_view, fallback_log, format_ctx_budget_chars, level_summary, omitted_context_strip,
+    packed_context_preview_panel, paste_recovery_banner, pre_send_redactions_panel, progress_view,
+    quick_pills, render_parsed_code_preview, result_badge, result_card, secrets_banner,
+    secrets_banner_for_ab, setup_card, streaming_badge, structure_label, style_key,
+    truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -578,7 +579,13 @@ fn context_checklist(
                                         this.focus.get("workbench-copy-context-btn", cx),
                                         p,
                                     )
-                                    .child(ui.micro(ui.l.t("ui.copy_context")).text_color(p.text()))
+                                    .child(
+                                        ui.micro(copy_context_button_label(
+                                            ui.l,
+                                            s.context_export_format,
+                                        ))
+                                        .text_color(p.text()),
+                                    )
                                     .on_activate(cx, |this, _window, cx| {
                                         this.copy_packed_context(cx);
                                     }),
