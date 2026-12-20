@@ -102,22 +102,12 @@ pub enum RestoreStatus {
     SkippedExternalModification,
 }
 
-fn has_windows_drive_prefix(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-}
-
 /// Safely applies selected [`FileEditProposal`]s within a canonical `root_dir`,
 /// creating recoverable backups in `backup_dir` and detecting external conflicts.
 #[derive(Debug, Clone)]
 pub struct WorkspaceChangesetApplier {
     root_dir: PathBuf,
     backup_dir: PathBuf,
-}
-
-fn has_windows_drive_prefix(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 impl WorkspaceChangesetApplier {
@@ -143,16 +133,6 @@ impl WorkspaceChangesetApplier {
         {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
-        let bytes = relative_path.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return Err(format!("absolute path rejected: {relative_path}"));
-        }
-
-        let bytes = relative_path.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return Err(format!("absolute path rejected: {relative_path}"));
-        }
-
         if relative_path
             .split(['/', '\\'])
             .any(|segment| segment == "..")
