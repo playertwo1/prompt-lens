@@ -1,10 +1,18 @@
 package io.github.playertwo1.promptlens.github
 
 import io.github.playertwo1.promptlens.project.ProjectChangeset
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class GitHubWorkspaceState(
     val selectedRepo: GitHubRepoSummary? = null,
@@ -26,7 +34,12 @@ class GitHubRepository(
     val api: GitHubApiClient,
     val cache: GitHubProjectCache,
     val publishService: GitHubPublishService = GitHubPublishService(api, accountStore),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val maxConcurrentFetches: Int = DEFAULT_MAX_CONCURRENT_FETCHES,
 ) {
+    init {
+        require(maxConcurrentFetches > 0) { "maxConcurrentFetches must be positive" }
+    }
     private val _workspace = MutableStateFlow(GitHubWorkspaceState())
     val workspace: StateFlow<GitHubWorkspaceState> = _workspace.asStateFlow()
 
@@ -129,21 +142,49 @@ class GitHubRepository(
      */
     suspend fun fetchSelectiveFiles(paths: List<String>): GitHubProjectContext {
         val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
+        val epoch = accountStore.currentEpoch()
         val ctx = _workspace.value.activeContext
             ?: throw GitHubError.PolicyViolation("No active GitHub repository context")
+        val uniquePaths = paths.distinct()
+        if (uniquePaths.isEmpty()) {
+            return ctx
+        }
         _workspace.update { it.copy(isLoading = true, lastError = null) }
         return try {
+            val semaphore = Semaphore(maxConcurrentFetches)
+            val fetched = coroutineScope {
+                uniquePaths.map { path ->
+                    async(ioDispatcher) {
+                        semaphore.withPermit {
+                            val content = api.fetchFileContent(token, ctx.owner, ctx.repo, path, ctx.headSha)
+                            if (!accountStore.isEpochValid(epoch)) {
+                                throw GitHubError.AccessRevoked("GitHub account disconnected")
+                            }
+                            cache.writeFile(ctx.accountLogin, ctx.owner, ctx.repo, path, content)
+                            path to content
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (!accountStore.isEpochValid(epoch)) {
+                throw GitHubError.AccessRevoked("GitHub account disconnected")
+            }
             val downloaded = ctx.cachedFiles.toMutableMap()
-            for (path in paths.distinct()) {
-                val content = api.fetchFileContent(token, ctx.owner, ctx.repo, path, ctx.headSha)
-                cache.writeFile(ctx.accountLogin, ctx.owner, ctx.repo, path, content)
+            for ((path, content) in fetched) {
                 downloaded[path] = content
             }
             val updated = ctx.copy(cachedFiles = downloaded)
             _workspace.update { it.copy(activeContext = updated, isLoading = false) }
             updated
+        } catch (e: CancellationException) {
+            _workspace.update { it.copy(isLoading = false) }
+            throw e
         } catch (e: Exception) {
-            _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+            } else {
+                _workspace.update { it.copy(isLoading = false) }
+            }
             throw e
         }
     }
@@ -197,5 +238,9 @@ class GitHubRepository(
             _workspace.update { it.copy(isLoading = false, lastError = e.message) }
             throw e
         }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CONCURRENT_FETCHES = 4
     }
 }

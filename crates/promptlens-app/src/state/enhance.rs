@@ -109,6 +109,7 @@ impl AppState {
 
     pub(super) fn begin_cancel_enhance(&mut self) {
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        self.enhance_agent_session_id = None;
         if let Some(token) = self.cancel.take() {
             token.cancel();
         }
@@ -126,6 +127,7 @@ impl AppState {
         if self.enhance_gen != generation {
             return false;
         }
+        self.enhance_agent_session_id = None;
         self.cancel = None;
         self.stream = None;
         self.stream_continuation = None;
@@ -253,6 +255,7 @@ impl AppState {
         if self.enhance_gen != generation {
             return false;
         }
+        self.enhance_agent_session_id = None;
         self.cancel = None;
         self.stream = None;
         self.stream_continuation = None;
@@ -351,6 +354,7 @@ impl AppState {
         }
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
         let generation = self.enhance_gen;
+        self.enhance_agent_session_id = Some(self.agent.session_id.clone());
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         let previous = self.result.take();
@@ -679,6 +683,7 @@ impl AppState {
         if self.enhance_gen != generation || self.phase == Phase::Cancelled {
             return None;
         }
+        let target_session_id = self.enhance_agent_session_id.take();
         self.cancel = None;
         self.stream = None;
         self.stream_continuation = None;
@@ -688,7 +693,12 @@ impl AppState {
                     self.conn.insert(pid.clone(), Conn::Ok(out.ms));
                 }
                 let enhanced = self.build_enhanced(out, block, outcome, original, quick, lang);
-                self.agent.record_assistant_turn(&out.text);
+                if let Some(session_id) = target_session_id.as_deref() {
+                    self.agent
+                        .record_assistant_turn_for_session(session_id, &out.text);
+                } else {
+                    self.agent.record_assistant_turn(&out.text);
+                }
                 self.result = Some(enhanced);
                 self.phase = Phase::Done;
                 self.mini_review_pending = true;
