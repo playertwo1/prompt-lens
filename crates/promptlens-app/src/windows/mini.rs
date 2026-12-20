@@ -1,9 +1,10 @@
-//! Modo Mini (`380×320`): janela pequena, sempre por cima, encaixada num dos 4 cantos da área de
-//! trabalho. Com auto-ocultar ela recolhe numa aba de `44×36` colada no canto e volta a expandir
-//! quando o mouse passa por cima (o polling do cursor vive em `app.rs` e só roda neste modo).
+//! Modo Mini (`380×320`): janela pequena, sempre por cima, ancorada magneticamente em qualquer
+//! canto ou borda da área de trabalho (estilo OpenUsage). Com auto-ocultar ela recolhe numa
+//! pílula orientada à borda (`26×88` vertical ou `88×26` horizontal) e volta a expandir quando o
+//! mouse passa por cima ou ao clicar.
 
 use crate::app::{Pop, PromptLens, clipboard_image};
-use crate::prefs::MiniCorner;
+use crate::prefs::{MiniAnchor, MiniCorner};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
@@ -57,7 +58,7 @@ pub fn render(
 ) -> AnyElement {
     let s = this.st.read(cx);
     if s.mini_collapsed {
-        return peek(this, ui, cx);
+        return peek(this, ui, s, cx);
     }
     let p = ui.p;
     let busy = s.phase.busy();
@@ -92,23 +93,62 @@ pub fn render(
         .into_any_element()
 }
 
-/// Aba recolhida: só o ícone da lente com um brilho tangerina sutil.
-fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
+/// Aba/pílula recolhida (estilo OpenUsage), orientada à borda onde a janela está ancorada:
+/// pílula vertical fina rente à borda esquerda/direita ou horizontal fina no topo/base.
+fn peek(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
-    let tip = ui.l.t("ui.mini_peek");
-    div()
+    let anchor = s.prefs.effective_mini_anchor();
+    let vertical = anchor.is_vertical_peek();
+    let tip = format!(
+        "{} ({})",
+        ui.l.t("ui.mini_peek"),
+        ui.l.t(anchor.label_key())
+    );
+    let mut grip = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(2.));
+    if vertical {
+        grip = grip.flex_col();
+        for _ in 0..3 {
+            grip = grip.child(div().w(px(3.)).h(px(3.)).rounded(px(9999.)).bg(p.primary()));
+        }
+    } else {
+        for _ in 0..3 {
+            grip = grip.child(div().w(px(3.)).h(px(3.)).rounded(px(9999.)).bg(p.primary()));
+        }
+    }
+    let mut pill = div()
         .id("mini-peek")
         .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(RADIUS_SM))
+        .gap(px(6.))
         .border_1()
         .border_color(p.primary())
         .bg(p.primary_tint())
         .cursor_pointer()
-        .focusable_ring(this.focus.get("mini-peek", cx), p)
-        .child(div().text_size(px(18.)).text_color(p.primary()).child("◎"))
+        .focusable_ring(this.focus.get("mini-peek", cx), p);
+    pill = if vertical {
+        pill.flex_col()
+            .when(anchor.is_left(), |d| {
+                d.border_l_0().rounded_r(px(RADIUS_MD))
+            })
+            .when(anchor.is_right(), |d| {
+                d.border_r_0().rounded_l(px(RADIUS_MD))
+            })
+    } else {
+        pill.flex_row()
+            .when(anchor.is_top(), |d| d.border_t_0().rounded_b(px(RADIUS_MD)))
+            .when(anchor.is_bottom(), |d| {
+                d.border_b_0().rounded_t(px(RADIUS_MD))
+            })
+    };
+    pill.child(div().text_size(px(14.)).text_color(p.primary()).child("◎"))
+        .child(grip)
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
@@ -123,8 +163,9 @@ fn peek(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> AnyElement {
 
 fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
+    let effective_anchor = s.prefs.effective_mini_anchor();
     let corner_buttons = MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
-        let active = s.prefs.mini_corner == corner;
+        let active = effective_anchor == MiniAnchor::from_corner(corner);
         let tip = ui.l.t(corner.label_key());
         div()
             .id(("mini-corner", i))
@@ -167,9 +208,20 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
         .child(
             div()
                 .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(3.))
                 .text_size(px(16.))
                 .text_color(p.primary())
-                .child("◎"),
+                .child("◎")
+                .when(effective_anchor.is_edge(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(TEXT_MICRO))
+                            .text_color(p.primary())
+                            .child(effective_anchor.glyph()),
+                    )
+                }),
         )
         .child(
             div()

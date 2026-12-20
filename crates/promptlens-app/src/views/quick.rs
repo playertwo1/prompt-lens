@@ -25,7 +25,7 @@ use promptlens_core::quick::{
     append_to_draft, replace_trigger_token, run_quick, sanitize_trigger, visible_folders,
     visible_prompts,
 };
-use promptlens_core::variables::{Variables, expand, extract_cursor};
+use promptlens_core::variables::{Variables, cursor_rewind_steps, expand, extract_cursor};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -71,6 +71,12 @@ pub fn plan_delivery(draft: &str, run: QuickRun, append: bool) -> Delivery {
         (_, true) => Delivery::Composer(append_to_draft(draft, &run.text)),
         (_, false) => Delivery::Composer(run.text),
     }
+}
+
+fn prepare_direct_paste(text: &str) -> (String, usize) {
+    let (clean, offset) = extract_cursor(text);
+    let cursor_rewind = cursor_rewind_steps(&clean, offset);
+    (clean, cursor_rewind)
 }
 
 // ------------------------------------------------------------------------------------------
@@ -939,8 +945,8 @@ impl PromptLens {
                         .or_else(|| self.composer_caret_offset(cx))
                         .unwrap_or(stripped.len());
                     self.inline_triggers.dismiss(stripped, caret);
-                    let (clean, _) = extract_cursor(&run.text);
-                    self.paste_text(clean, window, cx);
+                    let (clean, cursor_rewind) = prepare_direct_paste(&run.text);
+                    self.paste_text_with_cursor_rewind(clean, cursor_rewind, window, cx);
                     return true;
                 }
                 DeliveryMode::Insert => {
@@ -950,8 +956,8 @@ impl PromptLens {
         } else {
             match plan_delivery(&self.composer_text(cx), run, append) {
                 Delivery::Paste(text) => {
-                    let (clean, _) = extract_cursor(&text);
-                    self.paste_text(clean, window, cx);
+                    let (clean, cursor_rewind) = prepare_direct_paste(&text);
+                    self.paste_text_with_cursor_rewind(clean, cursor_rewind, window, cx);
                     return true;
                 }
                 Delivery::Composer(text) => extract_cursor(&text),
@@ -2548,6 +2554,20 @@ mod tests {
             plan_delivery("x", run("s", DeliveryMode::Send), true),
             Delivery::Composer("x\n\ns".into())
         );
+    }
+
+    #[test]
+    fn direct_paste_computes_cursor_rewind_steps_and_zero_when_absent() {
+        assert_eq!(
+            prepare_direct_paste("Hello {{cursor}}world"),
+            ("Hello world".into(), 5)
+        );
+        assert_eq!(
+            prepare_direct_paste("A{{cursor}}🚀\r\ncafé"),
+            ("A🚀\r\ncafé".into(), 6)
+        );
+        assert_eq!(prepare_direct_paste("end{{cursor}}"), ("end".into(), 0));
+        assert_eq!(prepare_direct_paste("plain text"), ("plain text".into(), 0));
     }
 
     #[test]

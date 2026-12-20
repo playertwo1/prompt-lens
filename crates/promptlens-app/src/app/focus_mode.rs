@@ -222,6 +222,9 @@ impl PromptLens {
             if previous == Mode::Mini {
                 self.mini_collapse_task = None;
                 self.mini_hovered = false;
+                if let Some(hwnd) = hwnd_of(window) {
+                    let _ = set_mini_drag_snap_enabled(hwnd, false);
+                }
             }
             if mode == Mode::Floating {
                 self.last_floating_height = self.current_floating_height(cx);
