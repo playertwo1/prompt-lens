@@ -3009,6 +3009,72 @@ fn packed_context_xml_reuses_warm_cache_and_falls_back_without_populating_cold_c
 }
 
 #[test]
+fn packed_context_preview_cache_busts_on_format_and_line_number_toggles() {
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut s = AppState::new();
+    s.context = vec![make_ctx_entry(
+        "file:src/main.rs",
+        "file",
+        "src/main.rs",
+        Some("keyword match"),
+        "fn main() {\n    let k = \"[REDACTED_API_KEY]\";\n}",
+    )];
+
+    let mut builds = 0usize;
+    let build = |state: &AppState, counter: &mut usize| {
+        *counter += 1;
+        let xml = state.packed_context_preview();
+        let preview = parse_code_preview(&xml);
+        CachedPackedContextPreview { xml, preview }
+    };
+
+    // Default: unnumbered XML.
+    let xml_plain = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 1);
+    assert!(xml_plain.xml.starts_with("<project_context>"));
+    assert!(!xml_plain.xml.contains("1: fn main()"));
+    assert_eq!(packed_context_xml_in(&cache, &s), xml_plain.xml);
+
+    // Enabling line numbers busts the cache and updates both preview and copied payload.
+    s.context_export_line_numbers = true;
+    let xml_numbered = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 2);
+    assert!(!Rc::ptr_eq(&xml_plain, &xml_numbered));
+    assert!(xml_numbered.xml.contains("1: fn main() {"));
+    assert!(
+        xml_numbered
+            .xml
+            .contains("2:     let k = \"[REDACTED_API_KEY]\";")
+    );
+    assert_eq!(packed_context_xml_in(&cache, &s), xml_numbered.xml);
+
+    // Switching to Markdown busts the cache and emits fenced Markdown with line numbers.
+    s.context_export_format = ContextFormat::Markdown;
+    let md_numbered = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 3);
+    assert!(!Rc::ptr_eq(&xml_numbered, &md_numbered));
+    assert!(md_numbered.xml.starts_with("# Project Context"));
+    assert!(
+        md_numbered
+            .xml
+            .contains("## [file] src/main.rs (keyword match)")
+    );
+    assert!(md_numbered.xml.contains("```rust\n1: fn main() {"));
+    assert_eq!(packed_context_xml_in(&cache, &s), md_numbered.xml);
+
+    // Disabling line numbers in Markdown busts the cache again; warm lookup reuses snapshot.
+    s.context_export_line_numbers = false;
+    let md_plain = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    let md_plain_again =
+        cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 4);
+    assert!(Rc::ptr_eq(&md_plain, &md_plain_again));
+    assert!(!md_plain.xml.contains("1: fn main()"));
+    assert!(md_plain.xml.contains("```rust\nfn main() {"));
+    assert_eq!(packed_context_xml_in(&cache, &s), md_plain.xml);
+}
+
+#[test]
 fn item_code_preview_cache_reuses_rows_and_invalidates_on_id_or_content_change() {
     let cache: ItemPreviewCache = RefCell::new(None);
     let mut builds = 0usize;
