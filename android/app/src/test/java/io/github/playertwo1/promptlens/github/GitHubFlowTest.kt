@@ -4,11 +4,22 @@ import io.github.playertwo1.promptlens.project.FileChange
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import io.github.playertwo1.promptlens.project.sha256Hex
 import java.io.File
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -221,6 +232,348 @@ class GitHubFlowTest {
         }.exceptionOrNull()
         assertTrue(protErr is GitHubError.ProtectedBranch)
         assertNotNull(repo.workspace.value.pendingProposal)
+    }
+
+    @Test
+    fun `7_concurrent_selective_file_fetch_bounded_speedup_and_deterministic_order`() = runTest {
+        val localServer = MockWebServer()
+        localServer.start()
+        try {
+            val paths = listOf(
+                "src/a/File1.kt",
+                "src/a/File2.kt",
+                "src/a/File3.kt",
+                "src/a/File4.kt",
+                "src/b/File5.kt",
+                "src/b/File6.kt",
+                "src/b/File7.kt",
+                "src/b/File8.kt",
+            )
+            // Descending delays so later paths complete before earlier paths.
+            val delaysByPath = paths.mapIndexed { index, path -> path to (120L - index * 15L) }.toMap()
+            val inFlight = AtomicInteger(0)
+            val maxInFlight = AtomicInteger(0)
+            val fileRequestCount = AtomicInteger(0)
+
+            localServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val reqPath = request.path.orEmpty()
+                    return when {
+                        reqPath.startsWith("/user/repos") -> MockResponse().setBody(
+                            """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                        )
+                        reqPath == "/user" -> MockResponse().setBody("""{"login":"octocat"}""")
+                        reqPath.startsWith("/repos/octocat/demo/branches") -> MockResponse().setBody(
+                            """[{"name":"main","commit":{"sha":"base_sha_123"},"protected":true}]""",
+                        )
+                        reqPath.startsWith("/repos/octocat/demo/git/trees/") -> MockResponse().setBody(
+                            """{"tree":[{"path":"src/a/File1.kt","type":"blob","sha":"111","size":10}]}""",
+                        )
+                        reqPath.startsWith("/repos/octocat/demo/contents/") -> {
+                            val relPath = reqPath.removePrefix("/repos/octocat/demo/contents/").substringBefore('?')
+                            val active = inFlight.incrementAndGet()
+                            maxInFlight.accumulateAndGet(active, ::maxOf)
+                            fileRequestCount.incrementAndGet()
+                            try {
+                                Thread.sleep(delaysByPath[relPath] ?: 40L)
+                            } finally {
+                                inFlight.decrementAndGet()
+                            }
+                            val bodyText = "content-of-$relPath"
+                            val encoded = Base64.getEncoder().encodeToString(bodyText.toByteArray(Charsets.UTF_8))
+                            MockResponse().setBody("""{"content":"$encoded"}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_concurrent"))
+            val localRepo = GitHubRepository(localStore, localApi, localCache)
+
+            localRepo.connectWithPersonalToken("ghp_tok")
+            localRepo.selectRepository(localStore.state.value.authorizedRepos.first())
+
+            val pathsWithDuplicates = paths + listOf("src/a/File1.kt", "src/b/File5.kt")
+            val startNanos = System.nanoTime()
+            val ctx = localRepo.fetchSelectiveFiles(pathsWithDuplicates)
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+
+            assertEquals("Duplicate paths must only be fetched once", paths.size, fileRequestCount.get())
+            assertTrue("Expected concurrent in-flight fetches (>1), got ${maxInFlight.get()}", maxInFlight.get() >= 2)
+            assertTrue(
+                "Expected in-flight fetches <= ${GitHubRepository.DEFAULT_MAX_CONCURRENT_FETCHES}, got ${maxInFlight.get()}",
+                maxInFlight.get() <= GitHubRepository.DEFAULT_MAX_CONCURRENT_FETCHES,
+            )
+            // Sequential sum of delays is 540ms; bounded parallel batches should complete well under that.
+            assertTrue("Expected parallel speedup (< 480ms), took ${elapsedMs}ms", elapsedMs < 480L)
+            assertEquals("cachedFiles must preserve paths.distinct() order", paths, ctx.cachedFiles.keys.toList())
+            paths.forEach { path ->
+                assertEquals("content-of-$path", ctx.cachedFiles[path])
+                assertEquals("content-of-$path", localCache.readFile("octocat", "octocat", "demo", path))
+            }
+            assertFalse(localRepo.workspace.value.isLoading)
+            assertNull(localRepo.workspace.value.lastError)
+
+            // Verify custom maxConcurrentFetches bound (2) is strictly enforced.
+            maxInFlight.set(0)
+            fileRequestCount.set(0)
+            val boundedRepo = GitHubRepository(
+                accountStore = localStore,
+                api = localApi,
+                cache = localCache,
+                maxConcurrentFetches = 2,
+            )
+            boundedRepo.selectRepository(localStore.state.value.authorizedRepos.first())
+            boundedRepo.fetchSelectiveFiles(paths.take(4))
+            assertEquals("Semaphore must bound in-flight requests to maxConcurrentFetches=2", 2, maxInFlight.get())
+        } finally {
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `8_selective_file_fetch_runs_io_and_cache_writes_off_caller_thread`() = runTest {
+        val callerDispatcher = Executors.newSingleThreadExecutor { r -> Thread(r, "test-caller-thread") }
+            .asCoroutineDispatcher()
+        val ioDispatcher = Executors.newFixedThreadPool(2) { r -> Thread(r, "test-io-worker") }
+            .asCoroutineDispatcher()
+        try {
+            val recordedThreads = Collections.synchronizedList(mutableListOf<String>())
+            val spyApi = object : GitHubApiClient by api {
+                override suspend fun fetchFileContent(
+                    token: String,
+                    owner: String,
+                    repo: String,
+                    path: String,
+                    ref: String,
+                ): String {
+                    recordedThreads.add(Thread.currentThread().name)
+                    return "file:$path"
+                }
+            }
+            val ioRepo = GitHubRepository(
+                accountStore = accountStore,
+                api = spyApi,
+                cache = cache,
+                ioDispatcher = ioDispatcher,
+            )
+            server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
+            server.enqueue(MockResponse().setBody("""[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]"""))
+            ioRepo.connectWithPersonalToken("ghp_tok")
+            server.enqueue(MockResponse().setBody("""[{"name":"main","commit":{"sha":"base_sha_123"},"protected":true}]"""))
+            server.enqueue(MockResponse().setBody("""{"tree":[{"path":"src/One.kt","type":"blob","sha":"111","size":10}]}"""))
+            ioRepo.selectRepository(accountStore.state.value.authorizedRepos.first())
+
+            val ctx = withContext(callerDispatcher) {
+                ioRepo.fetchSelectiveFiles(listOf("src/One.kt", "src/Two.kt"))
+            }
+
+            assertEquals(2, recordedThreads.size)
+            assertTrue(
+                "Expected all file fetches and cache writes on ioDispatcher, got $recordedThreads",
+                recordedThreads.all { it.startsWith("test-io-worker") },
+            )
+            assertTrue(recordedThreads.none { it == "test-caller-thread" })
+            assertEquals("file:src/One.kt", cache.readFile("octocat", "octocat", "demo", "src/One.kt"))
+            assertEquals("file:src/Two.kt", cache.readFile("octocat", "octocat", "demo", "src/Two.kt"))
+            assertEquals(listOf("src/One.kt", "src/Two.kt"), ctx.cachedFiles.keys.toList())
+        } finally {
+            callerDispatcher.close()
+            ioDispatcher.close()
+        }
+    }
+
+    @Test
+    fun `9_selective_file_fetch_cancels_siblings_on_429_and_401_without_mutating_cache_state`() = runTest {
+        for (errorCode in listOf(429, 401)) {
+            val localServer = MockWebServer()
+            localServer.start()
+            val releaseSlowRequests = CountDownLatch(1)
+            try {
+                val startedPaths = Collections.synchronizedList(mutableListOf<String>())
+                localServer.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val reqPath = request.path.orEmpty()
+                        return when {
+                            reqPath.startsWith("/user/repos") -> MockResponse().setBody(
+                                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                            )
+                            reqPath == "/user" -> MockResponse().setBody("""{"login":"octocat"}""")
+                            reqPath.startsWith("/repos/octocat/demo/branches") -> MockResponse().setBody(
+                                """[{"name":"main","commit":{"sha":"base_sha_123"},"protected":true}]""",
+                            )
+                            reqPath.startsWith("/repos/octocat/demo/git/trees/") -> MockResponse().setBody(
+                                """{"tree":[{"path":"src/Existing.kt","type":"blob","sha":"111","size":10}]}""",
+                            )
+                            reqPath.startsWith("/repos/octocat/demo/contents/src/Existing.kt") -> {
+                                val encoded = Base64.getEncoder().encodeToString("existing".toByteArray(Charsets.UTF_8))
+                                MockResponse().setBody("""{"content":"$encoded"}""")
+                            }
+                            reqPath.startsWith("/repos/octocat/demo/contents/src/Fail.kt") -> {
+                                startedPaths.add("src/Fail.kt")
+                                val resp = MockResponse().setResponseCode(errorCode).setBody("""{"message":"error $errorCode"}""")
+                                if (errorCode == 429) resp.addHeader("Retry-After", "60")
+                                resp
+                            }
+                            reqPath.startsWith("/repos/octocat/demo/contents/") -> {
+                                val relPath = reqPath.removePrefix("/repos/octocat/demo/contents/").substringBefore('?')
+                                startedPaths.add(relPath)
+                                releaseSlowRequests.await(2, TimeUnit.SECONDS)
+                                val encoded = Base64.getEncoder().encodeToString("slow-$relPath".toByteArray(Charsets.UTF_8))
+                                MockResponse().setBody("""{"content":"$encoded"}""")
+                            }
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                    }
+                }
+
+                val localClient = OkHttpClient.Builder()
+                    .readTimeout(2, TimeUnit.SECONDS)
+                    .connectTimeout(2, TimeUnit.SECONDS)
+                    .build()
+                val baseUrl = localServer.url("/").toString().trimEnd('/')
+                val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+                val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+                val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_err_$errorCode"))
+                val localRepo = GitHubRepository(localStore, localApi, localCache, maxConcurrentFetches = 2)
+
+                localRepo.connectWithPersonalToken("ghp_tok")
+                localRepo.selectRepository(localStore.state.value.authorizedRepos.first())
+                localRepo.fetchSelectiveFiles(listOf("src/Existing.kt"))
+
+                val batch = listOf(
+                    "src/Fail.kt",
+                    "src/Slow1.kt",
+                    "src/Slow2.kt",
+                    "src/Slow3.kt",
+                    "src/Slow4.kt",
+                )
+                val err = runCatching { localRepo.fetchSelectiveFiles(batch) }.exceptionOrNull()
+                if (errorCode == 429) {
+                    assertTrue("Expected RateLimited, got $err", err is GitHubError.RateLimited)
+                } else {
+                    assertTrue("Expected AccessRevoked, got $err", err is GitHubError.AccessRevoked)
+                }
+
+                assertTrue(
+                    "Sibling fetches queued behind semaphore must be cancelled (started=$startedPaths)",
+                    startedPaths.size < batch.size,
+                )
+                assertFalse(localRepo.workspace.value.isLoading)
+                assertNotNull(localRepo.workspace.value.lastError)
+                assertEquals(
+                    mapOf("src/Existing.kt" to "existing"),
+                    localRepo.workspace.value.activeContext?.cachedFiles,
+                )
+            } finally {
+                releaseSlowRequests.countDown()
+                localServer.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun `10_selective_file_fetch_handles_empty_paths_cancellation_and_concurrent_disconnect`() = runTest {
+        connectAndSelectRepo()
+        val requestsBeforeEmpty = server.requestCount
+        val emptyCtx = repo.fetchSelectiveFiles(emptyList())
+        assertEquals(requestsBeforeEmpty, server.requestCount)
+        assertEquals(emptyMap<String, String>(), emptyCtx.cachedFiles)
+        assertFalse(repo.workspace.value.isLoading)
+
+        // Coroutine cancellation resets isLoading without overwriting lastError
+        val requestStarted = CountDownLatch(1)
+        val allowResponse = CountDownLatch(1)
+        val localServer = MockWebServer()
+        localServer.start()
+        try {
+            localServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val reqPath = request.path.orEmpty()
+                    return when {
+                        reqPath.startsWith("/user/repos") -> MockResponse().setBody(
+                            """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                        )
+                        reqPath == "/user" -> MockResponse().setBody("""{"login":"octocat"}""")
+                        reqPath.startsWith("/repos/octocat/demo/branches") -> MockResponse().setBody(
+                            """[{"name":"main","commit":{"sha":"base_sha_123"},"protected":true}]""",
+                        )
+                        reqPath.startsWith("/repos/octocat/demo/git/trees/") -> MockResponse().setBody(
+                            """{"tree":[{"path":"src/Main.kt","type":"blob","sha":"111","size":10}]}""",
+                        )
+                        reqPath.startsWith("/repos/octocat/demo/contents/") -> {
+                            requestStarted.countDown()
+                            allowResponse.await(2, TimeUnit.SECONDS)
+                            val encoded = Base64.getEncoder().encodeToString("ok".toByteArray(Charsets.UTF_8))
+                            MockResponse().setBody("""{"content":"$encoded"}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_cancel"))
+            val localRepo = GitHubRepository(localStore, localApi, localCache)
+
+            localRepo.connectWithPersonalToken("ghp_tok")
+            localRepo.selectRepository(localStore.state.value.authorizedRepos.first())
+
+            val job = launch(Dispatchers.Default) {
+                localRepo.fetchSelectiveFiles(listOf("src/Main.kt"))
+            }
+            assertTrue("Expected fetch request to start", requestStarted.await(2, TimeUnit.SECONDS))
+            job.cancel()
+            allowResponse.countDown()
+            job.join()
+
+            assertFalse(localRepo.workspace.value.isLoading)
+            assertNull("Cancellation must not overwrite lastError", localRepo.workspace.value.lastError)
+            assertEquals(emptyMap<String, String>(), localRepo.workspace.value.activeContext?.cachedFiles)
+
+            // Concurrent disconnect must not commit stale context
+            val disconnectStarted = CountDownLatch(1)
+            val releaseAfterDisconnect = CountDownLatch(1)
+            localServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    disconnectStarted.countDown()
+                    releaseAfterDisconnect.await(2, TimeUnit.SECONDS)
+                    val encoded = Base64.getEncoder().encodeToString("stale".toByteArray(Charsets.UTF_8))
+                    return MockResponse().setBody("""{"content":"$encoded"}""")
+                }
+            }
+            var disconnectError: Throwable? = null
+            val disconnectJob = launch(Dispatchers.Default) {
+                disconnectError = runCatching {
+                    localRepo.fetchSelectiveFiles(listOf("src/Main.kt"))
+                }.exceptionOrNull()
+            }
+            assertTrue("Expected fetch request to start", disconnectStarted.await(2, TimeUnit.SECONDS))
+            localRepo.disconnect()
+            releaseAfterDisconnect.countDown()
+            disconnectJob.join()
+
+            assertTrue("Expected AccessRevoked after disconnect, got $disconnectError", disconnectError is GitHubError.AccessRevoked)
+            assertNull("Stale activeContext must not be committed after disconnect", localRepo.workspace.value.activeContext)
+            assertFalse(localRepo.workspace.value.isLoading)
+        } finally {
+            allowResponse.countDown()
+            localServer.shutdown()
+        }
     }
 
     private suspend fun connectAndSelectRepo() {

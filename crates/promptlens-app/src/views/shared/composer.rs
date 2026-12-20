@@ -372,6 +372,7 @@ pub fn inline_trigger_popover(
                 .flex_col()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&this.inline_trigger_scroll)
                 .children(rows),
         )
     } else {

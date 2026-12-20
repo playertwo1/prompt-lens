@@ -133,7 +133,10 @@ impl WorkspaceChangesetApplier {
         {
             return Err(format!("absolute path rejected: {relative_path}"));
         }
-        if relative_path.split(['/', '\\']).any(|seg| seg == "..") {
+        if relative_path
+            .split(['/', '\\'])
+            .any(|segment| segment == "..")
+        {
             return Err(format!("path traversal '..' rejected: {relative_path}"));
         }
 
