@@ -813,6 +813,10 @@ impl PromptLens {
             (&inp.editor, PromptLens::apply_editor_input),
             (&inp.cli_template, PromptLens::apply_cli_template_input),
             (&inp.sync_path, PromptLens::apply_sync_path_input),
+            (
+                &inp.paste_ctrl_shift_apps,
+                PromptLens::apply_paste_ctrl_shift_apps_input,
+            ),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
